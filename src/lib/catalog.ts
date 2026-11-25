@@ -1,0 +1,26 @@
+export type Product = { id: string; persona: string; category: string; name: string; knowledge: string; target: string; shopId: string; weight: number };
+export const isShop = (persona: string) => ['SELLER','AFFILIATOR'].includes(persona);
+export function catalogLabel(persona: string, category: string) {
+  if (persona === 'SERVICE') return 'Layanan';
+  if (persona === 'UMKM_OFFLINE') return ({Kuliner:'Menu',Hospitality:'Layanan',Pendidikan:'Program'} as Record<string,string>)[category] ?? 'Produk & layanan';
+  return 'Produk';
+}
+export function nextProduct(products: Product[], used: string[], trendingId?: string) {
+  const eligible = products.filter(item => item.weight > 0);
+  const trending = eligible.find(item => item.id === trendingId);
+  if (trending) return trending;
+  const total = eligible.reduce((sum,item) => sum + item.weight, 0);
+  const counts = new Map<string,number>();
+  for (const id of used) counts.set(id,(counts.get(id) ?? 0)+1);
+  const rounds = eligible.reduce((sum,item) => sum+(counts.get(item.id) ?? 0),1);
+  return eligible.reduce<Product | undefined>((best,item) => {
+    const deficit = (p:Product) => rounds*p.weight/total-(counts.get(p.id) ?? 0);
+    return !best || deficit(item) > deficit(best) ? item : best;
+  },undefined);
+}
+export function jakartaWeek(value: number) {
+  const local = new Date(value + 7*3600000);
+  local.setUTCHours(0,0,0,0);
+  local.setUTCDate(local.getUTCDate()-(local.getUTCDay()+6)%7);
+  return local.getTime();
+}

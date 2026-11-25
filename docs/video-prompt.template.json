@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "profileId": "PROFILE_ID",
+  "characters": [
+    {
+      "id": "host",
+      "photoAssetIds": ["HOST_FRONT_PHOTO", "HOST_SIDE_PHOTO"],
+      "lockIdentity": true
+    },
+    {
+      "id": "guest",
+      "photoAssetIds": ["GUEST_FRONT_PHOTO"],
+      "lockIdentity": true
+    }
+  ],
+  "backgrounds": [
+    {
+      "id": "location",
+      "photoAssetId": "ORIGINAL_BACKGROUND_PHOTO",
+      "mode": "composite_original",
+      "allowedAdjustments": ["denoise", "sharpen", "exposure", "white_balance", "contrast"]
+    }
+  ],
+  "footage": [
+    {
+      "id": "intro",
+      "characterIds": ["host"],
+      "backgroundId": "location",
+      "direction": "Pembawa acara menyapa penonton. Sesuaikan cahaya karakter dengan foto lokasi."
+    },
+    {
+      "id": "product-detail",
+      "characterIds": [],
+      "backgroundId": null,
+      "direction": "Ambil detail produk dalam close-up."
+    },
+    {
+      "id": "closing",
+      "characterIds": ["host", "guest"],
+      "backgroundId": "location",
+      "direction": "Pembawa acara dan tamu menyampaikan penutup."
+    }
+  ]
+}
