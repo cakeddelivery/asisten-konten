@@ -65,7 +65,7 @@ export function FlowPool({ accounts, busy, connectHref, save, productionProfiles
         ? <a className="btn btn-dark" href={connectHref} target="_blank" rel="noopener noreferrer">Tambah akun Flow</a>
         : <button className="btn btn-outline" type="button" disabled aria-describedby="flow-connect-status">Tambah akun Flow</button>}
     </div>
-    <p id="flow-connect-status" className="compact-help">{connectHref ? 'Login Google dilakukan di browser Flow yang dikelola AsKO.' : 'Connector lokal belum aktif.'}</p>
+    <p id="flow-connect-status" className="compact-help">{connectHref ? 'Login Google dilakukan di browser Flow yang dikelola Asiko.' : 'Connector lokal belum aktif.'}</p>
     <p className="compact-help" role="status">Produksi berjalan saat PC menyala; antrean dilanjutkan saat PC hidup kembali.</p>
     {tiktokAccountId && saveProductionProfile && <TikTokProductionProfile accountId={tiktokAccountId} current={productionProfiles?.find(item=>item.accountId===tiktokAccountId)} save={saveProductionProfile}/>}
     {accounts.length > 0 && <details className="flow-profile-spec"><summary>Akun Flow · {accounts.length}</summary>

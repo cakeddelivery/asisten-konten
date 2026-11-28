@@ -40,7 +40,7 @@ export async function renderLocalVideo(scenes: {text: string; background?: File}
           const lines = frame.text.match(/.{1,30}(?:\s|$)|.{1,30}/gu) ?? [];
           lines.slice(0, 4).forEach((line, index) => context.fillText(line.trim(), 40, 1040+index*46, 640));
           context.font = '24px sans-serif';
-          context.fillText('AsKO', 600, 1240);
+          context.fillText('ASIKO', 600, 1240);
           await new Promise(resolve => setTimeout(resolve, 5000));
           if (recorder.state === 'inactive') return;
         }

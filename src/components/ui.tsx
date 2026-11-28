@@ -1,8 +1,7 @@
 'use client';
-import Link from 'next/link';
 import {ArrowUpRight, Sparkles, X, Check, Play, ChevronRight} from 'lucide-react';
 import {useEffect, useRef} from 'react';
-export function Logo({light=false}: {light?:boolean}) {return <Link href="/" className={`logo ${light?'logo-light':''}`} aria-label="AsKO beranda"><span className="logo-mark"><Sparkles size={23} strokeWidth={2.4}/></span>AsKO<span className="logo-dot">®</span></Link>}
+export { Logo, Monogram, ThemeToggle } from './brand';
 export function Arrow({size=18}:{size?:number}) {return <ArrowUpRight size={size}/>}
 export function Tag({children,dark=false}:{children:React.ReactNode;dark?:boolean}) {return <span className={`tag ${dark?'tag-dark':''}`}>{children}</span>}
 export function Modal({title,children,onClose,wide=false}:{title:string;children:React.ReactNode;onClose:()=>void;wide?:boolean}) {

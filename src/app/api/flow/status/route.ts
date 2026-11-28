@@ -6,7 +6,7 @@ export async function GET(request: Request) {
   if (!authorizedHeaders(request.headers)) return denied(401);
   const production = {
     requiresPcOn: true,
-    message: 'Produksi video berjalan hanya saat PC dan AsKO Connector menyala. Antrean akan dilanjutkan otomatis saat PC dinyalakan.',
+    message: 'Produksi video berjalan hanya saat PC dan Asiko Connector menyala. Antrean akan dilanjutkan otomatis saat PC dinyalakan.',
     queueResumesOnStartup: true,
   };
   const base = process.env.ASKO_FLOW_HOST_URL ?? 'http://127.0.0.1:8789';

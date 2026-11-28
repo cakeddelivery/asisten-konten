@@ -17,7 +17,7 @@ export async function enqueueDailyProduction(profile: Profile, draftIds: string[
   if (!profile.enabled) return {created: 0, skipped: true};
   const ids = draftIds.slice(0, profile.videosPerDay);
   const jobs = ids.map((id, index) => ensureScheduledConnectorJob(id, Number(profile.duration), profile.resolution, flowProfileIds, Date.now() + index));
-  if (!jobs.length) await notifyPush('AsKO membutuhkan konten', 'Buat atau aktifkan draft agar antrean produksi harian dapat berjalan.', 'production-empty');
+  if (!jobs.length) await notifyPush('Asiko membutuhkan konten', 'Buat atau aktifkan draft agar antrean produksi harian dapat berjalan.', 'production-empty');
   return {created: jobs.length, skipped: false, jobs};
 }
 

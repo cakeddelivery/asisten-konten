@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useState, type FormEvent } from 'react';
 import { renderLocalVideo } from '@/lib/local-video';
+import { VideoThumb, type ThumbTone } from './video-thumb';
 
 type Asset = { id: string; kind: 'product' | 'background' | 'video'; target: string; file: File; approved?: boolean };
 type Draft = { id: string; brief: {title: string; goal: string; cta: string; duration?:string; resolution?:'360p'|'720p'}; caption: string; scheduledAt?: string; product?: {id: string} };
@@ -9,7 +10,8 @@ type FlowStatus = { profiles: {id:string;status:string;accounts?:{credits:number
 type ProductionJob = { id: string; draftId: string; state: string; error: string | null; creditsEstimated?: number | null; creditsCharged?: number | null };
 const photoTypes = ['image/jpeg', 'image/png', 'image/webp'];
 const videoTypes = ['video/mp4', 'video/webm'];
-const jobLabels: Record<string,string> = { queued: 'Dalam antrean', claimed: 'Memulai', running: 'Sedang diproduksi', done: 'Selesai', failed: 'Gagal' };
+const jobLabels: Record<string,string> = { queued: 'Dalam antrean', claimed: 'Memulai', running: 'Merender di PC', done: 'Video siap', failed: 'Render gagal' };
+const jobTones: Record<string,ThumbTone> = { queued: 'plain', claimed: 'warn', running: 'warn', done: 'ok', failed: 'bad' };
 const aiWorkers = [
   ['Raka', 'Riset & ide'], ['Sari', 'Naskah & caption'], ['Bima', 'Prompt video'], ['Dewi', 'Produksi Flow'], ['Joko', 'Editing'], ['Laras', 'Jadwal & posting'],
 ] as const;
@@ -165,26 +167,32 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
   if (review && privateMode) return <>
     <section className="work-card">
       <h2>Produksi otomatis</h2>
-      <p role="status" aria-live="polite">{flowStatus === undefined ? 'Memeriksa Flow…' : flowReady ? 'Flow siap · produksi berjalan otomatis' : 'Flow offline · nyalakan PC dan AsKO Connector'}</p>
+      <p role="status" aria-live="polite">{flowStatus === undefined ? 'Memeriksa Flow…' : flowReady ? 'Flow siap · produksi berjalan otomatis' : 'Flow offline · nyalakan PC dan Asiko Connector'}</p>
       {tiktokReady === false && <p role="note">TikTok belum siap untuk posting privat.</p>}
       {flowStatus?.worker?.lastError && <p role="alert"><code>{flowStatus.worker.lastError}</code></p>}
       {queueMessage && <p role="status">{queueMessage}</p>}
       <p className="compact-help">{credits} akun Flow punya kredit · video dirender saat PC menyala.</p>
     </section>
-    <section className="work-card ai-team-card"><div className="section-title-row"><div><h2>Tim AI AsKO</h2><p>Karyawan AI bekerja berurutan dari brief sampai posting.</p></div><span className="tag">PC aktif</span></div><div className="ai-team-grid">{aiWorkers.map(([name,role],index)=>{const active=index===0||jobs.some(job=>job.state==='running');const done=jobs.some(job=>job.state==='done')&&index<5;return <div className="ai-worker" data-active={active&&!done} key={name}><span className="ai-worker-avatar">{name[0]}</span><div><strong>{name}</strong><small>{role}</small></div><b>{done?'Selesai':active?'Bekerja':'Menunggu'}</b></div>})}</div></section>
+    <section className="work-card ai-team-card"><div className="section-title-row"><div><h2>Tim AI Asiko</h2><p>Karyawan AI bekerja berurutan dari brief sampai posting.</p></div><span className={'pill '+(flowReady?'pill-ok':'pill-bad')}>{flowReady?'PC aktif':'PC offline'}</span></div><div className="ai-team-grid">{aiWorkers.map(([name,role],index)=>{const active=index===0||jobs.some(job=>job.state==='running');const done=jobs.some(job=>job.state==='done')&&index<5;return <div className="ai-worker" data-active={active&&!done} key={name}><span className="ai-worker-avatar">{name[0]}</span><div><strong>{name}</strong><small>{role}</small></div><b>{done?'Selesai':active?'Bekerja':'Menunggu'}</b></div>})}</div></section>
     <section className="work-card">
       <h2>Hasil & jadwal</h2>
       {!scheduled.length && <p>Belum ada video terjadwal. <a className="text-link" href="/dashboard/brief">Buat briefing</a> untuk memulai.</p>}
       {scheduled.map(draft => {
         const job = jobs.find(item => item.draftId === draft.id);
-        return <article className="draft-preview" key={draft.id}>
-          <strong>{draft.brief.title}</strong>
-          <p>{wib.format(new Date(draft.scheduledAt!))} WIB · {draft.brief.duration} detik · {draft.brief.resolution ?? '720p'} · {job ? jobLabels[job.state] ?? job.state : 'Menunggu antrean'}</p>
-          <p style={{whiteSpace:'pre-wrap'}}>{draft.caption}</p>
-          {job?.error && <p role="alert"><code>{job.error}</code></p>}
-          {videoUrls[draft.id]
-            ? <video controls playsInline preload="metadata" style={{width:'100%', maxWidth:320, maxHeight:420, objectFit:'contain'}} src={videoUrls[draft.id]}/>
-            : job?.state === 'done' && <button type="button" className="btn btn-outline" onClick={() => void previewVideo(draft.id)}>Pratinjau video</button>}
+        const state = job?.state;
+        return <article className="result" key={draft.id}>
+          <VideoThumb draftId={draft.id} title={draft.brief.title} productId={draft.product?.id}
+            status={job ? jobLabels[job.state] ?? job.state : 'Menunggu antrean'} tone={state ? jobTones[state] ?? 'plain' : 'plain'}
+            rendering={state === 'running' || state === 'claimed'} playable={state === 'done'} video={videoUrls[draft.id]}
+            onPlay={state === 'done' ? () => void previewVideo(draft.id) : undefined}/>
+          <div className="result-body">
+            <h3>{draft.brief.title}</h3>
+            <div className="btn-row"><span className={'pill '+(state==='done'?'pill-ok':state==='failed'?'pill-bad':state?'pill-warn':'')}>{job ? jobLabels[job.state] ?? job.state : 'Menunggu antrean'}</span><span className="pill pill-plain">{draft.brief.duration} detik · {draft.brief.resolution ?? '720p'}</span></div>
+            <p className="compact-help">Tayang {wib.format(new Date(draft.scheduledAt!))} WIB · privat</p>
+            <p className="result-caption">{draft.caption}</p>
+            {job?.error && <p role="alert"><code>{job.error}</code></p>}
+            {state === 'done' && !videoUrls[draft.id] && <p><button type="button" className="btn btn-outline btn-small" onClick={() => void previewVideo(draft.id)}>Putar video</button></p>}
+          </div>
         </article>;
       })}
     </section>

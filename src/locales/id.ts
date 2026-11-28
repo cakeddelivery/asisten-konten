@@ -1,6 +1,6 @@
 export const id = {
-  brand: 'AsKO', tagline: 'Asisten konten siap 24 jam kerja, Anda tinggal terima hasilnya.',
-  nav: {workflow:'Cara kerja', features:'Fitur', audience:'Untuk siapa', prices:'Harga', faq:'FAQ', login:'Masuk', start:'Mulai gratis'},
+  brand: 'Asiko', tagline: 'Satu brief. Video jadi. Tayang tepat waktu.',
+  nav: {workflow:'Cara kerja', features:'Fitur', testimonials:'Testimoni', prices:'Harga', faq:'FAQ', login:'Masuk', start:'Mulai gratis'},
   demo: 'Mode demo · data contoh', disconnected: 'Belum terhubung', ai: 'Dibuat dengan AI',
   menu: [
     {label:'Ringkasan',href:'/dashboard',icon:'overview'},
@@ -14,11 +14,12 @@ export const id = {
     {label:'Pengaturan',href:'/dashboard/settings',icon:'settings'},
   ],
   faq: [
-    {q:'Apakah saya perlu punya akun Google Flow sendiri?',a:'Ya. AsKO menggunakan akun Google Flow milik Anda untuk membuat video. AsKO tidak menyediakan atau membagikan akun Flow antarpengguna. Biaya dan kuota Google Flow mengikuti akun Anda.'},
-    {q:'Apakah AsKO bisa langsung posting ke TikTok?',a:'Posting menggunakan koneksi OAuth dan izin resmi TikTok. Selama audit aplikasi belum disetujui, posting dibatasi ke mode privat (SELF_ONLY). Pada website demo ini, koneksi dan posting nyata belum diaktifkan.'},
-    {q:'Apa yang saya dapatkan di paket Free?',a:'Anda mendapat 1 profil, 3 video per bulan, 1 akun Flow per pool, penjadwalan 1 kali per minggu, dan penyimpanan 500 MB. Video paket Free menggunakan watermark AsKO. Kuota Flow tetap mengikuti akun Anda.'},
-    {q:'Bagaimana cara membayar paket berlangganan?',a:'Pembayaran MVP menggunakan transfer bank atau QRIS dengan nominal unik. Unggah bukti, lalu konfirmasikan via WhatsApp. Admin memverifikasi pembayaran pada jam kerja dengan target rata-rata di bawah 30 menit. Detail pembayaran nyata belum tersedia pada demo.'},
-    {q:'Apakah saya bisa meninjau konten sebelum diposting?',a:'Tentu. Anda bisa meninjau naskah, caption, dan CTA sebelum memilih jadwal. Konten buatan AI selalu diberi label. Anda tetap memegang keputusan akhir.'},
-    {q:'Bagaimana keamanan akun dan data saya?',a:'Arsitektur produksi mensyaratkan enkripsi token, pembatasan akses berdasarkan peran, serta log akses admin yang dapat Anda lihat. Demo ini tidak meminta atau menyimpan token TikTok, kredensial Flow, maupun bukti pembayaran.'},
+    {q:'Apakah saya perlu PC sendiri?',a:'Ya. Video dirender di PC Anda lewat Asiko Connector dan akun Google Flow milik Anda. Selama PC dan Connector menyala, antrean berjalan sendiri. Saat PC mati, antrean menunggu dan dilanjutkan otomatis.'},
+    {q:'Berapa kredit Flow yang terpakai untuk satu video?',a:'Estimasinya 3 kredit per detik di 720p dan 1 kredit per detik di 360p. Video 10 detik 720p sekitar 30 kredit. Asiko menampilkan estimasi ini sebelum render; tagihan akhir mengikuti penawaran Flow saat render.'},
+    {q:'Berapa durasi video yang bisa dibuat?',a:'10, 15, 20, 25, atau 30 detik. Setiap video dipotong menjadi paling banyak 4 klip, lalu disambung dan diedit otomatis dengan hook di detik pertama.'},
+    {q:'Apakah Asiko langsung posting ke TikTok?',a:'Ya, lewat izin resmi TikTok. Selama audit aplikasi TikTok belum selesai, video diposting dengan visibilitas "Hanya saya" (privat). Anda bisa membukanya untuk publik dari aplikasi TikTok.'},
+    {q:'Apakah saya bisa meninjau konten sebelum tayang?',a:'Bisa. Naskah, caption, dan CTA bisa ditinjau dan diubah sebelum jadwal tiba, dan hasil video bisa diputar di menu Produksi. Konten buatan AI selalu diberi label.'},
+    {q:'Apa yang saya dapatkan di paket Free?',a:'1 profil dan akun TikTok, 3 video per bulan, 1 akun Flow per pool, penjadwalan 1 kali per minggu, dan penyimpanan 500 MB. Video paket Free memakai watermark Asiko.'},
+    {q:'Bagaimana program affiliate Asiko bekerja?',a:'Anda mendapat komisi satu tingkat dari pembayaran pertama referral yang memenuhi syarat. Komisi ditahan 7 hari, dan pencairan mulai Rp100.000.'},
   ],
 };

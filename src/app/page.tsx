@@ -1,48 +1,195 @@
-'use client';
 import Link from 'next/link';
-import {useState} from 'react';
-import {ArrowUpRight, ArrowRight, Sparkles, Play, Check, Menu, X, Plus, Minus, ShoppingBag, MousePointer2, MapPin, BriefcaseBusiness, Clapperboard, ScanLine, CalendarDays, AudioLines, MoveUpRight, ShieldCheck, Zap, CircleCheck, ChevronRight} from 'lucide-react';
-import {Logo, Tag, Modal} from '@/components/ui';
-import {Pricing} from '@/components/pricing';
-import {id} from '@/locales/id';
+import { ArrowRight, ArrowUpRight, BadgeCheck, CalendarDays, Clapperboard, Cpu, Gauge, PenLine, Plus, Send, ShoppingBag, Smartphone, Sparkles, House, LayoutGrid, Store, Star, Users } from 'lucide-react';
+import { Logo, Monogram, ThemeToggle } from '@/components/ui';
+import { Pricing } from '@/components/pricing';
+import { LandingMotion } from '@/components/landing-motion';
+import { BrowserMock, PhoneMock, MockThumb, clips, photo } from '@/components/landing-mockups';
+import { plans } from '@/lib/plans';
+import { testimonials } from '@/lib/testimonials';
+import { id } from '@/locales/id';
 
-export default function Home(){
- const [menu,setMenu]=useState(false);const [video,setVideo]=useState(false);const [persona,setPersona]=useState(0);
- const personas=[
-  {name:'Affiliator',icon:MousePointer2,heading:'Fokus cari produk bagus. Kontennya, biar AsKO.',desc:'Dari review yang bikin penasaran sampai CTA keranjang kuning. Ubah produk pilihan jadi cerita yang ingin ditonton.',label:'DARI PRODUK JADI PELUANG',image:'photo-1541643600914-78b084683601',alt:'Botol parfum dengan cahaya hangat',tag:'Review produk'},
-  {name:'Seller',icon:ShoppingBag,heading:'Produk Anda punya cerita. Saatnya lebih banyak yang tahu.',desc:'Kenalkan produk, tampilkan keunggulannya, dan bagikan promo. Tim konten Anda siap menjaga brand tetap hadir setiap hari.',label:'BISNIS JALAN, KONTEN JALAN',image:'photo-1544787219-7f47ccb76574',alt:'Produk minuman untuk konten brand',tag:'Cerita produk'},
-  {name:'Bisnis jasa',icon:BriefcaseBusiness,heading:'Keahlian Anda layak ditemukan pelanggan berikutnya.',desc:'Ubah pengetahuan jadi konten edukasi yang relevan. Arahkan calon pelanggan ke WhatsApp atau website Anda.',label:'BANGUN KEPERCAYAAN',image:'photo-1497366754035-f200968a6e72',alt:'Ruang kerja bisnis jasa',tag:'Konten edukasi'},
-  {name:'UMKM offline',icon:MapPin,heading:'Dari layar mereka, ke depan pintu usaha Anda.',desc:'Tunjukkan menu andalan, suasana outlet, atau cerita di balik usaha. Bantu pelanggan menemukan lokasi dan membuat reservasi.',label:'USAHA LOKAL, CERITA BESAR',image:'photo-1501339847302-ac426a4a7cbb',alt:'Kedai kopi lokal dengan suasana hangat',tag:'Cerita usaha'},
- ];const active=personas[persona];
- return <>
-  <div className="announcement"><span className="announcement-star">✦</span> Kenalan dengan tim konten baru Anda. <Link href="#cara-kerja">Lihat cara kerjanya <ArrowRight size={13}/></Link></div>
-  <header className="marketing-header"><div className="container nav-inner"><Logo/><nav className={menu?'nav-links nav-open':'nav-links'} aria-label="Navigasi utama"><Link href="#cara-kerja" onClick={()=>setMenu(false)}>{id.nav.workflow}</Link><Link href="#fitur" onClick={()=>setMenu(false)}>{id.nav.features}</Link><Link href="#untuk-siapa" onClick={()=>setMenu(false)}>{id.nav.audience}</Link><Link href="#harga" onClick={()=>setMenu(false)}>{id.nav.prices}</Link><Link href="#faq" onClick={()=>setMenu(false)}>{id.nav.faq}</Link></nav><div className="nav-actions"><Link className="login-link" href="/login">Masuk</Link><Link className="btn btn-dark btn-small" href="/register">Mulai gratis <ArrowUpRight size={16}/></Link><button className="mobile-menu icon-btn" aria-label={menu?'Tutup menu':'Buka menu'} aria-expanded={menu} onClick={()=>setMenu(!menu)}>{menu?<X/>:<Menu/>}</button></div></div></header>
-  <main>
-   <section className="hero container">
-    <div className="hero-copy"><Tag><span className="tiny-spark">✦</span> SATU BRIEFING. SATU TIM KONTEN AI.</Tag><h1>Konten <span className="word-highlight">jalan.<svg viewBox="0 0 340 16" aria-hidden="true"><path d="M5 9 Q160 -1 335 7 M25 15 Q170 4 305 12"/></svg></span><br/>Bisnis tetap<br/>di tangan Anda<span className="orange-period">.</span></h1><p className="hero-description">Dari ide sampai siap posting di TikTok, tim AI AsKO yang urus. Anda fokus mengembangkan bisnis.</p><div className="hero-actions"><Link href="/register" className="btn btn-dark">Temukan tim konten Anda <ArrowUpRight size={19}/></Link><button className="btn btn-text" onClick={()=>setVideo(true)}><span className="play-circle"><Play size={13} fill="currentColor"/></span>Intip cara kerjanya</button></div><div className="hero-note"><Check size={14}/> Mulai gratis <span>·</span> Tanpa kartu kredit <span>·</span> Akun Flow milik Anda</div></div>
-    <div className="hero-art" aria-label="Ilustrasi studio konten AsKO">
-     <div className="art-grid"/><div className="orbit orbit-one"/><div className="orbit orbit-two"/>
-     <div className="floating-note top-note"><span className="note-spark"><Sparkles size={19}/></span><div><b>Briefing masuk. Ide menyusul.</b><small>Tim kreatif Anda siap bekerja.</small></div><span className="note-check"><Check size={15}/></span></div>
-     <div className="video-tile tile-back"><img src="https://images.unsplash.com/photo-1544787219-7f47ccb76574?auto=format&fit=crop&w=500&q=85" alt="Contoh visual produk matcha"/><div className="tile-shade"/><span className="tile-label">CERITA PRODUK</span><div className="matcha-copy">a little<br/><i>green</i><br/>energy.</div><div className="tile-bottom"><span><span className="white-dot"/> Matcha moment</span><AudioLines size={18}/></div></div>
-     <div className="video-tile tile-front"><img src="https://images.unsplash.com/photo-1447933601403-0c6688de566e?auto=format&fit=crop&w=650&q=85" alt="Contoh visual biji kopi untuk video usaha lokal"/><div className="tile-shade"/><span className="tile-label"><Sparkles size={10}/> DIBUAT DENGAN AI</span><div className="coffee-copy"><small>SEDUH CERITA BARU</small><strong>Bukan cuma<br/>secangkir<br/><em>kopi.</em></strong><span>Ada semangat di setiap teguk.</span></div><button className="tile-play" onClick={()=>setVideo(true)} aria-label="Lihat alur pembuatan konten"><Play size={21} fill="currentColor"/></button><div className="tile-bottom"><span>Contoh konsep konten</span><span>00:30</span></div></div>
-     <div className="art-sticker"><Sparkles size={32}/><span>ide kecil,<br/><b>cerita besar.</b></span></div>
-     <div className="floating-note bottom-note"><div className="agent-face">✦</div><div><b>Creative Agent</b><small><span className="status-dot"/> Dari brief jadi cerita</small></div><div className="wave-bars"><i/><i/><i/><i/><i/></div></div>
-     <div className="handwritten">tim kecil, ide nggak habis-habis <svg viewBox="0 0 60 40" aria-hidden="true"><path d="M3 5 Q50 0 45 30 M33 22 L46 34 L56 20"/></svg></div>
-    </div>
-   </section>
-   <div className="purpose-strip"><div className="container"><span>DIBIKIN UNTUK<br/><b>yang punya banyak peran.</b></span><div><MousePointer2 size={21}/>Affiliator</div><div><ShoppingBag size={21}/>Seller & brand</div><div><BriefcaseBusiness size={21}/>Bisnis jasa</div><div><MapPin size={21}/>UMKM lokal</div><span className="strip-end">Anda punya usaha.<br/>Sekarang punya tim juga. <span>↗</span></span></div></div>
-   <section id="cara-kerja" className="section container workflow-section"><div className="section-heading"><div><span className="eyebrow">RIBETNYA DI BELAKANG LAYAR</span><h2>Satu briefing.<br/>Sisanya, <span className="serif-word">serahkan ke tim.</span></h2></div><p>Tak perlu buka banyak aplikasi.<br/>Dari ide mentah sampai konten siap tayang,<br/>semua punya tempat di AsKO.</p></div><div className="workflow-grid">{[
-    {n:'01',icon:ScanLine,title:'Ceritakan bisnis Anda',desc:'Pilih profil, tentukan tujuan, lalu isi briefing. Beri tahu AsKO apa yang ingin Anda sampaikan.',label:'Ide Anda, titik mulainya.',cls:'step-brief'},
-    {n:'02',icon:Sparkles,title:'Biarkan tim meracik',desc:'Agent riset, kreatif, dan produksi bekerja berurutan. Pantau setiap tahap dari virtual office.',label:'Satu tim. Banyak keahlian.',cls:'step-team'},
-    {n:'03',icon:CalendarDays,title:'Tinjau. Jadwalkan. Beres.',desc:'Cek hasilnya, sesuaikan caption dan CTA, lalu pilih waktu posting yang pas untuk audiens Anda.',label:'Keputusan akhir tetap di Anda.',cls:'step-schedule'},
-   ].map(s=><article className={`workflow-step ${s.cls}`} key={s.n}><div className="step-top"><span>{s.n} /</span><s.icon size={25}/></div><div className="step-visual">{s.n==='01'?<div className="mini-brief"><span>BRIEF HARI INI <span>↗</span></span><b>Kopi enak, hari lebih baik.</b><small>Tujuan <em>Kenalkan produk</em></small><small>Gaya bahasa <em>Santai & hangat</em></small><div><Sparkles size={11}/> Siap dikembangkan</div></div>:s.n==='02'?<div className="mini-agents"><div>✳<small>Riset</small></div><span>→</span><div>✦<small>Kreatif</small></div><span>→</span><div>❋<small>Produksi</small></div></div>:<div className="mini-schedule"><div className="mini-calendar"><span>NOV</span><b>24</b></div><div><b>Siap ambil panggung.</b><small>Selasa · 19.00 WIB</small><span><Check size={11}/> Jadwal tersimpan</span></div></div>}</div><h3>{s.title}</h3><p>{s.desc}</p><span className="step-foot">{s.label}</span></article>)}</div></section>
-   <section id="fitur" className="team-section"><div className="container team-layout"><div className="team-copy"><Tag dark><span>✦</span> KENALAN DENGAN TIM ANDA</Tag><h2>Bukan sekadar tool.<br/>Ini <span className="serif-word">tim konten Anda.</span></h2><p>Ada yang mencari tren. Ada yang merangkai cerita. Ada yang memastikan semuanya siap tayang. Setiap agent punya peran, satu tujuan: membantu bisnis Anda hadir.</p><Link href="/dashboard/office" className="btn btn-lime">Masuk ke virtual office <ArrowUpRight size={18}/></Link><div className="team-foot"><ShieldCheck size={17}/> Anda pegang kendali, dari awal sampai akhir.</div></div><div className="office-preview"><div className="office-title"><span><span className="status-dot"/> KANTOR KREATIF ANDA</span><small>Ilustrasi tim agent</small></div><div className="ceo-node"><span className="agent-shape shape-lime">✳</span><div><b>CEO Agent</b><small>Menjaga semua tetap searah</small></div><span className="small-tag">Orkestrasi</span></div><div className="org-line"/><div className="agent-grid">{[{name:'Research',role:'Menemukan yang relevan',shape:'✳',cls:'shape-purple'},{name:'Creative',role:'Merangkai ide jadi cerita',shape:'✦',cls:'shape-orange'},{name:'Production',role:'Menghidupkan visual',shape:'❋',cls:'shape-lime'},{name:'Distribution',role:'Hadir di waktu yang pas',shape:'↗',cls:'shape-blue'}].map(a=><div className="office-agent" key={a.name}><span className={`agent-shape ${a.cls}`}>{a.shape}</span><b>{a.name}</b><small>{a.role}</small><span className="agent-role">AI AGENT</span></div>)}</div><div className="office-bottom"><AudioLines size={16}/><span>Anda fokus bisnis. Tim fokus konten.</span><Sparkles size={15}/></div></div></div></section>
-   <section id="untuk-siapa" className="section container persona-section"><div className="section-heading"><div><span className="eyebrow">USAHA BEDA, SEMANGAT SAMA</span><h2>Apa pun usahanya,<br/>ada <span className="serif-word">cerita untuk dibagikan.</span></h2></div><p>AsKO menyesuaikan gaya konten dan CTA<br/>dengan cara bisnis Anda bekerja.</p></div><div className="persona-tabs" role="tablist" aria-label="Jenis usaha">{personas.map((p,i)=><button role="tab" aria-selected={i===persona} aria-controls="persona-panel" id={`persona-${i}`} className={i===persona?'active':''} key={p.name} onClick={()=>setPersona(i)}><p.icon size={18}/>{p.name}<ArrowUpRight size={15}/></button>)}</div><div className="persona-panel" role="tabpanel" aria-labelledby={`persona-${persona}`} id="persona-panel"><div><span className="eyebrow">{active.label}</span><h3>{active.heading}</h3><p>{active.desc}</p><Link href={`/register?persona=${['AFFILIATOR','SELLER','SERVICE','UMKM_OFFLINE'][persona]}`} className="text-link">Temukan cara AsKO membantu Anda <ArrowUpRight size={18}/></Link></div><div className="persona-image"><img src={`https://images.unsplash.com/${active.image}?auto=format&fit=crop&w=900&q=85`} alt={active.alt}/><span><Sparkles size={14}/> {active.tag}</span><div className="persona-image-note">Satu usaha.<br/><i>Banyak kemungkinan.</i></div></div></div></section>
-   <section id="harga" className="section pricing-section"><div className="container"><div className="section-heading centered"><span className="eyebrow">MULAI KECIL, TUMBUH BARENG</span><h2>Tim konten, <span className="serif-word">sesuai kebutuhan.</span></h2><p>Pilih ruang yang pas untuk bisnis Anda. Upgrade saat Anda siap.</p><span className="monthly-tag">Langganan bulanan <span>·</span> Tanpa kontrak panjang</span></div><Pricing/><div className="pricing-note"><ShieldCheck size={17}/> Semua paket menggunakan akun Google Flow milik Anda. Biaya Flow terpisah dari langganan AsKO.</div></div></section>
-   <section id="faq" className="section container faq-section"><div><span className="eyebrow">BIAR MAKIN KENAL</span><h2>Masih ada<br/><span className="serif-word">tanda tanya?</span></h2><p>Kami rangkum yang sering ditanyakan.<br/>Biar langkah pertama terasa lebih ringan.</p><Link href="/dashboard" className="text-link">Jelajahi demo AsKO <ArrowUpRight size={18}/></Link></div><div className="faq-list">{id.faq.map((f,i)=><details key={f.q} open={i===0}><summary>{f.q}<Plus className="faq-plus" size={18}/><Minus className="faq-minus" size={18}/></summary><p>{f.a}</p></details>)}</div></section>
-   <section className="container final-cta"><div className="cta-flower" aria-hidden="true">✳</div><div><span className="eyebrow">SAATNYA PUNYA TIM SENDIRI</span><h2>Ide Anda layak<br/>jadi <span className="serif-word">konten berikutnya.</span></h2><p>Satu briefing hari ini. Selangkah lebih dekat ke pelanggan baru.</p></div><div><Link href="/register" className="btn btn-dark">Yuk, mulai gratis <ArrowUpRight size={20}/></Link><small>Tanpa kartu kredit. Tanpa ribet.</small></div></section>
-  </main>
-  <footer className="footer container"><div className="footer-top"><div><Logo/><p>Asisten konten siap 24 jam kerja,<br/>Anda tinggal terima hasilnya.</p><span className="made-in">Dirancang untuk semangat usaha Indonesia. <span>🇮🇩</span></span></div><div className="footer-links"><div><b>Jelajahi</b><Link href="#cara-kerja">Cara kerja</Link><Link href="#fitur">Tim agent</Link><Link href="#harga">Paket & harga</Link></div><div><b>Ruang Anda</b><Link href="/dashboard">Dashboard demo</Link><Link href="/dashboard/affiliate">Program affiliate</Link><Link href="#faq">Bantuan & FAQ</Link></div><div><b>Transparansi</b><Link href="/legal/privacy">Kebijakan privasi</Link><Link href="/legal/terms">Syarat & ketentuan</Link><Link href="/legal/flow">Persetujuan Flow</Link></div></div></div><div className="footer-bottom"><span>© 2026 AsKO. Setiap usaha punya cerita.</span><span><span className="tiny-spark">✦</span> Bikin konten. Bukan bikin repot.</span></div></footer>
-  {video&&<Modal title="Satu briefing, satu tim konten" onClose={()=>setVideo(false)} wide><div className="intro-modal"><div className="intro-visual"><Sparkles size={48}/><h3>Kenali ruang kerja Anda.</h3><p>Briefing → Riset → Konsep → Naskah → Visual → Tinjau → Jadwalkan</p></div><p>Dalam demo, Anda bisa membuat briefing, melihat simulasi tahapan agent, mengedit caption, dan menyimpan jadwal. Video dan posting nyata memerlukan integrasi resmi TikTok dan Google Flow.</p><Link className="btn btn-dark" href="/dashboard">Coba demo interaktif <ArrowRight size={18}/></Link></div></Modal>}
- </>
+const free = plans[0];
+const links = [['#cara-kerja', id.nav.workflow], ['#fitur', id.nav.features], ['#testimoni', id.nav.testimonials], ['#harga', id.nav.prices], ['#faq', id.nav.faq]] as const;
+const marquee = ['Review produk', 'Keranjang kuning', 'Promo toko', 'Menu kuliner', 'Skincare', 'Fashion', 'Bisnis jasa', 'UMKM lokal', 'Edukasi produk', 'Unboxing'];
+const steps = [
+  { icon: PenLine, title: 'Tulis brief', text: 'Topik, manfaat utama, dan untuk siapa. Cukup tiga hal.' },
+  { icon: Sparkles, title: 'Naskah & adegan', text: 'Asiko menulis caption dan membagi video jadi paling banyak 4 klip.' },
+  { icon: Cpu, title: 'Render di PC Anda', text: 'Google Flow merender lewat Asiko Connector, lalu klip disambung dan diedit.' },
+  { icon: Send, title: 'Tayang di TikTok', text: 'Video diposting otomatis sesuai jadwal, tanpa unggah manual.' },
+];
+const week = [['Sen', 46, true], ['Sel', 72, true], ['Rab', 30, false], ['Kam', 88, true], ['Jum', 64, true], ['Sab', 96, true], ['Min', 40, false]] as const;
+
+export default function Home() {
+  return <div className="lp">
+    <LandingMotion/>
+    <header className="lp-nav">
+      <div className="container lp-nav-inner">
+        <Logo/>
+        <nav className="lp-links" aria-label="Navigasi utama">{links.map(([href, label]) => <a key={href} href={href}>{label}</a>)}</nav>
+        <div className="lp-actions">
+          <ThemeToggle/>
+          <Link className="lp-login" href="/login">{id.nav.login}</Link>
+          <Link className="btn btn-primary btn-small" href="/register">{id.nav.start}</Link>
+        </div>
+      </div>
+      <nav className="lp-chips" aria-label="Navigasi utama (mobile)">{links.map(([href, label]) => <a key={href} href={href}>{label}</a>)}<Link href="/login">{id.nav.login}</Link></nav>
+    </header>
+
+    <main>
+      <section className="lp-hero container">
+        <span className="lp-badge reveal"><b>Baru</b><span>Asisten konten TikTok untuk seller &amp; affiliate</span></span>
+        <h1 className="reveal" style={{ ['--d' as string]: 1 }}>Satu brief. <span className="mark">Video jadi.<svg viewBox="0 0 300 20" preserveAspectRatio="none" aria-hidden="true"><path pathLength={1} d="M6 13 Q150 3 294 11"/></svg></span> Tayang tepat waktu.</h1>
+        <p className="lp-lead reveal" style={{ ['--d' as string]: 2 }}>Asiko menulis caption, merender video di PC Anda lewat Google Flow, lalu memposting ke TikTok sesuai jadwal. Anda cukup memilih produk dan menulis brief.</p>
+        <div className="lp-cta reveal" style={{ ['--d' as string]: 3 }}>
+          <Link className="btn btn-primary btn-lg" href="/register">Mulai gratis <ArrowUpRight size={18}/></Link>
+          <a className="btn btn-outline btn-lg" href="#cara-kerja">Lihat cara kerja <ArrowRight size={18}/></a>
+        </div>
+        <p className="lp-note reveal" style={{ ['--d' as string]: 4 }}>Paket Free: {free.videos} video per bulan, {free.profiles} akun TikTok. Tanpa kartu kredit.</p>
+
+        <div className="lp-stage reveal-zoom">
+          <span className="lp-stage-glow" aria-hidden="true"/>
+          <BrowserMock/>
+          <PhoneMock screen="production" toast/>
+          <div className="lp-float lp-float-a" aria-hidden="true"><span className="stat-icon"><BadgeCheck size={18}/></span><div>Video sudah tayang<small>@tokoanda · 19.00 WIB · privat</small></div></div>
+          <div className="lp-float lp-float-b" aria-hidden="true"><span className="stat-icon"><Gauge size={18}/></span><div>Estimasi 30 kredit Flow<small>10 detik · 720p · sebelum render</small></div></div>
+        </div>
+      </section>
+
+      <div className="lp-marquee" aria-label="Cocok untuk">
+        <div className="lp-marquee-track">{[0, 1].map(copy => <div key={copy} style={{ display: 'flex', gap: 40 }} aria-hidden={copy === 1 || undefined}>
+          {marquee.map(item => <span key={item}><Monogram size={18} mono="#FF5A00"/>{item}</span>)}
+        </div>)}</div>
+      </div>
+
+      <section className="lp-section container" aria-label="Fakta produk">
+        <div className="lp-facts">
+          {[['10–30 dtk', 'Durasi video, maksimal 4 klip'], ['360p · 720p', 'Pilih tajam atau hemat kredit'], ['Otomatis', 'Render dan posting sesuai jadwal'], ['Langsung', 'Tayang di TikTok tanpa unggah manual']].map(([value, label], index) =>
+            <div className="lp-fact reveal" style={{ ['--d' as string]: index }} key={value}><b>{value}</b><span>{label}</span></div>)}
+        </div>
+      </section>
+
+      <section id="cara-kerja" className="lp-section container" style={{ paddingTop: 24 }}>
+        <div className="lp-head reveal"><span className="eyebrow">Cara kerja</span><h2>Dari brief ke TikTok dalam empat langkah</h2><p>Semua langkah tercatat di dashboard, jadi Anda selalu tahu video mana yang sedang dirender dan kapan tayang.</p></div>
+        <div className="lp-steps" data-observe>
+          <span className="lp-steps-line" aria-hidden="true"/>
+          {steps.map((step, index) => <div className="lp-step reveal" style={{ ['--d' as string]: index }} key={step.title}>
+            <span className="lp-step-icon"><step.icon size={24}/></span><small>LANGKAH {index + 1}</small><h3>{step.title}</h3><p>{step.text}</p>
+          </div>)}
+        </div>
+      </section>
+
+      <section id="fitur" className="lp-section container" style={{ paddingTop: 24 }}>
+        <div className="lp-head reveal"><span className="eyebrow">Fitur</span><h2>Semua yang dibutuhkan satu toko untuk konsisten posting</h2></div>
+        <div className="bento">
+          <article className="bento-card b-wide reveal">
+            <span className="stat-icon"><Clapperboard size={20}/></span>
+            <h3>Setiap video punya thumbnail dan status</h3>
+            <p>Di Produksi, Draft, dan Jadwal Anda melihat sampul videonya: masih di antrean, sedang dirender, siap diputar, atau terjadwal.</p>
+            <div className="bento-visual bento-thumbs">{clips.slice(0, 4).map((clip, index) => <MockThumb key={clip.title} clip={clip} index={index}/>)}</div>
+          </article>
+          <article className="bento-card b-narrow b-dark reveal" style={{ ['--d' as string]: 1 }} data-observe>
+            <h3>Kredit terlihat sebelum render</h3>
+            <p>Tidak ada kejutan tagihan Flow.</p>
+            <div className="bento-visual">
+              <div className="credit"><span data-count="30">30</span><small>kredit · 10 dtk 720p</small></div>
+              <div className="credit-rows"><div>15 detik · 720p <b>45</b></div><div>30 detik · 360p <b>30</b></div><div>20 detik · 360p <b>20</b></div></div>
+            </div>
+          </article>
+          <article className="bento-card b-mid reveal" data-observe>
+            <span className="stat-icon"><CalendarDays size={20}/></span>
+            <h3>Jadwal otomatis di jam terbaik</h3>
+            <p>Atur berapa video per hari dan jam rekomendasinya. Asiko mengisi slot berikutnya sendiri.</p>
+            <div className="bento-visual week">{week.map(([day, height, on], index) => <div key={day} data-on={on || undefined}><i style={{ ['--h' as string]: height, ['--i' as string]: index }}/>{day}</div>)}</div>
+          </article>
+          <article className="bento-card b-mid reveal" style={{ ['--d' as string]: 1 }}>
+            <span className="stat-icon"><ShoppingBag size={20}/></span>
+            <h3>Katalog produk & keranjang kuning</h3>
+            <p>Simpan produk TikTok Shop dengan ID atau tautannya. Asiko merotasi produk sesuai prioritas yang Anda atur.</p>
+            <div className="bento-visual aff-list">{clips.slice(4, 7).map((clip, index) => <div className="aff-item" key={clip.title}>
+              <span className="aff-photo" style={{ backgroundImage: `url(${photo(clip.photo, 120)})` }}/>
+              <div><strong>{clip.product}</strong><small>Keranjang kuning · TikTok Shop</small></div><b>Rotasi {[50, 30, 20][index]}%</b>
+            </div>)}</div>
+          </article>
+          <article className="bento-card b-narrow b-orange reveal">
+            <span className="stat-icon" style={{ background: '#181A1F', color: '#FF5A00' }}><Smartphone size={20}/></span>
+            <h3>Kendali penuh dari HP</h3>
+            <p>Menu utama selalu di bawah jempol. Sisanya rapi di Lainnya.</p>
+            <div className="bento-visual navdemo" aria-hidden="true">
+              <span><House size={18}/>Beranda</span><span data-on><Clapperboard size={18}/>Produksi</span><span data-fab><i><Plus size={20}/></i>Buat</span><span><CalendarDays size={18}/>Jadwal</span><span><LayoutGrid size={18}/>Lainnya</span>
+            </div>
+          </article>
+          <article className="bento-card b-wide reveal" style={{ ['--d' as string]: 1 }} data-observe>
+            <span className="stat-icon"><Cpu size={20}/></span>
+            <h3>PC dan akun Flow terpantau</h3>
+            <p>Status PC tampil di setiap halaman. Kalau PC mati, antrean menunggu dan Anda mendapat notifikasi, lalu produksi lanjut sendiri saat PC menyala.</p>
+            <div className="bento-visual queue-bars">
+              {[['Akun Flow 1', '1.240 kredit', 82], ['Akun Flow 2', '610 kredit', 46], ['Akun Flow 3', '180 kredit', 14]].map(([name, credits, width]) =>
+                <div key={name}><span><b>{name}</b><small>{credits}</small></span><i style={{ ['--w' as string]: width + '%' }}/></div>)}
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <section className="lp-section container" style={{ paddingTop: 24 }} aria-label="Tampilan di HP">
+        <div className="lp-show">
+          <span className="lp-show-mark" style={{ ['--logo-leg' as string]: '#fff' }}><Monogram size={420}/></span>
+          <div className="lp-head reveal"><span className="eyebrow">Mobile</span><h2>Terang di siang hari, nyaman di malam hari</h2><p>Dashboard yang sama di HP, lengkap dengan mode malam. Pantau render dan jadwal dari mana saja.</p></div>
+          <div className="lp-phones reveal-zoom">
+            <PhoneMock screen="home" theme="dark"/>
+            <PhoneMock screen="production" theme="light"/>
+            <PhoneMock screen="schedule" theme="dark"/>
+          </div>
+        </div>
+      </section>
+
+      <section id="testimoni" className="lp-section container" style={{ paddingTop: 24 }}>
+        <div className="lp-head reveal"><span className="eyebrow">Testimoni</span><h2>Cerita dari pengguna Asiko</h2></div>
+        {testimonials.length ? <div className="lp-quotes">{testimonials.map((item, index) => <figure className="lp-quote reveal" style={{ ['--d' as string]: index }} key={item.handle + index}>
+          <div aria-label="Testimoni pengguna" style={{ display: 'flex', gap: 2, color: '#FF5A00' }}>{[0, 1, 2, 3, 4].map(star => <Star key={star} size={16} fill="currentColor"/>)}</div>
+          <blockquote>“{item.quote}”</blockquote>
+          {item.result && <span className="lp-quote-result">{item.result}</span>}
+          <figcaption><span className="avatar">{item.name.charAt(0)}</span><div><b>{item.name}</b><small>{item.handle} · {item.business}</small></div></figcaption>
+        </figure>)}</div>
+        : <div className="lp-early reveal">
+          <span className="stat-icon"><Users size={26}/></span>
+          <div><h3>Jadilah cerita pertama di sini</h3><p>Kami hanya menampilkan testimoni asli dari pengguna Asiko, dengan izin mereka. Mulai gratis, dan bagikan hasilnya setelah video pertama Anda tayang.</p></div>
+          <Link className="btn btn-primary" href="/register">Mulai gratis <ArrowUpRight size={17}/></Link>
+        </div>}
+      </section>
+
+      <section id="harga" className="lp-section container" style={{ paddingTop: 24 }}>
+        <div className="lp-head reveal"><span className="eyebrow">Harga</span><h2>Mulai gratis, naik paket saat siap</h2><p>Langganan bulanan tanpa kontrak panjang. Kredit Google Flow memakai akun Anda sendiri dan terpisah dari langganan Asiko.</p></div>
+        <Pricing/>
+      </section>
+
+      <section id="faq" className="lp-section container" style={{ paddingTop: 24 }}>
+        <div className="lp-faq">
+          <div className="lp-head reveal"><span className="eyebrow">FAQ</span><h2>Pertanyaan yang sering muncul</h2><p>Belum ketemu jawabannya? Coba dulu ruang kerja demo, tanpa perlu daftar.</p><p><Link href="/dashboard" className="text-link">Buka demo <ArrowUpRight size={16}/></Link></p></div>
+          <div className="faq-list">{id.faq.map((item, index) => <details key={item.q} open={index === 0} className="reveal" style={{ ['--d' as string]: index % 4 }}>
+            <summary>{item.q}<Plus size={20}/></summary><p>{item.a}</p>
+          </details>)}</div>
+        </div>
+      </section>
+
+      <section className="container" style={{ paddingBottom: 24 }}>
+        <div className="lp-final" data-observe>
+          <div><h2>Brief hari ini, tayang nanti malam.</h2><p>Paket Free langsung bisa dipakai: {free.videos} video per bulan untuk mencoba alurnya dari awal sampai tayang.</p></div>
+          <div className="btn-row"><Link className="btn btn-dark btn-lg" href="/register">Mulai gratis <ArrowUpRight size={18}/></Link></div>
+          <span className="lp-final-mark" aria-hidden="true" style={{ ['--logo-leg' as string]: '#181A1F' }}><Monogram size={300} mono="#181A1F"/></span>
+        </div>
+      </section>
+    </main>
+
+    <footer className="lp-footer container">
+      <div className="lp-footer-top">
+        <div><Logo/><p>Asisten konten TikTok untuk seller, affiliator, bisnis jasa, dan UMKM Indonesia.</p></div>
+        <div className="lp-footer-links">
+          <div><b>Produk</b><a href="#cara-kerja">Cara kerja</a><a href="#fitur">Fitur</a><a href="#harga">Paket &amp; harga</a></div>
+          <div><b>Ruang kerja</b><Link href="/dashboard">Dashboard demo</Link><Link href="/dashboard/affiliate">Program affiliate</Link><Link href="/login">Masuk</Link></div>
+          <div><b>Transparansi</b><Link href="/legal/privacy">Kebijakan privasi</Link><Link href="/legal/terms">Syarat &amp; ketentuan</Link><Link href="/legal/flow">Persetujuan Flow</Link></div>
+        </div>
+      </div>
+      <div className="lp-footer-bottom"><span>© 2026 ASIKO · asistenkonten.my.id</span><span><Store size={14} style={{ verticalAlign: '-2px' }}/> Dibuat untuk usaha Indonesia</span></div>
+    </footer>
+  </div>;
 }
