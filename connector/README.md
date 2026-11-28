@@ -48,7 +48,25 @@ Worker mengambil job render dari server AsKO, memilih profil dari pool lokal, me
 
 Alur tiap siklus (15 detik): `claim` → pilih profil `READY` dengan kredit cukup → render → `heartbeat` tiap 30 detik selama bekerja → `POST /api/connector/deliver`. Caption, jadwal, dan durasi **tidak** dikirim connector: semuanya diambil server dari draft tersimpan.
 
-**Render belum diimplementasikan.** Tanpa renderer, setiap job langsung gagal dengan kode `render_not_configured` dan **tidak ada video yang diunggah** — ini disengaja agar tidak ada video tiruan yang ikut terjadwal. Merender Flow sampai sekarang dilakukan pilot (`scripts/flow-rani-pilot.mjs`), belum oleh connector.
+## Renderer Flow
+
+Renderer (`flow-renderer.mjs`) sudah terpasang di worker dan aktif bila `renderer.json` menunjuk ke pilot Flow. Berkas ini disimpan di folder data connector (`%LOCALAPPDATA%\AsKO\connector\renderer.json`), dibaca sekali saat connector mulai, jadi **restart connector** sesudah mengubahnya:
+
+```json
+{"pilot":"C:\\path\\ke\\flow-mcp","output":"C:\\path\\ke\\flow-mcp-out","character":""}
+```
+
+| Kolom | Keterangan |
+|---|---|
+| `pilot` | Folder pilot Flow (MCP) yang berisi `package.json` dan `dist/index.js`, lengkap dengan `@modelcontextprotocol/sdk`. Pilot ini bukan bagian repo ini. Tanpa kolom ini job gagal dengan kode `pilot_not_configured` |
+| `output` | Folder tujuan file klip dari Flow (`FLOW_MCP_OUTPUT`) |
+| `character` | Opsional, nama karakter Flow. Tidak mengubah jenis suara; suara ikut profil akun (`brief.voice`) |
+
+Alur satu job: rencana adegan dari brief (`flow-prompt.mjs`, maksimal 4 klip) → pilot menempel ke Chrome profil terpilih lewat port CDP-nya → `flow_status` membaca saldo, job ditolak bila kredit kurang (`insufficient_credits`) → `flow_generate` dengan batas `max_credits` per adegan → `flow_wait` sampai selesai → klip dibaca dari disk dan dikirim ke server bersama biaya kredit **yang sebenarnya dilaporkan Flow** (`billing`). Bila Flow menolak sebuah adegan karena kebijakan, hanya adegan itu yang diulang satu kali dengan kata-kata lebih netral; klip yang sudah jadi dipertahankan.
+
+Bila render gagal, job dilaporkan `fail` dengan kode singkat (mis. `flow_not_ready`, `flow_render_timeout`, `flow_policy_refused`) dan kredit yang sudah terpakai tetap tercatat. Tidak ada video tiruan yang pernah diunggah. Skrip `scripts/flow-rani-pilot.mjs` tetap bisa dipakai untuk uji manual.
+
+Tes renderer berjalan tanpa Chrome atau Flow (`npm test`); render sungguhan hanya bisa dicoba di mesin yang memiliki Chrome, login Flow, dan pilot.
 
 ## Berkas
 
