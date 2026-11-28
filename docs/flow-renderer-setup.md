@@ -29,13 +29,13 @@ Buka http://127.0.0.1:8787. Tambahkan profil (mis. `sesi-a`) bila belum ada, kli
 
 ## 2. Buat `renderer.json`
 
-Di PowerShell **lain** (connector biarkan jalan), ganti dua path di bawah lalu jalankan. `ConvertTo-Json` menulis backslash dengan benar, jadi tidak perlu menulis JSON manual.
+Di PowerShell **lain** (connector biarkan jalan), ganti dua path di bawah lalu jalankan. `ConvertTo-Json` menulis backslash dengan benar, dan `WriteAllText` menyimpan tanpa BOM (`Set-Content -Encoding utf8` di PowerShell 5 menambahkan BOM; connector versi terbaru tetap bisa membacanya, versi lama tidak).
 
 ```powershell
 $dir = "$env:LOCALAPPDATA\AsKO\connector"
 New-Item -ItemType Directory -Force $dir | Out-Null
-@{ pilot = "C:\path\ke\flow-mcp"; output = "$env:USERPROFILE\flow-mcp-out"; character = "" } |
-  ConvertTo-Json | Set-Content -Encoding utf8 "$dir\renderer.json"
+$json = @{ pilot = "C:\path\ke\flow-mcp"; output = "$env:USERPROFILE\flow-mcp-out"; character = "" } | ConvertTo-Json
+[IO.File]::WriteAllText("$dir\renderer.json", $json)
 Get-Content "$dir\renderer.json"
 ```
 
@@ -99,4 +99,77 @@ Kredit yang sudah terpakai sebelum gagal tetap dicetak (`Kredit yang sudah terpa
 
 ## Sesudah berhasil: mode worker
 
-Untuk render otomatis dari server AsKO, isi `%LOCALAPPDATA%\AsKO\connector\worker.json` dengan `{"server":"https://asistenkonten.my.id","askoPassword":"..."}` (jangan di-commit), lalu jalankan connector. Worker mengambil job dari server tiap 15 detik. Job hanya dibuat untuk draft terjadwal, dan hanya bila TikTok Direct Post sudah tersambung; lihat [penyiapan provider](provider-setup.md).
+Mode worker adalah alur penuh: draft terjadwal di AsKO → server mengantrekan job render → connector merender di Flow → klip dikirim ke server dan dirakit → server memposting ke TikTok (privat, `SELF_ONLY`) pada jam jadwal.
+
+**Urutan langkah ini penting.** Server mengantrekan render untuk setiap draft terjadwal yang profil produksinya aktif, tanpa memeriksa TikTok lebih dulu. Bila Direct Post belum siap, Flow tetap merender dan menagih kredit, lalu pengiriman gagal (`creator_unavailable`). Jadi pastikan langkah 1–3 beres sebelum mengaktifkan profil produksi.
+
+### 1. Server AsKO dalam mode privat dengan Direct Post
+
+Di `.env.local` (folder repo) harus ada:
+
+| Variabel | Isi |
+|---|---|
+| `ASKO_PRIVATE_ORIGIN` | Origin HTTPS situs, mis. `https://asistenkonten.my.id` |
+| `ASKO_PRIVATE_PASSWORD` | Kata sandi pemilik, minimal 32 karakter |
+| `ASKO_STORAGE_KEY` | 64 karakter hex |
+| `ASKO_DB_PATH` | Path absolut database SQLite |
+| `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET`, `TIKTOK_REDIRECT_URI` | Kredensial TikTok |
+| `TIKTOK_DIRECT_POST` | `true` (meminta izin `video.publish`) |
+| `TIKTOK_SCHEDULE_WORKER` | `true` (pekerja yang memposting pada jam jadwal) |
+
+Restart server sesudah mengubah `.env.local`.
+
+### 2. Sambungkan ulang TikTok dengan izin posting
+
+Izin `video.publish` hanya diminta bila `TIKTOK_DIRECT_POST=true` saat menyambungkan. Buka **Pengaturan → Integrasi**, pilih **Sambungkan ulang atau ganti akun**, dan setujui semua izin. Di TikTok for Developers, **Content Posting API** dengan Direct Post dan scope `video.publish` harus aktif, dan akun harus ada di daftar Target users Sandbox (lihat [penyiapan provider](provider-setup.md)).
+
+### 3. Isi `worker.json`
+
+Perintah ini membaca kata sandi langsung dari `.env.local`, jadi kata sandi tidak perlu diketik atau ditempel ke mana pun. Bila server AsKO berjalan di komputer yang sama, `http://127.0.0.1:3000` cukup; bila tidak, pakai URL server.
+
+```powershell
+$pw = (Select-String -Path D:\ASKO_POST\.env.local -Pattern '^ASKO_PRIVATE_PASSWORD=(.*)$').Matches[0].Groups[1].Value.Trim('"')
+$json = @{ server = "http://127.0.0.1:3000"; askoPassword = $pw } | ConvertTo-Json
+[IO.File]::WriteAllText("$env:LOCALAPPDATA\AsKO\connector\worker.json", $json)
+```
+
+Jangan commit atau bagikan `worker.json`.
+
+### 4. Siapkan satu draft uji
+
+Di dashboard AsKO:
+
+1. Aktifkan profil produksi untuk akun TikTok tadi dengan durasi **10** dan resolusi **360p** (paling murah, ~10 kredit).
+2. Buat satu briefing, pastikan **caption terisi**, lalu jadwalkan **sekitar 30 menit dari sekarang**. Render butuh beberapa menit, dan video diposting pada jam jadwal itu. Jadwal yang sudah lewat dipindah otomatis ke slot rekomendasi berikutnya.
+
+Server memeriksa antrean tiap 5 detik, jadi job dibuat segera sesudah draft tersimpan.
+
+### 5. Jalankan connector dan pantau
+
+```powershell
+cd D:\ASKO_POST\connector
+npm start
+```
+
+Worker mulai otomatis bila `worker.json` lengkap. Di PowerShell lain:
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8787/worker
+```
+
+- `running: True`, `configured: True`, `renderer: True`: worker siap.
+- `busy: True`: sedang merender. Jangan klik apa pun di jendela Flow.
+- `handled` naik 1: klip terkirim dan video masuk antrean posting.
+- `failed` naik dan `lastError` terisi: lihat tabel di bawah.
+
+Pada jam jadwal, video muncul di akun TikTok sebagai **posting privat** (klien yang belum diaudit TikTok hanya boleh memposting privat).
+
+| `lastError` | Artinya / perbaikan |
+|---|---|
+| `server_not_configured` | `worker.json` tidak terbaca; ulangi langkah 3 |
+| `Unexpected end of JSON input` | Kata sandi salah atau server tidak dalam mode privat (langkah 1) |
+| `no_profile` | Tidak ada akun Flow `READY` dengan kredit cukup di connector |
+| `draft_not_scheduled` | Draft tidak punya jadwal; jadwalkan ulang |
+| `creator_unavailable` | TikTok Direct Post belum siap (langkah 1–2). Kredit render sudah terpakai |
+| `creator_options_changed` | TikTok tidak mengizinkan posting privat, atau video lebih panjang dari batas akun |
+| `invalid_caption` | Caption kosong atau lebih dari 2.200 karakter |

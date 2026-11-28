@@ -191,7 +191,7 @@ export function createRenderer(options = {}) {
 
 export async function readRenderSettings(file) {
   try {
-    const value = JSON.parse(await readFile(file, "utf8"));
+    const value = JSON.parse((await readFile(file, "utf8")).replace(/^\uFEFF/, ""));
     return { pilot: typeof value.pilot === "string" ? value.pilot : "", output: typeof value.output === "string" ? value.output : "",
       character: typeof value.character === "string" ? value.character : "" };
   } catch { return { pilot: "", output: "" }; }

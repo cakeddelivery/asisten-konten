@@ -119,7 +119,7 @@ export function createWorker(options = {}) {
 // Reads server URL and password from the connector's own settings file, so they never appear on a command line.
 export async function readWorkerSettings(file) {
   try {
-    const value = JSON.parse(await readFile(file, "utf8"));
+    const value = JSON.parse((await readFile(file, "utf8")).replace(/^\uFEFF/, ""));
     return { server: typeof value.server === "string" ? value.server : "", password: typeof value.askoPassword === "string" ? value.askoPassword : "" };
   } catch { return { server: "", password: "" }; }
 }
