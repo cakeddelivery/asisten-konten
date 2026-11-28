@@ -14,7 +14,10 @@ export const isRendering = () => rendering > 0;
 
 export function createWorker(options = {}) {
   const config = { ...workerDefaults, ...options };
-  const state = { running: false, busy: false, lastError: null, handled: 0, failed: 0 };
+  const state = { running: false, busy: false, lastError: null, handled: 0, failed: 0, stopAt: null };
+  // `limit` stops the worker by itself once that many videos were delivered (e.g. 1 for a test that must not
+  // spend more credits than one video). 0 or absent means no limit.
+  const limitFrom = value => (Number.isInteger(Number(value)) && Number(value) > 0 ? state.handled + Number(value) : null);
   let timer = null;
   let settings = { server: "", password: "" };
   let rendering = options.render ?? (async () => { throw Object.assign(new Error("render_not_configured"), { fail: true }); });
@@ -83,6 +86,8 @@ export function createWorker(options = {}) {
         if (!response.ok) throw Object.assign(new Error(result.code ?? "deliver_failed_" + response.status), { fail: true });
         state.handled++;
         state.lastError = null;
+        // The loop checks `running` after this tick, so clearing it ends the worker without scheduling another claim.
+        if (state.stopAt !== null && state.handled >= state.stopAt) state.running = false;
         return { outcome: "delivered", id: job.id, post: result.id };
       } finally { exitRender(); stop(); }
     } catch (error) {
@@ -99,9 +104,10 @@ export function createWorker(options = {}) {
     } finally { state.busy = false; }
   }
 
-  function start(server, password) {
+  function start(server, password, limit = config.limit) {
     settings = { server: server ?? settings.server, password: password ?? settings.password };
     if (state.running || !settings.server) return false;
+    state.stopAt = limitFrom(limit);
     state.running = true;
     const loop = async () => { await tick(); if (state.running) timer = setTimeout(loop, config.pollMs); };
     timer = setTimeout(loop, 0);

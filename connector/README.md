@@ -41,10 +41,12 @@ Worker mengambil job render dari server AsKO, memilih profil dari pool lokal, me
 | Endpoint | Keterangan |
 |---|---|
 | `GET /worker` | status: `running`, `configured`, `busy`, `lastError`, `handled`, `failed` |
-| `POST /worker` `{action:"start", server?, password?}` | mulai. `409 worker_not_started` bila belum ada server |
+| `POST /worker` `{action:"start", server?, password?, limit?}` | mulai. `limit` = berhenti sendiri setelah sekian video terkirim. `409 worker_not_started` bila belum ada server |
 | `POST /worker` `{action:"stop"}` | berhenti |
 
 `server` (URL server AsKO, mis. `https://asistenkonten.my.id`) dan `password` (kata sandi pemilik) bisa dikirim saat `start`, atau disimpan di `%LOCALAPPDATA%\AsKO\connector\worker.json` sebagai `{"server":"...","askoPassword":"..."}` agar tidak perlu diketik ulang. File itu hanya dibaca connector; jangan di-commit.
+
+`ASKO_WORKER_LIMIT=N` saat `npm start` memberi batas yang sama untuk worker yang mulai otomatis dari `worker.json` (mis. `1` untuk uji yang hanya boleh memakai kredit satu video).
 
 Alur tiap siklus (15 detik): `claim` → pilih profil `READY` dengan kredit cukup → render → `heartbeat` tiap 30 detik selama bekerja → `POST /api/connector/deliver`. Caption, jadwal, dan durasi **tidak** dikirim connector: semuanya diambil server dari draft tersimpan.
 

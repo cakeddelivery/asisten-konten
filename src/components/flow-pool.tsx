@@ -87,7 +87,7 @@ export function TikTokProductionProfile({accountId,current,save}:{accountId:stri
   const times=quantity===1?['19:00']:quantity===3?['09:00','15:00','19:00']:quantity===5?['09:00','12:00','15:00','19:00','21:00']:['08:00','11:00','14:00','17:00','19:00','20:00','21:00','22:00','23:00']; const per=flowCreditEstimate(duration,resolution);
   return <div className="form-grid">
     <label>Video per hari<select value={quantity} onChange={e=>setQuantity(Number(e.target.value) as 1|3|5|10)}>{[1,3,5,10].map(x=><option key={x} value={x}>{x}</option>)}</select></label>
-    <label>Durasi<select value={duration} onChange={e=>setDuration(e.target.value as '10'|'15'|'20'|'25'|'30')}>{flowClipDurations.map(x=><option key={x}>{x} detik</option>)}</select></label>
+    <label>Durasi<select value={duration} onChange={e=>setDuration(e.target.value as '10'|'15'|'20'|'25'|'30')}>{flowClipDurations.map(x=><option key={x} value={x}>{x} detik</option>)}</select></label>
     <label>Resolusi<select value={resolution} onChange={e=>setResolution(e.target.value as FlowResolution)}><option value="360p">360p</option><option value="720p">720p</option></select></label>
     <label className="check-field"><input type="checkbox" checked={enabled} onChange={e=>setEnabled(e.target.checked)}/> Aktif</label>
     <button type="button" className="btn btn-dark" onClick={()=>save({accountId,videosPerDay:quantity,duration,resolution,recommendedTimes:times,enabled})}>Simpan pengaturan produksi</button>

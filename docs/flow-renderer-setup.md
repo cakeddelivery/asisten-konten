@@ -151,7 +151,12 @@ cd D:\ASKO_POST\connector
 npm start
 ```
 
-Worker mulai otomatis bila `worker.json` lengkap. Di PowerShell lain:
+Worker mulai otomatis bila `worker.json` lengkap, dan mengerjakan **semua** draft terjadwal. Untuk uji yang hanya boleh memakai kredit satu video, nyalakan dengan batas; worker berhenti sendiri setelah 1 video terkirim:
+
+```powershell
+$env:ASKO_WORKER_LIMIT = "1"; npm start
+```
+ Di PowerShell lain:
 
 ```powershell
 Invoke-RestMethod http://127.0.0.1:8787/worker

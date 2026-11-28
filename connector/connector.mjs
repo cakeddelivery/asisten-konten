@@ -142,7 +142,8 @@ function pageHtml() {
 }
 
 // The job worker takes an account that can pay for the job and moves that account's window onto it.
-const worker = createWorker({ pickProfile: credits => takeAccount(credits) });
+// ASKO_WORKER_LIMIT=N stops the worker after N delivered videos (a test that must not spend more credits).
+const worker = createWorker({ pickProfile: credits => takeAccount(credits), limit: Number(process.env.ASKO_WORKER_LIMIT || 0) });
 // Production keeps the character and visual direction in the prompt. The Flow media picker for character assets is
 // optional and currently unreliable in some projects; omitting it prevents a picker timeout from blocking an entire
 // scheduled video. Admin/pilot can still render with explicit reference assets when needed.
@@ -164,7 +165,7 @@ const server=http.createServer(async(req,res)=>{const url=new URL(req.url,"http:
       if(x.action==="start"){
         // The renderer returns the video's clips in order; the worker uploads them for the server to assemble.
         worker.configure(x.server??settings.server,x.password??settings.password,async(job,profile)=>renderer.render(job,profile));
-        const ok=worker.start(x.server??settings.server,x.password??settings.password);
+        const ok=worker.start(x.server??settings.server,x.password??settings.password,x.limit);
         return ok?send(res,202,{running:true,renderer:!!renderer.settings.pilot}):send(res,409,{code:"worker_not_started"});
         }
       return send(res,400,{code:"invalid_action"}); }
