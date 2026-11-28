@@ -1,4 +1,4 @@
-import { accessMode, authorized, denied, privateHeaders } from '@/lib/private-access';
+import { accessMode, authorizedHeaders, denied, privateHeaders } from '@/lib/private-access';
 import { maxTikTokVideoBytes } from '@/lib/tiktok-video';
 
 import { assembleVideo } from '@/lib/assemble-video';
@@ -9,7 +9,7 @@ let assembling = false;
 
 export async function POST(request: Request) {
   if (accessMode() !== 'private') return denied(503);
-  if (!authorized(request.headers.get('authorization'))) return denied(401);
+  if (!authorizedHeaders(request.headers)) return denied(401);
   if (request.headers.get('origin') !== process.env.ASKO_PRIVATE_ORIGIN) return new Response(null, { status: 403 });
   if (assembling) return new Response(null, { status: 429 });
   if (!request.body || !request.headers.get('content-type')?.startsWith('multipart/form-data;')) {

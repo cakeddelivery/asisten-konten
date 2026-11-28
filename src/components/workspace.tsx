@@ -378,6 +378,7 @@ export function Workspace({section, privateMode, flowPilot, flowConnectHref, tik
           return <Link key={item.href} href={item.href} aria-current={current?'page':undefined}><Icon size={18}/>{item.label}</Link>;
         })}</div>)}</nav>
       <Link href="/" className="workspace-home">Kembali ke beranda <ArrowUpRight size={15}/></Link>
+      {privateMode && <form method="post" action="/api/auth/logout"><button type="submit" className="workspace-home workspace-logout">Keluar</button></form>}
     </aside>
     <main className="workspace-main">
       <div className="work-top"><span className="tag">{privateMode?'Privat':id.demo}</span><Link href="/dashboard/settings">Akun & pengaturan</Link><span>{demo?.profile.name} {demo && `· ${plans.find(plan=>plan.id===demo.plan)?.name??'Free'}`}</span></div>

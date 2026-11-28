@@ -1,11 +1,11 @@
 import { randomBytes } from 'node:crypto';
 import { NextResponse } from 'next/server';
-import { accessMode, authorized, denied, privateHeaders } from '@/lib/private-access';
+import { accessMode, authorizedHeaders, denied, privateHeaders } from '@/lib/private-access';
 import { disconnectTikTok, tiktokCallback, tiktokConfig, tiktokConfigurationStatus } from '@/lib/tiktok';
 
 export async function POST(request: Request) {
   if (accessMode() !== 'private') return denied(503);
-  if (!authorized(request.headers.get('authorization'))) return denied(401);
+  if (!authorizedHeaders(request.headers)) return denied(401);
   if (request.headers.get('origin') !== process.env.ASKO_PRIVATE_ORIGIN) return new Response(null, { status: 403, headers: privateHeaders });
   const config = tiktokConfig();
   if (!config) return Response.json({code:'tiktok_oauth_unconfigured',...tiktokConfigurationStatus()}, {status:503,headers:privateHeaders});
@@ -27,7 +27,7 @@ export async function POST(request: Request) {
 
 export async function DELETE(request: Request) {
   if (accessMode() !== 'private') return denied(503);
-  if (!authorized(request.headers.get('authorization'))) return denied(401);
+  if (!authorizedHeaders(request.headers)) return denied(401);
   if (request.headers.get('origin') !== process.env.ASKO_PRIVATE_ORIGIN) return new Response(null, { status: 403, headers: privateHeaders });
   try {
     disconnectTikTok();

@@ -1,10 +1,10 @@
-import { accessMode, authorized, denied, privateHeaders } from '@/lib/private-access';
+import { accessMode, authorizedHeaders, denied, privateHeaders } from '@/lib/private-access';
 import { autoEnqueueScheduledDrafts } from '@/lib/production-scheduler';
 import { productionConfigForDraft } from '@/lib/connector-deliver';
 
 function gate(request: Request) {
   if (accessMode() !== 'private') return denied(503);
-  if (!authorized(request.headers.get('authorization'))) return denied(401);
+  if (!authorizedHeaders(request.headers)) return denied(401);
 }
 
 // Queues one scheduled brief for automatic production. Idempotent: a brief that already has a live job is left alone.

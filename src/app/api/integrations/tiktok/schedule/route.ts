@@ -1,4 +1,4 @@
-import {accessMode, authorized, denied, privateHeaders} from '@/lib/private-access';
+import {accessMode, authorizedHeaders, denied, privateHeaders} from '@/lib/private-access';
 import {directPostCreator} from '@/lib/tiktok-direct-post';
 import {directJobVideo,enqueueDirectJob,listDirectJobs} from '@/lib/tiktok-direct-queue';
 import {maxTikTokVideoBytes} from '@/lib/tiktok-video';
@@ -6,7 +6,7 @@ import {maxTikTokVideoBytes} from '@/lib/tiktok-video';
 function reply(data:unknown,status=200){return Response.json(data,{status,headers:privateHeaders});}
 function gate(request:Request){
   if(accessMode()!=='private'||process.env.TIKTOK_SCHEDULE_WORKER!=='true')return denied(503);
-  if(!authorized(request.headers.get('authorization')))return denied(401);
+  if(!authorizedHeaders(request.headers))return denied(401);
 }
 export async function GET(request:Request){
   const rejected=gate(request);if(rejected)return rejected;

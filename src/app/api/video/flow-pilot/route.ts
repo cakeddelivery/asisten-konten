@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 import { after } from 'next/server';
-import { accessMode, authorized, denied, privateHeaders } from '@/lib/private-access';
+import { accessMode, authorizedHeaders, denied, privateHeaders } from '@/lib/private-access';
 import { maxTikTokVideoBytes } from '@/lib/tiktok-video';
 import { GET as readWorkspace } from '@/app/dashboard/workspace-data/route';
 
@@ -40,7 +40,7 @@ function readJob(db: DatabaseSync, draft: string) {
 function context(request: Request) {
   const pilot = process.env.ASKO_FLOW_PILOT_DIR;
   if (accessMode() !== 'private' || !pilot || !isAbsolute(pilot)) return denied(503);
-  if (!authorized(request.headers.get('authorization'))) return denied(401);
+  if (!authorizedHeaders(request.headers)) return denied(401);
   const query = new URL(request.url).searchParams;
   const draft = query.get('draft');
   if (!draft || !uuid.test(draft)) return new Response(null, { status: 400, headers: privateHeaders });

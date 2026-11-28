@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import { accessMode, authorized, denied, privateHeaders } from '@/lib/private-access';
+import { accessMode, authorizedHeaders, denied, privateHeaders } from '@/lib/private-access';
 import { initialWorkspace, workspaceSchema } from '@/lib/workspace-data';
 
 const maxBytes = 1_500_000;
@@ -40,7 +40,7 @@ function gate(request: Request) {
   const mode = accessMode();
   if (mode === 'demo') return reply(null,404);
   if (mode === 'unavailable') return denied(503);
-  if (!authorized(request.headers.get('authorization'))) return denied(401);
+  if (!authorizedHeaders(request.headers)) return denied(401);
 }
 
 export async function GET(request: Request) {
