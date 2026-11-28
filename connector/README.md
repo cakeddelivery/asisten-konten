@@ -73,6 +73,7 @@ Tes renderer berjalan tanpa Chrome atau Flow (`npm test`); render sungguhan hany
 ## Berkas
 
 - `connector.mjs` server dan logika CDP.
+- `profiles-store.mjs` baca/tulis `profiles.json`: ditulis ke file sementara lalu diganti (disk penuh tidak mengosongkan file), salinan terakhir disimpan sebagai `profiles.json.bak` dan dipakai bila file utama rusak.
 - `connector-worker.mjs` loop job: klaim, pilih profil, heartbeat, kirim. Renderer dimasukkan lewat `createWorker({render})`.
 - `inspect-page.js` skrip yang disuntikkan ke tab Flow. Berkas ini JavaScript biasa (satu backslash per regex); jangan pindahkan ke template literal.
 - `tools/inspect-panel.mjs` + `tools/panel-page.js` diagnostik: `node tools/inspect-panel.mjs <cdpPort> --raw` mencetak teks panel akun apa adanya (hentikan connector dulu, karena keduanya memakai panel yang sama).
