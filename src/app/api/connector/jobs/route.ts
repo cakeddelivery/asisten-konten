@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { accessMode, authorized, denied, privateHeaders } from '@/lib/private-access';
 import {
   claimConnectorJob, completeConnectorJob, createConnectorJob, ensureConnectorJob, failConnectorJob,
-  getConnectorJob, heartbeatConnectorJob, listConnectorJobs, recordBilling,
+  getConnectorJob, heartbeatConnectorJob, listConnectorJobs, recordBilling, recordConnectorStatus,
 } from '@/lib/connector-jobs';
 import { briefForDraft, productionConfigForDraft, resolutionForDraft } from '@/lib/connector-deliver';
 import { flowClipDurations, flowCreditEstimate } from '@/lib/domain';
@@ -20,6 +20,8 @@ const actionSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('ensure_daily'), draftIds: z.array(z.uuid()).min(1).max(50), duration: z.number().int(), resolution: z.enum(['360p','720p']), profileIds: z.array(z.string()).max(10) }),
   z.strictObject({action:z.literal('get_brief'),id:z.uuid()}),
   z.strictObject({ action: z.literal('heartbeat'), id: z.uuid() }),
+  // The connector's own state, so a dashboard on another machine can show it (see /api/flow/status).
+  z.strictObject({ action: z.literal('report'), status: z.record(z.string(), z.unknown()) }),
   z.strictObject({ action: z.literal('complete'), id: z.uuid() }),
   // `billing` is optional: what Flow charged for the clips it finished before the job failed.
   z.strictObject({ action: z.literal('fail'), id: z.uuid(), code: z.string().min(1).max(120),
@@ -55,6 +57,11 @@ export async function POST(request: Request) {
       const brief = job ? briefForDraft(job.draftId) : undefined;
       const credits = job ? flowCreditEstimate(String(job.duration), job.resolution === '360p' ? '360p' : '720p') : undefined;
       return Response.json(job ? { ...job, brief, credits } : { code: 'no_job' }, { headers: privateHeaders });
+    }
+    if (a.action === 'report') {
+      if (JSON.stringify(a.status).length > 50_000) return Response.json({code:'report_too_large'}, {status:413,headers:privateHeaders});
+      recordConnectorStatus(a.status);
+      return Response.json({ok:true}, {headers:privateHeaders});
     }
     if (a.action === 'heartbeat') return Response.json({ok:heartbeatConnectorJob(a.id)}, {headers:privateHeaders});
     if (a.action === 'complete') return Response.json({ok:completeConnectorJob(a.id)}, {headers:privateHeaders});

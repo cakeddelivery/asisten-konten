@@ -27,7 +27,8 @@ function dbWork<T>(work: (db: DatabaseSync) => T) {
         resolution TEXT NOT NULL, profile_ids TEXT NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL,
         started_at INTEGER, finished_at INTEGER, claim_expires INTEGER, due_at INTEGER,
         credits_charged INTEGER, credits_estimated INTEGER, billing TEXT);
-      CREATE TABLE IF NOT EXISTS connector_job_error(id TEXT PRIMARY KEY, code TEXT NOT NULL);`);
+      CREATE TABLE IF NOT EXISTS connector_job_error(id TEXT PRIMARY KEY, code TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS connector_status(id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL, reported_at INTEGER NOT NULL);`);
     // A database created before billing existed lacks the billing columns. ALTER fails when a column is already
     // there, so each one is added only when it is missing (safe on every call, new and old databases alike).
     const present = new Set((db.prepare('PRAGMA table_info(connector_job)').all() as { name: string }[]).map(column => column.name));
@@ -128,4 +129,17 @@ export function getConnectorJob(id: string) {
 
 export function listConnectorJobs(limit = 50) {
   return (dbWork(db => db.prepare(select + ' ORDER BY j.created_at DESC LIMIT ?').all(limit)) as Row[]).map(toJob);
+}
+
+// The local connector reports its state (Flow windows, balances, worker) with every poll. A dashboard served from
+// another machine than the connector (a VPS) cannot ask the connector directly, so it shows this last report.
+export const CONNECTOR_REPORT_FRESH_MS = 90_000;
+export function recordConnectorStatus(status: unknown, now = Date.now()) {
+  dbWork(db => db.prepare('INSERT INTO connector_status(id,payload,reported_at) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, reported_at=excluded.reported_at')
+    .run(JSON.stringify(status), now));
+}
+export function readConnectorStatus(now = Date.now()) {
+  const row = dbWork(db => db.prepare('SELECT payload, reported_at FROM connector_status WHERE id=1').get()) as { payload: string; reported_at: number } | undefined;
+  if (!row) return undefined;
+  return { status: JSON.parse(row.payload) as Record<string, unknown>, reportedAt: row.reported_at, fresh: now - row.reported_at <= CONNECTOR_REPORT_FRESH_MS };
 }
