@@ -7,3 +7,9 @@ out/
 *.tsbuildinfo
 test-results/
 playwright-report/
+
+# Local logs, build output and scratch checks
+*.log
+data/
+*.tgz
+next-env.d.ts
