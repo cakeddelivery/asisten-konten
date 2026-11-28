@@ -1,0 +1,107 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { createConnectorJob, getConnectorJob } from '../src/lib/connector-jobs';
+import { POST as jobAction } from '../src/app/api/connector/jobs/route';
+import { POST as deliver } from '../src/app/api/connector/deliver/route';
+import { createWorker, enterRender, exitRender, isRendering } from '../connector/connector-worker.mjs';
+
+// The worker talks to the real AsKO job routes, with fetch routed straight to the route handlers (no network).
+function server(t: { after: (fn: () => void) => void; mock: { method: (target: typeof globalThis, name: 'fetch', implementation: typeof fetch) => unknown } }) {
+  const dir = mkdtempSync(join(tmpdir(), 'asko-worker-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const origin = 'https://asko.example';
+  const saved = { ...process.env };
+  t.after(() => { process.env = saved; });
+  const password = 'test-password-that-is-long-enough-1234';
+  Object.assign(process.env, { ASKO_PRIVATE_ORIGIN: origin, ASKO_DB_PATH: join(dir, 'test.sqlite'),
+    ASKO_STORAGE_KEY: '0'.repeat(64), ASKO_PRIVATE_PASSWORD: password });
+  t.mock.method(globalThis, 'fetch', (async (input: URL | Request | string, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    assert.ok(url.startsWith(origin), 'the worker must only call the configured server, got ' + url);
+    const path = url.slice(origin.length);
+    const request = new Request(url, { method: init?.method ?? 'GET', headers: new Headers(init?.headers), body: init?.body });
+    return path === '/api/connector/jobs' ? jobAction(request) : deliver(request);
+  }) as unknown as typeof fetch);
+  return { origin, password };
+}
+
+test('a job fails clearly when no renderer is configured, and nothing is uploaded', async t => {
+  const { origin, password } = server(t);
+  const worker = createWorker({ pickProfile: () => ({ id: 'sesi-a', credits: 50 }) });
+  worker.configure(origin, password);
+  const jobId = createConnectorJob('77777777-7777-4777-8777-777777777777', 8, '720p', ['sesi-a']).id;
+  const outcome = await worker.tick();
+  assert.equal(outcome.outcome, 'error');
+  assert.equal(outcome.error, 'render_not_configured');
+  assert.equal(getConnectorJob(jobId)?.state, 'failed', 'the server is told the job failed');
+  assert.equal(getConnectorJob(jobId)?.error, 'render_not_configured');
+  assert.equal(worker.state.handled, 0);
+});
+
+test('a rendered job reaches deliver, and a refusal from the server fails the job instead of stalling it', async t => {
+  const { origin, password } = server(t);
+  const worker = createWorker({ pickProfile: (credits: number) => (credits <= 50 ? { id: 'sesi-a', credits: 50 } : undefined) });
+  // The draft does not exist in this database, so the server must refuse the delivery.
+  worker.configure(origin, password, async () => [{ bytes: new Uint8Array([1, 2, 3]), duration: 4 }]);
+  const jobId = createConnectorJob('88888888-8888-4888-8888-888888888888', 8, '720p', ['sesi-a']).id;
+  const outcome = await worker.tick();
+  assert.equal(outcome.outcome, 'error');
+  assert.equal(outcome.error, 'draft_not_found');
+  assert.equal(getConnectorJob(jobId)?.state, 'failed', 'a refused job is not left claimed');
+  assert.equal(worker.state.handled, 0);
+});
+
+test('the worker is idle on an empty queue, reports a missing profile, and never starts without a server', async t => {
+  const { origin, password } = server(t);
+  const configured = createWorker({ pickProfile: () => undefined });
+  configured.configure(origin, password);
+  assert.equal((await configured.tick()).outcome, 'idle', 'an empty queue is not an error');
+
+  createConnectorJob('99999999-9999-4999-8999-999999999999', 8, '720p', ['sesi-a']);
+  const noProfile = createWorker({ pickProfile: () => undefined });
+  noProfile.configure(origin, password, async () => [{ bytes: new Uint8Array([1]), duration: 4 }]);
+  const outcome = await noProfile.tick();
+  assert.equal(outcome.outcome, 'error');
+  assert.equal(outcome.error, 'no_profile', 'a job is never rendered without a Flow account that can pay for it');
+
+  const bare = createWorker();
+  assert.equal((await bare.tick()).outcome, 'fatal', 'no server configured is fatal');
+  assert.equal(bare.start('', ''), false, 'and the worker refuses to start');
+});
+
+test('the render flag is set for exactly as long as a job is being worked on, success or failure', async t => {
+  assert.equal(isRendering(), false, 'idle: no render in progress, so the account panel may be opened');
+  const { origin, password } = server(t);
+  let seenWhileRendering = null;
+  const worker = createWorker({ pickProfile: () => ({ id: 'sesi-a', credits: 50 }) });
+  worker.configure(origin, password, async () => {
+    seenWhileRendering = isRendering();
+    throw Object.assign(new Error('render_boom'), { fail: true });
+  });
+  createConnectorJob('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 8, '720p', ['sesi-a']);
+  const outcome = await worker.tick();
+  assert.equal(outcome.outcome, 'error');
+  assert.equal(seenWhileRendering, true, 'the flag is on while the renderer runs');
+  assert.equal(isRendering(), false, 'and off again after a failure, so credit checks resume');
+
+  // A second job that succeeds must also leave the flag off.
+  const ok = createWorker({ pickProfile: () => ({ id: 'sesi-a', credits: 50 }) });
+  ok.configure(origin, password, async () => {
+    assert.equal(isRendering(), true);
+    return [{ bytes: new Uint8Array([1, 2, 3]), duration: 4 }];
+  });
+  createConnectorJob('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', 8, '720p', ['sesi-a']);
+  await ok.tick();
+  assert.equal(isRendering(), false);
+
+  // The counter is a count, not a boolean: nested renders never clear the flag early.
+  enterRender(); enterRender(); exitRender();
+  assert.equal(isRendering(), true, 'one of two nested renders is still running');
+  exitRender();
+  assert.equal(isRendering(), false);
+  exitRender();
+  assert.equal(isRendering(), false, 'the counter never goes below zero');
+});

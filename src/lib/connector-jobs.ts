@@ -1,0 +1,131 @@
+import { randomUUID } from 'node:crypto';
+import { isAbsolute } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+// Flow render jobs for the local connector. Same persistence pattern as tiktok-direct-queue.ts (node:sqlite,
+// one connection per operation, CREATE TABLE IF NOT EXISTS), so jobs survive a server restart.
+// A claim goes stale after CLAIM_MS without a heartbeat, so a connector that dies mid-render never blocks the queue.
+export const connectorJobStates = ['queued', 'claimed', 'running', 'done', 'failed'] as const;
+export type ConnectorJobState = (typeof connectorJobStates)[number];
+export type ConnectorJob = {
+  id: string; draftId: string; duration: number; resolution: string; profileIds: string[];
+  dueAt?: number|null;
+  state: ConnectorJobState; error: string | null;
+  createdAt: number; startedAt: number | null; finishedAt: number | null;
+  // The real credit charge as Flow reported it, plus the estimate it was checked against.
+  creditsCharged?: number | null; creditsEstimated?: number | null; billing?: unknown;
+};
+export const CLAIM_MS = 90_000;
+
+function dbWork<T>(work: (db: DatabaseSync) => T) {
+  const path = process.env.ASKO_DB_PATH;
+  if (!path || !isAbsolute(path)) throw new Error('Absolute database path required');
+  const db = new DatabaseSync(path);
+  try {
+    db.exec(`PRAGMA busy_timeout=3000;
+      CREATE TABLE IF NOT EXISTS connector_job(id TEXT PRIMARY KEY, draft_id TEXT NOT NULL, duration INTEGER NOT NULL,
+        resolution TEXT NOT NULL, profile_ids TEXT NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL,
+        started_at INTEGER, finished_at INTEGER, claim_expires INTEGER, due_at INTEGER,
+        credits_charged INTEGER, credits_estimated INTEGER, billing TEXT);
+      CREATE TABLE IF NOT EXISTS connector_job_error(id TEXT PRIMARY KEY, code TEXT NOT NULL);`);
+    // A database created before billing existed lacks the billing columns. ALTER fails when a column is already
+    // there, so each one is added only when it is missing (safe on every call, new and old databases alike).
+    const present = new Set((db.prepare('PRAGMA table_info(connector_job)').all() as { name: string }[]).map(column => column.name));
+    for (const column of ['credits_charged INTEGER', 'credits_estimated INTEGER', 'billing TEXT', 'due_at INTEGER']) {
+      if (!present.has(column.split(' ')[0])) db.exec('ALTER TABLE connector_job ADD COLUMN ' + column);
+    }
+    return work(db);
+  } finally { db.close(); }
+}
+
+type Row = { id: string; draft_id: string; duration: number; resolution: string; profile_ids: string; due_at?:number|null;
+  state: string; created_at: number; started_at: number | null; finished_at: number | null;
+  code?: string | null; credits_charged?: number | null; credits_estimated?: number | null; billing?: string | null };
+
+function toJob(row: Row): ConnectorJob {
+  const billing = typeof row.billing === 'string' && row.billing ? JSON.parse(row.billing) as unknown : null;
+  return {
+    id: row.id, draftId: row.draft_id, duration: row.duration, resolution: row.resolution,
+    profileIds: JSON.parse(row.profile_ids) as string[], state: row.state as ConnectorJobState, error: row.code ?? null,
+    createdAt: row.created_at, startedAt: row.started_at, finishedAt: row.finished_at,dueAt:row.due_at??null,
+    creditsCharged: row.credits_charged ?? null, creditsEstimated: row.credits_estimated ?? null, billing,
+  };
+}
+
+const select = `SELECT j.id,j.draft_id,j.duration,j.resolution,j.profile_ids,j.state,j.created_at,j.started_at,j.finished_at,
+  j.credits_charged,j.credits_estimated,j.billing,
+  e.code AS code FROM connector_job j LEFT JOIN connector_job_error e ON e.id=j.id`;
+
+// Stores what Flow really charged, next to the estimate it was checked against. The charged figure is Flow's own
+// number and is never recomputed here; it is kept even if the delivery is refused afterwards, because the credits
+// were spent the moment the video rendered.
+export function recordBilling(id: string, billing: { charged?: unknown; estimated?: unknown }) {
+  const charged = Number.isFinite(billing?.charged) ? Number(billing.charged) : null;
+  const estimated = Number.isFinite(billing?.estimated) ? Number(billing.estimated) : null;
+  return dbWork(db => db.prepare('UPDATE connector_job SET credits_charged=?, credits_estimated=?, billing=? WHERE id=?')
+    .run(charged, estimated, JSON.stringify(billing), id).changes === 1);
+}
+
+export function createConnectorJob(draftId: string, duration: number, resolution: string, profileIds: string[]) {
+  const job = { id: randomUUID(), draftId, duration, resolution, profileIds };
+  dbWork(db => db.prepare(`INSERT INTO connector_job(id,draft_id,duration,resolution,profile_ids,state,created_at)
+    VALUES(?,?,?,?,?,'queued',?)`).run(job.id, job.draftId, job.duration, job.resolution, JSON.stringify(job.profileIds), Date.now()));
+  return job;
+}
+
+export function ensureConnectorJob(draftId: string, duration: number, resolution: string, profileIds: string[]) {
+  return dbWork(db => {
+    const existing = db.prepare("SELECT id FROM connector_job WHERE draft_id=? AND state IN ('queued','claimed','running','done') LIMIT 1").get(draftId) as {id:string}|undefined;
+    if (existing) return getConnectorJob(existing.id);
+    const job = {id:randomUUID(),draftId,duration,resolution,profileIds};
+    db.prepare(`INSERT INTO connector_job(id,draft_id,duration,resolution,profile_ids,state,created_at) VALUES(?,?,?,?,?,'queued',?)`).run(job.id,draftId,duration,resolution,JSON.stringify(profileIds),Date.now());
+    return job;
+  });
+}
+
+export function ensureScheduledConnectorJob(draftId:string,duration:number,resolution:string,profileIds:string[],dueAt:number){
+  return dbWork(db=>{
+    const existing=db.prepare("SELECT id FROM connector_job WHERE draft_id=? AND state IN ('queued','claimed','running','done') LIMIT 1").get(draftId) as {id:string}|undefined;
+    if(existing){db.prepare('UPDATE connector_job SET due_at=? WHERE id=? AND state=\'queued\'').run(dueAt,existing.id);return getConnectorJob(existing.id)}
+    const job={id:randomUUID(),draftId,duration,resolution,profileIds};
+    db.prepare(`INSERT INTO connector_job(id,draft_id,duration,resolution,profile_ids,state,created_at,due_at) VALUES(?,?,?,?,?,'queued',?,?)`).run(job.id,draftId,duration,resolution,JSON.stringify(profileIds),Date.now(),dueAt);
+    return {...job,dueAt};
+  });
+}
+
+// Atomically hands the oldest queued job (or one whose claim expired, claimed or running) to exactly one caller.
+export function claimConnectorJob(now = Date.now()) {
+  const row = dbWork(db => db.prepare(`UPDATE connector_job SET state='claimed', started_at=COALESCE(started_at,?), claim_expires=?
+    WHERE id=(SELECT id FROM connector_job WHERE (state='queued' OR (state IN ('claimed','running') AND claim_expires<=?))
+    ORDER BY created_at LIMIT 1) RETURNING *`).get(now, now + CLAIM_MS, now) as Row | undefined);
+  return row ? toJob(row) : undefined;
+}
+
+// Keeps a running job alive: without this the claim expires and another connector may take the job over.
+export function heartbeatConnectorJob(id: string, now = Date.now()) {
+  return dbWork(db => db.prepare(`UPDATE connector_job SET state='running', claim_expires=? WHERE id=? AND state IN ('claimed','running')`)
+    .run(now + CLAIM_MS, id).changes === 1);
+}
+
+export function completeConnectorJob(id: string, now = Date.now()) {
+  return dbWork(db => db.prepare(`UPDATE connector_job SET state='done', finished_at=?, claim_expires=NULL WHERE id=? AND state IN ('claimed','running')`)
+    .run(now, id).changes === 1);
+}
+
+export function failConnectorJob(id: string, code: string, now = Date.now()) {
+  return dbWork(db => {
+    if (db.prepare(`UPDATE connector_job SET state='failed', finished_at=?, claim_expires=NULL WHERE id=? AND state IN ('claimed','running')`)
+      .run(now, id).changes !== 1) return false;
+    db.prepare('INSERT OR REPLACE INTO connector_job_error VALUES(?,?)').run(id, code);
+    return true;
+  });
+}
+
+export function getConnectorJob(id: string) {
+  const row = dbWork(db => db.prepare(select + ' WHERE j.id=?').get(id)) as Row | undefined;
+  return row ? toJob(row) : undefined;
+}
+
+export function listConnectorJobs(limit = 50) {
+  return (dbWork(db => db.prepare(select + ' ORDER BY j.created_at DESC LIMIT ?').all(limit)) as Row[]).map(toJob);
+}

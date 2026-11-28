@@ -1,0 +1,184 @@
+import http from "node:http";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, isAbsolute } from "node:path";
+import { spawn } from "node:child_process";
+import { createWorker, readWorkerSettings } from "./connector-worker.mjs";
+import { createRenderer, readRenderSettings } from "./flow-renderer.mjs";
+import { isRendering } from "./connector-worker.mjs";
+// Several Google accounts live in ONE Chrome window (the user signs in to each of them once); this module moves
+// the window from account to account, so a few windows can serve many accounts.
+import { authUserOf, closeGateTabs, discoverAccounts, flowTabs, readActiveAccount, switchAccount } from "./flow-accounts.mjs";
+
+const port = Number(process.env.ASKO_CONNECTOR_PORT || 8787);
+const root = process.env.ASKO_CONNECTOR_HOME || join(process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "AsKO", "connector");
+const file = join(root, "profiles.json");
+mkdirSync(root, {recursive:true});
+let profiles = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : [];
+const save = () => writeFileSync(file, JSON.stringify(profiles, null, 2), {mode:0o600});
+const send = (res, status, data) => { res.writeHead(status, {"content-type":"application/json","cache-control":"no-store"}); res.end(JSON.stringify(data)); };
+const read = req => new Promise((resolve, reject) => { const chunks=[]; req.on("data", c => chunks.push(c)); req.on("end", () => { try { resolve(JSON.parse(Buffer.concat(chunks).toString() || "{}")); } catch { reject(Error("invalid_json")); } }); });
+const chrome = () => [process.env.ASKO_CHROME_PATH, join(process.env.ProgramFiles || "C:\\Program Files", "Google", "Chrome", "Application", "chrome.exe"), join(process.env.LOCALAPPDATA || "", "Google", "Chrome", "Application", "chrome.exe")].filter(Boolean).find(existsSync);
+// A profile may point at an existing Chrome profile directory (e.g. the Flow pilot sessions), so no new sign-in is needed.
+function profileDir(p) { return p.profileDir ? p.profileDir : join(root,"chrome-profiles",p.id); }
+async function open(profile) {
+  const exe=chrome(); if(!exe) throw Error("chrome_not_found");
+  const dir=profileDir(profile); mkdirSync(dir,{recursive:true});
+  if(!profile.cdpPort) profile.cdpPort=9400+profiles.findIndex(x=>x.id===profile.id);
+  // Reuse the existing managed browser. This guarantees one window and one active Flow tab per profile.
+  try {
+    const response=await fetch(`http://127.0.0.1:${profile.cdpPort}/json/version`,{signal:AbortSignal.timeout(700)});
+    if(response.ok){ profile.status="OPEN"; profile.lastSeen=new Date().toISOString(); save(); return false; }
+  } catch { /* start it below */ }
+  profile.status="OPEN"; profile.lastSeen=new Date().toISOString(); save();
+  // Google numbers the accounts of a window afresh in every browser session (/u/2/ was one account yesterday and
+  // another one after a restart), so the remembered list is void once Chrome starts again: it is read again below.
+  profile.accounts = []; profile.account = undefined; save();
+  // NOT minimized and NOT off-screen: Chrome marks a tab `document.hidden` when its window is minimized or lies
+  // outside every monitor, and Flow then ignores every click and key and never renders its asset list, so the pilot
+  // waits for a list that cannot appear (seen 2026-11-27: every render ended in "waiting for Asset list"). The
+  // window is kept small in the bottom-right corner of the main screen instead: on screen, out of the way.
+  const child=spawn(exe,["--user-data-dir="+dir,"--remote-debugging-port="+profile.cdpPort,"--no-first-run","--no-default-browser-check","--window-position=1300,60","--window-size=600,900","https://flow.google.com/?hl=en"],{detached:true,stdio:"ignore",windowsHide:true});
+  child.unref(); return true;
+}
+// The accounts of a window: [{ authUser, account, credits, refresh, refreshKind }]. A profile saved before windows
+// held several accounts has no list, so it is treated as holding the one account it already reported.
+const accountsOf = p => Array.isArray(p.accounts) && p.accounts.length ? p.accounts : (p.account ? [{ authUser: authUserOf(p.lastUrl) ?? 0, account: p.account, credits: p.credits ?? 0, refresh: p.creditRefresh ?? null, refreshKind: p.creditRefreshKind ?? null }] : []);
+// Every account that can pay for `credits`, across every running window, richest first. A window whose Chrome is
+// not running cannot be used, however many accounts were remembered for it.
+function candidates(credits) {
+  return profiles.filter(p => typeof p.cdpPort === "number" && p.status !== "DISCONNECTED" && p.status !== "NEEDS_LOGIN")
+    .flatMap(p => accountsOf(p).map(a => ({ profile: p, ...a })))
+    .filter(a => typeof a.credits === "number" && a.credits >= credits)
+    // An account whose Flow page is an age/consent gate cannot render; its credits are unusable until its owner
+    // verifies the account in the Flow window.
+    .filter(a => a.gate !== "AGE_RESTRICTED")
+    .sort((a, b) => b.credits - a.credits);
+}
+// Puts a window on an account and confirms that account is really showing, before a job is rendered there.
+async function useAccount(profile, account) {
+  if (!Number.isInteger(account?.authUser)) return false;
+  try { await switchAccount(profile.cdpPort, account.authUser, account.account); return true; }
+  catch (error) {
+    // Google's age gate ("You must be 18 or older") blocks the account for good until its owner verifies it in the
+    // Flow window, so the account is remembered as unusable instead of being tried for every job.
+    if (error.message === "account_age_restricted") {
+      const known = (profile.accounts ?? []).find(a => a.authUser === account.authUser);
+      if (known) { known.gate = "AGE_RESTRICTED"; save(); }
+      profile.lastError = `age_restricted:${account.account}`;
+    }
+    return false;
+  }
+}
+// The account a job WOULD be rendered on. It answers that question only: it never moves a window (GET /pick).
+function pick(credits) { const best = candidates(credits)[0]; return best ? { ...best.profile, account: best.account, credits: best.credits, authUser: best.authUser } : undefined; }
+// The account a job IS rendered on: the first that can pay, whose window is moved onto that account. They are
+// tried in order, so one that cannot be reached (signed out meanwhile, Chrome closed) never blocks the rest.
+async function takeAccount(credits) {
+  for (const candidate of candidates(credits)) {
+    if (await useAccount(candidate.profile, candidate)) return { ...candidate.profile, account: candidate.account, credits: candidate.credits, authUser: candidate.authUser };
+  }
+  return undefined;
+}
+
+async function inspect(profile) {
+  try {
+    const port = profile.cdpPort;
+    // A gate tab (age/consent) in this window would be picked by the pilot in place of the real Flow tab.
+    if (await closeGateTabs(port)) save();
+    // Chrome may be running on a fresh window with no Flow tab yet: open one, as the old inspector did.
+    if (!(await flowTabs(port)).length) {
+      await fetch(`http://127.0.0.1:${port}/json/new?https://flow.google.com/?hl=en`, { method: "PUT", signal: AbortSignal.timeout(3000) }).catch(() => {});
+      for (let i = 0; i < 20 && !(await flowTabs(port)).length; i++) await new Promise(r => setTimeout(r, 500));
+      if (!(await flowTabs(port)).length) { profile.status = "DISCONNECTED"; profile.credits = null; return; }
+    }
+    // The list of a window's accounts is read once, when it is not known yet: the scan opens each account's
+    // address in turn, which takes a while, so it is not repeated every cycle. Afterwards only the active
+    // account's balance is refreshed, which is quick and leaves the window where it is.
+    if (!Array.isArray(profile.accounts) || !profile.accounts.length) {
+      profile.accounts = await discoverAccounts(port);
+      if (!profile.accounts.length) { profile.status = "NO_ACCOUNT_BUTTON"; return; }
+      profile.account = profile.accounts[0].account;
+    }
+    const active = await readActiveAccount(port);
+    const s = active ?? {};
+    profile.lastUrl = s.href ?? null;
+    profile.status = s.state ?? "UNKNOWN";
+    profile.credits = s.credits ?? null;
+    profile.creditRefresh = s.refresh ?? null;
+    profile.creditRefreshKind = s.refreshKind ?? null;
+    // The active account may be one that was not the first in the list.
+    if (s.account) profile.account = s.account;
+    // Refresh the balance of whichever account the window is on.
+    if (s.account && Array.isArray(profile.accounts)) {
+      const known = profile.accounts.find(a => a.account === s.account);
+      if (known) Object.assign(known, { credits: s.credits ?? known.credits, refresh: s.refresh ?? known.refresh, refreshKind: s.refreshKind ?? known.refreshKind });
+    }
+    profile.lastSeen = new Date().toISOString();
+  } catch { profile.status = "DISCONNECTED"; profile.credits = null; }
+}
+
+// Profiles are inspected one at a time: each check opens Flow's account panel, and overlapping checks on one
+// tab would read each other's panel. A check can take several seconds (waiting for the panel), so requests
+// never wait for it: they return the last known values and the check runs in the background.
+const REFRESH_MS = Number(process.env.ASKO_CONNECTOR_REFRESH_MS || 15000);
+let cycle = null, lastCycle = 0;
+function refresh() {
+  // Never open the account panel while a render is in progress (it shares the Flow tab with the pilot).
+  if (isRendering()) return null;
+  if (cycle) return cycle;
+  if (Date.now() - lastCycle < REFRESH_MS) return null;
+  cycle = (async () => {
+    try { for (const p of profiles) await inspect(p); save(); } finally { cycle = null; lastCycle = Date.now(); }
+  })();
+  return cycle;
+}
+function kick() { refresh(); return profiles; }
+function pageHtml() {
+  const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const labels={READY:'Siap',NEEDS_LOGIN:'Perlu login',DISCONNECTED:'Chrome tidak berjalan',NO_ACCOUNT_BUTTON:'Tombol akun tidak ditemukan',NO_CREDIT_LINK:'Saldo tidak terbaca'};
+  const rows=profiles.flatMap(p=>{const as=accountsOf(p); if(!as.length)return [`<tr><td>${esc(p.id)}</td><td>${esc(labels[p.status]??p.status)}</td><td colspan="3">Belum ada akun terbaca</td></tr>`]; return as.map((x,i)=>`<tr>${i?'':`<td rowspan="${as.length}">${esc(p.id)}<br><small>${esc(labels[p.status]??p.status??'')}</small></td>`}<td>${esc(x.account)}</td><td>${x.credits??'—'}</td><td>${x.refresh?esc(x.refresh):''}</td><td><button data-open="${esc(p.id)}" data-user="${Number.isInteger(x.authUser)?x.authUser:''}">Pakai akun ini</button></td></tr>`)}).join('');
+  return `<!doctype html><html lang="id"><meta charset="utf-8"><title>AsKO Connector</title><style>body{font:15px system-ui;max-width:900px;margin:32px auto}table{border-collapse:collapse;width:100%}td,th{padding:8px;border-bottom:1px solid #ddd}button,input{padding:7px;font:inherit}#msg{margin-left:8px}</style><h1>AsKO Local Connector</h1><p>Satu window Chrome dapat melayani banyak akun Flow. Pilih akun untuk mengganti akun di tab Flow yang sama.</p><table><tr><th>Window</th><th>Akun</th><th>Kredit</th><th>Refresh</th><th></th></tr>${rows||'<tr><td colspan="5">Belum ada profil</td></tr>'}</table><p><button id="refresh">Periksa sekarang</button> <button id="scan">Pindai akun</button> <span id="msg" role="status"></span></p><form id="add"><input name="id" placeholder="id-window" pattern="[A-Za-z0-9_-]{1,40}" required><input name="email" type="email" placeholder="label email" required><button>Tambah window</button></form><script>const msg=t=>document.getElementById('msg').textContent=t;async function poll(){const r=await fetch('/profiles');if(!r.ok){msg('Connector error HTTP '+r.status);return}const x=await r.json();if(x.some(p=>(p.accounts??[]).length===0))location.reload()}document.getElementById('refresh').onclick=()=>{msg('Memeriksa…');void poll()};document.getElementById('scan').onclick=async()=>{msg('Memindai akun…');try{const r=await fetch('/scan',{method:'POST'});if(!r.ok)throw Error('HTTP '+r.status);msg('Pemindaian selesai.');location.reload()}catch(e){msg('Pemindaian gagal: '+e.message)}};document.getElementById('add').onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);const r=await fetch('/profiles',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:f.get('id'),email:f.get('email')})});if(!r.ok){msg('Gagal menambah window: HTTP '+r.status);return}location.reload()};document.querySelectorAll('[data-open]').forEach(b=>b.onclick=async()=>{b.disabled=true;msg('Mengganti akun Flow…');try{const r=await fetch('/profiles/'+encodeURIComponent(b.dataset.open)+'/open?authUser='+encodeURIComponent(b.dataset.user),{method:'POST'});const data=await r.json();if(!r.ok)throw Error(data.code||('HTTP '+r.status));msg('Tab Flow sekarang memakai '+data.account+'. Tidak ada tab/window baru.')}catch(e){msg('Gagal mengganti akun: '+e.message);b.disabled=false}});poll();</script></html>`;
+}
+
+// The job worker takes an account that can pay for the job and moves that account's window onto it.
+const worker = createWorker({ pickProfile: credits => takeAccount(credits) });
+// Production keeps the character and visual direction in the prompt. The Flow media picker for character assets is
+// optional and currently unreliable in some projects; omitting it prevents a picker timeout from blocking an entire
+// scheduled video. Admin/pilot can still render with explicit reference assets when needed.
+const renderer = createRenderer({ includeReferences: false });
+// The renderer is configured once at startup so /worker reports truthfully whether rendering is possible.
+await readRenderSettings(join(root, "renderer.json")).then(settings => renderer.configure(settings));
+// Resume production as soon as the PC/connector is online. Posting times are delivery times; generation is queued now.
+const startupWorkerSettings = await readWorkerSettings(join(root, "worker.json"));
+if (startupWorkerSettings.server && startupWorkerSettings.password) {
+  worker.configure(startupWorkerSettings.server, startupWorkerSettings.password, async (job, profile) => renderer.render(job, profile));
+  worker.start(startupWorkerSettings.server, startupWorkerSettings.password);
+}
+
+const server=http.createServer(async(req,res)=>{const url=new URL(req.url,"http://127.0.0.1:"+port); try {
+  // Worker control: status always available; start needs the server URL and owner password.
+  if(url.pathname==="/worker"){ const settings=await readWorkerSettings(join(root,"worker.json"));
+    if(req.method==="POST"){ const x=await read(req);
+      if(x.action==="stop"){worker.stop();return send(res,200,{running:worker.state.running});}
+      if(x.action==="start"){
+        // The renderer returns the video's clips in order; the worker uploads them for the server to assemble.
+        worker.configure(x.server??settings.server,x.password??settings.password,async(job,profile)=>renderer.render(job,profile));
+        const ok=worker.start(x.server??settings.server,x.password??settings.password);
+        return ok?send(res,202,{running:true,renderer:!!renderer.settings.pilot}):send(res,409,{code:"worker_not_started"});
+        }
+      return send(res,400,{code:"invalid_action"}); }
+    return send(res,200,{running:worker.state.running,configured:!!settings.server,renderer:!!renderer.settings.pilot,...worker.state}); }
+  if(req.method==="GET"&&url.pathname==="/"){ res.writeHead(200,{"content-type":"text/html; charset=utf-8","cache-control":"no-store","content-security-policy":"default-src 'self'; script-src 'unsafe-inline'"}); return res.end(pageHtml()); }
+  if(req.method==="POST"&&url.pathname==="/refresh"){ lastCycle = 0; const run = refresh(); if (run) await run; return send(res,200,profiles); }
+  // Explicitly rescan every running window: useful after the user logs another Google account into it.
+  if(req.method==="POST"&&url.pathname==="/scan"){ lastCycle = 0; for (const p of profiles) { p.accounts = []; } const run = refresh(); if (run) await run; return send(res,200,profiles); }
+  if(req.method==="GET"&&url.pathname==="/health"){ kick(); return send(res,200,{ok:true,profiles:profiles.map(p=>({id:p.id,status:p.status,credits:p.credits,account:p.account,accounts:p.accounts,lastSeen:p.lastSeen}))}); }
+  if(req.method==="GET"&&url.pathname==="/status"){ kick(); return send(res,200,{ok:true,online:true,profiles:profiles.map(p=>({id:p.id,status:p.status,credits:p.credits,account:p.account,accounts:p.accounts,lastSeen:p.lastSeen})),worker:{running:worker.state.running,configured:!!startupWorkerSettings.server,renderer:!!renderer.settings.pilot,busy:worker.state.busy,lastError:worker.state.lastError,handled:worker.state.handled,failed:worker.state.failed}}); }
+  if(req.method==="GET"&&url.pathname==="/profiles"){ kick(); return send(res,200,profiles); }
+  if(req.method==="POST"&&url.pathname==="/profiles"){const x=await read(req); const dir=x.profileDir?String(x.profileDir):undefined; const cdpPort=Number(x.cdpPort); if(!x.id||!/^[A-Za-z0-9_-]{1,40}$/.test(String(x.id))||!String(x.email).includes("@")||(dir!==undefined&&!isAbsolute(dir))||(x.cdpPort!==undefined&&!(Number.isInteger(cdpPort)&&cdpPort>=1024&&cdpPort<65536&&cdpPort!==port&&!profiles.some(p=>p.cdpPort===cdpPort)))) return send(res,400,{code:"invalid_profile"}); if(profiles.some(p=>p.id===x.id)) return send(res,409,{code:"duplicate_profile"}); const p={id:String(x.id),email:String(x.email).toLowerCase(),status:"DISCONNECTED",credits:null,plan:null,lastSeen:null,...(dir?{profileDir:dir}:{}),...(x.cdpPort!==undefined?{cdpPort}:{})}; profiles.push(p);save();return send(res,201,p);}
+  const m=new RegExp("^/profiles/([^/]+)/open$").exec(url.pathname); if(req.method==="POST"&&m){const p=profiles.find(x=>x.id===decodeURIComponent(m[1]));if(!p)return send(res,404,{code:"not_found"});const requested=url.searchParams.get("authUser");if(requested!==null){const authUser=Number(requested);const account=accountsOf(p).find(a=>a.authUser===authUser);if(!Number.isInteger(authUser)||!account)return send(res,400,{code:"invalid_account"});try{await open(p);await switchAccount(p.cdpPort,authUser,account.account);p.status="READY";p.account=account.account;p.lastUrl=`https://flow.google.com/u/${authUser}/`;save();return send(res,200,{id:p.id,authUser,account:account.account,status:p.status});}catch(e){return send(res,500,{code:e.message||"account_switch_failed"});}}await open(p);return send(res,202,p);}
+  if(req.method==="GET"&&url.pathname==="/pick"){ kick(); const p=pick(Number(url.searchParams.get("credits")));return send(res,p?200:404,p||{code:"no_profile"});}
+  send(res,404,{code:"not_found"});
+} catch(e){send(res,e.message==="invalid_json"?400:500,{code:e.message||"connector_error"});}});
+server.listen(port,"127.0.0.1",()=>{ console.log("AsKO Local Connector: http://127.0.0.1:"+port); setInterval(refresh, REFRESH_MS); refresh(); });

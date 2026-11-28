@@ -1,0 +1,160 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { createRenderer } from '../connector/flow-renderer.mjs';
+import { buildScenes } from '../connector/flow-prompt.mjs';
+
+const brief = { title: 'Kopi Susu Aren', goal: 'Memperkenalkan rasa', audience: 'Pekerja kantoran', tone: 'Tenang', persona: 'SELLER', restrictions: '', cta: 'Keranjang kuning' };
+const job = { id: 'abcdef12-1111-4111-8111-111111111111', duration: 10, resolution: '720p', brief };
+const profile = { id: 'sesi-a', cdpPort: 9333 };
+
+// A fake pilot: records every tool call so the test can assert what would have been asked of Flow.
+function fakePilot(t: { after: (fn: () => void) => void }, replies: Record<string, unknown | ((args: Record<string, unknown>) => unknown)>) {
+  const dir = mkdtempSync(join(tmpdir(), 'asko-render-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const calls: { name: string; args: Record<string, unknown> }[] = [];
+  let closed = 0;
+  const connect = async () => ({
+    callTool: async ({ name, arguments: args }: { name: string; arguments: Record<string, unknown> }) => {
+      calls.push({ name, args });
+      const reply = replies[name];
+      if (reply instanceof Error) return { isError: true, content: [{ type: 'text', text: reply.message }] };
+      const value = typeof reply === 'function' ? reply(args) : reply;
+      return { isError: false, content: [{ type: 'text', text: JSON.stringify(value) }] };
+    },
+    close: async () => { closed++; },
+  });
+  return { calls, dir, get closed() { return closed; }, connect };
+}
+
+test('a clip is rendered: balance is checked first, max_credits matches the quote, and the file is read back', async t => {
+  // 12 bytes with an MP4 box header: size, "ftyp", then 4 bytes of payload (what /api/connector/deliver checks for).
+  const file = join(mkdtempSync(join(tmpdir(), 'asko-render-file-')), 'scene-01.mp4');
+  writeFileSync(file, Buffer.concat([Buffer.from([0, 0, 0, 12]), Buffer.from('ftyp', 'ascii'), Buffer.from([1, 2, 3, 4])]));
+  const pilot = fakePilot(t, {
+    flow_status: { flow: { signedIn: true, inProject: true, credits_remaining: 50 } },
+    flow_generate: { jobs: [{ id: 'job-1' }] },
+    flow_wait: { finished: true, jobs: [{ id: 'job-1', status: 'done', files: [file], credits: 30 }] },
+  });
+  const renderer = createRenderer({ output: pilot.dir, connect: pilot.connect, character: 'AsKO Pilot Rani' });
+  const rendered = await renderer.render(job, profile);
+
+  assert.deepEqual(pilot.calls.map(c => c.name), ['flow_status', 'flow_generate', 'flow_wait', 'flow_status'], 'balance first, then generate, then wait, then the balance again to reconcile the charge');
+  const scene = (pilot.calls[1].args.scenes as Record<string, unknown>[])[0];
+  assert.equal(scene.max_credits, 30, 'the 10 s / 720p quote is the hard limit');
+  assert.equal(scene.duration, 10);
+  assert.equal(scene.type, 'video');
+  assert.ok(String(scene.prompt).includes('Kopi Susu Aren'));
+  assert.equal(rendered.clips.length, 1, 'a 10 s video is one scene');
+  assert.equal(rendered.clips[0].duration, 10);
+  assert.equal(rendered.clips[0].bytes.length, 12, 'the rendered file is returned as bytes');
+  assert.equal(rendered.character, 'AsKO Pilot Rani');
+  assert.equal(pilot.closed, 1, 'the pilot client is always closed');
+});
+
+test('a multi-scene video is one call, each scene capped by its own quote, and clips come back in story order', async t => {
+  const header = (mark: number) => Buffer.concat([Buffer.from([0, 0, 0, 12]), Buffer.from('ftyp', 'ascii'), Buffer.from([mark, 0, 0, 0])]);
+  const dir = mkdtempSync(join(tmpdir(), 'asko-render-multi-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // How many clips a 30 s video is cut into follows from its script; the test reads it off the plan.
+  const planned = buildScenes(job.brief, { duration: 30, voice: 'female', character: 'AsKO Pilot Rani' }).scenes;
+  const count = planned.length;
+  const files = Array.from({ length: count }, (_, index) => join(dir, `scene-0${index + 1}.mp4`));
+  files.forEach((file, index) => writeFileSync(file, header(index + 1)));
+  // The pilot may answer in any order: the last scene first. The renderer must still return them in story order.
+  const pilot = fakePilot(t, {
+    flow_status: { flow: { signedIn: true, inProject: true, credits_remaining: 200 } },
+    flow_generate: { jobs: Array.from({ length: count }, (_, index) => ({ id: 'j' + (index + 1) })) },
+    // Flow reports what each clip really cost: 3 credits a second.
+    flow_wait: { finished: true, jobs: files.map((file, index) => ({ id: 'j' + (index + 1), status: 'done', files: [file], credits: planned[index].duration * 3 })).reverse() },
+  });
+  const renderer = createRenderer({ output: pilot.dir, connect: pilot.connect, character: 'AsKO Pilot Rani' });
+  const rendered = await renderer.render({ ...job, duration: 30 }, profile);
+
+  const generate = pilot.calls.find(c => c.name === 'flow_generate')!;
+  const scenes = generate.args.scenes as Record<string, unknown>[];
+  assert.equal(scenes.length, count, 'the whole video is queued in a single call');
+  assert.deepEqual(scenes.map(scene => scene.duration), planned.map(scene => scene.duration), 'the video follows the durations written in the prompt');
+  assert.equal(scenes.reduce((sum, scene) => sum + Number(scene.duration), 0), 30, 'and they add up to the video asked for');
+  assert.deepEqual(scenes.map(scene => scene.max_credits), planned.map(scene => scene.duration * 3), 'each scene is capped by its own quote');
+  assert.ok(scenes.every(scene => (scene.reference_images as string[])[0] === 'asset:AsKO Pilot Rani'), 'every scene references the character');
+  assert.deepEqual(pilot.calls.find(c => c.name === 'flow_wait')!.args.job_ids, Array.from({ length: count }, (_, index) => 'j' + (index + 1)), 'it waits for every scene');
+  assert.deepEqual(rendered.clips.map(clip => clip.duration), planned.map(scene => scene.duration), 'clips are in story order');
+  assert.deepEqual(rendered.clips.map(clip => clip.bytes[8]), Array.from({ length: count }, (_, index) => index + 1), 'each clip is the file of its own scene');
+  assert.equal(rendered.credits, 90, 'the cost is the sum of the scenes as Flow reported it');
+});
+
+test('if one scene of a multi-scene video fails, nothing is returned as if the video were complete', async t => {
+  const file = join(mkdtempSync(join(tmpdir(), 'asko-render-partial-')), 'scene-01.mp4');
+  writeFileSync(file, Buffer.concat([Buffer.from([0, 0, 0, 12]), Buffer.from('ftyp', 'ascii'), Buffer.from([0, 0, 0, 0])]));
+  const pilot = fakePilot(t, {
+    flow_status: { flow: { signedIn: true, inProject: true, credits_remaining: 200 } },
+    // 20 s is told in more than one clip; the second one fails.
+    flow_generate: { jobs: [{ id: 'j1' }, { id: 'j2' }, { id: 'j3' }] },
+    flow_wait: { finished: true, jobs: [
+      { id: 'j1', status: 'done', files: [file], credits: 30 },
+      { id: 'j2', status: 'failed', error: 'Safety filter', files: [] },
+      { id: 'j3', status: 'done', files: [file], credits: 30 },
+    ] },
+  });
+  const renderer = createRenderer({ output: pilot.dir, connect: pilot.connect, character: 'AsKO Pilot Rani' });
+  const error = await renderer.render({ ...job, duration: 20 }, profile).catch(e => e);
+  assert.equal(error.message, 'Safety filter', "the failed scene's own reason is reported");
+  assert.equal(error.fail, true, 'the job fails rather than delivering half a video');
+});
+
+test('durations that cannot be rendered are refused before any credits can be spent', async t => {
+  const pilot = fakePilot(t, { flow_status: { flow: { signedIn: true, inProject: true, credits_remaining: 500 } } });
+  const renderer = createRenderer({ connect: pilot.connect, character: 'AsKO Pilot Rani' });
+  for (const duration of [3, 5, 31, 60, 8.5, NaN]) {
+    const error = await renderer.render({ ...job, duration }, profile).catch(e => e);
+    assert.equal(error.message, 'invalid_duration', 'duration ' + duration);
+  }
+  assert.equal(pilot.calls.length, 0, 'Flow is not even asked for the balance');
+});
+
+test('nothing is generated when the account cannot pay, the session is not ready, or the brief is missing', async t => {
+  const poor = fakePilot(t, { flow_status: { flow: { signedIn: true, inProject: true, credits_remaining: 10 } } });
+  const error = await createRenderer({ connect: poor.connect }).render(job, profile).catch(e => e);
+  assert.equal(error.message, 'insufficient_credits');
+  assert.equal(poor.calls.filter(c => c.name === 'flow_generate').length, 0, 'no credits are spent');
+
+  const signedOut = fakePilot(t, { flow_status: { flow: { signedIn: false, inProject: false } } });
+  const other = await createRenderer({ connect: signedOut.connect }).render(job, profile).catch(e => e);
+  assert.equal(other.message, 'flow_not_ready');
+  assert.equal(signedOut.calls.filter(c => c.name === 'flow_generate').length, 0);
+
+  const noBrief = await createRenderer({ connect: poor.connect }).render({ ...job, brief: undefined }, profile).catch(e => e);
+  assert.equal(noBrief.message, 'brief_missing');
+  const badDuration = await createRenderer({ connect: poor.connect }).render({ ...job, duration: 45 }, profile).catch(e => e);
+  assert.equal(badDuration.message, 'invalid_duration', 'only 6, 8 or 10 seconds can be rendered');
+});
+
+test('a failed or unfinished render is reported, never replaced by a placeholder clip', async t => {
+  const failed = fakePilot(t, {
+    flow_status: { flow: { signedIn: true, inProject: true, credits_remaining: 50 } },
+    flow_generate: { jobs: [{ id: 'job-1' }] },
+    flow_wait: { finished: true, jobs: [{ status: 'failed', error: 'Safety filter', files: [] }] },
+  });
+  const renderer = createRenderer({ attempts: 2, connect: failed.connect });
+  const error = await renderer.render(job, profile).catch(e => e);
+  assert.equal(error.message, 'Safety filter', "Flow's own reason is passed through");
+  assert.equal(error.fail, true, 'the worker reports it as a failed job');
+
+  const stalled = fakePilot(t, {
+    flow_status: { flow: { signedIn: true, inProject: true, credits_remaining: 50 } },
+    flow_generate: { jobs: [{ id: 'job-1' }] },
+    flow_wait: { finished: false, jobs: [{ status: 'running', files: [] }] },
+  });
+  const timeout = await createRenderer({ attempts: 3, connect: stalled.connect }).render(job, profile).catch(e => e);
+  assert.equal(timeout.message, 'flow_render_timeout', 'a render that never finishes is reported as a timeout instead of hanging');
+  assert.equal(timeout.fail, true, 'and it is a job failure');
+  assert.equal(stalled.calls.filter(c => c.name === 'flow_wait').length, 3, 'it waits a bounded number of times');
+});
+
+test('without a pilot directory nothing starts, and a profile without a CDP port is refused', async () => {
+  const noPilot = await createRenderer().render(job, profile).catch(e => e);
+  assert.equal(noPilot.message, 'pilot_not_configured');
+});

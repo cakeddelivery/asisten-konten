@@ -6,7 +6,9 @@ export function accessMode() {
   const origin = process.env.ASKO_PRIVATE_ORIGIN;
   try {
     const url = new URL(origin ?? '');
-    if (url.protocol === 'https:' && url.origin === origin &&
+    const localDevelopmentOrigin = process.env.NODE_ENV === 'development' && url.protocol === 'http:' &&
+      (url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]');
+    if ((url.protocol === 'https:' || localDevelopmentOrigin) && url.origin === origin &&
         (process.env.ASKO_PRIVATE_PASSWORD?.length ?? 0) >= 32 &&
         /^[0-9a-f]{64}$/i.test(process.env.ASKO_STORAGE_KEY ?? '') &&
         process.env.ASKO_DB_PATH) return 'private';

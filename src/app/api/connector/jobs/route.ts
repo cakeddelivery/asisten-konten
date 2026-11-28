@@ -1,0 +1,81 @@
+import { z } from 'zod';
+import { accessMode, authorized, denied, privateHeaders } from '@/lib/private-access';
+import {
+  claimConnectorJob, completeConnectorJob, createConnectorJob, ensureConnectorJob, failConnectorJob,
+  getConnectorJob, heartbeatConnectorJob, listConnectorJobs, recordBilling,
+} from '@/lib/connector-jobs';
+import { briefForDraft, productionConfigForDraft, resolutionForDraft } from '@/lib/connector-deliver';
+import { flowClipDurations, flowCreditEstimate } from '@/lib/domain';
+
+const requestSchema = z.strictObject({
+  draftId: z.uuid(),
+  // Total video length in seconds, one of flowClipDurations (lib/domain.ts).
+  duration: z.number().int().refine(value => flowClipDurations.some(seconds => seconds === String(value)), 'invalid_duration'),
+  resolution: z.enum(['360p','720p']),
+  profileIds: z.array(z.string().min(1).max(120)).min(1).max(10),
+});
+// Actions the local connector calls while working on a job. `claim` takes no id: the server picks the next job.
+const actionSchema = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.literal('claim') }),
+  z.strictObject({ action: z.literal('ensure_daily'), draftIds: z.array(z.uuid()).min(1).max(50), duration: z.number().int(), resolution: z.enum(['360p','720p']), profileIds: z.array(z.string()).max(10) }),
+  z.strictObject({action:z.literal('get_brief'),id:z.uuid()}),
+  z.strictObject({ action: z.literal('heartbeat'), id: z.uuid() }),
+  z.strictObject({ action: z.literal('complete'), id: z.uuid() }),
+  // `billing` is optional: what Flow charged for the clips it finished before the job failed.
+  z.strictObject({ action: z.literal('fail'), id: z.uuid(), code: z.string().min(1).max(120),
+    billing: z.object({ charged: z.number().nonnegative().nullable().optional(), estimated: z.number().nonnegative().optional() }).passthrough().optional() }),
+]);
+
+function gate(request: Request) {
+  if (accessMode() !== 'private') return denied(503);
+  if (!authorized(request.headers.get('authorization'))) return denied(401);
+}
+
+export async function POST(request: Request) {
+  const rejection = gate(request); if (rejection) return rejection;
+  const body = await request.json().catch(() => undefined);
+  if (body && typeof body === 'object' && 'action' in body) {
+    const action = actionSchema.safeParse(body);
+    if (!action.success) return Response.json({code:'invalid_action'}, {status:400,headers:privateHeaders});
+    const a = action.data;
+    if (a.action === 'ensure_daily') {
+      const jobs = a.draftIds.map(draftId => ensureConnectorJob(draftId, a.duration, a.resolution, a.profileIds));
+      return Response.json({jobs},{headers:privateHeaders});
+    }
+    if(a.action==='get_brief'){
+      const job=getConnectorJob(a.id);if(!job)return Response.json({code:'not_found'},{status:404,headers:privateHeaders});
+      const info=productionConfigForDraft(job.draftId);if(!info)return Response.json({code:'draft_not_found'},{status:404,headers:privateHeaders});
+      if(!info.draft.scheduledAt)return Response.json({code:'draft_not_scheduled'},{status:409,headers:privateHeaders});
+      return Response.json({...job,brief:briefForDraft(job.draftId),resolution:resolutionForDraft(job.draftId)??job.resolution},{headers:privateHeaders});
+    }
+    if (a.action === 'claim') {
+      // Always JSON: a 204 may not carry a body, and "queue is empty" is the common case while polling.
+      const job = claimConnectorJob();
+      // The brief is attached so the connector can write the prompt; it is read from the stored draft.
+      const brief = job ? briefForDraft(job.draftId) : undefined;
+      const credits = job ? flowCreditEstimate(String(job.duration), job.resolution === '360p' ? '360p' : '720p') : undefined;
+      return Response.json(job ? { ...job, brief, credits } : { code: 'no_job' }, { headers: privateHeaders });
+    }
+    if (a.action === 'heartbeat') return Response.json({ok:heartbeatConnectorJob(a.id)}, {headers:privateHeaders});
+    if (a.action === 'complete') return Response.json({ok:completeConnectorJob(a.id)}, {headers:privateHeaders});
+    // The charge is kept even for a failed job: those credits left the account all the same.
+    if (a.billing) recordBilling(a.id, { charged: a.billing.charged ?? null, estimated: a.billing.estimated ?? null });
+    return Response.json({ok:failConnectorJob(a.id, a.code)}, {headers:privateHeaders});
+  }
+  const parsed = requestSchema.safeParse(body);
+  if (!parsed.success) return Response.json({code:'invalid_job'}, {status:400,headers:privateHeaders});
+  // The draft's own resolution wins: the video must match what the user picked and what they were told it costs.
+  const resolution = resolutionForDraft(parsed.data.draftId) ?? parsed.data.resolution;
+  const { id } = createConnectorJob(parsed.data.draftId, parsed.data.duration, resolution, parsed.data.profileIds);
+  return Response.json(getConnectorJob(id),{status:202,headers:privateHeaders});
+}
+
+export async function GET(request: Request) {
+  const rejection = gate(request); if (rejection) return rejection;
+  const id = new URL(request.url).searchParams.get('id');
+  if (id) {
+    const job = getConnectorJob(id);
+    return job ? Response.json(job,{headers:privateHeaders}) : Response.json({code:'not_found'},{status:404,headers:privateHeaders});
+  }
+  return Response.json(listConnectorJobs(),{headers:privateHeaders});
+}

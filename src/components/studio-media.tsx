@@ -1,11 +1,19 @@
+'use client';
 import { useEffect, useState, type FormEvent } from 'react';
 import { renderLocalVideo } from '@/lib/local-video';
 
 type Asset = { id: string; kind: 'product' | 'background' | 'video'; target: string; file: File; approved?: boolean };
-type Draft = { id: string; brief: {title: string; goal: string; cta: string}; caption: string; scheduledAt?: string; product?: {id: string} };
+type Draft = { id: string; brief: {title: string; goal: string; cta: string; duration?:string; resolution?:'360p'|'720p'}; caption: string; scheduledAt?: string; product?: {id: string} };
 type Product = { id: string; name: string };
+type FlowStatus = { profiles: {id:string;status:string;accounts?:{credits:number;account:string}[]}[]; worker: {running:boolean;configured:boolean;renderer:boolean;busy:boolean;lastError:string|null}; code?:string };
+type ProductionJob = { id: string; draftId: string; state: string; error: string | null; creditsEstimated?: number | null; creditsCharged?: number | null };
 const photoTypes = ['image/jpeg', 'image/png', 'image/webp'];
 const videoTypes = ['video/mp4', 'video/webm'];
+const jobLabels: Record<string,string> = { queued: 'Dalam antrean', claimed: 'Memulai', running: 'Sedang diproduksi', done: 'Selesai', failed: 'Gagal' };
+const aiWorkers = [
+  ['Raka', 'Riset & ide'], ['Sari', 'Naskah & caption'], ['Bima', 'Prompt video'], ['Dewi', 'Produksi Flow'], ['Joko', 'Editing'], ['Laras', 'Jadwal & posting'],
+] as const;
+const wib = new Intl.DateTimeFormat('id-ID', {dateStyle:'medium', timeStyle:'short', timeZone:'Asia/Jakarta'});
 
 async function mediaRequest<T>(privateMode: boolean, mode: IDBTransactionMode, run: (store: IDBObjectStore) => IDBRequest<T>) {
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
@@ -21,9 +29,7 @@ async function mediaRequest<T>(privateMode: boolean, mode: IDBTransactionMode, r
       const request = run(tx.objectStore('assets'));
       tx.oncomplete = () => resolve(request.result);
     });
-  } finally {
-    db.close();
-  }
+  } finally { db.close(); }
 }
 
 function Preview({ asset }: { asset: Asset }) {
@@ -51,16 +57,39 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
   const [busy, setBusy] = useState(false);
   const [kind, setKind] = useState<'product' | 'background'>('product');
   const [rendering, setRendering] = useState(false);
+  const [flowStatus, setFlowStatus] = useState<FlowStatus>();
+  const [jobs, setJobs] = useState<ProductionJob[]>([]);
+  const [tiktokReady, setTikTokReady] = useState<boolean>();
+  const [queueMessage, setQueueMessage] = useState('');
+  const [videoUrls, setVideoUrls] = useState<Record<string,string>>({});
 
   useEffect(() => {
     let active = true;
-    mediaRequest(privateMode, 'readonly', store => store.getAll()).then(items => {
-      if (active) setAssets(items);
-    }, () => {
-      if (active) setNotice('Penyimpanan media browser tidak dapat dibuka.');
-    });
+    mediaRequest(privateMode, 'readonly', store => store.getAll()).then(items => { if (active) setAssets(items); },
+      () => { if (active) setNotice('Penyimpanan media browser tidak dapat dibuka.'); });
     return () => { active = false; };
   }, [privateMode]);
+
+  useEffect(() => () => Object.values(videoUrls).forEach(url => URL.revokeObjectURL(url)), [videoUrls]);
+
+  useEffect(() => {
+    if (!review || !privateMode) return;
+    let active = true;
+    const refresh = async () => {
+      try {
+        const [flow, jobList, tiktok] = await Promise.all([
+          fetch('/api/flow/status', {cache:'no-store'}), fetch('/api/connector/jobs', {cache:'no-store'}),
+          fetch('/api/integrations/tiktok/schedule', {cache:'no-store'})]);
+        if (!active) return;
+        if (flow.ok) setFlowStatus(await flow.json());
+        if (jobList.ok) setJobs(await jobList.json());
+        setTikTokReady(tiktok.ok ? Boolean((await tiktok.json()).allowPrivate) : false);
+      } catch { if (active) setFlowStatus(undefined); }
+    };
+    void refresh();
+    const timer = setInterval(refresh, 7000);
+    return () => { active = false; clearInterval(timer); };
+  }, [review, privateMode]);
 
   async function mutate(run: (store: IDBObjectStore) => IDBRequest, message: string) {
     setBusy(true);
@@ -72,9 +101,7 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
     } catch {
       setNotice('Perubahan media belum dapat dikonfirmasi. Periksa ruang tersedia atau muat ulang.');
       return false;
-    } finally {
-      setBusy(false);
-    }
+    } finally { setBusy(false); }
   }
 
   async function upload(event: FormEvent<HTMLFormElement>) {
@@ -91,7 +118,7 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
     if ((review && !drafts.some(draft => draft.id === target)) || (!review && kind === 'product' && !products.some(product => product.id === target))) {
       return setNotice(review ? 'Pilih draft yang tersedia.' : 'Pilih produk dari katalog profil.');
     }
-    const asset: Asset = {id: review ? `video:${target}` : crypto.randomUUID(), kind:review ? 'video' : kind, target, file};
+    const asset: Asset = {id: review ? `video:${target}` : crypto.randomUUID(), kind: review ? 'video' : kind, target, file};
     if (await mutate(store => store.put(asset), review ? 'Video siap ditinjau.' : 'Foto asli tersimpan.')) form.reset();
   }
 
@@ -117,62 +144,100 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
       await mutate(store => store.put(asset), 'Video selesai dan siap ditinjau.');
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Render lokal gagal.');
-    } finally {
-      setRendering(false);
-    }
+    } finally { setRendering(false); }
   }
 
-  return <>
-    {review && <section className="work-card">
-      <h2>Render storyboard</h2>
-      <p>Buat video vertikal 15 detik dari teks draft dan pilihan foto latar. Formatnya MP4 jika didukung browser, atau WebM. Render ulang mengganti video draft dan membuka kembali tinjauan.</p>
-      <form className="form-grid" onSubmit={render}>
-        <label>Draft<select name="draft" required defaultValue=""><option value="">Pilih draft</option>{drafts.map(draft=><option key={draft.id} value={draft.id}>{draft.brief.title}</option>)}</select></label>
-        {['Pembuka', 'Isi', 'Penutup'].map((label, index) => <label key={label}>Latar {label.toLowerCase()}<select name={`scene-${index}`}>
-          <option value="">Tanpa foto latar</option>{backgrounds.map(asset=><option key={asset.id} value={asset.id}>{asset.file.name}</option>)}
-        </select></label>)}
-        <button className="btn btn-dark" disabled={!assets || busy || rendering || !drafts.length}>{rendering ? 'Sedang merender…' : 'Buat video storyboard'}</button>
-      </form>
-    </section>}
-    {review && <section className="work-card">
-      <h2>Antrean tayang</h2>
-      <p>Draft terjadwal yang sudah lolos tinjauan. Gunakan file MP4 untuk unggah manual di TikTok Studio.</p>
-      {drafts.filter(draft => draft.scheduledAt && visible?.some(asset => asset.target === draft.id && asset.approved))
-        .sort((a,b)=>a.scheduledAt!.localeCompare(b.scheduledAt!)).map(draft=><p key={draft.id}>
-          {draft.brief.title} · {new Date(draft.scheduledAt!).toLocaleString('id-ID', {timeZone:'Asia/Jakarta'})} WIB
-        </p>)}
-      <a className="text-link" href="https://www.tiktok.com/tiktokstudio/upload" target="_blank" rel="noreferrer">Buka TikTok Studio</a>
-    </section>}
+  async function previewVideo(draftId: string) {
+    if (videoUrls[draftId]) return;
+    try {
+      const response = await fetch('/api/integrations/tiktok/schedule?preview=' + encodeURIComponent(draftId), {cache:'no-store'});
+      if (!response.ok) throw Error();
+      const blob = await response.blob();
+      if (!blob.size) throw Error();
+      setVideoUrls(current => ({...current, [draftId]: URL.createObjectURL(blob)}));
+    } catch { setQueueMessage('Video belum tersedia untuk pratinjau.'); }
+  }
+
+  const flowReady = !!flowStatus?.worker?.running && !!flowStatus.worker.renderer;
+  const scheduled = drafts.filter(draft => draft.scheduledAt);
+  const credits = flowStatus?.profiles?.reduce((sum, profile) => sum + (profile.accounts?.filter(account => account.credits > 0).length ?? 0), 0) ?? 0;
+
+  if (review && privateMode) return <>
     <section className="work-card">
-      <h2>{review ? 'Tinjau hasil render' : 'Foto produk dan latar'}</h2>
-      <p>{review ? 'Unggah hasil Google Flow atau render lain ke draft untuk meninjau video dan caption.' : 'Tautkan foto ke produk katalog atau simpan foto latar asli untuk digunakan saat menyiapkan footage.'}</p>
-      <p>Media tersimpan di browser ini.</p>
+      <h2>Produksi otomatis</h2>
+      <p role="status" aria-live="polite">{flowStatus === undefined ? 'Memeriksa Flow…' : flowReady ? 'Flow siap · produksi berjalan otomatis' : 'Flow offline · nyalakan PC dan AsKO Connector'}</p>
+      {tiktokReady === false && <p role="note">TikTok belum siap untuk posting privat.</p>}
+      {flowStatus?.worker?.lastError && <p role="alert"><code>{flowStatus.worker.lastError}</code></p>}
+      {queueMessage && <p role="status">{queueMessage}</p>}
+      <p className="compact-help">{credits} akun Flow punya kredit · video dirender saat PC menyala.</p>
+    </section>
+    <section className="work-card ai-team-card"><div className="section-title-row"><div><h2>Tim AI AsKO</h2><p>Karyawan AI bekerja berurutan dari brief sampai posting.</p></div><span className="tag">PC aktif</span></div><div className="ai-team-grid">{aiWorkers.map(([name,role],index)=>{const active=index===0||jobs.some(job=>job.state==='running');const done=jobs.some(job=>job.state==='done')&&index<5;return <div className="ai-worker" data-active={active&&!done} key={name}><span className="ai-worker-avatar">{name[0]}</span><div><strong>{name}</strong><small>{role}</small></div><b>{done?'Selesai':active?'Bekerja':'Menunggu'}</b></div>})}</div></section>
+    <section className="work-card">
+      <h2>Hasil & jadwal</h2>
+      {!scheduled.length && <p>Belum ada video terjadwal. <a className="text-link" href="/dashboard/brief">Buat briefing</a> untuk memulai.</p>}
+      {scheduled.map(draft => {
+        const job = jobs.find(item => item.draftId === draft.id);
+        return <article className="draft-preview" key={draft.id}>
+          <strong>{draft.brief.title}</strong>
+          <p>{wib.format(new Date(draft.scheduledAt!))} WIB · {draft.brief.duration} detik · {draft.brief.resolution ?? '720p'} · {job ? jobLabels[job.state] ?? job.state : 'Menunggu antrean'}</p>
+          <p style={{whiteSpace:'pre-wrap'}}>{draft.caption}</p>
+          {job?.error && <p role="alert"><code>{job.error}</code></p>}
+          {videoUrls[draft.id]
+            ? <video controls playsInline preload="metadata" style={{width:'100%', maxWidth:320, maxHeight:420, objectFit:'contain'}} src={videoUrls[draft.id]}/>
+            : job?.state === 'done' && <button type="button" className="btn btn-outline" onClick={() => void previewVideo(draft.id)}>Pratinjau video</button>}
+        </article>;
+      })}
+    </section>
+    <details className="work-card">
+      <summary>Unggah video manual</summary>
+      <p>Unggah hasil render Flow atau MP4 lain ke draft untuk ditinjau.</p>
       <form className="form-grid" onSubmit={upload}>
-        {!review && <label>Jenis foto<select value={kind} onChange={event=>setKind(event.target.value === 'background' ? 'background' : 'product')}>
-          <option value="product">Foto produk</option><option value="background">Foto latar asli</option>
-        </select></label>}
-        {(review || kind === 'product') && <label>{review ? 'Draft' : 'Produk'}<select name="target" required defaultValue="">
-          <option value="">{review ? 'Pilih draft' : 'Pilih produk'}</option>
-          {review ? drafts.map(draft=><option key={draft.id} value={draft.id}>{draft.brief.title}</option>) : products.map(product=><option key={product.id} value={product.id}>{product.name}</option>)}
-        </select></label>}
-        <label>{review ? 'File video' : 'File foto'}<input type="file" name="file" required accept={(review ? videoTypes : photoTypes).join(',')}/></label>
-        <button className="btn btn-dark" disabled={!assets || busy || rendering || (review ? !drafts.length : kind === 'product' && !products.length)}>{review ? 'Simpan video ke draft' : 'Simpan foto'}</button>
+        <label>Draft<select name="target" required defaultValue=""><option value="">Pilih draft</option>{drafts.map(draft => <option key={draft.id} value={draft.id}>{draft.brief.title}</option>)}</select></label>
+        <label>File video<input type="file" name="file" required accept={videoTypes.join(',')}/></label>
+        <button className="btn btn-dark" disabled={!assets || busy || rendering || !drafts.length}>Simpan video ke draft</button>
       </form>
       {notice && <p role="status">{notice}</p>}
+      {visible?.map(asset => <article className="work-card" key={asset.id}><Preview asset={asset}/></article>)}
+    </details>
+  </>;
+
+  if (review) return <>
+    <section className="work-card">
+      <h2>Pratinjau demo</h2>
+      <p>Mode demo merender kartu storyboard di browser. Produksi privat memakai Google Flow.</p>
+      <form className="form-grid" onSubmit={render}>
+        <label>Draft<select name="draft" required defaultValue=""><option value="">Pilih draft</option>{drafts.map(draft => <option key={draft.id} value={draft.id}>{draft.brief.title}</option>)}</select></label>
+        {['Pembuka', 'Isi', 'Penutup'].map((label, index) => <label key={label}>Latar {label.toLowerCase()}<select name={`scene-${index}`}>
+          <option value="">Tanpa foto latar</option>{backgrounds.map(asset => <option key={asset.id} value={asset.id}>{asset.file.name}</option>)}
+        </select></label>)}
+        <button className="btn btn-dark" disabled={!assets || busy || rendering || !drafts.length}>{rendering ? 'Sedang merender…' : 'Buat pratinjau demo'}</button>
+      </form>
+      {notice && <p role="status">{notice}</p>}
+      {visible?.map(asset => <article className="work-card" key={asset.id}><h3>{drafts.find(item => item.id === asset.target)?.brief.title}</h3><Preview asset={asset}/></article>)}
     </section>
-    {visible?.map(asset => {
-      const draft = drafts.find(item => item.id === asset.target);
-      const product = products.find(item => item.id === asset.target);
-      return <article key={asset.id} className="work-card">
-        <h2>{draft?.brief.title ?? asset.file.name}</h2>
-        <p>{review ? (asset.approved ? 'Lolos tinjauan' : 'Perlu ditinjau') : asset.kind === 'background' ? 'Foto latar asli' : product?.name ?? 'Foto produk tersimpan'}</p>
-        <Preview asset={asset}/>
-        {draft && <p>{draft.caption}</p>}
-        {review && <button className="btn btn-outline" type="button" disabled={busy || rendering} onClick={()=>mutate(store=>store.put({...asset, approved:!asset.approved}), asset.approved ? 'Tinjauan dibuka kembali.' : 'Video ditandai lolos tinjauan.')}>
-          {asset.approved ? 'Buka kembali tinjauan' : 'Tandai lolos tinjauan'}
-        </button>}{' '}
-        <button className="btn btn-outline" type="button" disabled={busy || rendering} onClick={()=>mutate(store=>store.delete(asset.id), 'File dilepas.')}>Lepas file</button>
-      </article>;
-    })}
+  </>;
+
+  return <>
+    <section className="work-card">
+      <h2>Foto produk dan latar</h2>
+      <p>Foto produk dan latar dipakai saat produksi. Media tersimpan di browser ini.</p>
+      <form className="form-grid" onSubmit={upload}>
+        <label>Jenis foto<select value={kind} onChange={event => setKind(event.target.value === 'background' ? 'background' : 'product')}>
+          <option value="product">Foto produk</option><option value="background">Foto latar asli</option>
+        </select></label>
+        {kind === 'product' && <label>Produk<select name="target" required defaultValue=""><option value="">Pilih produk</option>{products.map(product => <option key={product.id} value={product.id}>{product.name}</option>)}</select></label>}
+        <label>File foto<input type="file" name="file" required accept={photoTypes.join(',')}/></label>
+        <button className="btn btn-dark" disabled={!assets || busy || rendering || (kind === 'product' && !products.length)}>Simpan foto</button>
+      </form>
+      {notice && <p role="status">{notice}</p>}
+      {visible?.map(asset => {
+        const product = products.find(item => item.id === asset.target);
+        return <article className="work-card" key={asset.id}>
+          <p>{asset.kind === 'background' ? 'Foto latar asli' : product?.name ?? 'Foto produk tersimpan'}</p>
+          <Preview asset={asset}/>
+          <button className="btn btn-outline" type="button" disabled={busy || rendering} onClick={() => mutate(store => store.delete(asset.id), 'File dilepas.')}>Lepas file</button>
+        </article>;
+      })}
+    </section>
   </>;
 }

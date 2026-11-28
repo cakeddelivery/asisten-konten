@@ -1,0 +1,137 @@
+// AI copywriter for captions and video prompts. When the provider is unreachable or answers with
+// something unusable, callers fall back to the local templates, so production never stalls on copy.
+const providerUrl = (process.env.ASKO_AI_URL ?? 'https://api.kelontongai.id/v1').replace(/\/$/, '');
+const providerModel = process.env.ASKO_AI_MODEL ?? 'deepseek-v4.1-flash';
+const apiKey = () => process.env.ASKO_AI_API_KEY;
+export const aiCopywriterConfigured = () => !!apiKey();
+
+type BriefLike = { title: string; goal: string; audience: string; tone?: string; persona: string; cta: string; restrictions?: string };
+type ProductLike = { name: string; knowledge: string; category?: string };
+
+function chat(messages: {role:'system'|'user'; content:string}[], maxTokens = 900) {
+  const key = apiKey();
+  if (!key) return Promise.resolve(undefined);
+  // The provider occasionally answers with an empty message; a short pause and up to three tries make a result reliable.
+  const attempt = () => fetch(providerUrl + '/chat/completions', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key },
+    body: JSON.stringify({ model: providerModel, messages, temperature: 0.7, max_tokens: maxTokens, response_format: {type:'json_object'} }),
+    signal: AbortSignal.timeout(25_000),
+    redirect: 'error',
+  }).then(async response => {
+    if (!response.ok) throw Error('ai_copy_unavailable');
+    const data = await response.json();
+    const text = data?.choices?.[0]?.message?.content;
+    if (typeof text === 'string' && text.trim()) return text.trim();
+    throw Error('ai_copy_empty');
+  }).catch(() => undefined);
+  const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+  return (async () => {
+    for (let tries = 0; tries < 3; tries++) {
+      const result = await attempt();
+      if (result) return result;
+      if (tries < 2) await wait(700 * (tries + 1));
+    }
+    return undefined;
+  })();
+}
+const str = (value: unknown) => typeof value === 'string' ? value.trim() : '';
+const tag = (value: unknown) => '#' + str(value).replace(/^#+/, '').replace(/[\s#,]+/g, '');
+
+export function cleanAiCaption(value: string) {
+  return value.replace(/#dibuatdengan[ \t]*ai(?![\p{L}\p{N}_])/giu, '').trim().slice(0, 1800);
+}
+
+export async function aiCaption(brief: BriefLike, product?: ProductLike) {
+  const answer = await chat([
+    { role: 'system', content: 'Kamu copywriter TikTok Indonesia yang menulis caption penjualan yang relevan dan menarik. Jawab HANYA dengan JSON objek, tanpa teks lain.' },
+    { role: 'user', content: [
+      'Buat caption TikTok Indonesia untuk video singkat berikut.', '',
+      'Produk/judul: ' + (product?.name ?? brief.title),
+      'Kategori: ' + (product?.category ?? '-'),
+      'Deskripsi produk: ' + (product?.knowledge ?? '-'),
+      'Tujuan video: ' + brief.goal,
+      'Untuk siapa: ' + brief.audience,
+      'Nada: ' + (brief.tone ?? 'Santai'),
+      'Ajakan: ' + brief.cta,
+      'Batasan: ' + (brief.restrictions ?? '-'), '',
+      'Aturan:',
+      '- Pembuka (hook) 1 kalimat yang langsung menarik perhatian target.',
+      '- Isi 1-2 kalimat manfaat atau detail SPESIFIK dari deskripsi produk, bukan basa-basi.',
+      '- Ajakan singkat sesuai kolom Ajakan.',
+      '- 3-5 hashtag spesifik: produk, kategori, manfaat, dan kota bila ada. Tanpa hashtag generik (#fyp, #viral, #foryou, #tiktok).',
+      '- Tanpa klaim yang tidak ada di deskripsi produk.',
+      'JSON: {"hook": string, "body": string, "cta": string, "hashtags": string[]}',
+    ].join('\n') },
+  ], 500);
+  let parsed: {hook?: unknown; body?: unknown; cta?: unknown; hashtags?: unknown} = {};
+  try { parsed = JSON.parse(answer ?? ''); } catch { /* fall back to the template */ }
+  const hashtags = Array.isArray(parsed.hashtags) ? parsed.hashtags.slice(0, 5).map(tag).filter(item => item.length > 1) : [];
+  const result = [str(parsed.hook), str(parsed.body), str(parsed.cta), hashtags.join(' ')].filter(Boolean).join('\n\n');
+  return str(parsed.hook) && result.length >= 30 ? cleanAiCaption(result) : undefined;
+}
+
+export type AiClipPlan = { seconds: number; action: string; dialogue: string; camera: string };
+
+export type AiDirection = { lines: string[]; product_notes: string };
+
+// Spoken Indonesian lines and product facts for the video. The prompt planner keeps its tested timeline and
+// uses each line in the beat whose speech window it fits.
+export async function aiVideoDirection(brief: BriefLike, product: ProductLike | undefined) {
+  const answer = await chat([
+    { role: 'system', content: 'Kamu penulis naskah video TikTok Indonesia. Jawab HANYA dengan JSON objek, tanpa teks lain.' },
+    // Kept short on purpose: this provider answers the short form reliably and may return nothing for a long one.
+    { role: 'user', content: [
+      'Tulis naskah lisan video TikTok tentang ' + (product?.name ?? brief.title) + '.',
+      'Produk: ' + (product?.knowledge ?? brief.goal).slice(0, 400),
+      'Nada: ' + (brief.tone ?? 'Santai') + '. Audiens: ' + brief.audience.slice(0, 80) + '.',
+      'Ajakan di akhir: ' + brief.cta + '.',
+      'Aturan: "lines" berisi 5-6 kalimat Bahasa Indonesia pendek (maksimal 9 kata), tanpa bahasa Inggris, tanpa klaim di luar deskripsi produk, kalimat terakhir adalah ajakan sesuai kolom Ajakan.',
+      '"product_notes" adalah SATU kalimat ringkas FAKTA PRODUK dari deskripsi (bukan ringkasan tugas), maksimal 20 kata.',
+      'Jawab hanya JSON: {"lines": string[], "product_notes": string}',
+    ].join('\n') },
+  ], 500);
+  let parsed: {lines?: unknown; product_notes?: unknown} = {};
+  try { parsed = JSON.parse(answer ?? ''); } catch { /* no direction: the scripted lines are used */ }
+  const lines = Array.isArray(parsed.lines) ? parsed.lines.map(line => str(line).slice(0, 160)).filter(line => line && !/\b(the|and|with|this|that|please|click|check)\b/i.test(line)).slice(0, 8) : [];
+  // The model sometimes describes its own task instead of the product; only a short, factual-looking note is used.
+  const rawNotes = str(parsed.product_notes);
+  const notes = (rawNotes.length <= 200 && !/kalimat|naskah|video|audiens|alur/i.test(rawNotes) ? rawNotes : '').slice(0, 300);
+  // The product description is always a safe source of facts, so a bad note never loses the AI's spoken lines.
+  const product_notes = notes || (product?.knowledge ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  return lines.length >= 3 && product_notes ? { lines, product_notes } satisfies AiDirection : undefined;
+}
+
+export async function aiVideoPrompt(brief: BriefLike, product: ProductLike | undefined, options: {duration: number; resolution: string; voice: 'female'|'male'}) {
+  const answer = await chat([
+    { role: 'system', content: 'Kamu sutradara video AI Indonesia. Jawab HANYA dengan JSON objek, tanpa teks lain.' },
+    { role: 'user', content: [
+      'Tulis rancangan klip untuk video vertikal 9:16 (Google Flow / Veo) dari brief berikut.', '',
+      'Produk/judul: ' + (product?.name ?? brief.title),
+      'Deskripsi produk: ' + (product?.knowledge ?? '-'),
+      'Tujuan: ' + brief.goal,
+      'Audiens: ' + brief.audience,
+      'Nada: ' + (brief.tone ?? 'Santai'),
+      'Ajakan di akhir: ' + brief.cta,
+      'Karakter: ' + (options.voice === 'male' ? 'laki-laki Indonesia akhir 20-an' : 'perempuan Indonesia akhir 20-an') + ', karakter yang sama tampil di seluruh klip.',
+      'Durasi total ' + options.duration + ' detik, resolusi ' + options.resolution + '. Setiap klip 3-10 detik, maksimal 4 klip, total TEPAT ' + options.duration + ' detik.', '',
+      'Aturan:',
+      '- Klip pertama langsung aksi konkret di detik pertama; tidak ada karakter diam atau berjalan kosong.',
+      '- Tiap klip satu aksi dengan awal dan akhir, satu teknik kamera, satu kalimat dialog Bahasa Indonesia yang selesai sebelum klip berakhir.',
+      '- Tanpa teks di layar, tanpa subtitle, tanpa logo, tanpa musik.',
+      'JSON: {"clips": [{"seconds": number, "action": string, "dialogue_id": string, "camera": string}]}',
+    ].join('\n') },
+  ], 700);
+  let clips: unknown;
+  try { clips = JSON.parse(answer ?? '').clips; } catch { /* fall back to the scripted planner */ }
+  if (!Array.isArray(clips) || clips.length < 1 || clips.length > 4) return undefined;
+  const plan: AiClipPlan[] = clips.map(clip => ({
+    seconds: Number((clip as {seconds?: unknown}).seconds),
+    action: str((clip as {action?: unknown}).action).slice(0, 500),
+    dialogue: str((clip as {dialogue_id?: unknown}).dialogue_id).slice(0, 200),
+    camera: str((clip as {camera?: unknown}).camera).slice(0, 80),
+  }));
+  if (plan.some(clip => !(clip.seconds >= 3 && clip.seconds <= 10) || !clip.action || !clip.dialogue)) return undefined;
+  if (plan.reduce((sum, clip) => sum + clip.seconds, 0) !== options.duration) return undefined;
+  return plan;
+}

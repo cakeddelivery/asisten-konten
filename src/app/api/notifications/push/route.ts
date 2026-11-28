@@ -1,0 +1,6 @@
+import {accessMode,authorized,denied,privateHeaders} from '@/lib/private-access';
+import {pushPublicKey,removePushSubscription,savePushSubscription} from '@/lib/push-notifications';
+function gate(r:Request){if(accessMode()!=='private')return denied(503);if(!authorized(r.headers.get('authorization')))return denied(401);}
+export async function GET(r:Request){const x=gate(r);if(x)return x;return Response.json({publicKey:pushPublicKey()},{headers:privateHeaders});}
+export async function POST(r:Request){const x=gate(r);if(x)return x; if(r.headers.get('origin')!==process.env.ASKO_PRIVATE_ORIGIN)return Response.json(null,{status:403}); const b=await r.json().catch(()=>null); if(!b?.endpoint||!b.keys?.p256dh||!b.keys?.auth)return Response.json({code:'invalid_subscription'},{status:400,headers:privateHeaders}); savePushSubscription(b); return Response.json({ok:true},{headers:privateHeaders});}
+export async function DELETE(r:Request){const x=gate(r);if(x)return x;const b=await r.json().catch(()=>null);if(typeof b?.endpoint!=='string')return Response.json({code:'invalid_subscription'},{status:400,headers:privateHeaders});removePushSubscription(b.endpoint);return Response.json({ok:true},{headers:privateHeaders});}

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { isShop, jakartaWeek } from './catalog';
+import { isShop } from './catalog';
 import { personaCTAs } from './domain';
 import { plans } from './plans';
 
@@ -19,6 +19,8 @@ const persona = z.enum(['SELLER','AFFILIATOR','SERVICE','UMKM_OFFLINE']);
 const profile = z.strictObject({
   name: required(80), persona, category: z.string().max(80),
   address: z.string().max(200), hours: z.string().max(100),
+  // Who speaks in this account's videos. Follows the character: a woman or a man, never a separate switch.
+  voice: z.enum(['female','male']).optional(),
 }).refine(item => item.persona !== 'UMKM_OFFLINE' || !!(item.category.trim() && item.address.trim() && item.hours.trim()));
 const product = z.strictObject({
   id: z.uuid(), persona, category: z.string().max(80), name: required(100),
@@ -28,28 +30,53 @@ const product = z.strictObject({
   (!isShop(item.persona) || ((!!item.target || !!item.shopId) && /^\d*$/.test(item.shopId))));
 const brief = z.strictObject({
   title: required(100), persona, goal: required(200), audience: required(200), tone: required(100),
-  duration: z.enum(['15','30','60']), restrictions: required(300), cadence: required(150), cta: required(80),
+  duration: z.enum(['10','15','20','25','30']),
+  // Video resolution in Flow. Optional so briefs saved before it existed still load; they are 720p.
+  resolution: z.enum(['360p','720p']).optional(), restrictions: required(300), cadence: required(150), cta: required(80),
 }).refine(item => personaCTAs[item.persona].includes(item.cta));
 const draft = z.strictObject({
   id: z.uuid(), brief, caption: required(1820), scheduledAt: z.iso.datetime().optional(),
+  // The TikTok account this video is produced for. Optional so drafts saved before multi-account support still load.
+  tiktokAccountId: z.string().min(1).max(200).optional(),
+  // Creative direction written by the AI copywriter for this video: Indonesian spoken lines and product facts.
+  direction: z.strictObject({
+    lines: z.array(z.string().trim().min(1).max(160)).max(8),
+    product_notes: z.string().trim().max(300),
+  }).optional(),
   product: product.optional(), automatedAt: z.number().int().nonnegative().max(8.64e15).optional(), trend: z.boolean().optional(),
 }).refine(item => (!item.product || item.product.persona === item.brief.persona) &&
   (item.automatedAt === undefined || !!item.scheduledAt));
+export const productionProfile = z.strictObject({
+  accountId: z.string().min(1).max(200),
+  videosPerDay: z.union([z.literal(1), z.literal(3), z.literal(5), z.literal(10)]),
+  duration: z.enum(['10','15','20','25','30']), resolution: z.enum(['360p','720p']),
+  recommendedTimes: z.array(z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)).min(1).max(10), enabled: z.boolean(),
+});
 
 export const workspaceSchema = z.strictObject({
   profile, drafts: z.array(draft).max(plans[0].videos),
+  // Subscription is a workspace-level setting (not a TikTok account setting). Existing workspaces default to Free.
+  plan: z.enum(['FREE','BASIC','PRO','BUSINESS']).default('FREE'),
+  production: z.strictObject({
+    videosPerDay: z.number().int().min(1).max(50),
+    recommendedTimes: z.array(z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)).min(1).max(12),
+    enabled: z.boolean(),
+  }).optional(),
+  productionProfiles: z.array(productionProfile).max(20).optional(),
   flowAccounts: z.array(z.strictObject({
     email: z.email().max(254).toLowerCase(),
     credits: z.number().int().min(0).max(1_000_000),
     updatedAt: z.iso.datetime(),
+    sessionId: z.enum(['A','B']).optional(),
+    status: z.enum(['CONNECTED','REAUTH_REQUIRED','UNAVAILABLE']).optional(),
   })).max(100).optional(),
   affiliate: z.string().regex(/^ASKO[A-F0-9]{8}$/).optional(), products: z.array(product).max(100).optional(),
 }).superRefine((workspace, ctx) => {
-  const weeks = workspace.drafts.flatMap(item => item.scheduledAt ? [jakartaWeek(Date.parse(item.scheduledAt))] : []);
   const ids = [workspace.drafts, workspace.products ?? []];
   const emails = (workspace.flowAccounts ?? []).map(account => account.email);
+  const slots = workspace.drafts.flatMap(item => item.scheduledAt ? [Date.parse(item.scheduledAt)] : []);
   if (new Set(emails).size !== emails.length) ctx.addIssue({code:'custom', path:['flowAccounts'], message:'Akun Flow duplikat.'});
-  if (new Set(weeks).size !== weeks.length || ids.some(items => new Set(items.map(item => item.id)).size !== items.length)) {
+  if (new Set(slots).size !== slots.length || ids.some(items => new Set(items.map(item => item.id)).size !== items.length)) {
     ctx.addIssue({code:'custom', message:'ID atau slot jadwal duplikat.'});
   }
 });
@@ -57,4 +84,5 @@ export const workspaceSchema = z.strictObject({
 export type WorkspaceData = z.input<typeof workspaceSchema>;
 export const initialWorkspace: WorkspaceData = {
   profile: {name:'Studio Demo',persona:'SELLER',category:'Kuliner',address:'',hours:''}, drafts:[],
+  production: {videosPerDay: 5, recommendedTimes: ['09:00','12:00','15:00','19:00','21:00'], enabled: true},
 };

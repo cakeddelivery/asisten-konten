@@ -1,0 +1,25 @@
+// Types for flow-prompt.mjs (a plain JavaScript module), so TypeScript callers and tests know what it returns.
+export type CastMember = { name: string; label: string; subject: string; possessive: string; woman: string; person: string };
+export type Scene = {
+  type: 'video'; model: string; aspect_ratio: '9:16'; resolution: '360p' | '720p'; duration: number; variants: number;
+  reference_images: string[]; technique: string; on_screen_text: boolean; prompt: string;
+};
+export type Plan = {
+  scenes: Scene[]; duration?: number; error?: 'invalid_duration'; plan: string; character: string; voice: string;
+  hookLine: string; estimatedCredits: number; clips: number;
+};
+export type BriefInput = { title?: string; goal?: string; audience?: string; tone?: string; persona?: string;
+  restrictions?: string; cta?: string; duration?: string | number; voice?: 'female' | 'male';
+  direction?: { lines?: string[]; product_notes?: string } };
+export const indonesianRule: string;
+export const videoDurations: number[];
+export const minClipSeconds: number;
+export const maxClipsPerVideo: number;
+export const maxClipSeconds: number;
+export const cast: Record<'female' | 'male', CastMember>;
+export function castFor(value: unknown): CastMember;
+export function flowCredits(seconds: number, resolution: '360p' | '720p'): number;
+export function speechSeconds(line: string): number;
+export type Beat = { weight?: number; text: string; line?: string; sayFirst?: boolean };
+export function planVideo(beats: Beat[], seconds: number, maxClips?: number): { seconds: number; beats: { beat: Beat; seconds: number }[]; durations: number[] }[] | null;
+export function buildScenes(brief: BriefInput, options?: { duration?: number; resolution?: '360p' | '720p'; character?: string; voice?: 'female' | 'male' }): Plan;

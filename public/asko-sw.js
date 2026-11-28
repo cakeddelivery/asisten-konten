@@ -1,0 +1,2 @@
+self.addEventListener('push',event=>{const data=event.data?.json()??{title:'AsKO',body:'Ada pembaruan AsKO'};event.waitUntil(self.registration.showNotification(data.title,{body:data.body,tag:data.tag??'asko'}));});
+self.addEventListener('notificationclick',event=>{event.notification.close();event.waitUntil(self.clients.openWindow('/dashboard'))});

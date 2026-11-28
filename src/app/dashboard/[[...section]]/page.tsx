@@ -2,7 +2,8 @@ import { notFound } from 'next/navigation';
 import { headers } from 'next/headers';
 import { Workspace } from '@/components/workspace';
 import { accessMode, authorized } from '@/lib/private-access';
-import { tiktokDisplayName, tiktokStatus } from '@/lib/tiktok';
+import { listTikTokAccounts, tiktokAccount, tiktokAccountId, tiktokConfigurationStatus, tiktokStatus } from '@/lib/tiktok';
+import { flowConnectUrl } from '@/lib/flow-connect';
 
 export const dynamic = 'force-dynamic';
 
@@ -17,9 +18,20 @@ export default async function Dashboard({ params, searchParams }: {
   const showTikTok = mode === 'private' && (!section[0] || section[0] === 'settings');
   const result = section[0] === 'settings' ? (await searchParams).tiktok : undefined;
   const tiktok = showTikTok ? tiktokStatus() : 'disconnected';
-  const name = section[0] === 'settings' && (tiktok === 'connected' || tiktok === 'expired')
-    ? await tiktokDisplayName() : undefined;
+  const accountId = mode === 'private' && (tiktok === 'connected' || tiktok === 'expired') ? tiktokAccountId() : undefined;
+  const account = section[0] === 'settings' && (tiktok === 'connected' || tiktok === 'expired')
+    ? await tiktokAccount() : undefined;
+  const accounts = mode === 'private' ? await listTikTokAccounts() : [];
   return <Workspace section={section[0] ?? 'overview'} privateMode={mode==='private'}
-    tiktok={tiktok} tiktokName={name}
+    flowPilot={mode === 'private' && !!process.env.ASKO_FLOW_PILOT_DIR}
+    flowConnectHref={mode === 'private' && section[0] === 'settings'
+      ? process.env.NODE_ENV === 'development'
+        ? (process.env.ASKO_FLOW_CONNECT_URL ?? 'http://127.0.0.1:8787')
+        : flowConnectUrl()
+      : undefined}
+    tiktok={tiktok} tiktokAccount={account}
+    tiktokAccountId={accountId}
+    tiktokAccounts={accounts}
+    tiktokSetup={tiktokConfigurationStatus()}
     tiktokResult={typeof result === 'string' ? result : undefined}/>;
 }

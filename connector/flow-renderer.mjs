@@ -1,0 +1,198 @@
+import { createRequire } from "node:module";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { buildScenes, flowCredits, maxClipsPerVideo, videoDurations } from "./flow-prompt.mjs";
+
+// Renders a job's clip in Google Flow by driving the proven Flow pilot over its MCP SDK, the same way
+// scripts/flow-rani-pilot.mjs does. Credits are never spent blindly: the session's balance is read first and
+// Flow's own quote is checked against max_credits by the pilot before anything is generated.
+export const renderDefaults = { pilot: "", output: "", character: "", waitSeconds: 20, attempts: 24 };
+
+function fail(code, extra = {}) { return Object.assign(new Error(code), { fail: true, ...extra }); }
+
+// A prompt Flow refused on policy grounds is retried once in a calmer wording. Google does not say which phrase
+// tripped its filter, so the retry removes the wording most often flagged in a close-up of a person (the slap/clap
+// "so the sound hits first", pores and imperfections, the "real voice and the real sound of the action") while
+// keeping the same action, line and timing. Nothing else about the scene changes.
+function calmPrompt(prompt) {
+  return prompt
+    .replace(/,? right up close to the lens, so the sound hits first/g, ', close to the lens')
+    .replace(/,? hard enough to make the frame shake/g, '')
+    .replace(/hard enough to make the frame shake,?/g, '')
+    .replace(/true-to-life skin with visible pores and small imperfections, /g, 'natural skin, ')
+    .replace(/realistic hands with five fingers, /g, 'natural hands, ')
+    .replace(/her real voice and the real sound of the action \(the slap, the click, the pour\)/g, 'her own voice')
+    .replace(/his real voice and the real sound of the action \(the slap, the click, the pour\)/g, 'his own voice')
+    .replace(/slams /g, 'sets ')
+    .replace(/with a satisfying slap/g, 'gently')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+// Lazily imports the pilot's MCP client from the pilot's own node_modules and attaches to the connector's Chrome.
+async function clientFor(settings, profile) {
+  if (!settings.pilot) throw fail("pilot_not_configured");
+  const require = createRequire(join(settings.pilot, "package.json"));
+  const { Client } = require("@modelcontextprotocol/sdk/client/index.js");
+  const { StdioClientTransport } = require("@modelcontextprotocol/sdk/client/stdio.js");
+  const client = new Client({ name: "asko-local-connector", version: "1" });
+  // The pilot attaches to an already-running Chrome over FLOW_MCP_CDP_PORT. The connector launched that Chrome
+  // (its own profile directory and CDP port), so only the port is passed: FLOW_MCP_HOME is left alone, because
+  // it tells the pilot where to launch a *new* Chrome and would otherwise open a second browser on the same profile.
+  if (!Number.isInteger(profile?.cdpPort)) throw fail("profile_port_missing");
+  const env = { FLOW_MCP_OUTPUT: settings.output, FLOW_MCP_CDP_PORT: String(profile.cdpPort) };
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [join(settings.pilot, "dist", "index.js")], cwd: settings.pilot, env }));
+  return client;
+}
+
+export function createRenderer(options = {}) {
+  const settings = { ...renderDefaults, ...options };
+  // A test supplies its own MCP client factory; production uses the pilot's SDK (clientFor below).
+  const connect = options.connect ?? clientFor;
+  const includeReferences = options.includeReferences !== false;
+
+  async function callTool(client, name, args = {}) {
+    const response = await client.callTool({ name, arguments: args });
+    if (response.isError) throw fail(String(response.content[0]?.text ?? name).slice(0, 120));
+    return JSON.parse(response.content[0].text);
+  }
+
+  async function render(job, profile) {
+    if (!job?.brief) throw fail("brief_missing");
+    const duration = Number(job.duration);
+    // Only the lengths the server offers: anything else could not be planned into whole clips.
+    if (!videoDurations.includes(duration)) throw fail("invalid_duration");
+    const resolution = job.resolution === "360p" ? "360p" : "720p";
+    // WHO speaks comes from the account's profile (job.brief.voice), so the voice follows the character chosen
+    // there. settings.character may still name the Flow character to use; it cannot change the gender.
+    const voice = job.brief.voice === "male" ? "male" : "female";
+    const planned = buildScenes({ ...job.brief, cta: job.brief.cta ?? "" }, { duration, resolution, voice, character: settings.character });
+    if (planned.error || !planned.scenes?.length) throw fail("invalid_duration");
+    const { scenes, character } = planned;
+    const sceneCredits = scene => flowCredits(scene.duration, resolution);
+    const needed = scenes.reduce((sum, scene) => sum + sceneCredits(scene), 0);
+    if (scenes.length > maxClipsPerVideo) throw fail("too_many_scenes");
+    const client = await connect(settings, profile);
+    try {
+      // Read the balance first: a job must not start if the account cannot pay for the whole video.
+      const { flow } = await callTool(client, "flow_status");
+      if (!flow?.signedIn || !flow?.inProject) throw fail("flow_not_ready");
+      if (!Number.isFinite(flow.credits_remaining) || flow.credits_remaining < needed) throw fail("insufficient_credits");
+
+      const project = "AsKO-" + job.id.slice(0, 8);
+      // One call for the whole video: the pilot runs the scenes one at a time, each capped by its own quote.
+      const queued = await callTool(client, "flow_generate", { project, scenes: scenes.map(scene => ({
+        type: "video", model: scene.model, aspect_ratio: scene.aspect_ratio, resolution,
+        duration: scene.duration, variants: 1, max_credits: sceneCredits(scene), retries: 0,
+        ...(includeReferences && scene.reference_images ? { reference_images: scene.reference_images } : {}),
+        technique: scene.technique, on_screen_text: false, prompt: scene.prompt,
+      })) });
+      const ids = (queued?.jobs ?? []).map(item => item.id).filter(Boolean);
+      if (ids.length !== scenes.length) throw fail("flow_queue_failed");
+
+      // flow_wait returns within ~40 s even while running; keep asking until every scene is finished.
+      let state;
+      for (let attempt = 0; attempt < settings.attempts; attempt++) {
+        state = await callTool(client, "flow_wait", { job_ids: ids, timeout_seconds: settings.waitSeconds });
+        if (state?.finished) break;
+      }
+      // Results come back per job and are matched to scenes by id. A multi-scene video must not be assembled from
+      // guessed positions (scenes could come back out of order), so a missing id is an error there; a single scene
+      // has only one possible match and takes the first result.
+      const answered = Array.isArray(state?.jobs) ? state.jobs : [];
+      const byId = new Map(answered.filter(item => item?.id).map(item => [item.id, item]));
+      const results = ids.map((id, index) => byId.get(id) ?? (ids.length === 1 ? answered[index] : undefined));
+      if (results.some(item => !item)) throw fail("flow_result_mismatch");
+      // What Flow charged for the scenes it DID finish is reported even when the video as a whole fails, so the
+      // credits that left the account are never lost from the record.
+      const spent = results.reduce((sum, item) => sum + (Number.isFinite(item?.credits) ? item.credits : 0), 0);
+      const partialBilling = (extra = {}) => ({ scenes: results.map((item, index) => ({ scene: index + 1,
+        seconds: scenes[index].duration, estimated: sceneCredits(scenes[index]), charged: Number.isFinite(item?.credits) ? item.credits : null,
+        status: item?.status ?? 'missing' })), estimated: needed, charged: spent, balanceBefore: flow?.credits_remaining, ...extra });
+      const refused = results.filter(item => item?.status === "failed" && /polic/i.test(String(item?.error ?? "")));
+      // One retry at most: a second refusal means the brief itself needs other wording, not a third attempt.
+      if (refused.length) {
+        // Retry only the refused scenes, in a calmer wording; the finished ones are kept as they are.
+        const keep = results.map((item, index) => item?.status === "done" && item.files?.length ? { item, index } : null);
+        const retryScenes = scenes.filter((_, index) => !(keep[index]?.item));
+        const retryIds = ids.filter((_, index) => !(keep[index]?.item));
+        const again = await callTool(client, "flow_generate", { project, scenes: retryScenes.map(scene => ({
+          type: "video", model: scene.model, aspect_ratio: scene.aspect_ratio, resolution,
+          duration: scene.duration, variants: 1, max_credits: sceneCredits(scene), retries: 0,
+          ...(includeReferences && scene.reference_images ? { reference_images: scene.reference_images } : {}),
+          technique: scene.technique, on_screen_text: false, prompt: calmPrompt(scene.prompt),
+        })) }).catch(() => undefined);
+        const retryJobIds = (again?.jobs ?? []).map(item => item.id).filter(Boolean);
+        if (retryJobIds.length === retryScenes.length) {
+          let retryState;
+          for (let attempt = 0; attempt < settings.attempts; attempt++) {
+            retryState = await callTool(client, "flow_wait", { job_ids: retryJobIds, timeout_seconds: settings.waitSeconds });
+            if (retryState?.finished) break;
+          }
+          const retryById = new Map((Array.isArray(retryState?.jobs) ? retryState.jobs : []).filter(item => item?.id).map(item => [item.id, item]));
+          let retryIndex = 0;
+          const merged = results.map((item, index) => keep[index]?.item ? item : (retryById.get(retryJobIds[retryIndex++]) ?? item));
+          const stillRefused = merged.some(item => item?.status !== "done" || !item?.files?.length);
+          if (!stillRefused) {
+            const final = merged;
+            const clips = [];
+            const billing = [];
+            for (const [index, item] of final.entries()) {
+              const file = item.files.find(name => /\.(mp4|mov)$/i.test(name));
+              if (!file) throw fail("flow_file_missing", { billing: partialBilling() });
+              const bytes = new Uint8Array(await readFile(file));
+              if (!bytes.length) throw fail("flow_file_empty", { billing: partialBilling() });
+              clips.push({ bytes, duration: scenes[index].duration, file });
+              billing.push({ scene: index + 1, seconds: scenes[index].duration, estimated: sceneCredits(scenes[index]),
+                charged: Number.isFinite(item.credits) ? item.credits : null, retried: !keep[index]?.item });
+            }
+            // Every clip Flow ever finished is paid for: the ones kept from the first pass and the retried ones.
+            const totalCharged = billing.reduce((sum, item) => sum + (item.charged ?? 0), 0)
+              + refused.reduce((sum, item) => sum + (Number.isFinite(item?.credits) ? item.credits : 0), 0);
+            const after = await callTool(client, "flow_status").then(r => r?.flow?.credits_remaining, () => undefined);
+            return { clips, character, voice: planned.voice, plan: planned.plan, hookLine: planned.hookLine,
+              billing: { scenes: billing, estimated: needed, charged: totalCharged, balanceBefore: flow?.credits_remaining, balanceAfter: after, retried: true },
+              credits: totalCharged, files: clips.map(clip => clip.file) };
+          }
+        }
+      }
+      const broken = results.find(item => item?.status !== "done" || !item?.files?.length);
+      if (!state?.finished || broken) {
+        // A job that is still queued/running when the wait ran out is reported as a timeout, not by its raw status.
+        const reason = broken?.error ?? (broken && broken.status !== 'done' && broken.status !== 'failed' ? 'flow_render_timeout'
+          : broken?.status === 'failed' ? 'flow_render_failed' : broken?.status ?? 'flow_render_failed');
+        throw fail(/polic/i.test(String(reason)) ? "flow_policy_refused" : String(reason).slice(0, 120), { billing: partialBilling() });
+      }
+      // Job.files are plain paths under FLOW_MCP_OUTPUT (e.g. <output>/<project>/scene-01.mp4).
+      const clips = [];
+      const billing = [];
+      for (const [index, item] of results.entries()) {
+        const file = item.files.find(name => /\.(mp4|mov)$/i.test(name));
+        if (!file) throw fail("flow_file_missing");
+        const bytes = new Uint8Array(await readFile(file));
+        if (!bytes.length) throw fail("flow_file_empty");
+        clips.push({ bytes, duration: scenes[index].duration, file });
+        // THE REAL CHARGE, per scene, exactly as Flow reported it. Never recomputed from a formula.
+        billing.push({ scene: index + 1, seconds: scenes[index].duration, estimated: sceneCredits(scenes[index]),
+          charged: Number.isFinite(item.credits) ? item.credits : null });
+      }
+      const charged = billing.reduce((sum, item) => sum + (item.charged ?? 0), 0);
+      // Balance after the render, read from Flow again, so the charge can be reconciled with the account.
+      const after = await callTool(client, "flow_status").then(r => r?.flow?.credits_remaining, () => undefined);
+      return { clips, character, voice: planned.voice, plan: planned.plan, hookLine: planned.hookLine,
+        billing: { scenes: billing, estimated: needed, charged, balanceBefore: flow?.credits_remaining, balanceAfter: after },
+        credits: charged, files: clips.map(clip => clip.file) };
+    } finally { await client.close().catch(() => {}); }
+  }
+
+  function configure(values) { Object.assign(settings, values); }
+  return { render, configure, settings };
+}
+
+export async function readRenderSettings(file) {
+  try {
+    const value = JSON.parse(await readFile(file, "utf8"));
+    return { pilot: typeof value.pilot === "string" ? value.pilot : "", output: typeof value.output === "string" ? value.output : "",
+      character: typeof value.character === "string" ? value.character : "" };
+  } catch { return { pilot: "", output: "" }; }
+}

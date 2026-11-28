@@ -1,0 +1,126 @@
+import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
+import { isAbsolute } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { assembleVideo } from './assemble-video';
+import { completeConnectorJob, getConnectorJob } from './connector-jobs';
+import { editStyle } from './edit-style';
+import { cleanCaption } from './content-caption';
+import { maxTikTokVideoBytes } from './tiktok-video';
+import { directPostCreator } from './tiktok-direct-post';
+import { enqueueDirectJob } from './tiktok-direct-queue';
+import { workspaceSchema } from './workspace-data';
+import { nextRecommendedSlot } from './domain';
+
+export class DeliveryError extends Error {
+  readonly status: number;
+  constructor(code: string, status: number) { super(code); this.status = status; }
+}
+
+type Clip = { bytes: Buffer; duration: number };
+
+// Reads and decrypts the stored workspace (one encrypted row). The connector only ever sends ids, never content.
+function readWorkspace(draftId: string) {
+  const path = process.env.ASKO_DB_PATH;
+  if (!path || !isAbsolute(path)) throw new DeliveryError('workspace_unavailable', 503);
+  const db = new DatabaseSync(path);
+  try {
+    db.exec('PRAGMA busy_timeout=3000; CREATE TABLE IF NOT EXISTS workspace (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL, payload BLOB NOT NULL)');
+    const row = db.prepare('SELECT payload FROM workspace WHERE id=1').get() as { payload: Uint8Array } | undefined;
+    if (!row?.payload) return undefined;
+    const bytes = Buffer.from(row.payload);
+    const decipher = createDecipheriv('aes-256-gcm', Buffer.from(process.env.ASKO_STORAGE_KEY!, 'hex'), bytes.subarray(0, 12));
+    decipher.setAuthTag(bytes.subarray(12, 28));
+    const data = workspaceSchema.parse(JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString('utf8')));
+    return { draft: data.drafts.find(draft => draft.id === draftId), profile: data.profile,
+      productionProfiles: data.productionProfiles ?? [], flowAccounts: data.flowAccounts ?? [] };
+  } finally { db.close(); }
+}
+
+// Reads the stored draft.
+export function readDraft(draftId: string) {
+  return readWorkspace(draftId)?.draft;
+}
+
+export function productionConfigForDraft(draftId:string) {
+  const value=readWorkspace(draftId);
+  if(!value?.draft)return;
+  return {draft:value.draft,productionProfiles:value.productionProfiles};
+}
+
+export function postingTimeForDraft(draftId:string){
+  try{return readWorkspace(draftId)?.draft?.scheduledAt;}catch{return undefined;}
+}
+
+// The briefing flow may create an automatic schedule at save time. This guarded fallback is for drafts
+// made before that UI existed: ensure one schedule/profile atomically, then queue the same draft.
+export function prepareDraftForProduction(draftId:string,accountId:string) {
+  const path=process.env.ASKO_DB_PATH;if(!path||!isAbsolute(path))throw new DeliveryError('workspace_unavailable',503);
+  const db=new DatabaseSync(path);
+  try{
+    db.exec('PRAGMA busy_timeout=3000; CREATE TABLE IF NOT EXISTS workspace (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL, payload BLOB NOT NULL); BEGIN IMMEDIATE');
+    const row=db.prepare('SELECT version,payload FROM workspace WHERE id=1').get() as {version:number;payload:Uint8Array}|undefined;
+    if(!row)throw new DeliveryError('workspace_unavailable',503);
+    const bytes=Buffer.from(row.payload);const decipher=createDecipheriv('aes-256-gcm',Buffer.from(process.env.ASKO_STORAGE_KEY!,'hex'),bytes.subarray(0,12));decipher.setAuthTag(bytes.subarray(12,28));
+    const data=workspaceSchema.parse(JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)),decipher.final()]).toString('utf8')));
+    const draft=data.drafts.find(item=>item.id===draftId);if(!draft)throw new DeliveryError('draft_not_found',404);
+    const profiles=[...(data.productionProfiles??[])];let profile=profiles.find(item=>item.accountId===accountId);
+    if(!profile){profile={accountId,videosPerDay:1,duration:(draft.brief.duration as '10'|'15'|'20'|'25'|'30'),resolution:draft.brief.resolution??'720p',recommendedTimes:['19:00'],enabled:true};profiles.push(profile);}
+    if(!draft.scheduledAt)draft.scheduledAt=nextRecommendedSlot(Date.now(),profile.recommendedTimes,data.drafts.flatMap(item=>item.scheduledAt?[item.scheduledAt]:[]));
+    const payloadData=workspaceSchema.parse({...data,productionProfiles:profiles});
+    const iv=randomBytes(12);const cipher=createCipheriv('aes-256-gcm',Buffer.from(process.env.ASKO_STORAGE_KEY!,'hex'),iv);const encrypted=Buffer.concat([cipher.update(JSON.stringify(payloadData),'utf8'),cipher.final()]);const payload=Buffer.concat([iv,cipher.getAuthTag(),encrypted]);
+    db.prepare('UPDATE workspace SET version=version+1,payload=? WHERE id=1 AND version=?').run(payload,row.version);
+    db.exec('COMMIT');
+    return {draft,profile};
+  }catch(error){try{db.exec('ROLLBACK')}catch{};if(error instanceof DeliveryError)throw error;throw new DeliveryError('workspace_unavailable',503)}
+  finally{db.close()}
+}
+
+// Only the brief leaves the server for rendering. Caption, schedule and product stay on the server: the
+// connector needs the creative direction, not the data that decides what gets published and when.
+// `voice` is the character chosen on the account's profile: the voice follows that character.
+export function briefForDraft(draftId: string) {
+  try {
+    const { draft, profile } = readWorkspace(draftId) ?? {};
+    return draft ? { title: draft.brief.title, goal: draft.brief.goal, audience: draft.brief.audience,
+      tone: draft.brief.tone, persona: draft.brief.persona, restrictions: draft.brief.restrictions, cta: draft.brief.cta,
+      voice: profile?.voice === 'male' ? 'male' : 'female', product: draft.product ? {name:draft.product.name,knowledge:draft.product.knowledge,category:draft.product.category} : undefined,
+      direction: draft.direction } : undefined;
+  } catch { return undefined; }
+}
+
+// The resolution the user chose for this draft's video, so it is rendered, and charged, as they were told it would be.
+// Undefined for a brief saved before resolutions existed.
+export function resolutionForDraft(draftId: string) {
+  try {
+    return (readWorkspace(draftId) ?? {}).draft?.brief.resolution;
+  } catch { return undefined; }
+}
+
+// Assembles the clips with the persona's edit style and queues the post for the draft's own schedule.
+// Returns when the job is safely stored; the TikTok worker publishes it at the scheduled time.
+export async function deliverConnectorJob(jobId: string, clips: Clip[]) {
+  const job = getConnectorJob(jobId);
+  if (!job) throw new DeliveryError('not_found', 404);
+  if (job.state !== 'claimed' && job.state !== 'running') throw new DeliveryError('job_not_claimed', 409);
+  // A video is made of at most 4 clips (3 joins): the most the prompt planner ever cuts it into.
+  if (clips.length < 1 || clips.length > 4) throw new DeliveryError('invalid_clips', 422);
+  const draft = readDraft(job.draftId);
+  if (!draft) throw new DeliveryError('draft_not_found', 404);
+  if (!draft.scheduledAt) throw new DeliveryError('draft_not_scheduled', 409);
+
+  const video = await assembleVideo(clips.map(clip => new Blob([new Uint8Array(clip.bytes)], { type: 'video/mp4' })),
+    editStyle(draft.brief.persona, draft.brief.tone).fade);
+  const duration = clips.reduce((sum, clip) => sum + clip.duration, 0);
+  const due = Date.parse(draft.scheduledAt);
+  const creator = await directPostCreator(draft.tiktokAccountId).catch(() => undefined);
+  if (!creator) throw new DeliveryError('creator_unavailable', 409);
+  if (!creator.allowPrivate || duration > creator.maxDuration) throw new DeliveryError('creator_options_changed', 409);
+
+  const caption = cleanCaption(draft.caption);
+  if (!caption.trim() || caption.length > 2200) throw new DeliveryError('invalid_caption', 422);
+  const id = randomUUID();
+  const stored = enqueueDirectJob(id, creator.account.accountId, caption, due, duration, Buffer.from(video),job.draftId,draft.tiktokAccountId);
+  if (!stored) throw new DeliveryError('schedule_conflict', 409);
+  completeConnectorJob(jobId);
+  return { id, due, duration };
+}

@@ -1,0 +1,126 @@
+import { readFile } from "node:fs/promises";
+
+// Job loop for the AsKO server: claim -> pick a Flow profile -> render -> keep the claim alive -> deliver.
+// The render step is pluggable. Until a renderer is configured a job fails with a clear code instead of
+// spinning or uploading a placeholder video, which would publish something that was never really rendered.
+export const workerDefaults = { pollMs: 15_000, heartbeatMs: 30_000 };
+
+// While a job is being rendered the pilot is driving the Flow page, so the account panel must stay closed:
+// opening it mid-generation would interrupt a render that has already spent credits.
+let rendering = 0;
+export const enterRender = () => { rendering++; };
+export const exitRender = () => { rendering = Math.max(0, rendering - 1); };
+export const isRendering = () => rendering > 0;
+
+export function createWorker(options = {}) {
+  const config = { ...workerDefaults, ...options };
+  const state = { running: false, busy: false, lastError: null, handled: 0, failed: 0 };
+  let timer = null;
+  let settings = { server: "", password: "" };
+  let rendering = options.render ?? (async () => { throw Object.assign(new Error("render_not_configured"), { fail: true }); });
+
+  const basic = () => "Basic " + Buffer.from("owner:" + settings.password).toString("base64");
+  const base = () => settings.server.replace(/\/$/, "");
+
+  async function call(path, body) {
+    if (!settings.server) throw Object.assign(new Error("server_not_configured"), { fatal: true });
+    const response = await fetch(base() + path, {
+      method: body ? "POST" : "GET",
+      headers: { "content-type": "application/json", authorization: basic() },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(20_000),
+      redirect: "error",
+    });
+    return response.json();
+  }
+
+  // Keeps the server-side claim alive while the render runs, so the job is not handed to another connector.
+  function keepAlive(id) {
+    const interval = setInterval(() => call("/api/connector/jobs", { action: "heartbeat", id }).catch(() => {}), config.heartbeatMs);
+    interval.unref();
+    return () => clearInterval(interval);
+  }
+
+  // Runs one claim-to-deliver cycle. Returns a short outcome so callers and tests can assert on it.
+  async function tick() {
+    if (state.busy) return { outcome: "busy" };
+    state.busy = true;
+    let claimedId = null;
+    try {
+      const job = await call("/api/connector/jobs", { action: "claim" });
+      if (!job || job.code === "no_job") { state.lastError = null; return { outcome: "idle" }; }
+      claimedId = job.id;
+      const stop = keepAlive(job.id);
+      enterRender();
+      try {
+        // The connector's own account pool picks a Flow account with enough credits for this job, and moves
+        // that account's window onto the account first.
+        const profile = config.pickProfile ? await config.pickProfile(Number(job.credits ?? 0)) : undefined;
+        if (!profile) throw Object.assign(new Error("no_profile"), { fail: true });
+        // A scheduled draft may have waited since the last run; look up its latest date/time before spending Flow credits.
+        const latest = await call("/api/connector/jobs", {action:"get_brief",id:job.id});
+        if (latest?.code === "draft_not_scheduled") throw Object.assign(new Error("draft_not_scheduled"), {fail:true});
+        job.brief = {...job.brief,...latest?.brief};
+        job.duration = latest?.duration ?? job.duration;
+        job.resolution = latest?.resolution ?? job.resolution;
+        const rendered = await rendering(job, profile);
+        const clips = Array.isArray(rendered) ? rendered : rendered?.clips;
+        // A video is made of at most 4 clips (3 joins): the most the prompt planner ever cuts it into.
+        if (!Array.isArray(clips) || clips.length < 1 || clips.length > 4) throw Object.assign(new Error("invalid_clips"), { fail: true });
+        const form = new FormData();
+        for (const clip of clips) {
+          form.append("clip", new Blob([clip.bytes], { type: "video/mp4" }), "clip.mp4");
+          form.append("duration", String(clip.duration));
+        }
+        // The real credit charge, as Flow reported it, travels with the clips so the server can bill from it.
+        const billing = Array.isArray(rendered) ? undefined : rendered?.billing;
+        if (billing) form.append("billing", JSON.stringify(billing));
+        const response = await fetch(base() + "/api/connector/deliver", {
+          method: "POST", headers: { authorization: basic(), "x-asko-job": job.id }, body: form,
+          signal: AbortSignal.timeout(120_000), redirect: "error",
+        });
+        const result = await response.json();
+        if (!response.ok) throw Object.assign(new Error(result.code ?? "deliver_failed_" + response.status), { fail: true });
+        state.handled++;
+        state.lastError = null;
+        return { outcome: "delivered", id: job.id, post: result.id };
+      } finally { exitRender(); stop(); }
+    } catch (error) {
+      state.lastError = error.message;
+      // A job that cannot be finished is reported as failed so it never blocks the queue.
+      if (claimedId && error.fail) {
+        state.failed++;
+        // What Flow charged for clips it finished before the failure travels with the failure, so credits already
+        // spent are recorded even though no video is delivered.
+        await call("/api/connector/jobs", { action: "fail", id: claimedId, code: String(error.message).slice(0, 120),
+          ...(error.billing ? { billing: error.billing } : {}) }).catch(() => {});
+      }
+      return { outcome: error.fatal ? "fatal" : "error", error: error.message, id: claimedId };
+    } finally { state.busy = false; }
+  }
+
+  function start(server, password) {
+    settings = { server: server ?? settings.server, password: password ?? settings.password };
+    if (state.running || !settings.server) return false;
+    state.running = true;
+    const loop = async () => { await tick(); if (state.running) timer = setTimeout(loop, config.pollMs); };
+    timer = setTimeout(loop, 0);
+    return true;
+  }
+  function stop() { state.running = false; if (timer) clearTimeout(timer); timer = null; }
+  function configure(server, password, render) {
+    if (server !== undefined) settings.server = server;
+    if (password !== undefined) settings.password = password;
+    if (render) rendering = render;
+  }
+  return { start, stop, tick, configure, state };
+}
+
+// Reads server URL and password from the connector's own settings file, so they never appear on a command line.
+export async function readWorkerSettings(file) {
+  try {
+    const value = JSON.parse(await readFile(file, "utf8"));
+    return { server: typeof value.server === "string" ? value.server : "", password: typeof value.askoPassword === "string" ? value.askoPassword : "" };
+  } catch { return { server: "", password: "" }; }
+}
+

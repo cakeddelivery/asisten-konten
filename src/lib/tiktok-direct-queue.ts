@@ -1,0 +1,94 @@
+import { DatabaseSync } from 'node:sqlite';
+import { randomUUID, createCipheriv, createDecipheriv } from 'node:crypto';
+import { DirectPostError, initializePrivatePost } from './tiktok-direct-post';
+import { tiktokUploadToken } from './tiktok';
+
+type Job = { id:string; account:string; caption:string; due:number; duration:number; state:string; media:Uint8Array; publish_id:string|null; draft_id?:string|null; open_id?:string|null };
+function dbWork<T>(work:(db:DatabaseSync)=>T){
+  const db=new DatabaseSync(process.env.ASKO_DB_PATH!);
+  try {
+    db.exec(`PRAGMA busy_timeout=3000;
+    CREATE TABLE IF NOT EXISTS direct_job(id TEXT PRIMARY KEY, account TEXT, caption TEXT, due INTEGER,
+      duration REAL, state TEXT, media BLOB, publish_id TEXT, next_check INTEGER DEFAULT 0, draft_id TEXT, open_id TEXT);
+    CREATE TABLE IF NOT EXISTS direct_job_error(id TEXT PRIMARY KEY, code TEXT NOT NULL, log_id TEXT);`);
+    const columns=new Set((db.prepare('PRAGMA table_info(direct_job)').all() as {name:string}[]).map(item=>item.name));
+    if(!columns.has('draft_id'))db.exec('ALTER TABLE direct_job ADD COLUMN draft_id TEXT');
+    if(!columns.has('open_id'))db.exec('ALTER TABLE direct_job ADD COLUMN open_id TEXT');
+    return work(db);
+  } finally { db.close(); }
+}
+function seal(bytes:Buffer){
+  const iv=randomUUID().replaceAll('-','').slice(0,24);
+  const cipher=createCipheriv('aes-256-gcm',Buffer.from(process.env.ASKO_STORAGE_KEY!,'hex'),Buffer.from(iv,'hex'));
+  const data=Buffer.concat([cipher.update(bytes),cipher.final()]);
+  return Buffer.concat([Buffer.from(iv,'hex'),cipher.getAuthTag(),data]);
+}
+function unseal(bytes:Uint8Array){
+  const d=createDecipheriv('aes-256-gcm',Buffer.from(process.env.ASKO_STORAGE_KEY!,'hex'),bytes.subarray(0,12));
+  d.setAuthTag(bytes.subarray(12,28));
+  return Buffer.concat([d.update(bytes.subarray(28)),d.final()]);
+}
+export function listDirectJobs(){
+  return dbWork(db=>db.prepare(`SELECT j.id,j.due,j.state,j.publish_id,j.media IS NOT NULL AS has_media,
+    e.code AS error_code,e.log_id FROM direct_job j LEFT JOIN direct_job_error e ON e.id=j.id ORDER BY j.due DESC LIMIT 50`).all());
+}
+export function directJobVideo(id:string){
+  const row=dbWork(db=>db.prepare('SELECT media FROM direct_job WHERE id=?').get(id));
+  if (!row?.media) return;
+  const payload=JSON.parse(unseal(row.media as Uint8Array).toString('utf8'));
+  return Buffer.from(payload.video,'base64');
+}
+export function enqueueDirectJob(id:string,account:string,caption:string,due:number,duration:number,video:Buffer,draftId?:string,openId?:string){
+  const payload=seal(Buffer.from(JSON.stringify({caption,video:video.toString('base64')})));
+  return dbWork(db=>db.prepare("INSERT OR IGNORE INTO direct_job(id,account,due,duration,state,media,draft_id,open_id) VALUES(?,?,?,?,'scheduled',?,?,?)")
+    .run(id,account,due,duration,payload,draftId??null,openId??null).changes===1);
+}
+export function moveDirectJobSchedule(id:string,due:number){
+  return dbWork(db=>db.prepare("UPDATE direct_job SET due=?,state='scheduled',next_check=0 WHERE id=? AND state='scheduled'").run(due,id).changes===1);
+}
+export async function runDirectWorker(){
+  const queued=dbWork(db=>db.prepare(`UPDATE direct_job SET state='sending' WHERE id=(SELECT id FROM direct_job
+    WHERE state='scheduled' AND due<=? ORDER BY due LIMIT 1) RETURNING *`).get(Date.now()) as Job|undefined);
+  const job=queued&&process.env.TIKTOK_SANDBOX==='true'?{...queued,due:Date.now()+30_000}:queued;
+  if(job&&job!==queued)dbWork(db=>db.prepare("UPDATE direct_job SET due=?,state='scheduled' WHERE id=?").run(job.due,job.id));
+  if(job){
+    try{
+      const payload=JSON.parse(unseal(job.media).toString('utf8'));
+      const video=Buffer.from(payload.video,'base64');
+      const {publishId,uploadUrl}=await initializePrivatePost({accountId:job.account,caption:payload.caption,videoBytes:video.length,durationSeconds:job.duration,openId:job.open_id??undefined});
+      dbWork(db=>db.prepare('UPDATE direct_job SET publish_id=? WHERE id=?').run(publishId,job.id));
+      const response=await fetch(uploadUrl,{method:'PUT',headers:{'Content-Type':'video/mp4','Content-Length':String(video.length),'Content-Range':`bytes 0-${video.length-1}/${video.length}`},body:new Uint8Array(video),redirect:'error',signal:AbortSignal.timeout(90_000)});
+      if(response.status!==201)throw new DirectPostError('upload_http_'+response.status);
+      dbWork(db=>db.prepare("UPDATE direct_job SET state='processing' WHERE id=?").run(job.id));
+    }catch(error){
+      const known = error instanceof DirectPostError;
+      const code = known ? error.code : error instanceof Error && /^(account_changed|creator_options_changed|publish_scope_required|invalid_video_metadata)$/.test(error.message)
+        ? error.message : 'publication_uncertain';
+      dbWork(db=>{
+        db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(job.id,code,known ? error.logId : null);
+        db.prepare("UPDATE direct_job SET state='review' WHERE id=?").run(job.id);
+      });
+    }
+  }
+  const pending=dbWork(db=>db.prepare(`UPDATE direct_job SET next_check=? WHERE id=(SELECT id FROM direct_job
+    WHERE state IN ('processing','review','sending') AND publish_id IS NOT NULL AND next_check<=? ORDER BY next_check LIMIT 1) RETURNING *`)
+    .get(Date.now()+30_000,Date.now()) as Job|undefined);
+  if(!pending)return;
+  const account=await tiktokUploadToken('video.publish',pending.open_id??undefined);
+  if(account?.accountId!==pending.account)return;
+  const response=await fetch('https://open.tiktokapis.com/v2/post/publish/status/fetch/',{method:'POST',headers:{authorization:'Bearer '+account.token,'content-type':'application/json'},body:JSON.stringify({publish_id:pending.publish_id}),redirect:'error',signal:AbortSignal.timeout(15_000)});
+  const {data,error}=await response.json();
+  if(response.ok && error?.code==='ok' && ['PUBLISH_COMPLETE','FAILED'].includes(data?.status)){
+    dbWork(db=>{
+      if(data.status==='FAILED'){
+        const failure = new DirectPostError('tiktok_publication_failed',{code:data.fail_reason,log_id:error.log_id});
+        db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(pending.id,failure.code,failure.logId);
+      }else db.prepare('DELETE FROM direct_job_error WHERE id=?').run(pending.id);
+      db.prepare('UPDATE direct_job SET state=? WHERE id=?').run(data.status,pending.id);
+      db.exec(`UPDATE direct_job SET media=NULL WHERE id IN (
+        SELECT id FROM direct_job WHERE state IN ('PUBLISH_COMPLETE','FAILED') AND media IS NOT NULL
+        ORDER BY due DESC, id DESC LIMIT -1 OFFSET 5
+      )`);
+    });
+  }
+}

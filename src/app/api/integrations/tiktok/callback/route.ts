@@ -1,12 +1,20 @@
 import { timingSafeEqual } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
-import { accessMode, authorized, denied, privateHeaders } from '@/lib/private-access';
+import { accessMode, denied, privateHeaders } from '@/lib/private-access';
 import { connectTikTok, tiktokCallback, tiktokConfig } from '@/lib/tiktok';
 
 export async function GET(request: NextRequest) {
   const config = tiktokConfig();
   if (accessMode() !== 'private' || !config) return denied(503);
-  if (!authorized(request.headers.get('authorization'))) return denied(401);
+  // TikTok redirects the user's browser here without AsKO's HTTP Basic Authorization header.
+  // Behind ngrok/reverse proxies Next sees the internal http://127.0.0.1 origin, while the
+  // browser used the public HTTPS callback. Trust only the proxy-reported public origin when
+  // both forwarded headers are present, then require an exact match with our configured origin.
+  const forwardedHost = request.headers.get('x-forwarded-host')?.split(',')[0].trim();
+  const forwardedProto = request.headers.get('x-forwarded-proto')?.split(',')[0].trim();
+  const browserOrigin = forwardedHost && forwardedProto
+    ? `${forwardedProto}://${forwardedHost}` : request.nextUrl.origin;
+  if (browserOrigin !== config.origin) return new Response(null,{status:403,headers:privateHeaders});
 
   const params = request.nextUrl.searchParams;
   const state = params.get('state') ?? '';

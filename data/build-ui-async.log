@@ -1,0 +1,49 @@
+
+> asko@0.1.0 build
+> next build
+
+▲ Next.js 16.4.6 (Turbopack)
+- Environments: .env.local
+✓ Running next.config.ts took 52ms
+
+  Creating an optimized production build ...
+✓ Compiled successfully in 23.6s
+  Running TypeScript ...
+  Finished TypeScript in 6.6s ...
+  Collecting page data using 3 workers ...
+  Generating static pages using 3 workers (0/19) ...
+  Generating static pages using 3 workers (4/19) 
+  Generating static pages using 3 workers (9/19) 
+  Generating static pages using 3 workers (14/19) 
+✓ Generating static pages using 3 workers (19/19) in 407ms
+  Finalizing page optimization ...
+
+Route (app)
+┌ ○ /
+├ ○ /_not-found
+├ ƒ /[entry]
+├ ƒ /api/connector/deliver
+├ ƒ /api/connector/jobs
+├ ƒ /api/flow/connect
+├ ƒ /api/flow/status
+├ ƒ /api/integrations/tiktok/accounts
+├ ƒ /api/integrations/tiktok/callback
+├ ƒ /api/integrations/tiktok/connect
+├ ƒ /api/integrations/tiktok/discovery
+├ ƒ /api/integrations/tiktok/schedule
+├ ƒ /api/integrations/tiktok/upload
+├ ƒ /api/notifications/push
+├ ƒ /api/production/caption
+├ ƒ /api/production/schedule
+├ ƒ /api/video/assemble
+├ ƒ /api/video/flow-pilot
+├ ƒ /dashboard/[[...section]]
+├ ƒ /dashboard/workspace-data
+└ ƒ /legal/[document]
+
+
+ƒ Proxy (Middleware)
+
+○  (Static)   prerendered as static content
+ƒ  (Dynamic)  server-rendered on demand
+

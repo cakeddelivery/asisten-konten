@@ -1,12 +1,45 @@
 export const personaCTAs: Record<string, string[]> = {
   AFFILIATOR: ['Keranjang kuning'], SELLER: ['Keranjang kuning'], SERVICE: ['WhatsApp', 'Website'], UMKM_OFFLINE: ['Lokasi outlet', 'WhatsApp', 'Reservasi'],
 };
-export type Brief = { title: string; persona: string; goal: string; audience: string; tone: string; duration: string; restrictions: string; cadence: string; cta: string };
+// Total video length, in seconds. Each is told in Flow clips of 3-10 s, cut where a sentence has ended, with at
+// most 3 joins. 8 s is not on offer: the shortest script does not fit in 8 s without cutting a line off.
+export const flowClipDurations = ['10', '15', '20', '25', '30'] as const;
+export const defaultFlowDuration = '10';
+export const flowMaxClipSeconds = 10;
+// The most clips one video is cut into. The real count follows the script and is decided when the prompt is written.
+export const flowMaxClips = 4;
+export type FlowResolution = '360p' | '720p';
+// What a video of `duration` seconds costs in Flow credits with Omni 1.2 Flash, to show the user before they render.
+// This is an ESTIMATE from the Flow pilot playbook (3 credits a second at 720p while a clip is at most 10 s; 360p
+// a third of that). The real charge is the one Flow quotes on the page and reports per scene after the render.
+export function flowCreditEstimate(duration: string, resolution: FlowResolution) {
+  const seconds = Number(duration);
+  if (!flowClipDurations.some(value => value === duration)) return 0;
+  const high = seconds <= 10 ? seconds * 3 : 30 + (seconds - 10) * 6;
+  return resolution === '720p' ? high : Math.round(high / 3);
+}
+export function nextRecommendedSlot(now: number, times: string[], scheduledAt: string[] = []) {
+  const scheduled = new Set(scheduledAt.map(value => Math.floor(Date.parse(value) / 60_000)));
+  const choices = [...new Set(times.filter(value => /^([01]\d|2[0-3]):[0-5]\d$/.test(value)))].sort();
+  const localToday = new Date(now + 7 * 60 * 60 * 1000);
+  const dayZero = Date.UTC(localToday.getUTCFullYear(), localToday.getUTCMonth(), localToday.getUTCDate());
+  for (let offset = 0; offset < 31; offset++) {
+    const day = new Date(dayZero + offset * 86_400_000).toISOString().slice(0,10);
+    for (const time of choices) {
+      const instant = Date.parse(`${day}T${time}:00+07:00`);
+      if (instant <= now + 60_000 || scheduled.has(Math.floor(instant / 60_000))) continue;
+      return new Date(instant).toISOString();
+    }
+  }
+  return new Date(now + 24 * 60 * 60 * 1000).toISOString();
+}
+// `resolution` is optional so a brief saved before resolutions existed is still a valid Brief; it renders at 720p.
+export type Brief = { title: string; persona: string; goal: string; audience: string; tone: string; duration: string; resolution?: FlowResolution; restrictions: string; cadence: string; cta: string };
 export function validateBrief(brief: Brief, used: number, quota: number): string | null {
   if (Object.values(brief).some(value => !value.trim())) return 'Lengkapi semua bagian briefing terlebih dahulu.';
   if (!personaCTAs[brief.persona]?.includes(brief.cta)) return 'CTA tidak sesuai dengan persona profil Anda.';
   if (used >= quota) return 'Kuota video paket Anda sudah habis. Pilih paket lain untuk melanjutkan.';
-  if (!['15','30','60'].includes(brief.duration)) return 'Pilih durasi 15, 30, atau 60 detik.';
+  if (!flowClipDurations.some(duration => duration === brief.duration)) return 'Pilih durasi 10, 15, 20, 25, atau 30 detik.';
   return null;
 }
 export function validateSchedule(date: string, scheduled: string[], now = Date.now(), contentId?: string): string | null {

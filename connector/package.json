@@ -1,0 +1,1 @@
+{"name":"asko-local-connector","private":true,"type":"module","scripts":{"start":"node connector.mjs"}}
