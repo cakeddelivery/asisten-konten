@@ -66,7 +66,7 @@ Alur satu job: rencana adegan dari brief (`flow-prompt.mjs`, maksimal 4 klip) â†
 
 Bila render gagal, job dilaporkan `fail` dengan kode singkat (mis. `flow_not_ready`, `flow_render_timeout`, `flow_policy_refused`) dan kredit yang sudah terpakai tetap tercatat. Tidak ada video tiruan yang pernah diunggah. Skrip `scripts/flow-rani-pilot.mjs` tetap bisa dipakai untuk uji manual.
 
-Tes renderer berjalan tanpa Chrome atau Flow (`npm test`); render sungguhan hanya bisa dicoba di mesin yang memiliki Chrome, login Flow, dan pilot.
+Tes renderer berjalan tanpa Chrome atau Flow (`npm test`); render sungguhan hanya bisa dicoba di mesin yang memiliki Chrome, login Flow, dan pilot. Langkah setup dan uji render sekali jalan (`node tools/render-once.mjs`, tambah `--yes` untuk render sungguhan): [docs/flow-renderer-setup.md](../docs/flow-renderer-setup.md).
 
 ## Berkas
 
