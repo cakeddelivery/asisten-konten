@@ -1,4 +1,4 @@
-import { accessMode, authorized, denied, privateHeaders } from '@/lib/private-access';
+import { accessMode, authorizedHeaders, denied, privateHeaders } from '@/lib/private-access';
 import { aiCaption, aiVideoDirection } from '@/lib/ai-copywriter';
 import { contentCaption } from '@/lib/content-caption';
 import { z } from 'zod';
@@ -11,7 +11,7 @@ const input = z.object({
 });
 function gate(request: Request) {
   if (accessMode() !== 'private') return denied(503);
-  if (!authorized(request.headers.get('authorization'))) return denied(401);
+  if (!authorizedHeaders(request.headers)) return denied(401);
 }
 export async function POST(request: Request) {
   const rejected = gate(request); if (rejected) return rejected;

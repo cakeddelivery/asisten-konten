@@ -1,4 +1,4 @@
-import { accessMode, authorized, denied, privateHeaders } from '@/lib/private-access';
+import { accessMode, authorizedHeaders, denied, privateHeaders } from '@/lib/private-access';
 import { maxTikTokVideoBytes } from '@/lib/tiktok-video';
 import { DeliveryError, deliverConnectorJob } from '@/lib/connector-deliver';
 import { recordBilling } from '@/lib/connector-jobs';
@@ -10,7 +10,7 @@ const reply = (data: unknown, status = 200) => Response.json(data, { status, hea
 
 export async function POST(request: Request) {
   if (accessMode() !== 'private') return denied(503);
-  if (!authorized(request.headers.get('authorization'))) return denied(401);
+  if (!authorizedHeaders(request.headers)) return denied(401);
   const jobId = request.headers.get('x-asko-job') ?? '';
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(jobId)) return reply({ code: 'invalid_job' }, 400);
   if (!request.body || !request.headers.get('content-type')?.startsWith('multipart/form-data;')) {

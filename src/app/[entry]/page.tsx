@@ -3,10 +3,33 @@ import { notFound } from 'next/navigation';
 import { ArrowUpRight } from 'lucide-react';
 import { Logo } from '@/components/ui';
 import { plans, rupiah } from '@/lib/plans';
+import { accessMode } from '@/lib/private-access';
+import { safeNext } from '@/lib/sign-in';
 
-export default async function Entry({params,searchParams}: {params:Promise<{entry:string}>;searchParams:Promise<{plan?:string}>}) {
+const signInErrors: Record<string,string> = {
+  invalid: 'Username atau kata sandi salah.',
+  blocked: 'Terlalu banyak percobaan gagal. Coba lagi dalam 15 menit.',
+  unavailable: 'Login belum dikonfigurasi di server.',
+};
+
+export default async function Entry({params,searchParams}: {params:Promise<{entry:string}>;searchParams:Promise<{plan?:string;next?:string;error?:string;keluar?:string}>}) {
   const {entry} = await params;
-  const {plan} = await searchParams;
+  const {plan, next, error, keluar} = await searchParams;
+  // On a private AsKO the sign-in page is a real form for the owner (see /api/auth/login).
+  if (entry === 'login' && accessMode() === 'private') return <main className="entry-page container">
+    <Logo/>
+    <section className="work-card">
+      <h1>Masuk ke AsKO</h1>
+      {keluar && <p role="status">Anda sudah keluar.</p>}
+      {error && <p role="alert">{signInErrors[error] ?? 'Login gagal. Coba lagi.'}</p>}
+      <form method="post" action="/api/auth/login" className="form-grid">
+        <input type="hidden" name="next" value={safeNext(next)}/>
+        <label className="full">Username<input name="username" autoComplete="username" required maxLength={200} autoFocus/></label>
+        <label className="full">Kata sandi<input name="password" type="password" autoComplete="current-password" required maxLength={1024}/></label>
+        <button type="submit" className="btn btn-dark">Masuk</button>
+      </form>
+    </section>
+  </main>;
   const selected = plans.find(item=>item.id===plan && item.price > 0);
   const titles: Record<string,string> = {login:'Masuk ke AsKO',register:'Mulai dengan AsKO',reset:'Reset kata sandi',checkout:'Pilih paket AsKO',admin:'Panel admin AsKO'};
   if (!Object.hasOwn(titles,entry)) notFound();

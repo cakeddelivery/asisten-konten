@@ -1,9 +1,9 @@
-import { accessMode, authorized, denied, privateHeaders } from '@/lib/private-access';
+import { accessMode, authorizedHeaders, denied, privateHeaders } from '@/lib/private-access';
 import { readConnectorStatus } from '@/lib/connector-jobs';
 
 export async function GET(request: Request) {
   if (accessMode() !== 'private') return denied(503);
-  if (!authorized(request.headers.get('authorization'))) return denied(401);
+  if (!authorizedHeaders(request.headers)) return denied(401);
   const production = {
     requiresPcOn: true,
     message: 'Produksi video berjalan hanya saat PC dan AsKO Connector menyala. Antrean akan dilanjutkan otomatis saat PC dinyalakan.',

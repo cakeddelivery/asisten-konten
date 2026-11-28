@@ -1,4 +1,4 @@
-import { accessMode, authorized, denied, privateHeaders } from '@/lib/private-access';
+import { accessMode, authorizedHeaders, denied, privateHeaders } from '@/lib/private-access';
 import { saveUpload, tiktokConfig, tiktokUploadToken, uploadHistory } from '@/lib/tiktok';
 import { maxTikTokVideoBytes } from '@/lib/tiktok-video';
 
@@ -8,7 +8,7 @@ function result(code: string, status: number) {
 
 export function GET(request: Request) {
   if (accessMode() !== 'private') return denied(503);
-  if (!authorized(request.headers.get('authorization'))) return denied(401);
+  if (!authorizedHeaders(request.headers)) return denied(401);
   try {
     return Response.json(uploadHistory().map(({ accountId: _, ...record }) => record), { headers: privateHeaders });
   } catch {
@@ -19,7 +19,7 @@ export function GET(request: Request) {
 export async function POST(request: Request) {
   const config = tiktokConfig();
   if (accessMode() !== 'private' || !config) return denied(503);
-  if (!authorized(request.headers.get('authorization'))) return denied(401);
+  if (!authorizedHeaders(request.headers)) return denied(401);
   if (request.headers.get('origin') !== config.origin) return result('invalid_origin', 403);
   if (request.headers.get('content-type') === 'application/json') {
     try {

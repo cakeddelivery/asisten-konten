@@ -1,7 +1,7 @@
-import { notFound } from 'next/navigation';
+import { notFound, redirect } from 'next/navigation';
 import { headers } from 'next/headers';
 import { Workspace } from '@/components/workspace';
-import { accessMode, authorized } from '@/lib/private-access';
+import { accessMode, authorizedHeaders } from '@/lib/private-access';
 import { listTikTokAccounts, tiktokAccount, tiktokAccountId, tiktokConfigurationStatus, tiktokStatus } from '@/lib/tiktok';
 import { flowConnectUrl } from '@/lib/flow-connect';
 
@@ -12,8 +12,10 @@ export default async function Dashboard({ params, searchParams }: {
   searchParams: Promise<{tiktok?: string | string[]}>;
 }) {
   const mode = accessMode();
-  if (mode === 'unavailable' || (mode === 'private' && !authorized((await headers()).get('authorization')))) notFound();
+  if (mode === 'unavailable') notFound();
   const { section = [] } = await params;
+  // proxy.ts already sends a browser without a session to /login; this keeps the page closed if it is reached anyway.
+  if (mode === 'private' && !authorizedHeaders(await headers())) redirect('/login?next=' + encodeURIComponent('/dashboard' + (section.length ? '/' + section.join('/') : '')));
   if (section.length > 1 || (section[0] && !['content', 'schedule', 'office', 'affiliate', 'billing', 'settings', 'brief', 'catalog', 'visual', 'review'].includes(section[0]))) notFound();
   const showTikTok = mode === 'private' && (!section[0] || section[0] === 'settings');
   const result = section[0] === 'settings' ? (await searchParams).tiktok : undefined;

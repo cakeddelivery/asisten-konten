@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 
 export function accessMode() {
   if (!process.env.ASKO_PRIVATE_ORIGIN && !process.env.ASKO_PRIVATE_PASSWORD &&
@@ -25,8 +25,64 @@ export function authorized(header: string | null) {
 }
 
 export const privateHeaders = {'Cache-Control':'private, no-store', 'X-Robots-Tag':'noindex'};
+// No WWW-Authenticate header: browsers would answer it with their own password popup. People sign in on /login;
+// the connector and scripts send their Basic credentials up front and do not need the challenge.
 export function denied(status: 401 | 503) {
-  return new Response(null, {status, headers: status === 401
-    ? {...privateHeaders, 'WWW-Authenticate':'Basic realm="AsKO", charset="UTF-8"'}
-    : privateHeaders});
+  return new Response(null, {status, headers: privateHeaders});
+}
+
+// ---- Sign-in for people (a form on /login and a session cookie) ----
+
+export const SESSION_COOKIE = 'asko_session';
+export const SESSION_SECONDS = 30 * 24 * 3600;
+const digest = (value: string) => createHash('sha256').update(value).digest();
+const same = (a: string, b: string) => timingSafeEqual(digest(a), digest(b));
+
+// The owner's sign-in name. Only the password is a secret; the name can be chosen with ASKO_OWNER_USERNAME.
+export function ownerUsername() { return process.env.ASKO_OWNER_USERNAME?.trim() || 'owner'; }
+
+export function credentialsMatch(username: string, password: string) {
+  const expected = process.env.ASKO_PRIVATE_PASSWORD;
+  if (!expected || username.length > 200 || password.length > 1024) return false;
+  // Both are compared every time, so the response time does not tell which of the two was wrong.
+  const nameOk = same(username.trim(), ownerUsername());
+  const passwordOk = same(password, expected);
+  return nameOk && passwordOk;
+}
+
+// The session key changes with the password (and the storage key), so changing the password signs every browser out.
+function sessionKey() {
+  const password = process.env.ASKO_PRIVATE_PASSWORD, storage = process.env.ASKO_STORAGE_KEY;
+  return password && storage ? createHash('sha256').update(`asko-session\0${password}\0${storage}`).digest() : undefined;
+}
+function sign(expires: number, key: Buffer) { return createHmac('sha256', key).update('owner.' + expires).digest('base64url'); }
+
+export function createSession(now = Date.now()) {
+  const key = sessionKey();
+  if (!key) return undefined;
+  const expires = Math.floor(now / 1000) + SESSION_SECONDS;
+  return `${expires}.${sign(expires, key)}`;
+}
+
+export function validSession(value: string | undefined | null, now = Date.now()) {
+  const key = sessionKey();
+  if (!key || !value || value.length > 200) return false;
+  const [expiresText, signature] = value.split('.');
+  const expires = Number(expiresText);
+  if (!Number.isSafeInteger(expires) || !signature || expires * 1000 <= now) return false;
+  return same(signature, sign(expires, key));
+}
+
+export function readCookie(header: string | null, name: string) {
+  for (const part of (header ?? '').split(';')) {
+    const index = part.indexOf('=');
+    if (index > 0 && part.slice(0, index).trim() === name) return part.slice(index + 1).trim();
+  }
+  return undefined;
+}
+
+// A request is the owner's when it carries the owner's Basic credentials (connector, scripts) or a valid session
+// cookie (a browser that signed in on /login).
+export function authorizedHeaders(headers: { get(name: string): string | null }) {
+  return authorized(headers.get('authorization')) || validSession(readCookie(headers.get('cookie'), SESSION_COOKIE));
 }

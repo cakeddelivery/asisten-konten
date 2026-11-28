@@ -109,3 +109,5 @@
   .compact-status{align-items:flex-start;flex-direction:column;gap:2px}
   .compact-status strong{white-space:normal}
 }
+
+.workspace-logout{background:none;border:0;cursor:pointer;font:inherit;font-size:14px;font-weight:700;width:100%;text-align:left}.workspace-logout:hover{background:var(--lime)}
