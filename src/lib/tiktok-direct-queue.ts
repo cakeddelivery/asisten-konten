@@ -38,6 +38,13 @@ export function directJobVideo(id:string){
   const payload=JSON.parse(unseal(row.media as Uint8Array).toString('utf8'));
   return Buffer.from(payload.video,'base64');
 }
+// The finished video of a draft: the newest direct job made from it. The dashboard knows drafts, not job ids.
+export function directDraftVideo(draftId:string){
+  const row=dbWork(db=>db.prepare('SELECT media FROM direct_job WHERE draft_id=? AND media IS NOT NULL ORDER BY due DESC LIMIT 1').get(draftId));
+  if (!row?.media) return;
+  const payload=JSON.parse(unseal(row.media as Uint8Array).toString('utf8'));
+  return Buffer.from(payload.video,'base64');
+}
 export function enqueueDirectJob(id:string,account:string,caption:string,due:number,duration:number,video:Buffer,draftId?:string,openId?:string){
   const payload=seal(Buffer.from(JSON.stringify({caption,video:video.toString('base64')})));
   return dbWork(db=>db.prepare("INSERT OR IGNORE INTO direct_job(id,account,due,duration,state,media,draft_id,open_id) VALUES(?,?,?,?,'scheduled',?,?,?)")

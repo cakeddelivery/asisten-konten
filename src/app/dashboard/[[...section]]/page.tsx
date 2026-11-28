@@ -16,7 +16,7 @@ export default async function Dashboard({ params, searchParams }: {
   const { section = [] } = await params;
   // proxy.ts already sends a browser without a session to /login; this keeps the page closed if it is reached anyway.
   if (mode === 'private' && !authorizedHeaders(await headers())) redirect('/login?next=' + encodeURIComponent('/dashboard' + (section.length ? '/' + section.join('/') : '')));
-  if (section.length > 1 || (section[0] && !['content', 'schedule', 'office', 'affiliate', 'billing', 'settings', 'brief', 'catalog', 'visual', 'review'].includes(section[0]))) notFound();
+  if (section.length > 1 || (section[0] && !['content', 'schedule', 'office', 'affiliate', 'billing', 'settings', 'brief', 'catalog', 'visual', 'review', 'more'].includes(section[0]))) notFound();
   const showTikTok = mode === 'private' && (!section[0] || section[0] === 'settings');
   const result = section[0] === 'settings' ? (await searchParams).tiktok : undefined;
   const tiktok = showTikTok ? tiktokStatus() : 'disconnected';

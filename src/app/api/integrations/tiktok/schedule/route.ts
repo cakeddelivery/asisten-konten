@@ -1,6 +1,7 @@
 import {accessMode, authorizedHeaders, denied, privateHeaders} from '@/lib/private-access';
 import {directPostCreator} from '@/lib/tiktok-direct-post';
-import {directJobVideo,enqueueDirectJob,listDirectJobs} from '@/lib/tiktok-direct-queue';
+import {directDraftVideo,directJobVideo,enqueueDirectJob,listDirectJobs} from '@/lib/tiktok-direct-queue';
+import {videoThumbnail} from '@/lib/video-thumb';
 import {maxTikTokVideoBytes} from '@/lib/tiktok-video';
 
 function reply(data:unknown,status=200){return Response.json(data,{status,headers:privateHeaders});}
@@ -10,10 +11,22 @@ function gate(request:Request){
 }
 export async function GET(request:Request){
   const rejected=gate(request);if(rejected)return rejected;
-  const preview=new URL(request.url).searchParams.get('preview');
+  const params=new URL(request.url).searchParams;
+  const thumb=params.get('thumb');
+  if(thumb){
+    // A still from the finished video, for the cards in Produksi, Draft and Jadwal.
+    if(!/^[a-f0-9-]{36}$/i.test(thumb))return reply({},400);
+    try{
+      const jpeg=await videoThumbnail(thumb,()=>directDraftVideo(thumb)??directJobVideo(thumb));
+      if(!jpeg)return reply({},404);
+      return new Response(new Uint8Array(jpeg),{headers:{...privateHeaders,'Content-Type':'image/jpeg','Cache-Control':'private, max-age=600'}});
+    }catch{return reply({},503);}
+  }
+  const preview=params.get('preview');
   if(preview){
     try{
-      const video=directJobVideo(preview);
+      // The dashboard asks by draft id; an id of the direct job itself still works.
+      const video=directDraftVideo(preview)??directJobVideo(preview);
       if(!video?.length)return reply({},404);
       const headers={...privateHeaders,'Content-Type':'video/mp4','Accept-Ranges':'bytes'};
       const range=request.headers.get('range');
