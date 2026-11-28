@@ -180,7 +180,7 @@ details[open]>summary{margin-bottom:10px}
 .stat-icon{display:grid;place-items:center;width:44px;height:44px;border-radius:13px;background:var(--surface-2);color:var(--text);flex:none}
 .stat:first-child .stat-icon{background:var(--orange);color:var(--charcoal)}
 .stat strong{display:block;font:800 26px/1.1 var(--font-brand)}
-.stat span{display:block;color:var(--muted);font-size:13px;white-space:nowrap}
+.stat>div>span{display:block;color:var(--muted);font-size:13px;white-space:nowrap}
 
 /* Overview hero */
 .welcome{position:relative;overflow:hidden;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:20px;align-items:center;padding:26px;border-radius:20px;background:var(--charcoal);color:#fff;margin-bottom:14px}
@@ -714,7 +714,7 @@ button.thumb:hover .thumb-play{transform:scale(1.08)}
   .stat{flex-direction:column;align-items:flex-start;gap:8px;padding:12px}
   .stat-icon{width:34px;height:34px;border-radius:10px}
   .stat strong{font-size:20px}
-  .stat span{font-size:11.5px}
+  .stat>div>span{font-size:11.5px}
   .welcome{grid-template-columns:1fr;padding:20px}
   .welcome-art{display:none}
   .welcome .btn-row .btn{flex:1}
