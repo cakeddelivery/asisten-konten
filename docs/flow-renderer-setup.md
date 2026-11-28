@@ -178,3 +178,21 @@ Pada jam jadwal, video muncul di akun TikTok sebagai **posting privat** (klien y
 | `creator_unavailable` | TikTok Direct Post belum siap (langkah 1–2). Kredit render sudah terpakai |
 | `creator_options_changed` | TikTok tidak mengizinkan posting privat, atau video lebih panjang dari batas akun |
 | `invalid_caption` | Caption kosong atau lebih dari 2.200 karakter |
+
+## Menyalakan connector otomatis
+
+`connector/tools/start-connector.ps1` menyalakan connector di latar belakang (bila belum berjalan) dan membuka jendela Chrome Flow setiap profil. Log ada di `%LOCALAPPDATA%\AsKO\connector\autostart.log`, `connector.out.log`, dan `connector.err.log`.
+
+Pasang sekali, sebagai shortcut di folder Startup Windows (tanpa hak admin; berjalan setiap kali Anda login):
+
+```powershell
+$s = (New-Object -ComObject WScript.Shell).CreateShortcut("$([Environment]::GetFolderPath('Startup'))\AsKO Connector.lnk"); $s.TargetPath = "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe"; $s.Arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "D:\ASKO_POST\connector\tools\start-connector.ps1"'; $s.WorkingDirectory = 'D:\ASKO_POST\connector'; $s.Save(); "Shortcut dibuat"
+```
+
+Ganti `D:\ASKO_POST` bila repo ada di folder lain.
+
+- **Hentikan** connector yang berjalan di latar belakang: `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*connector.mjs*' } | ForEach-Object { Stop-Process -Id $_.ProcessId }`
+- **Nyalakan ulang** (mis. sesudah `git pull`): hentikan, lalu jalankan `powershell -NoProfile -ExecutionPolicy Bypass -File D:\ASKO_POST\connector\tools\start-connector.ps1`
+- **Lepas** autostart: hapus `AsKO Connector.lnk` dari folder Startup (`shell:startup` di kotak Run, Win+R).
+
+Agar render tidak terputus, atur Windows agar tidak tidur (Sleep) saat tercolok listrik: **Settings → System → Power & sleep → Sleep: Never**. Jendela Chrome Flow jangan di-minimize.
