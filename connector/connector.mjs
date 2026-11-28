@@ -1,5 +1,6 @@
 import http from "node:http";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
+import { loadProfiles, saveProfiles } from "./profiles-store.mjs";
 import { homedir } from "node:os";
 import { join, isAbsolute } from "node:path";
 import { spawn } from "node:child_process";
@@ -14,8 +15,8 @@ const port = Number(process.env.ASKO_CONNECTOR_PORT || 8787);
 const root = process.env.ASKO_CONNECTOR_HOME || join(process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "AsKO", "connector");
 const file = join(root, "profiles.json");
 mkdirSync(root, {recursive:true});
-let profiles = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : [];
-const save = () => writeFileSync(file, JSON.stringify(profiles, null, 2), {mode:0o600});
+let profiles = loadProfiles(file);
+const save = () => saveProfiles(file, profiles);
 const send = (res, status, data) => { res.writeHead(status, {"content-type":"application/json","cache-control":"no-store"}); res.end(JSON.stringify(data)); };
 const read = req => new Promise((resolve, reject) => { const chunks=[]; req.on("data", c => chunks.push(c)); req.on("end", () => { try { resolve(JSON.parse(Buffer.concat(chunks).toString() || "{}")); } catch { reject(Error("invalid_json")); } }); });
 const chrome = () => [process.env.ASKO_CHROME_PATH, join(process.env.ProgramFiles || "C:\\Program Files", "Google", "Chrome", "Application", "chrome.exe"), join(process.env.LOCALAPPDATA || "", "Google", "Chrome", "Application", "chrome.exe")].filter(Boolean).find(existsSync);
