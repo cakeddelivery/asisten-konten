@@ -9,14 +9,15 @@ export const flowMaxClipSeconds = 10;
 // The most clips one video is cut into. The real count follows the script and is decided when the prompt is written.
 export const flowMaxClips = 4;
 export type FlowResolution = '360p' | '720p';
-// What a video of `duration` seconds costs in Flow credits with Omni 1.2 Flash, to show the user before they render.
-// This is an ESTIMATE from the Flow pilot playbook (3 credits a second at 720p while a clip is at most 10 s; 360p
-// a third of that). The real charge is the one Flow quotes on the page and reports per scene after the render.
+// What a video of `duration` seconds costs in Flow credits with Omni 1.2 Flash, to show the user before they render
+// and to pick a Flow account that can pay for it. The planner (connector/flow-prompt.mjs) always cuts a video into
+// whole-second clips of at most 10 s, and Flow charges 3 credits a second for such a clip at 720p (a third of that
+// at 360p), so the whole video costs exactly 3 credits a second at 720p and 1 a second at 360p however it is cut.
+// Flow's own quote at render time stays final; the renderer reports what was really charged.
 export function flowCreditEstimate(duration: string, resolution: FlowResolution) {
-  const seconds = Number(duration);
   if (!flowClipDurations.some(value => value === duration)) return 0;
-  const high = seconds <= 10 ? seconds * 3 : 30 + (seconds - 10) * 6;
-  return resolution === '720p' ? high : Math.round(high / 3);
+  const seconds = Number(duration);
+  return resolution === '720p' ? seconds * 3 : seconds;
 }
 export function nextRecommendedSlot(now: number, times: string[], scheduledAt: string[] = []) {
   const scheduled = new Set(scheduledAt.map(value => Math.floor(Date.parse(value) / 60_000)));

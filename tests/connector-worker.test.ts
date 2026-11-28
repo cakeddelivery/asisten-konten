@@ -6,6 +6,8 @@ import test from 'node:test';
 import { createConnectorJob, getConnectorJob } from '../src/lib/connector-jobs';
 import { POST as jobAction } from '../src/app/api/connector/jobs/route';
 import { POST as deliver } from '../src/app/api/connector/deliver/route';
+import { GET as flowStatus } from '../src/app/api/flow/status/route';
+import { CONNECTOR_REPORT_FRESH_MS, readConnectorStatus } from '../src/lib/connector-jobs';
 import { createWorker, enterRender, exitRender, isRendering } from '../connector/connector-worker.mjs';
 
 // The worker talks to the real AsKO job routes, with fetch routed straight to the route handlers (no network).
@@ -20,6 +22,8 @@ function server(t: { after: (fn: () => void) => void; mock: { method: (target: t
     ASKO_STORAGE_KEY: '0'.repeat(64), ASKO_PRIVATE_PASSWORD: password });
   t.mock.method(globalThis, 'fetch', (async (input: URL | Request | string, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
+    // The dashboard's status route first asks a connector on its own machine; in these tests there is none.
+    if (url.startsWith('http://127.0.0.1:')) throw new TypeError('fetch failed');
     assert.ok(url.startsWith(origin), 'the worker must only call the configured server, got ' + url);
     const path = url.slice(origin.length);
     const request = new Request(url, { method: init?.method ?? 'GET', headers: new Headers(init?.headers), body: init?.body });
@@ -104,4 +108,32 @@ test('the render flag is set for exactly as long as a job is being worked on, su
   assert.equal(isRendering(), false);
   exitRender();
   assert.equal(isRendering(), false, 'the counter never goes below zero');
+});
+
+test('the connector reports its state to the server, and a dashboard on another machine shows it', async t => {
+  const { origin, password } = server(t);
+  const status = { ok: true, online: true, profiles: [{ id: 'sesi-a', status: 'READY', credits: 20 }],
+    worker: { running: true, configured: true, renderer: true, busy: false, lastError: null, handled: 0, failed: 0 } };
+  const auth = { authorization: 'Basic ' + Buffer.from('owner:' + password).toString('base64') };
+
+  // Before any report the dashboard says the connector is offline.
+  const before = await flowStatus(new Request(origin + '/api/flow/status', { headers: auth }));
+  assert.equal(before.status, 503);
+  assert.equal((await before.json()).code, 'flow_host_unavailable');
+
+  const worker = createWorker({ pickProfile: () => undefined, report: () => status });
+  worker.configure(origin, password);
+  assert.equal((await worker.tick()).outcome, 'idle', 'reporting does not change the poll');
+
+  const after = await flowStatus(new Request(origin + '/api/flow/status', { headers: auth }));
+  assert.equal(after.status, 200);
+  const shown = await after.json();
+  assert.equal(shown.via, 'report');
+  assert.deepEqual(shown.worker, status.worker, 'the dashboard sees the worker as the connector reported it');
+  assert.equal(shown.profiles[0].credits, 20);
+
+  // A report older than the freshness window no longer counts as online.
+  assert.equal(readConnectorStatus(Date.now() + CONNECTOR_REPORT_FRESH_MS + 1)?.fresh, false);
+  const unauthorized = await flowStatus(new Request(origin + '/api/flow/status'));
+  assert.equal(unauthorized.status, 401, 'and the status is only shown to the owner');
 });

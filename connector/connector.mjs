@@ -1,6 +1,7 @@
 import http from "node:http";
 import { existsSync, mkdirSync } from "node:fs";
 import { loadProfiles, saveProfiles } from "./profiles-store.mjs";
+import { chooseAccount } from "./account-pick.mjs";
 import { homedir } from "node:os";
 import { join, isAbsolute } from "node:path";
 import { spawn } from "node:child_process";
@@ -76,10 +77,17 @@ function pick(credits) { const best = candidates(credits)[0]; return best ? { ..
 // The account a job IS rendered on: the first that can pay, whose window is moved onto that account. They are
 // tried in order, so one that cannot be reached (signed out meanwhile, Chrome closed) never blocks the rest.
 async function takeAccount(credits) {
-  for (const candidate of candidates(credits)) {
-    if (await useAccount(candidate.profile, candidate)) return { ...candidate.profile, account: candidate.account, credits: candidate.credits, authUser: candidate.authUser };
-  }
-  return undefined;
+  const found = await chooseAccount(candidates(credits), credits, {
+    use: candidate => useAccount(candidate.profile, candidate),
+    readLive: candidate => readActiveAccount(candidate.profile.cdpPort),
+    remember: (candidate, balance) => {
+      const known = accountsOf(candidate.profile).find(a => a.authUser === candidate.authUser);
+      if (known) known.credits = balance;
+      if (candidate.profile.account === candidate.account) candidate.profile.credits = balance;
+      save();
+    },
+  });
+  return found ? { ...found.profile, account: found.account, credits: found.credits, authUser: found.authUser } : undefined;
 }
 
 async function inspect(profile) {
@@ -144,7 +152,15 @@ function pageHtml() {
 
 // The job worker takes an account that can pay for the job and moves that account's window onto it.
 // ASKO_WORKER_LIMIT=N stops the worker after N delivered videos (a test that must not spend more credits).
-const worker = createWorker({ pickProfile: credits => takeAccount(credits), limit: Number(process.env.ASKO_WORKER_LIMIT || 0) });
+// What the connector reports about itself: GET /status here, and the same report sent to the AsKO server by the
+// worker, so a dashboard served from another machine (a VPS) can show whether Flow is ready.
+function statusPayload() {
+  return { ok: true, online: true,
+    profiles: profiles.map(p => ({ id: p.id, status: p.status, credits: p.credits, account: p.account, accounts: p.accounts, lastSeen: p.lastSeen })),
+    worker: { running: worker.state.running, configured: !!startupWorkerSettings.server, renderer: !!renderer.settings.pilot,
+      busy: worker.state.busy, lastError: worker.state.lastError, handled: worker.state.handled, failed: worker.state.failed } };
+}
+const worker = createWorker({ pickProfile: credits => takeAccount(credits), limit: Number(process.env.ASKO_WORKER_LIMIT || 0), report: () => statusPayload() });
 // Production keeps the character and visual direction in the prompt. The Flow media picker for character assets is
 // optional and currently unreliable in some projects; omitting it prevents a picker timeout from blocking an entire
 // scheduled video. Admin/pilot can still render with explicit reference assets when needed.
@@ -176,7 +192,7 @@ const server=http.createServer(async(req,res)=>{const url=new URL(req.url,"http:
   // Explicitly rescan every running window: useful after the user logs another Google account into it.
   if(req.method==="POST"&&url.pathname==="/scan"){ lastCycle = 0; for (const p of profiles) { p.accounts = []; } const run = refresh(); if (run) await run; return send(res,200,profiles); }
   if(req.method==="GET"&&url.pathname==="/health"){ kick(); return send(res,200,{ok:true,profiles:profiles.map(p=>({id:p.id,status:p.status,credits:p.credits,account:p.account,accounts:p.accounts,lastSeen:p.lastSeen}))}); }
-  if(req.method==="GET"&&url.pathname==="/status"){ kick(); return send(res,200,{ok:true,online:true,profiles:profiles.map(p=>({id:p.id,status:p.status,credits:p.credits,account:p.account,accounts:p.accounts,lastSeen:p.lastSeen})),worker:{running:worker.state.running,configured:!!startupWorkerSettings.server,renderer:!!renderer.settings.pilot,busy:worker.state.busy,lastError:worker.state.lastError,handled:worker.state.handled,failed:worker.state.failed}}); }
+  if(req.method==="GET"&&url.pathname==="/status"){ kick(); return send(res,200,statusPayload()); }
   if(req.method==="GET"&&url.pathname==="/profiles"){ kick(); return send(res,200,profiles); }
   if(req.method==="POST"&&url.pathname==="/profiles"){const x=await read(req); const dir=x.profileDir?String(x.profileDir):undefined; const cdpPort=Number(x.cdpPort); if(!x.id||!/^[A-Za-z0-9_-]{1,40}$/.test(String(x.id))||!String(x.email).includes("@")||(dir!==undefined&&!isAbsolute(dir))||(x.cdpPort!==undefined&&!(Number.isInteger(cdpPort)&&cdpPort>=1024&&cdpPort<65536&&cdpPort!==port&&!profiles.some(p=>p.cdpPort===cdpPort)))) return send(res,400,{code:"invalid_profile"}); if(profiles.some(p=>p.id===x.id)) return send(res,409,{code:"duplicate_profile"}); const p={id:String(x.id),email:String(x.email).toLowerCase(),status:"DISCONNECTED",credits:null,plan:null,lastSeen:null,...(dir?{profileDir:dir}:{}),...(x.cdpPort!==undefined?{cdpPort}:{})}; profiles.push(p);save();return send(res,201,p);}
   const m=new RegExp("^/profiles/([^/]+)/open$").exec(url.pathname); if(req.method==="POST"&&m){const p=profiles.find(x=>x.id===decodeURIComponent(m[1]));if(!p)return send(res,404,{code:"not_found"});const requested=url.searchParams.get("authUser");if(requested!==null){const authUser=Number(requested);const account=accountsOf(p).find(a=>a.authUser===authUser);if(!Number.isInteger(authUser)||!account)return send(res,400,{code:"invalid_account"});try{await open(p);await switchAccount(p.cdpPort,authUser,account.account);p.status="READY";p.account=account.account;p.lastUrl=`https://flow.google.com/u/${authUser}/`;save();return send(res,200,{id:p.id,authUser,account:account.account,status:p.status});}catch(e){return send(res,500,{code:e.message||"account_switch_failed"});}}await open(p);return send(res,202,p);}

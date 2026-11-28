@@ -38,8 +38,17 @@ export function createWorker(options = {}) {
   }
 
   // Keeps the server-side claim alive while the render runs, so the job is not handed to another connector.
+  // Tells the server how the connector is doing (Flow windows, balances, worker state), so a dashboard on another
+  // machine can show it. Best effort: a server that does not know the action, or is down, changes nothing here.
+  const report = () => config.report
+    ? call("/api/connector/jobs", { action: "report", status: config.report() }).catch(() => {})
+    : Promise.resolve();
+
   function keepAlive(id) {
-    const interval = setInterval(() => call("/api/connector/jobs", { action: "heartbeat", id }).catch(() => {}), config.heartbeatMs);
+    const interval = setInterval(() => {
+      call("/api/connector/jobs", { action: "heartbeat", id }).catch(() => {});
+      report();
+    }, config.heartbeatMs);
     interval.unref();
     return () => clearInterval(interval);
   }
@@ -50,6 +59,7 @@ export function createWorker(options = {}) {
     state.busy = true;
     let claimedId = null;
     try {
+      await report();
       const job = await call("/api/connector/jobs", { action: "claim" });
       if (!job || job.code === "no_job") { state.lastError = null; return { outcome: "idle" }; }
       claimedId = job.id;
