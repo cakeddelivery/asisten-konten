@@ -3,9 +3,9 @@ import Link from 'next/link';
 import { Logo } from '@/components/ui';
 
 const documents = {
-  privacy: {title:'Privasi demo Asiko',text:'Ruang kerja menyimpan profil demo, briefing, caption, jadwal, dan kode affiliate latihan di penyimpanan lokal browser. Anda bisa menghapusnya melalui pengaturan data situs. Gambar contoh dan font di landing page dimuat dari layanan eksternal.'},
-  terms: {title:'Ketentuan penggunaan demo',text:'Demo tersedia untuk mencoba alur Asiko. Paket yang ditampilkan mengikuti PRD. Pembayaran, langganan aktif, dan posting ke TikTok memerlukan layanan produksi.'},
-  flow: {title:'Penggunaan Google Flow',text:'Rancangan Asiko menggunakan akun Google Flow milik pengguna dan tidak membagikan akun antarpengguna. Demo tidak menyambungkan akun Google Flow atau meminta token. Dokumen persetujuan produksi akan tersedia sebelum integrasi diaktifkan.'},
+  privacy: {title:'Kebijakan privasi Asiko',text:'Asiko menyimpan data akun Anda (nama lengkap, email dari Google, nomor WhatsApp, username, dan kata sandi dalam bentuk hash) serta isi ruang kerja (profil bisnis, produk, briefing, caption, dan jadwal) di server Asiko dengan enkripsi. Email dan WhatsApp dipakai untuk konfirmasi pembayaran, pengingat, invoice, dan informasi akses akun. Foto produk yang Anda unggah tersimpan di browser Anda. Admin Asiko dapat melihat data akun untuk dukungan dan pengelolaan paket.'},
+  terms: {title:'Syarat & ketentuan',text:'Akun Asiko dibuat dengan akun Google dan identitas yang benar. Paket mengikuti harga dan batas yang tertera di halaman harga; paket berbayar aktif setelah pembayaran dikonfirmasi admin. Konten yang dibuat memakai AI diberi label, dan Anda bertanggung jawab atas konten yang diposting ke akun TikTok Anda. Admin dapat menonaktifkan akun yang menyalahgunakan layanan.'},
+  flow: {title:'Penggunaan Google Flow',text:'Asiko merender video dengan akun Google Flow milik pengguna melalui Asiko Connector di PC pengguna. Asiko tidak menyediakan atau membagikan akun Flow antarpengguna. Biaya dan kuota kredit Flow mengikuti akun Flow Anda; Asiko menampilkan perkiraan kredit sebelum render.'},
 };
 export default async function Legal({params}: {params:Promise<{document:string}>}) {
   const {document} = await params;

@@ -211,14 +211,14 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
 
   if (review) return <>
     <section className="work-card">
-      <h2>Pratinjau demo</h2>
-      <p>Mode demo merender kartu storyboard di browser. Produksi privat memakai Google Flow.</p>
+      <h2>Pratinjau storyboard</h2>
+      <p>Buat pratinjau kartu storyboard langsung di browser ini. Render video lewat Google Flow dan posting otomatis ke TikTok diaktifkan oleh admin Asiko untuk akun Anda.</p>
       <form className="form-grid" onSubmit={render}>
         <label>Draft<select name="draft" required defaultValue=""><option value="">Pilih draft</option>{drafts.map(draft => <option key={draft.id} value={draft.id}>{draft.brief.title}</option>)}</select></label>
         {['Pembuka', 'Isi', 'Penutup'].map((label, index) => <label key={label}>Latar {label.toLowerCase()}<select name={`scene-${index}`}>
           <option value="">Tanpa foto latar</option>{backgrounds.map(asset => <option key={asset.id} value={asset.id}>{asset.file.name}</option>)}
         </select></label>)}
-        <button className="btn btn-dark" disabled={!assets || busy || rendering || !drafts.length}>{rendering ? 'Sedang merender…' : 'Buat pratinjau demo'}</button>
+        <button className="btn btn-dark" disabled={!assets || busy || rendering || !drafts.length}>{rendering ? 'Sedang merender…' : 'Buat pratinjau'}</button>
       </form>
       {notice && <p role="status">{notice}</p>}
       {visible?.map(asset => <article className="work-card" key={asset.id}><h3>{drafts.find(item => item.id === asset.target)?.brief.title}</h3><Preview asset={asset}/></article>)}

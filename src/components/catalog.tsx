@@ -2,8 +2,8 @@
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import { isShop, type Product } from '@/lib/catalog';
 
-export function Catalog({label,persona,category,products,save,generate}: {
-  label:string;persona:string;category:string;products:Product[];
+export function Catalog({label,persona,category,products,save,generate,admin=false}: {
+  label:string;persona:string;category:string;products:Product[];admin?:boolean;
   save:(product:Product)=>Promise<boolean>;generate:(trendingId?:string)=>void;
 }) {
   const [editing,setEditing]=useState<Product>();
@@ -63,6 +63,6 @@ export function Catalog({label,persona,category,products,save,generate}: {
       <ul className="draft-list">{products.map(item=><li key={item.id}><button onClick={()=>{setEditing(item);setShowEditor(true);setError('');void loadReferences(item)}}><span><strong>{item.name}</strong><small>{item.knowledge}</small></span><span>{total?new Intl.NumberFormat('id-ID',{style:'percent',maximumFractionDigits:1}).format(item.weight/total):'0%'} · Edit</span></button></li>)}</ul>
       {referenceProduct&&<div className="reference-panel"><h3>Foto referensi · {referenceFiles.length}/50</h3><p className="compact-help">Foto ini menjadi acuan visual saat membuat video.</p><label className="btn btn-outline reference-add">Tambah foto<input type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={addReferences}/></label><div className="reference-grid">{referenceFiles.map(file=><figure key={file.id}><img src={file.url} alt={file.name}/><figcaption>{file.name}</figcaption></figure>)}</div></div>}
     </section>
-    <details className="work-card"><summary>Otomasi demo (admin)</summary><div className="form-grid"><p className="full compact-help">Fitur simulasi untuk pengujian, bukan jalur produksi utama.</p><label>Produk tren<select value={trend} onChange={event=>setTrend(event.target.value)}><option value="">Rotasi produk</option>{products.filter(item=>item.weight>0).map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label><button disabled={!total} className="btn btn-outline" onClick={()=>generate(trend||undefined)}>Jalankan simulasi</button></div></details>
+    {admin&&<details className="work-card"><summary>Simulasi otomasi (admin)</summary><div className="form-grid"><p className="full compact-help">Fitur simulasi untuk pengujian, bukan jalur produksi utama.</p><label>Produk tren<select value={trend} onChange={event=>setTrend(event.target.value)}><option value="">Rotasi produk</option>{products.filter(item=>item.weight>0).map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label><button disabled={!total} className="btn btn-outline" onClick={()=>generate(trend||undefined)}>Jalankan simulasi</button></div></details>}
   </>;
 }
