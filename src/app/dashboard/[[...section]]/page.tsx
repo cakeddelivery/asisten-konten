@@ -26,11 +26,12 @@ export default async function Dashboard({ params, searchParams }: {
   if (adminOnly.includes(section[0] ?? '') && (mode !== 'private' || !admin)) notFound();
   // TikTok, Flow and production run on the owner's side: only super admins see and use them.
   const ops = mode === 'private' && admin;
-  const showTikTok = ops && (!section[0] || section[0] === 'settings');
+  // Every page that saves a brief needs the active TikTok account, so the brief is tied to it and queued at once.
+  const showTikTok = ops;
   const result = section[0] === 'settings' ? (await searchParams).tiktok : undefined;
   const tiktok = showTikTok ? tiktokStatus() : 'disconnected';
   const accountId = ops && (tiktok === 'connected' || tiktok === 'expired') ? tiktokAccountId() : undefined;
-  const tiktokProfile = ops && section[0] === 'settings' && (tiktok === 'connected' || tiktok === 'expired')
+  const tiktokProfile = ops && ['settings', 'brief'].includes(section[0] ?? '') && (tiktok === 'connected' || tiktok === 'expired')
     ? await tiktokAccount() : undefined;
   const accounts = ops ? await listTikTokAccounts() : [];
   const viewer = account ? { id: account.id, role: account.role, plan: effectivePlan(account), username: account.username ?? '', fullName: account.fullName ?? '',

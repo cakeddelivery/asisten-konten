@@ -947,3 +947,10 @@ button.thumb:hover .thumb-play{transform:scale(1.08)}
   .char-body .btn-row{flex-wrap:wrap}
   .char-body .btn-small{font-size:12px;padding-inline:10px}
 }
+.post-times,.post-when{border:1px solid var(--line);border-radius:12px;padding:12px 14px 14px;margin:0;display:grid;gap:10px;min-width:0}
+.post-times legend,.post-when legend{padding:0 6px;font-size:13.5px;font-weight:600}
+.post-times>div,.post-when-pick{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.form-grid .post-times input,.form-grid .post-when-pick input{width:auto;min-width:120px}
+.post-when .check-row{font-size:14px}
+.post-times p,.post-when p{margin:0}
+button.text-link{background:none;border:0;padding:0;font:inherit;cursor:pointer}

@@ -54,7 +54,7 @@ function toJob(row: Row): ConnectorJob {
 }
 
 const select = `SELECT j.id,j.draft_id,j.duration,j.resolution,j.profile_ids,j.state,j.created_at,j.started_at,j.finished_at,
-  j.credits_charged,j.credits_estimated,j.billing,
+  j.credits_charged,j.credits_estimated,j.billing,j.due_at,
   e.code AS code FROM connector_job j LEFT JOIN connector_job_error e ON e.id=j.id`;
 
 // Stores what Flow really charged, next to the estimate it was checked against. The charged figure is Flow's own
