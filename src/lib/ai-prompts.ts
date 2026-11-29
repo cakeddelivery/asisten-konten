@@ -17,3 +17,10 @@ export const lookPrompt = [
   'Write ONE paragraph in English, 45 to 80 words: apparent age range, skin tone, face shape, eyes and eyebrows, hair (or the hijab colour and style),',
   'any distinctive features, and the clothing. Describe only what is visible. Do not name or guess who the person is. No lists, no quotes.',
 ].join(' ');
+
+// A background photo, read as the place where a video is filmed (used in the "Location" of every scene).
+export const settingPrompt = [
+  'Describe the place in this photo as the setting of a short vertical video, so it can be recreated in every scene.',
+  'Write ONE paragraph in English, 30 to 60 words: what kind of place it is, the light, the main colours and materials,',
+  'the key objects, and the mood. Describe only what is visible. Leave out any people, text, or logos. No lists, no quotes.',
+].join(' ');

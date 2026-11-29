@@ -956,6 +956,8 @@ button.thumb:hover .thumb-play{transform:scale(1.08)}
 .post-times p,.post-when p{margin:0}
 button.text-link{background:none;border:0;padding:0;font:inherit;cursor:pointer}
 .settings-tabs{display:flex;max-width:100%}
+/* On a computer the sidebar lists the parts of Akun & koneksi; the tabs are only for phones. */
+@media (min-width:761px){.settings-tabs{display:none}}
 .seg a{padding:7px 14px;border-radius:9px;font-weight:600;font-size:13px;color:var(--muted);white-space:nowrap;text-decoration:none;transition:background-color .2s var(--ease),color .2s var(--ease)}
 .seg a[aria-pressed="true"]{background:var(--surface);color:var(--text);box-shadow:var(--shadow)}
 .side-sub a[aria-current="page"]{color:var(--accent-text);font-weight:700}
@@ -996,3 +998,19 @@ button.topbar-profile{cursor:pointer;color:var(--text);font:inherit;font-size:13
 .profile-list li>div{display:grid;min-width:0;flex:1}
 .profile-list small{color:var(--muted);font-size:12.5px}
 .account-pop .btn-primary{display:inline-flex!important}
+.product-photos{display:grid;gap:10px;padding:14px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--surface-2)}
+.product-photos h3{margin:0;font-size:15px}
+.product-photos label.btn{cursor:pointer}
+.product-photos label.is-disabled{opacity:.5;pointer-events:none}
+.photo-grid{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:10px}
+.photo-grid li{position:relative;border-radius:10px;overflow:hidden;background:var(--surface-3);aspect-ratio:1}
+.photo-grid img{width:100%;height:100%;object-fit:cover;display:block}
+.photo-grid .pill{position:absolute;left:6px;top:6px}
+.photo-grid button{position:absolute;right:6px;top:6px;width:28px;height:28px;border-radius:50%;border:0;background:rgba(24,26,31,.72);color:#fff;display:grid;place-items:center;cursor:pointer}
+.bg-grid{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:14px}
+.bg-grid li{border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;background:var(--surface)}
+.bg-grid li[data-active="true"]{border-color:var(--orange);box-shadow:0 0 0 3px color-mix(in srgb,var(--orange) 18%,transparent)}
+.bg-grid img{width:100%;aspect-ratio:16/10;object-fit:cover;display:block;background:var(--surface-3)}
+.bg-grid small{color:var(--muted);font-size:12px}
+@media (max-width:760px){.bg-grid{grid-template-columns:1fr}.photo-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+.product-photos label.btn{display:inline-flex!important;align-items:center;gap:6px;white-space:nowrap}

@@ -12,6 +12,7 @@ import { workspaceSchema } from './workspace-data';
 import { nextRecommendedSlot } from './domain';
 import { activeCharacter } from './characters';
 import { profileForDraft } from './profiles';
+import { activeBackground } from './media';
 import { ADMIN_SPACE } from './gemini';
 
 export class DeliveryError extends Error {
@@ -84,8 +85,11 @@ export function prepareDraftForProduction(draftId:string,accountId:string) {
 // goes into every scene), else the profile's voice and the optional name of a character kept in Google Flow.
 function castFor(profile: { id?: string; voice?: string; characterName?: string } | undefined) {
   const made = (() => { try { return activeCharacter(ADMIN_SPACE, profile?.id ?? 'main'); } catch { return undefined; } })();
-  if (made) return { voice: made.gender, character: made.name, characterLook: made.look };
-  return { voice: profile?.voice === 'male' ? 'male' : 'female', character: profile?.characterName || undefined };
+  // The profile's active background (Background konten) sets where the video is filmed.
+  const place = (() => { try { return activeBackground(ADMIN_SPACE, profile?.id ?? 'main'); } catch { return undefined; } })();
+  const settingLook = place && place.look.length >= 20 ? place.look : undefined;
+  if (made) return { voice: made.gender, character: made.name, characterLook: made.look, settingLook };
+  return { voice: profile?.voice === 'male' ? 'male' : 'female', character: profile?.characterName || undefined, settingLook };
 }
 
 // Only the brief leaves the server for rendering. Caption, schedule and product stay on the server: the

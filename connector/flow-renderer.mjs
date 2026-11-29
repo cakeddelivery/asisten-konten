@@ -70,7 +70,8 @@ export function createRenderer(options = {}) {
     const character = typeof job.brief.character === "string" && job.brief.character.trim() ? job.brief.character.trim().slice(0, 60) : settings.character;
     // The look written for a character made in Asiko keeps the same face in every scene without a Flow asset.
     const look = typeof job.brief.characterLook === "string" ? job.brief.characterLook.trim().slice(0, 500) : "";
-    const planned = buildScenes({ ...job.brief, cta: job.brief.cta ?? "" }, { duration, resolution, voice, character, look });
+    const setting = typeof job.brief.settingLook === "string" ? job.brief.settingLook.trim().slice(0, 500) : "";
+    const planned = buildScenes({ ...job.brief, cta: job.brief.cta ?? "" }, { duration, resolution, voice, character, look, setting });
     if (planned.error || !planned.scenes?.length) throw fail("invalid_duration");
     const { scenes } = planned;
     const sceneCredits = scene => flowCredits(scene.duration, resolution);
