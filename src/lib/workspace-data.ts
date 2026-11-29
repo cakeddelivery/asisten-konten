@@ -16,18 +16,23 @@ export function safeTarget(target: string, persona: string) {
 
 const required = (max: number) => z.string().trim().min(1).max(max);
 const persona = z.enum(['SELLER','AFFILIATOR','SERVICE','UMKM_OFFLINE']);
-const profile = z.strictObject({
+const profileId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/);
+const profileFields = z.strictObject({
   name: required(80), persona, category: z.string().max(80),
   address: z.string().max(200), hours: z.string().max(100),
   // Who speaks in this account's videos. Follows the character: a woman or a man, never a separate switch.
   voice: z.enum(['female','male']).optional(),
   // Karakter (Pro and Business): the Flow character every video refers to by name. Empty uses the default cast.
   characterName: z.string().trim().max(60).optional(),
-}).refine(item => item.persona !== 'UMKM_OFFLINE' || !!(item.category.trim() && item.address.trim() && item.hours.trim()));
+});
+const outletComplete = (item: { persona: string; category: string; address: string; hours: string }) => item.persona !== 'UMKM_OFFLINE' || !!(item.category.trim() && item.address.trim() && item.hours.trim());
+const profile = profileFields.refine(outletComplete);
+// A business profile: its own persona and TikTok account; briefs and products carry its id (see lib/profiles).
+const businessProfile = profileFields.extend({ id: profileId, tiktokAccountId: z.string().min(1).max(200).optional() }).refine(outletComplete);
 const product = z.strictObject({
   id: z.uuid(), persona, category: z.string().max(80), name: required(100),
   knowledge: required(1500), target: z.string().max(500), shopId: z.string().max(40),
-  weight: z.number().int().min(0).max(100),
+  weight: z.number().int().min(0).max(100), profileId: profileId.optional(),
 }).refine(item => safeTarget(item.target,item.persona) &&
   (!isShop(item.persona) || ((!!item.target || !!item.shopId) && /^\d*$/.test(item.shopId))));
 const brief = z.strictObject({
@@ -40,6 +45,8 @@ const draft = z.strictObject({
   id: z.uuid(), brief, caption: required(1820), scheduledAt: z.iso.datetime().optional(),
   // The TikTok account this video is produced for. Optional so drafts saved before multi-account support still load.
   tiktokAccountId: z.string().min(1).max(200).optional(),
+  // The business profile this video belongs to. Absent on drafts saved before profiles: they belong to "main".
+  profileId: profileId.optional(),
   // Creative direction written by the AI copywriter for this video: Indonesian spoken lines and product facts.
   direction: z.strictObject({
     lines: z.array(z.string().trim().min(1).max(160)).max(8),
@@ -73,8 +80,11 @@ export const workspaceSchema = z.strictObject({
     sessionId: z.enum(['A','B']).optional(),
     status: z.enum(['CONNECTED','REAUTH_REQUIRED','UNAVAILABLE']).optional(),
   })).max(100).optional(),
-  affiliate: z.string().regex(/^ASKO[A-F0-9]{8}$/).optional(), products: z.array(product).max(100).optional(),
+  affiliate: z.string().regex(/^ASKO[A-F0-9]{8}$/).optional(), products: z.array(product).max(300).optional(),
+  profiles: z.array(businessProfile).min(1).max(Math.max(...plans.map(plan => plan.profiles))).optional(), activeProfileId: profileId.optional(),
 }).superRefine((workspace, ctx) => {
+  const profileIds = (workspace.profiles ?? []).map(item => item.id);
+  if (new Set(profileIds).size !== profileIds.length) ctx.addIssue({code:'custom', path:['profiles'], message:'Profil duplikat.'});
   const ids = [workspace.drafts, workspace.products ?? []];
   const emails = (workspace.flowAccounts ?? []).map(account => account.email);
   const slots = workspace.drafts.flatMap(item => item.scheduledAt ? [Date.parse(item.scheduledAt)] : []);

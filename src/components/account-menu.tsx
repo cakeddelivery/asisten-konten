@@ -1,54 +1,74 @@
 'use client';
 import Link from 'next/link';
-import { useEffect, useRef, useState } from 'react';
-import { LogOut, Plus, Settings, X } from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { Check, LogOut, Plus, Settings, UserRound, X } from 'lucide-react';
 
-type Person = { id: string; fullName: string; email: string; username: string; role: string; plan: string; active: boolean };
-const planNames: Record<string, string> = { FREE: 'Free', BASIC: 'Basic', PRO: 'Pro', BUSINESS: 'Business' };
-const initial = (person: { fullName?: string; email?: string; username?: string }) => (person.fullName || person.username || person.email || 'A').charAt(0).toUpperCase();
+type Profile = { id: string; name: string; persona: string; tiktokAccountId?: string; drafts: number; products: number };
+const personaNames: Record<string, string> = { SELLER: 'Seller', AFFILIATOR: 'Affiliator', SERVICE: 'Bisnis jasa', UMKM_OFFLINE: 'UMKM offline' };
+const initial = (name: string) => (name || 'A').trim().charAt(0).toUpperCase();
 
-// The account button at the top right. Like Google's: who is signed in, manage the account, switch to another
-// account signed in to this browser, add one, or sign out.
-export function AccountMenu({ name, username, label, privateMode }: { name: string; username?: string; label: string; privateMode: boolean }) {
+// The button at the top right: the business profile you are working in. Like Google's account menu, it switches
+// between profiles (each with its own persona, TikTok account, briefs and content) and adds new ones.
+export function AccountMenu({ profileName, persona, username, label, privateMode, tiktokNames = {} }: {
+  profileName: string; persona: string; username?: string; label: string; privateMode: boolean; tiktokNames?: Record<string, string>;
+}) {
   const [open, setOpen] = useState(false);
-  const [people, setPeople] = useState<{ current: Person; others: Person[] }>();
-  const [switching, setSwitching] = useState<string>();
+  const [data, setData] = useState<{ profiles: Profile[]; active: string; limit: number }>();
+  const [adding, setAdding] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
-    if (privateMode && !people) fetch('/api/auth/accounts', { cache: 'no-store' }).then(r => r.ok ? r.json() : undefined).then(data => data && setPeople(data)).catch(() => undefined);
+    if (privateMode && !data) fetch('/api/profiles', { cache: 'no-store' }).then(r => r.ok ? r.json() : undefined).then(value => value && setData(value)).catch(() => undefined);
     const close = (event: MouseEvent | KeyboardEvent) => {
       if (event instanceof KeyboardEvent ? event.key === 'Escape' : !box.current?.contains(event.target as Node)) setOpen(false);
     };
     document.addEventListener('mousedown', close); document.addEventListener('keydown', close);
     return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', close); };
-  }, [open, people, privateMode]);
-  async function switchTo(id: string) {
-    setSwitching(id);
-    const response = await fetch('/api/auth/switch', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id }) }).catch(() => undefined);
-    if (response?.ok) location.href = '/dashboard';
-    else { setSwitching(undefined); setPeople(undefined); }
+  }, [open, data, privateMode]);
+  async function send(method: string, body: object) {
+    setBusy(true); setError('');
+    const response = await fetch('/api/profiles', { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).catch(() => undefined);
+    const value = await response?.json().catch(() => ({}));
+    if (!response?.ok) { setBusy(false); setError(value?.message ?? 'Belum berhasil. Coba lagi.'); return; }
+    // The dashboard shows one profile at a time: load it fresh.
+    location.reload();
   }
-  const me = people?.current;
+  function add(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    void send('POST', { name: String(form.get('profileName') ?? ''), persona: String(form.get('profilePersona') ?? 'SELLER') });
+  }
+  const others = data?.profiles.filter(item => item.id !== data.active) ?? [];
+  const full = data ? data.profiles.length >= data.limit : false;
   return <div className="account-menu" ref={box}>
     <button type="button" className="topbar-profile" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(value => !value)}>
-      <span className="avatar">{initial({ fullName: name, username })}</span><span className="topbar-profile-name">{username ? '@' + username : name}</span> <small>· {label}</small>
+      <span className="avatar">{initial(profileName)}</span><span className="topbar-profile-name">{profileName}</span> <small>· {personaNames[persona] ?? persona}</small>
     </button>
-    {open && <div className="account-pop" role="dialog" aria-label="Akun">
+    {open && <div className="account-pop" role="dialog" aria-label="Profil bisnis">
       <button type="button" className="account-close" aria-label="Tutup" onClick={() => setOpen(false)}><X size={18}/></button>
-      <p className="account-email">{me?.email ?? (username ? '@' + username : name)}</p>
-      <span className="account-big">{initial(me ?? { fullName: name, username })}</span>
-      <p className="account-hello">Halo, {(me?.fullName || name).split(' ')[0]}!</p>
-      <p className="account-plan">{me ? (me.role === 'super_admin' ? 'Super admin · semua fitur Business' : 'Paket ' + (planNames[me.plan] ?? me.plan)) : label}</p>
-      <Link href="/dashboard/settings#akun" className="btn btn-outline account-manage" onClick={() => setOpen(false)}><Settings size={16}/> Kelola akun Asiko</Link>
+      <p className="account-email">{username ? '@' + username : 'Ruang kerja'} · {label}</p>
+      <span className="account-big">{initial(profileName)}</span>
+      <p className="account-hello">{profileName}</p>
+      <p className="account-plan">{personaNames[persona] ?? persona}{(() => { const me = data?.profiles.find(item => item.id === data.active); return me?.tiktokAccountId ? ' · ' + (tiktokNames[me.tiktokAccountId] ?? 'TikTok tersambung') : me ? ' · belum ada akun TikTok' : ''; })()}</p>
+      <Link href="/dashboard/settings#profil" className="btn btn-outline account-manage" onClick={() => setOpen(false)}><Settings size={16}/> Kelola profil ini</Link>
       {privateMode && <div className="account-list">
-        {people?.others.map(person => <button type="button" key={person.id} className="account-row" disabled={!!switching} onClick={() => switchTo(person.id)}>
-          <span className="avatar">{initial(person)}</span>
-          <span><b>{person.fullName || '@' + person.username}</b><small>{switching === person.id ? 'Beralih…' : person.email}</small></span>
+        {others.map(item => <button type="button" key={item.id} className="account-row" disabled={busy} onClick={() => send('PATCH', { id: item.id })}>
+          <span className="avatar">{initial(item.name)}</span>
+          <span><b>{item.name}</b><small>{personaNames[item.persona] ?? item.persona} · {item.tiktokAccountId ? (tiktokNames[item.tiktokAccountId] ?? 'TikTok tersambung') : 'belum ada TikTok'} · {item.drafts} konten</small></span>
         </button>)}
-        <Link href="/login?next=/dashboard" className="account-row"><span className="avatar account-add"><Plus size={18}/></span><span><b>Tambahkan akun lain</b></span></Link>
-        <form method="post" action="/api/auth/logout"><button type="submit" className="account-row"><span className="avatar account-add"><LogOut size={17}/></span><span><b>{people?.others.length ? 'Keluar dari akun ini' : 'Keluar'}</b></span></button></form>
-        {!!people?.others.length && <form method="post" action="/api/auth/logout"><input type="hidden" name="scope" value="all"/><button type="submit" className="account-row"><span className="avatar account-add"><LogOut size={17}/></span><span><b>Keluar dari semua akun</b></span></button></form>}
+        {data && !adding && <button type="button" className="account-row" disabled={busy || full} onClick={() => setAdding(true)}>
+          <span className="avatar account-add"><Plus size={18}/></span>
+          <span><b>Tambah profil</b><small>{full ? `Batas paket: ${data.limit} profil` : `${data.profiles.length} dari ${data.limit} profil`}</small></span></button>}
+        {adding && <form className="account-add-form" onSubmit={add}>
+          <input name="profileName" required maxLength={80} placeholder="Nama profil, mis. Kopi Pagi" aria-label="Nama profil" autoFocus/>
+          <select name="profilePersona" aria-label="Persona" defaultValue="SELLER">{Object.entries(personaNames).map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select>
+          <div><button className="btn btn-primary btn-small" type="submit" disabled={busy}><Check size={15}/> Buat & pindah</button><button className="btn btn-ghost btn-small" type="button" onClick={() => setAdding(false)}>Batal</button></div>
+        </form>}
+        {error && <p className="account-error" role="alert">{error}</p>}
+        <Link href="/dashboard/settings#akun" className="account-row" onClick={() => setOpen(false)}><span className="avatar account-add"><UserRound size={17}/></span><span><b>Akun Asiko</b><small>Identitas, paket, keamanan</small></span></Link>
+        <form method="post" action="/api/auth/logout"><input type="hidden" name="scope" value="all"/><button type="submit" className="account-row"><span className="avatar account-add"><LogOut size={17}/></span><span><b>Keluar</b></span></button></form>
       </div>}
       <p className="account-foot"><Link href="/legal/privacy">Kebijakan Privasi</Link> · <Link href="/legal/terms">Syarat Layanan</Link></p>
     </div>}
