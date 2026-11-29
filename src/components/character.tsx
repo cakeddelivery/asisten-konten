@@ -3,9 +3,10 @@ import Link from 'next/link';
 import { useEffect, useState, type FormEvent } from 'react';
 import { ArrowUpRight, Check, ImagePlus, Lock, Mic, Sparkles, Trash2, UserRound, Wand2 } from 'lucide-react';
 import { plans, rupiah } from '@/lib/plans';
+import { describeInBrowser, geminiErrorMessage, portraitInBrowser } from '@/lib/gemini-browser';
 
 type Character = { id: string; name: string; gender: 'female' | 'male'; look: string; source: 'upload' | 'gemini'; prompt: string; active: boolean; createdAt: number };
-type Listing = { unlocked: boolean; gemini: boolean; characters: Character[] };
+type Listing = { unlocked: boolean; gemini: boolean; browser?: boolean; characters: Character[] };
 
 // A gallery photo, made smaller in the browser (longest side 1024 px, JPEG) before it is sent.
 async function shrink(file: File) {
@@ -67,11 +68,25 @@ export function CharacterPage({ plan, voice, characterName, production, ops, sav
     setBusy(true); setNotice('');
     try {
       const base = { name: String(data.get('name') ?? ''), gender: data.get('gender') === 'male' ? 'male' : 'female' };
-      if (mode === 'generate') await request('POST', { ...base, mode, prompt: String(data.get('prompt') ?? '') });
+      if (mode === 'generate') {
+        const prompt = String(data.get('prompt') ?? '');
+        const response = await fetch('/api/characters', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...base, mode, prompt }) });
+        const result = await response.json().catch(() => ({}));
+        if (result.code === 'browser' || result.code === 'location') {
+          // Google refuses the Asiko server's region: Gemini draws the portrait from this browser.
+          const picture = await portraitInBrowser(base.gender as 'female' | 'male', prompt).catch(error => { throw Error(geminiErrorMessage(error)); });
+          await request('POST', { ...base, mode: 'generated', prompt, image: picture.base64, look: picture.look });
+        } else if (!response.ok) throw Error(result.message ?? 'Belum berhasil. Coba lagi.');
+        else if (result.characters) setListing(current => current ? { ...current, characters: result.characters } : current);
+      }
       else {
         const file = data.get('photo');
         if (!(file instanceof File) || !file.size) throw Error('Pilih foto dari galeri.');
-        await request('POST', { ...base, mode, image: await shrink(file), look: String(data.get('look') ?? ''), consent: data.get('consent') === 'on' });
+        const image = await shrink(file);
+        let look = String(data.get('look') ?? '').trim();
+        // In browser mode Gemini reads the photo here, since the server cannot reach it.
+        if (look.length < 20 && listing?.gemini && listing.browser) look = await describeInBrowser('image/jpeg', image.replace(/^data:[^,]*,/, '')).catch(error => { throw Error(geminiErrorMessage(error)); });
+        await request('POST', { ...base, mode, image, look, consent: data.get('consent') === 'on' });
       }
       form.reset(); setPreview('');
       setNotice(mode === 'generate' ? 'Karakter dibuat dengan Gemini dan tersimpan.' : 'Karakter dari foto tersimpan.');

@@ -8,7 +8,7 @@ export async function GET(request: Request) {
   if (rejection) return rejection;
   const space = spaceOf(account);
   const status = geminiStatus(space);
-  if (!status.connected || new URL(request.url).searchParams.get('models') !== '1') return reply(status);
+  if (!status.connected || status.mode === 'browser' || new URL(request.url).searchParams.get('models') !== '1') return reply(status);
   try { return reply({ ...status, models: await geminiModels(space) }); }
   catch (error) { return geminiFailure(error); }
 }
@@ -16,9 +16,12 @@ export async function GET(request: Request) {
 export async function PUT(request: Request) {
   const { account, rejection } = accountRequest(request);
   if (rejection) return rejection;
-  const body = await request.json().catch(() => undefined) as { key?: unknown } | undefined;
+  const body = await request.json().catch(() => undefined) as { key?: unknown; browser?: { textModel?: unknown; imageModel?: unknown } } | undefined;
   if (typeof body?.key !== 'string') return reply({ code: 'invalid_key' }, 400);
-  try { return reply(await connectGemini(spaceOf(account), body.key)); }
+  // `browser`: Google refused the server's location, and the person's browser already checked the key with Google.
+  const browser = body.browser && typeof body.browser.textModel === 'string'
+    ? { textModel: body.browser.textModel, imageModel: typeof body.browser.imageModel === 'string' ? body.browser.imageModel : '' } : undefined;
+  try { return reply(await connectGemini(spaceOf(account), body.key, { browser })); }
   catch (error) { return geminiFailure(error); }
 }
 

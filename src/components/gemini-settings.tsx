@@ -2,9 +2,11 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { ArrowUpRight, Eye, EyeOff, KeyRound, Sparkles } from 'lucide-react';
 import { AgentAvatar } from './agent-avatar';
+import { checkKeyInBrowser, forgetGeminiSettings, geminiErrorMessage, modelsInBrowser } from '@/lib/gemini-browser';
+import { defaultModels } from '@/lib/gemini-core';
 
 export type GeminiModel = { id: string; label: string };
-export type GeminiState = { connected: false } | { connected: true; hint: string; textModel: string; imageModel: string; connectedAt: number; models?: { text: GeminiModel[]; image: GeminiModel[] } };
+export type GeminiState = { connected: false } | { connected: true; hint: string; textModel: string; imageModel: string; connectedAt: number; mode?: 'server' | 'browser'; models?: { text: GeminiModel[]; image: GeminiModel[] } };
 
 // Status of the account's Gemini key, shared by the pages that use it.
 export function useGemini(withModels = false) {
@@ -13,7 +15,10 @@ export function useGemini(withModels = false) {
     try {
       const response = await fetch('/api/account/ai' + (withModels ? '?models=1' : ''), { cache: 'no-store' });
       const data = await response.json();
-      if (response.ok) setState(data);
+      // In browser mode the server cannot reach Gemini, so the browser lists the models itself.
+      if (response.ok && withModels && data.connected && data.mode === 'browser') {
+        try { setState({ ...data, models: await modelsInBrowser() }); } catch { setState(data); }
+      } else if (response.ok) setState(data);
       else if (withModels) {
         // The key is stored but the model list failed (quota, network): show the status without the list.
         const plain = await fetch('/api/account/ai', { cache: 'no-store' }).then(r => r.json());
@@ -45,11 +50,23 @@ export function GeminiSettings() {
     if (!key) return;
     setBusy(true); setMessage('');
     try {
-      const response = await fetch('/api/account/ai', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key }) });
-      const data = await response.json();
+      const put = (body: object) => fetch('/api/account/ai', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      let response = await put({ key });
+      let data = await response.json();
+      let viaBrowser = false;
+      if (!response.ok && data.code === 'location') {
+        // Google refuses the Asiko server's region. Check the key from this browser instead and use it from here.
+        try {
+          const models = await checkKeyInBrowser(key);
+          if (!models.text.length) throw Error();
+          const chosen = defaultModels(models);
+          response = await put({ key, browser: { textModel: chosen.text, imageModel: chosen.image } });
+          data = await response.json(); viaBrowser = true;
+        } catch (error) { setMessage(geminiErrorMessage(error)); return; }
+      }
       if (!response.ok) { setMessage((data.message ?? 'API key belum bisa disambungkan.') + (data.detail ? ' Pesan dari Google: ' + data.detail : '')); return; }
-      form.reset();
-      setMessage('Gemini tersambung. Tim AI sekarang bekerja dengan Gemini.');
+      form.reset(); forgetGeminiSettings();
+      setMessage(viaBrowser ? 'Gemini tersambung. Server Asiko berada di wilayah yang belum didukung Gemini, jadi tim AI memanggil Gemini langsung dari browser Anda.' : 'Gemini tersambung. Tim AI sekarang bekerja dengan Gemini.');
       await reload();
     } catch { setMessage('API key belum bisa disambungkan. Coba lagi.'); }
     finally { setBusy(false); }
@@ -64,6 +81,7 @@ export function GeminiSettings() {
       if (!response.ok) throw Error();
       const data = await response.json();
       setGemini(current => current?.connected && data.connected ? { ...data, models: current.models } : data);
+      forgetGeminiSettings();
       setMessage('Model tersimpan.');
     } catch { setMessage('Model belum tersimpan. Coba lagi.'); }
     finally { setBusy(false); }
@@ -71,7 +89,7 @@ export function GeminiSettings() {
   async function disconnect() {
     if (!window.confirm('Putuskan Gemini? Tim AI kembali memakai template bawaan.')) return;
     setBusy(true);
-    try { await fetch('/api/account/ai', { method: 'DELETE' }); setGemini({ connected: false }); setMessage('Gemini diputuskan.'); }
+    try { await fetch('/api/account/ai', { method: 'DELETE' }); forgetGeminiSettings(); setGemini({ connected: false }); setMessage('Gemini diputuskan.'); }
     finally { setBusy(false); }
   }
   return <section className="work-card" id="gemini" aria-labelledby="gemini-heading">
@@ -94,6 +112,7 @@ export function GeminiSettings() {
       </form>
     </> : <>
       <p className="compact-help">Key berakhiran <b>…{gemini.hint}</b> · tersambung {new Date(gemini.connectedAt).toLocaleDateString('id-ID', { dateStyle: 'medium' })}. Key tidak pernah ditampilkan lagi.</p>
+      {gemini.mode === 'browser' && <p className="work-notice">Server Asiko berada di wilayah yang belum didukung Gemini, jadi Gemini dipanggil langsung dari browser Anda dengan key ini. Hasilnya sama; hanya hasil kerja yang dikirim ke server Asiko.</p>}
       <form className="form-grid align-start" onSubmit={saveModels}>
         <label>Model untuk menulis &amp; riset
           {gemini.models ? <select name="textModel" defaultValue={gemini.textModel} key={'t' + gemini.textModel}>{gemini.models.text.map(model => <option key={model.id} value={model.id}>{model.label}</option>)}</select>

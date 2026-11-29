@@ -18,6 +18,7 @@ import { AdminUsers } from './admin-users';
 import { AdminReports } from './admin-reports';
 import { BrandingKit } from './branding-kit';
 import { GeminiSettings } from './gemini-settings';
+import { captionInBrowser, geminiErrorMessage } from '@/lib/gemini-browser';
 import { AccountMenu } from './account-menu';
 import { IdeaFinder, type Idea } from './idea-finder';
 import { StudioMedia } from './studio-media';
@@ -406,6 +407,13 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
       const response=await fetch('/api/production/caption',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({title:brief.title,goal:brief.goal,audience:brief.audience,tone:brief.tone,persona:brief.persona,cta:brief.cta,restrictions:brief.restrictions,product:product?{name:product.name,knowledge:product.knowledge.slice(0,1500),category:product.category}:undefined})});
       const result=await response.json();
       if(!response.ok)return fallback;
+      // Browser mode (or the server was just refused for its region): write with Gemini from this browser.
+      if(result.code==='browser'||result.code==='location'){
+        try{
+          const made=await captionInBrowser({title:brief.title,goal:brief.goal,audience:brief.audience,tone:brief.tone,persona:brief.persona,cta:brief.cta,restrictions:brief.restrictions},product?{name:product.name,knowledge:product.knowledge.slice(0,1500),category:product.category}:undefined);
+          return {caption:made.caption??fallback.caption,direction:made.direction,note:made.caption?' Caption dan naskah ditulis Gemini.':' Caption memakai template: '+geminiErrorMessage(made.problem)};
+        }catch(error){return {...fallback,note:' Caption memakai template: '+geminiErrorMessage(error)};}
+      }
       return {caption:typeof result.caption==='string'&&result.caption.trim()?result.caption:fallback.caption,
         direction:result.direction&&Array.isArray(result.direction.lines)&&result.direction.lines.length>=3?result.direction:undefined,
         note:result.source==='gemini'?' Caption dan naskah ditulis Gemini.':typeof result.message==='string'?' Caption memakai template: '+result.message:''};
