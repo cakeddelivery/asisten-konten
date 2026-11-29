@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { accountsDb, type Account } from './accounts';
 import { initialWorkspace, workspaceSchema, type WorkspaceData } from './workspace-data';
+import { activeProfileId } from './profiles';
 
 // Super admins (and the owner) work in the original workspace, the one production reads. Every other account has
 // its own row in user_workspace.
@@ -57,4 +58,12 @@ export function updateWorkspace(account: Account, change: (data: WorkspaceData) 
         : db.prepare('UPDATE user_workspace SET version=version+1, payload=? WHERE user_id=? AND version=?').run(payload, account.id, version);
     return update.changes === 1 ? { version: version + 1, data: parsed.data } : 'conflict';
   } finally { db.close(); }
+}
+
+// The business profile the account has open now ("main" before any profile existed).
+export function openProfileOf(account: Account) {
+  const db = database();
+  try { const row = readRow(db, account); return row ? activeProfileId(readPayload(row.payload)) : 'main'; }
+  catch { return 'main'; }
+  finally { db.close(); }
 }

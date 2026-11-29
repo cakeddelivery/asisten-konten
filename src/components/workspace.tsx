@@ -605,7 +605,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           <div className="aff-tiles"><div className="aff-tile"><b>1 tingkat</b><span>Komisi dari pembayaran pertama</span></div><div className="aff-tile"><b>7 hari</b><span>Masa tahan komisi</span></div><div className="aff-tile"><b>Rp100.000</b><span>Minimal pencairan</span></div></div>
           {demo.affiliate?<div className="aff-code"><div><span className="compact-help">Kode latihan</span><br/><strong>{demo.affiliate}</strong></div><button type="button" className="btn btn-outline btn-small" onClick={()=>void copyDraftText(demo.affiliate!,'Kode affiliate')}><Copy size={15}/> Salin kode</button></div>:<p><button type="button" className="btn btn-primary" onClick={()=>save({...demo,affiliate:'ASIKO'+crypto.randomUUID().slice(0,8).toUpperCase()})}>Buat kode demo</button></p>}
           <p className="compact-help">Referral, komisi, dan pencairan nyata memerlukan akun produksi.</p></section>}
-        {section==='character'&&<CharacterPage ops={ops} plan={planId} voice={demo.profile.voice ?? 'female'} characterName={demo.profile.characterName ?? ''} production={ops}
+        {section==='character'&&<CharacterPage profileName={demo.profile.name} ops={ops} plan={planId} voice={demo.profile.voice ?? 'female'} characterName={demo.profile.characterName ?? ''} production={ops}
           save={value=>save({...demo,profile:{...demo.profile,voice:value.voice,characterName:value.characterName}})}/>}
         {section==='users'&&superAdmin&&<AdminUsers/>}
         {section==='reports'&&superAdmin&&<AdminReports/>}

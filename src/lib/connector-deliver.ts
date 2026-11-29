@@ -82,8 +82,8 @@ export function prepareDraftForProduction(draftId:string,accountId:string) {
 
 // Who appears in the video: the active character made in Karakter (its gender sets the voice and its written look
 // goes into every scene), else the profile's voice and the optional name of a character kept in Google Flow.
-function castFor(profile: { voice?: string; characterName?: string } | undefined) {
-  const made = (() => { try { return activeCharacter(ADMIN_SPACE); } catch { return undefined; } })();
+function castFor(profile: { id?: string; voice?: string; characterName?: string } | undefined) {
+  const made = (() => { try { return activeCharacter(ADMIN_SPACE, profile?.id ?? 'main'); } catch { return undefined; } })();
   if (made) return { voice: made.gender, character: made.name, characterLook: made.look };
   return { voice: profile?.voice === 'male' ? 'male' : 'female', character: profile?.characterName || undefined };
 }

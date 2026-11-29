@@ -79,3 +79,28 @@ test('production: each draft is rendered with the voice of its own profile', asy
   assert.equal(briefForDraft('00000000-0000-4000-8000-000000000003')?.voice, 'female', 'the coffee profile speaks as a woman');
   assert.equal(briefForDraft('00000000-0000-4000-8000-000000000044')?.voice, 'male', 'the workshop profile speaks as a man, whichever profile is open');
 });
+
+test('characters belong to a profile: each profile shows and renders with its own', async t => {
+  env(t);
+  const auth = { authorization: 'Basic ' + Buffer.from('owner:' + process.env.ASKO_PRIVATE_PASSWORD).toString('base64'), origin, 'content-type': 'application/json' };
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  const { briefForDraft } = await import('../src/lib/connector-deliver');
+  const { GET: listChars } = await import('../src/app/api/characters/route');
+  const { addCharacter: store } = await import('../src/lib/characters');
+  const put = (version: number, data: object) => writeWs(new Request(origin + '/dashboard/workspace-data', { method: 'PUT', headers: auth, body: JSON.stringify({ version, data }) }));
+  const read = async () => (await readWs(new Request(origin + '/dashboard/workspace-data', { headers: auth }))).json();
+  let ws = await read();
+  await put(ws.version, { ...ws.data, drafts: [draft(5, 'Kopi')] });
+  store('admin', { profile: 'main', name: 'Rani', gender: 'female', look: 'Indonesian woman in her twenties, cream hijab, white blouse.', source: 'upload', image: png });
+  const added = await (await addProfile(new Request(origin + '/api/profiles', { method: 'POST', headers: auth, body: JSON.stringify({ name: 'Bengkel', persona: 'SERVICE' }) }))).json();
+  store('admin', { profile: added.active, name: 'Joko', gender: 'male', look: 'Indonesian man in his forties, short hair, blue work shirt.', source: 'upload', image: png });
+  ws = await read();
+  const service = { title: 'Servis motor', persona: 'SERVICE', goal: 'Tujuan', audience: 'Pemotor', tone: 'Santai', duration: '10', restrictions: '-', cadence: '-', cta: 'WhatsApp' };
+  await put(ws.version, { ...ws.data, drafts: [{ id: '00000000-0000-4000-8000-000000000055', caption: 'Servis', brief: service }] });
+  const names = async () => (await (await listChars(new Request(origin + '/api/characters', { headers: auth }))).json()).characters.map((c: { name: string }) => c.name);
+  assert.deepEqual(await names(), ['Joko'], 'the open profile shows only its own characters');
+  assert.equal((await changeProfile(new Request(origin + '/api/profiles', { method: 'PATCH', headers: auth, body: JSON.stringify({ id: 'main' }) }))).status, 200);
+  assert.deepEqual(await names(), ['Rani']);
+  assert.deepEqual([briefForDraft('00000000-0000-4000-8000-000000000005')?.character, briefForDraft('00000000-0000-4000-8000-000000000005')?.voice], ['Rani', 'female']);
+  assert.deepEqual([briefForDraft('00000000-0000-4000-8000-000000000055')?.character, briefForDraft('00000000-0000-4000-8000-000000000055')?.voice], ['Joko', 'male'], 'each video uses its own profile\'s character');
+});

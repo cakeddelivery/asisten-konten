@@ -1,6 +1,7 @@
 import { accountRequest, geminiFailure, reply } from '@/lib/account-request';
 import { effectivePlan, type Account } from '@/lib/accounts';
 import { addCharacter, cleanLook, deleteCharacter, imageType, listCharacters, lookPrompt, maxImageBytes, portraitPrompt, updateCharacter, type Gender } from '@/lib/characters';
+import { openProfileOf } from '@/lib/workspace-store';
 import { GeminiError, browserMode, geminiConnected, geminiImage, geminiText, spaceOf } from '@/lib/gemini';
 
 const unlocked = (account: Account) => ['PRO', 'BUSINESS'].includes(effectivePlan(account));
@@ -18,7 +19,7 @@ export async function GET(request: Request) {
   const { account, rejection } = accountRequest(request);
   if (rejection) return rejection;
   const space = spaceOf(account);
-  return reply({ unlocked: unlocked(account), gemini: geminiConnected(space), browser: browserMode(space), characters: listCharacters(space) });
+  return reply({ unlocked: unlocked(account), gemini: geminiConnected(space), browser: browserMode(space), characters: listCharacters(space, openProfileOf(account)) });
 }
 
 export async function POST(request: Request) {
@@ -38,14 +39,14 @@ export async function POST(request: Request) {
       if (browserMode(space)) return reply({ code: 'browser' }, 409);
       const picture = await geminiImage(space, { prompt: portraitPrompt(gender, prompt), aspectRatio: '3:4' });
       const look = await describe(picture.data, picture.mimeType).catch(() => cleanLook(prompt));
-      const saved = addCharacter(space, { name: text('name', 60), gender, look: look.length >= 20 ? look : cleanLook(`${gender === 'male' ? 'Indonesian man' : 'Indonesian woman'}, ${prompt}`), source: 'gemini', prompt, image: picture.data });
-      return 'error' in saved ? reply({ code: saved.error, message: errors[saved.error!] }, 422) : reply({ id: saved.id, characters: listCharacters(space) });
+      const saved = addCharacter(space, { profile: openProfileOf(account), name: text('name', 60), gender, look: look.length >= 20 ? look : cleanLook(`${gender === 'male' ? 'Indonesian man' : 'Indonesian woman'}, ${prompt}`), source: 'gemini', prompt, image: picture.data });
+      return 'error' in saved ? reply({ code: saved.error, message: errors[saved.error!] }, 422) : reply({ id: saved.id, characters: listCharacters(space, openProfileOf(account)) });
     }
     // A portrait Gemini made in the person's own browser (browser mode), with the look it wrote.
     if (body?.mode === 'generated') {
       const image = Buffer.from(text('image', Math.ceil(maxImageBytes * 1.4)).replace(/^data:[^,]*,/, ''), 'base64');
-      const saved = addCharacter(space, { name: text('name', 60), gender, look: text('look', 500) || cleanLook(text('prompt', 600)), source: 'gemini', prompt: text('prompt', 600), image });
-      return 'error' in saved ? reply({ code: saved.error, message: errors[saved.error!] }, 422) : reply({ id: saved.id, characters: listCharacters(space) });
+      const saved = addCharacter(space, { profile: openProfileOf(account), name: text('name', 60), gender, look: text('look', 500) || cleanLook(text('prompt', 600)), source: 'gemini', prompt: text('prompt', 600), image });
+      return 'error' in saved ? reply({ code: saved.error, message: errors[saved.error!] }, 422) : reply({ id: saved.id, characters: listCharacters(space, openProfileOf(account)) });
     }
     if (body?.mode !== 'upload') return reply({ code: 'mode' }, 400);
     if (body.consent !== true) return reply({ code: 'consent', message: 'Centang pernyataan izin memakai wajah di foto ini.' }, 422);
@@ -54,8 +55,8 @@ export async function POST(request: Request) {
     if (!mimeType || image.length > maxImageBytes) return reply({ code: 'image', message: errors.image }, 422);
     let look = cleanLook(text('look', 500));
     if (look.length < 20 && geminiConnected(space) && !browserMode(space)) look = await describe(image, mimeType);
-    const saved = addCharacter(space, { name: text('name', 60), gender, look, source: 'upload', image });
-    return 'error' in saved ? reply({ code: saved.error, message: errors[saved.error!] }, 422) : reply({ id: saved.id, characters: listCharacters(space) });
+    const saved = addCharacter(space, { profile: openProfileOf(account), name: text('name', 60), gender, look, source: 'upload', image });
+    return 'error' in saved ? reply({ code: saved.error, message: errors[saved.error!] }, 422) : reply({ id: saved.id, characters: listCharacters(space, openProfileOf(account)) });
   } catch (error) { return geminiFailure(error); }
 }
 
@@ -69,7 +70,7 @@ export async function PATCH(request: Request) {
     name: typeof body.name === 'string' ? body.name : undefined, look: typeof body.look === 'string' ? body.look : undefined,
     gender: body.gender === 'male' || body.gender === 'female' ? body.gender : undefined, active: typeof body.active === 'boolean' ? body.active : undefined,
   });
-  return ok ? reply({ characters: listCharacters(space) }) : reply({ code: 'invalid', message: 'Perubahan belum bisa disimpan. Nama wajib diisi dan ciri-ciri minimal 20 karakter.' }, 422);
+  return ok ? reply({ characters: listCharacters(space, openProfileOf(account)) }) : reply({ code: 'invalid', message: 'Perubahan belum bisa disimpan. Nama wajib diisi dan ciri-ciri minimal 20 karakter.' }, 422);
 }
 
 export async function DELETE(request: Request) {
@@ -77,6 +78,6 @@ export async function DELETE(request: Request) {
   if (rejection) return rejection;
   const space = spaceOf(account);
   const id = new URL(request.url).searchParams.get('id') ?? '';
-  return deleteCharacter(space, id) ? reply({ characters: listCharacters(space) }) : reply({ code: 'not_found' }, 404);
+  return deleteCharacter(space, id) ? reply({ characters: listCharacters(space, openProfileOf(account)) }) : reply({ code: 'not_found' }, 404);
 }
 

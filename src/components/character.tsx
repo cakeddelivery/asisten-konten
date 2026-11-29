@@ -28,8 +28,8 @@ const ideas = [
 
 // Karakter: who appears and speaks in the videos. The voice is for every plan. Pro and Business make fixed
 // characters right here, from a gallery photo or with Gemini from a prompt, without opening Google Flow.
-export function CharacterPage({ plan, voice, characterName, production, ops, save }: {
-  plan: string; voice: string; characterName: string; production: boolean; ops: boolean;
+export function CharacterPage({ plan, voice, characterName, production, ops, save, profileName }: {
+  plan: string; voice: string; characterName: string; production: boolean; ops: boolean; profileName?: string;
   save: (value: { voice: 'female' | 'male'; characterName?: string }) => Promise<boolean>;
 }) {
   const [notice, setNotice] = useState('');
@@ -112,8 +112,8 @@ export function CharacterPage({ plan, voice, characterName, production, ops, sav
     </section>
     {unlocked ? <>
       <section className="work-card">
-        <div className="section-title-row"><div><h2><UserRound size={18} style={{ verticalAlign: '-3px' }}/> Karakter saya</h2>
-          <p className="compact-help">Karakter aktif tampil di setiap adegan, dari hook sampai ajakan. Tidak perlu membuka Google Flow.{!production && ' Dipakai saat produksi otomatis aktif untuk akun Anda.'}</p></div>
+        <div className="section-title-row"><div><h2><UserRound size={18} style={{ verticalAlign: '-3px' }}/> Karakter{profileName ? ' · ' + profileName : ' saya'}</h2>
+          <p className="compact-help">Karakter untuk profil ini saja; setiap profil punya karakternya sendiri. Karakter aktif tampil di setiap adegan, dari hook sampai ajakan, tanpa membuka Google Flow.{!production && ' Dipakai saat produksi otomatis aktif untuk akun Anda.'}</p></div>
           <span className="pill pill-ok">Aktif di paket Anda</span></div>
         {!listing ? <p className="compact-help" role="status">Memuat karakter…</p> : !listing.characters.length ? <p className="compact-help">Belum ada karakter. Buat yang pertama di bawah; karakter pertama otomatis dipakai.</p>
           : <ul className="char-grid">{listing.characters.map(item => <li key={item.id} className="char-card" data-active={item.active}>
