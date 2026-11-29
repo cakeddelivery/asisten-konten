@@ -65,7 +65,7 @@ export function BrandingKit({ persona, products, save }: { persona: string; prod
     <section className="work-card">
       <div className="section-title-row"><div><h2>Produk branding Asiko</h2><p className="compact-help">{brandingItems.length} produk siap pakai untuk akun TikTok Asiko. Isinya mengikuti paket dan aturan produksi yang berlaku.</p></div>
         <button type="button" className="btn btn-primary" onClick={addAll} disabled={busy || !fits}><PackagePlus size={17}/> {added ? 'Perbarui di Produk' : 'Tambahkan ke Produk'}</button></div>
-      {!fits && <p className="work-notice">Asiko adalah layanan dengan website, bukan produk TikTok Shop, jadi produk ini memakai persona <b>Bisnis jasa</b> dengan ajakan ke website. Ubah persona di <Link className="text-link" href="/dashboard/settings#general-settings">Akun &amp; koneksi → Profil</Link> saat memproduksi konten Asiko.</p>}
+      {!fits && <p className="work-notice">Asiko adalah layanan dengan website, bukan produk TikTok Shop, jadi produk ini memakai persona <b>Bisnis jasa</b> dengan ajakan ke website. Ubah persona di <Link className="text-link" href="/dashboard/settings#profil">Akun &amp; koneksi → Profil</Link> saat memproduksi konten Asiko.</p>}
       <div className="brand-grid">{brandingItems.map(item => <article className="brand-item" key={item.id}>
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src={'/branding/' + item.image} alt={'Mockup ' + item.name} loading="lazy"/>

@@ -19,7 +19,7 @@ export async function GET(request: Request) {
     const profile = await googleProfile(code, saved.verifier);
     const { account } = signInWithGoogle(profile);
     if (account.status !== 'active') return clear(loginError('suspended'));
-    return clear(signedInResponse(account, saved.next));
+    return clear(signedInResponse(account, saved.next, request.headers));
   } catch { return clear(loginError('google_failed', saved.next)); }
 }
 function clear(response: Response & { cookies?: { set: (name: string, value: string, options: object) => void } }) {

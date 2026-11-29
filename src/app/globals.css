@@ -699,7 +699,8 @@ button.thumb:hover .thumb-play{transform:scale(1.08)}
   .topbar-logo{display:inline-flex}
   .topbar-logo .monogram{width:28px;height:28px}
   .topbar-logo .logo-word{font-size:18px}.topbar-logo .logo-tag{font-size:6.9px;margin-top:4px}
-  .topbar-crumb,.topbar-profile,.topbar .btn-primary,.topbar .tag{display:none}
+  .topbar-crumb,.topbar .btn-primary,.topbar .tag,.topbar-profile-name,.topbar-profile small{display:none}
+  .topbar-profile{padding:3px;gap:0}
   .topbar[data-child="true"] .topbar-logo{display:none}
   .topbar[data-child="true"] .topbar-back{display:inline-flex;align-items:center;gap:6px;min-width:0;font:800 17px/1.2 var(--font-brand)}
   .topbar-back span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -954,3 +955,34 @@ button.thumb:hover .thumb-play{transform:scale(1.08)}
 .post-when .check-row{font-size:14px}
 .post-times p,.post-when p{margin:0}
 button.text-link{background:none;border:0;padding:0;font:inherit;cursor:pointer}
+.settings-tabs{display:flex;max-width:100%}
+.seg a{padding:7px 14px;border-radius:9px;font-weight:600;font-size:13px;color:var(--muted);white-space:nowrap;text-decoration:none;transition:background-color .2s var(--ease),color .2s var(--ease)}
+.seg a[aria-pressed="true"]{background:var(--surface);color:var(--text);box-shadow:var(--shadow)}
+.side-sub a[aria-current="page"]{color:var(--accent-text);font-weight:700}
+.topbar-add{display:inline-flex;align-items:center;gap:6px;height:38px;padding:0 14px 0 11px;border-radius:999px;background:var(--orange);color:var(--on-orange);font:700 13px/1 var(--font-ui);text-decoration:none;box-shadow:0 6px 16px color-mix(in srgb,var(--orange) 28%,transparent);transition:transform .2s var(--ease),background-color .2s var(--ease)}
+.topbar-add:hover{background:var(--ember);color:#fff;transform:translateY(-1px)}
+@media (max-width:760px){.topbar-add{display:none}}
+
+.account-menu{position:relative}
+button.topbar-profile{cursor:pointer;color:var(--text);font:inherit;font-size:13px;font-weight:600}
+.account-pop{position:absolute;right:0;top:calc(100% + 10px);z-index:60;width:min(380px,calc(100vw - 24px));padding:20px 16px 14px;border-radius:24px;background:var(--surface-2);border:1px solid var(--line);box-shadow:var(--shadow-lg);display:grid;justify-items:center;gap:6px;text-align:center;animation:pop-in .18s var(--ease)}
+@keyframes pop-in{from{opacity:0;transform:translateY(-6px) scale(.98)}}
+.account-close{position:absolute;top:12px;right:12px;width:34px;height:34px;border-radius:50%;border:0;background:none;color:var(--muted);display:grid;place-items:center;cursor:pointer}
+.account-close:hover{background:var(--surface-3)}
+.account-email{margin:0;font-size:13.5px;font-weight:600;color:var(--muted);max-width:85%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.account-big{width:76px;height:76px;border-radius:50%;display:grid;place-items:center;margin-top:8px;background:var(--orange);color:var(--on-orange);font:800 32px/1 var(--font-brand)}
+.account-hello{margin:4px 0 0;font:700 21px/1.3 var(--font-brand)}
+.account-plan{margin:0;font-size:13px;color:var(--muted)}
+.account-manage{margin:8px 0 6px;border-radius:999px}
+.account-list{width:100%;display:grid;gap:2px;border-radius:18px;overflow:hidden;background:var(--surface);margin-top:6px}
+.account-list form{margin:0}
+.account-row{width:100%;display:flex;align-items:center;gap:12px;padding:11px 14px;border:0;background:none;color:var(--text);text-align:left;font:inherit;cursor:pointer;text-decoration:none}
+.account-row:hover{background:var(--surface-2)}
+.account-row>span:last-child{display:grid;min-width:0}
+.account-row b{font-size:14px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.account-row small{font-size:12.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.account-add{background:none!important;color:var(--muted)}
+.account-foot{margin:8px 0 0;font-size:12px;color:var(--muted)}.account-foot a{color:inherit}
+@media (max-width:760px){.account-pop{position:fixed;top:64px;right:12px;left:12px;width:auto}}
+.settings-stack{grid-template-columns:minmax(0,1fr);min-width:0}.settings-stack>*{min-width:0}
+.settings-tabs{overflow-x:auto;justify-self:start}

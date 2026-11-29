@@ -16,6 +16,8 @@ export function accountRequest(request: Request, { write = request.method !== 'G
 // A Gemini failure as a reply the dashboard can show as it is.
 export function geminiFailure(error: unknown) {
   const code = error instanceof GeminiError ? error.code : 'unavailable';
-  const status = ({ not_connected: 409, quota: 429, invalid_key: 400, model_missing: 422, blocked: 422 } as Record<string, number>)[code] ?? 502;
-  return reply({ code, message: geminiMessages[code] }, status);
+  const status = ({ not_connected: 409, quota: 429, key_format: 400, invalid_key: 400, api_disabled: 400, key_restricted: 400, location: 400, model_missing: 422, blocked: 422 } as Record<string, number>)[code] ?? 502;
+  // Google's own words (never the key) help when the reason is unusual.
+  const detail = error instanceof GeminiError && error.detail ? error.detail.replace(/AIza[\w-]{20,}/g, '…').slice(0, 300) : undefined;
+  return reply({ code, message: geminiMessages[code], ...(detail ? { detail } : {}) }, status);
 }

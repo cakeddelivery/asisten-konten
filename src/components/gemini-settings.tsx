@@ -41,13 +41,13 @@ export function GeminiSettings() {
   async function connect(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
-    const key = String(new FormData(form).get('geminiKey') ?? '').trim();
+    const key = String(new FormData(form).get('geminiKey') ?? '').replace(/\s+/g, '');
     if (!key) return;
     setBusy(true); setMessage('');
     try {
       const response = await fetch('/api/account/ai', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key }) });
       const data = await response.json();
-      if (!response.ok) { setMessage(data.message ?? 'API key belum bisa disambungkan.'); return; }
+      if (!response.ok) { setMessage((data.message ?? 'API key belum bisa disambungkan.') + (data.detail ? ' Pesan dari Google: ' + data.detail : '')); return; }
       form.reset();
       setMessage('Gemini tersambung. Tim AI sekarang bekerja dengan Gemini.');
       await reload();
@@ -87,7 +87,7 @@ export function GeminiSettings() {
       </ol>
       <form className="form-grid" onSubmit={connect}>
         <label className="full">API key Gemini<span className="pass-field">
-          <input name="geminiKey" type={shown ? 'text' : 'password'} autoComplete="off" spellCheck={false} required minLength={30} maxLength={120} placeholder="AIza…"/>
+          <input name="geminiKey" type={shown ? 'text' : 'password'} autoComplete="off" spellCheck={false} required minLength={20} maxLength={200} placeholder="Tempel API key dari Google AI Studio"/>
           <button type="button" onClick={() => setShown(value => !value)} aria-label={shown ? 'Sembunyikan key' : 'Tampilkan key'} aria-pressed={shown}>{shown ? <EyeOff size={18}/> : <Eye size={18}/>}</button>
         </span><span className="compact-help">Key gratis cukup untuk mulai. Key dengan billing aktif di Google bisa memakai model yang lebih kuat dengan batas lebih longgar.</span></label>
         <div className="full"><button className="btn btn-primary" type="submit" disabled={busy}><KeyRound size={16}/> {busy ? 'Mengecek ke Google…' : 'Sambungkan Gemini'}</button></div>
