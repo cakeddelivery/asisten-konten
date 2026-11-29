@@ -48,9 +48,14 @@ async function open(profile) {
 const accountsOf = p => Array.isArray(p.accounts) && p.accounts.length ? p.accounts : (p.account ? [{ authUser: authUserOf(p.lastUrl) ?? 0, account: p.account, credits: p.credits ?? 0, refresh: p.creditRefresh ?? null, refreshKind: p.creditRefreshKind ?? null }] : []);
 // Every account that can pay for `credits`, across every running window, richest first. A window whose Chrome is
 // not running cannot be used, however many accounts were remembered for it.
+// Accounts whose Flow page was not ready to render (signed out meanwhile, no project could be opened) are left out
+// for a while, so the next job goes to another account instead of failing on the same one again and again.
+const resting = new Map();
+const restKey = (profile, account) => `${profile.id}:${account.authUser ?? account.account ?? ""}`;
 function candidates(credits) {
   return profiles.filter(p => typeof p.cdpPort === "number" && p.status !== "DISCONNECTED" && p.status !== "NEEDS_LOGIN")
     .flatMap(p => accountsOf(p).map(a => ({ profile: p, ...a })))
+    .filter(a => !((resting.get(restKey(a.profile, a)) ?? 0) > Date.now()))
     .filter(a => typeof a.credits === "number" && a.credits >= credits)
     // An account whose Flow page is an age/consent gate cannot render; its credits are unusable until its owner
     // verifies the account in the Flow window.
@@ -160,6 +165,22 @@ function statusPayload() {
     worker: { running: worker.state.running, configured: !!startupWorkerSettings.server, renderer: !!renderer.settings.pilot,
       busy: worker.state.busy, lastError: worker.state.lastError, handled: worker.state.handled, failed: worker.state.failed } };
 }
+// Renders on the chosen account; when that account's Flow page is not ready (checked before any credit is spent),
+// the account rests for 30 minutes and the next account that can pay is tried.
+async function renderJob(job, profile) {
+  let current = profile;
+  for (let tries = 0; ; tries++) {
+    try { return await renderer.render(job, current); }
+    catch (error) {
+      if (error?.message !== "flow_not_ready" || tries >= 3) throw error;
+      resting.set(restKey(current, current), Date.now() + 30 * 60_000);
+      console.log(`Akun Flow ${current.account ?? current.id} belum siap (login/proyek); mencoba akun lain.`);
+      const next = await takeAccount(Number(job.credits ?? 0)).catch(() => undefined);
+      if (!next) throw error;
+      current = next;
+    }
+  }
+}
 const worker = createWorker({ pickProfile: credits => takeAccount(credits), limit: Number(process.env.ASKO_WORKER_LIMIT || 0), report: () => statusPayload() });
 // Production keeps the character and visual direction in the prompt. The Flow media picker for character assets is
 // optional and currently unreliable in some projects; omitting it prevents a picker timeout from blocking an entire
@@ -170,7 +191,7 @@ await readRenderSettings(join(root, "renderer.json")).then(settings => renderer.
 // Resume production as soon as the PC/connector is online. Posting times are delivery times; generation is queued now.
 const startupWorkerSettings = await readWorkerSettings(join(root, "worker.json"));
 if (startupWorkerSettings.server && startupWorkerSettings.password) {
-  worker.configure(startupWorkerSettings.server, startupWorkerSettings.password, async (job, profile) => renderer.render(job, profile));
+  worker.configure(startupWorkerSettings.server, startupWorkerSettings.password, async (job, profile) => renderJob(job, profile));
   worker.start(startupWorkerSettings.server, startupWorkerSettings.password);
 }
 
@@ -181,7 +202,7 @@ const server=http.createServer(async(req,res)=>{const url=new URL(req.url,"http:
       if(x.action==="stop"){worker.stop();return send(res,200,{running:worker.state.running});}
       if(x.action==="start"){
         // The renderer returns the video's clips in order; the worker uploads them for the server to assemble.
-        worker.configure(x.server??settings.server,x.password??settings.password,async(job,profile)=>renderer.render(job,profile));
+        worker.configure(x.server??settings.server,x.password??settings.password,async(job,profile)=>renderJob(job,profile));
         const ok=worker.start(x.server??settings.server,x.password??settings.password,x.limit);
         return ok?send(res,202,{running:true,renderer:!!renderer.settings.pilot}):send(res,409,{code:"worker_not_started"});
         }
