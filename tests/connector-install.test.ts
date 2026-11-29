@@ -140,3 +140,40 @@ test('a brief tied to a TikTok account that is no longer connected is named, and
   assert.equal(fixed.status, 200);
   assert.deepEqual(productionQueue().map(item => item.state), ['queued'], 'moved to the connected account and queued');
 });
+
+test('a render that failed after Flow charged credits is not rendered again by itself', async t => {
+  const { origin, owner } = setup(t);
+  await connectTikTokAs(t, origin, 'acc-1');
+  const { PUT } = await import('../src/app/dashboard/workspace-data/route');
+  const { autoEnqueueScheduledDrafts, productionQueue } = await import('../src/lib/production-scheduler');
+  const { claimConnectorJob, failConnectorJob, listConnectorJobs, recordBilling } = await import('../src/lib/connector-jobs');
+  const draftId = '78787878-7878-4787-8787-787878787878';
+  const headers = { ...owner, origin, 'content-type': 'application/json' };
+  assert.equal((await PUT(new Request(origin + '/dashboard/workspace-data', { method: 'PUT', headers, body: JSON.stringify({ version: 0, data: {
+    profile: { name: 'Riwa', persona: 'SELLER', category: 'Kuliner', address: '', hours: '' }, products: [],
+    productionProfiles: [{ accountId: 'acc-1', videosPerDay: 1, duration: '10', resolution: '720p', recommendedTimes: ['19:00'], enabled: true }],
+    drafts: [{ id: draftId, caption: 'Coba #x', scheduledAt: new Date(Date.now() + 3 * 3_600_000).toISOString(), tiktokAccountId: 'acc-1',
+      brief: { title: 'Solusi', persona: 'SELLER', goal: 'x', audience: 'y', tone: 'Santai', duration: '10', resolution: '720p', restrictions: '-', cadence: '-', cta: 'Keranjang kuning' } }] } }) }))).status, 200);
+  const count = () => listConnectorJobs(50).filter(job => job.draftId === draftId).length;
+
+  autoEnqueueScheduledDrafts();
+  // Failing before anything was spent: queued again by itself.
+  failConnectorJob(claimConnectorJob()!.id, 'no_profile');
+  autoEnqueueScheduledDrafts();
+  assert.equal(count(), 2, 'a failure before spending is retried');
+
+  // Failing after Flow charged credits: left alone until someone asks.
+  const job = claimConnectorJob()!;
+  recordBilling(job.id, { charged: 45, estimated: 45 });
+  failConnectorJob(job.id, 'flow_render_timeout');
+  autoEnqueueScheduledDrafts();
+  autoEnqueueScheduledDrafts();
+  assert.equal(count(), 2, 'no new render after credits were spent');
+  assert.deepEqual(productionQueue().map(item => [item.state, item.retry]), [['failed', true]]);
+
+  const { POST } = await import('../src/app/api/production/schedule/route');
+  const retried = await POST(new Request(origin + '/api/production/schedule', { method: 'POST', headers, body: JSON.stringify({ draftId, retry: true }) }));
+  assert.equal(retried.status, 200);
+  assert.equal(count(), 3, '"Coba lagi" queues it once more');
+  assert.deepEqual(productionQueue().map(item => item.state), ['queued']);
+});
