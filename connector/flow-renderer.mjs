@@ -66,9 +66,11 @@ export function createRenderer(options = {}) {
     // WHO speaks comes from the account's profile (job.brief.voice), so the voice follows the character chosen
     // there. settings.character may still name the Flow character to use; it cannot change the gender.
     const voice = job.brief.voice === "male" ? "male" : "female";
-    const planned = buildScenes({ ...job.brief, cta: job.brief.cta ?? "" }, { duration, resolution, voice, character: settings.character });
+    // The character named in Karakter (on the dashboard) wins over the connector's own setting.
+    const character = typeof job.brief.character === "string" && job.brief.character.trim() ? job.brief.character.trim().slice(0, 60) : settings.character;
+    const planned = buildScenes({ ...job.brief, cta: job.brief.cta ?? "" }, { duration, resolution, voice, character });
     if (planned.error || !planned.scenes?.length) throw fail("invalid_duration");
-    const { scenes, character } = planned;
+    const { scenes } = planned;
     const sceneCredits = scene => flowCredits(scene.duration, resolution);
     const needed = scenes.reduce((sum, scene) => sum + sceneCredits(scene), 0);
     if (scenes.length > maxClipsPerVideo) throw fail("too_many_scenes");
@@ -150,7 +152,7 @@ export function createRenderer(options = {}) {
             const totalCharged = billing.reduce((sum, item) => sum + (item.charged ?? 0), 0)
               + refused.reduce((sum, item) => sum + (Number.isFinite(item?.credits) ? item.credits : 0), 0);
             const after = await callTool(client, "flow_status").then(r => r?.flow?.credits_remaining, () => undefined);
-            return { clips, character, voice: planned.voice, plan: planned.plan, hookLine: planned.hookLine,
+            return { clips, character: planned.character, voice: planned.voice, plan: planned.plan, hookLine: planned.hookLine,
               billing: { scenes: billing, estimated: needed, charged: totalCharged, balanceBefore: flow?.credits_remaining, balanceAfter: after, retried: true },
               credits: totalCharged, files: clips.map(clip => clip.file) };
           }
@@ -179,7 +181,7 @@ export function createRenderer(options = {}) {
       const charged = billing.reduce((sum, item) => sum + (item.charged ?? 0), 0);
       // Balance after the render, read from Flow again, so the charge can be reconciled with the account.
       const after = await callTool(client, "flow_status").then(r => r?.flow?.credits_remaining, () => undefined);
-      return { clips, character, voice: planned.voice, plan: planned.plan, hookLine: planned.hookLine,
+      return { clips, character: planned.character, voice: planned.voice, plan: planned.plan, hookLine: planned.hookLine,
         billing: { scenes: billing, estimated: needed, charged, balanceBefore: flow?.credits_remaining, balanceAfter: after },
         credits: charged, files: clips.map(clip => clip.file) };
     } finally { await client.close().catch(() => {}); }

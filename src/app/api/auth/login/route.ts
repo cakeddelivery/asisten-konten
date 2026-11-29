@@ -1,13 +1,15 @@
 import { NextResponse } from 'next/server';
 import { SESSION_COOKIE, SESSION_SECONDS, accessMode, createSession, credentialsMatch, privateHeaders } from '@/lib/private-access';
 import { clearSignInFailures, recordSignInFailure, safeNext, signInBlocked } from '@/lib/sign-in';
+import { signInWithPassword } from '@/lib/accounts';
+import { signedInResponse } from '@/lib/auth-response';
 
 // The /login form posts here. A correct name and password set a session cookie and open the dashboard; anything
 // else goes back to the form with a short reason.
 export async function POST(request: Request) {
   const origin = process.env.ASKO_PRIVATE_ORIGIN;
   if (accessMode() !== 'private' || !origin) return new Response(null, {status: 503, headers: privateHeaders});
-  // The form can only be sent from AsKO's own pages.
+  // The form can only be sent from Asiko's own pages.
   if (request.headers.get('origin') !== origin) return new Response(null, {status: 403, headers: privateHeaders});
   const form = await request.formData().catch(() => undefined);
   const next = safeNext(form?.get('next'));
@@ -20,7 +22,14 @@ export async function POST(request: Request) {
   const address = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'local';
   if (signInBlocked(address)) return back('blocked');
   const username = String(form?.get('username') ?? ''), password = String(form?.get('password') ?? '');
-  if (!credentialsMatch(username, password)) { recordSignInFailure(address); return back('invalid'); }
+  // An Asiko account (username or email + password) first; the owner's own credentials stay as a fallback.
+  if (!credentialsMatch(username, password)) {
+    const account = (() => { try { return signInWithPassword(username, password); } catch { return undefined; } })();
+    if (!account) { recordSignInFailure(address); return back('invalid'); }
+    clearSignInFailures(address);
+    if (account.status !== 'active') return back('suspended');
+    return signedInResponse(account, next);
+  }
   clearSignInFailures(address);
   const session = createSession();
   if (!session) return back('unavailable');

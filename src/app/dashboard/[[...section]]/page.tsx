@@ -1,7 +1,8 @@
 import { notFound, redirect } from 'next/navigation';
 import { headers } from 'next/headers';
 import { Workspace } from '@/components/workspace';
-import { accessMode, authorizedHeaders } from '@/lib/private-access';
+import { accessMode, currentAccount } from '@/lib/private-access';
+import { effectivePlan, profileComplete } from '@/lib/accounts';
 import { listTikTokAccounts, tiktokAccount, tiktokAccountId, tiktokConfigurationStatus, tiktokStatus } from '@/lib/tiktok';
 import { flowConnectUrl } from '@/lib/flow-connect';
 
@@ -14,24 +15,34 @@ export default async function Dashboard({ params, searchParams }: {
   const mode = accessMode();
   if (mode === 'unavailable') notFound();
   const { section = [] } = await params;
+  const path = '/dashboard' + (section.length ? '/' + section.join('/') : '');
   // proxy.ts already sends a browser without a session to /login; this keeps the page closed if it is reached anyway.
-  if (mode === 'private' && !authorizedHeaders(await headers())) redirect('/login?next=' + encodeURIComponent('/dashboard' + (section.length ? '/' + section.join('/') : '')));
-  if (section.length > 1 || (section[0] && !['content', 'schedule', 'office', 'affiliate', 'billing', 'settings', 'brief', 'catalog', 'visual', 'review', 'more'].includes(section[0]))) notFound();
-  const showTikTok = mode === 'private' && (!section[0] || section[0] === 'settings');
+  const account = mode === 'private' ? currentAccount(await headers()) : undefined;
+  if (mode === 'private' && !account) redirect('/login?next=' + encodeURIComponent(path));
+  if (account && !profileComplete(account)) redirect('/daftar?next=' + encodeURIComponent(path));
+  const admin = mode !== 'private' || account?.role === 'super_admin';
+  const adminOnly = ['users', 'reports', 'branding'];
+  if (section.length > 1 || (section[0] && !['content', 'schedule', 'office', 'affiliate', 'billing', 'settings', 'brief', 'catalog', 'visual', 'review', 'more', 'character', ...adminOnly].includes(section[0]))) notFound();
+  if (adminOnly.includes(section[0] ?? '') && (mode !== 'private' || !admin)) notFound();
+  // TikTok, Flow and production run on the owner's side: only super admins see and use them.
+  const ops = mode === 'private' && admin;
+  const showTikTok = ops && (!section[0] || section[0] === 'settings');
   const result = section[0] === 'settings' ? (await searchParams).tiktok : undefined;
   const tiktok = showTikTok ? tiktokStatus() : 'disconnected';
-  const accountId = mode === 'private' && (tiktok === 'connected' || tiktok === 'expired') ? tiktokAccountId() : undefined;
-  const account = section[0] === 'settings' && (tiktok === 'connected' || tiktok === 'expired')
+  const accountId = ops && (tiktok === 'connected' || tiktok === 'expired') ? tiktokAccountId() : undefined;
+  const tiktokProfile = ops && section[0] === 'settings' && (tiktok === 'connected' || tiktok === 'expired')
     ? await tiktokAccount() : undefined;
-  const accounts = mode === 'private' ? await listTikTokAccounts() : [];
-  return <Workspace section={section[0] ?? 'overview'} privateMode={mode==='private'}
-    flowPilot={mode === 'private' && !!process.env.ASKO_FLOW_PILOT_DIR}
-    flowConnectHref={mode === 'private' && section[0] === 'settings'
+  const accounts = ops ? await listTikTokAccounts() : [];
+  const viewer = account ? { id: account.id, role: account.role, plan: effectivePlan(account), username: account.username ?? '', fullName: account.fullName ?? '',
+    email: account.email, whatsapp: account.whatsapp ?? '', planUntil: account.planUntil, planSource: account.planSource } : undefined;
+  return <Workspace section={section[0] ?? 'overview'} privateMode={mode==='private'} admin={admin} viewer={viewer}
+    flowPilot={ops && !!process.env.ASKO_FLOW_PILOT_DIR}
+    flowConnectHref={ops && section[0] === 'settings'
       ? process.env.NODE_ENV === 'development'
         ? (process.env.ASKO_FLOW_CONNECT_URL ?? 'http://127.0.0.1:8787')
         : flowConnectUrl()
       : undefined}
-    tiktok={tiktok} tiktokAccount={account}
+    tiktok={tiktok} tiktokAccount={tiktokProfile}
     tiktokAccountId={accountId}
     tiktokAccounts={accounts}
     tiktokSetup={tiktokConfigurationStatus()}

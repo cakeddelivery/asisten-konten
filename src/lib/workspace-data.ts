@@ -21,6 +21,8 @@ const profile = z.strictObject({
   address: z.string().max(200), hours: z.string().max(100),
   // Who speaks in this account's videos. Follows the character: a woman or a man, never a separate switch.
   voice: z.enum(['female','male']).optional(),
+  // Karakter (Pro and Business): the Flow character every video refers to by name. Empty uses the default cast.
+  characterName: z.string().trim().max(60).optional(),
 }).refine(item => item.persona !== 'UMKM_OFFLINE' || !!(item.category.trim() && item.address.trim() && item.hours.trim()));
 const product = z.strictObject({
   id: z.uuid(), persona, category: z.string().max(80), name: required(100),
@@ -54,7 +56,8 @@ export const productionProfile = z.strictObject({
 });
 
 export const workspaceSchema = z.strictObject({
-  profile, drafts: z.array(draft).max(plans[0].videos),
+  // The plan's own quota is checked when a workspace is saved; this is only the largest any plan allows.
+  profile, drafts: z.array(draft).max(Math.max(...plans.map(plan => plan.videos))),
   // Subscription is a workspace-level setting (not a TikTok account setting). Existing workspaces default to Free.
   plan: z.enum(['FREE','BASIC','PRO','BUSINESS']).default('FREE'),
   production: z.strictObject({

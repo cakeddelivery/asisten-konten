@@ -1,72 +1,77 @@
 import Link from 'next/link';
-import { notFound } from 'next/navigation';
-import { ArrowUpRight, Check } from 'lucide-react';
-import { Logo, Monogram, ThemeToggle } from '@/components/ui';
+import { notFound, redirect } from 'next/navigation';
+import { ArrowUpRight } from 'lucide-react';
+import { AuthShell, GoogleButton } from '@/components/auth-shell';
 import { PasswordInput } from '@/components/password-input';
 import { plans, rupiah } from '@/lib/plans';
 import { accessMode } from '@/lib/private-access';
 import { safeNext } from '@/lib/sign-in';
+import { googleConfigured } from '@/lib/google-auth';
 
 const signInErrors: Record<string,string> = {
   invalid: 'Username atau kata sandi salah.',
   blocked: 'Terlalu banyak percobaan gagal. Coba lagi dalam 15 menit.',
   unavailable: 'Login belum dikonfigurasi di server.',
+  suspended: 'Akun ini sedang dinonaktifkan. Hubungi admin Asiko.',
+  google_unconfigured: 'Login Google belum diaktifkan di server.',
+  google_cancelled: 'Login Google dibatalkan.',
+  google_failed: 'Login Google gagal. Coba lagi.',
 };
+const titles: Record<string,string> = {login:'Masuk ke Asiko',register:'Daftar Asiko',reset:'Lupa kata sandi',checkout:'Pilih paket Asiko',admin:'Panel admin Asiko'};
 
 export default async function Entry({params,searchParams}: {params:Promise<{entry:string}>;searchParams:Promise<{plan?:string;next?:string;error?:string;keluar?:string}>}) {
   const {entry} = await params;
   const {plan, next, error, keluar} = await searchParams;
-  // On a private Asiko the sign-in page is a real form for the owner (see /api/auth/login).
-  if (entry === 'login' && accessMode() === 'private') return <AuthShell>
+  if (!Object.hasOwn(titles,entry)) notFound();
+  const mode = accessMode();
+  const google = mode === 'private' && googleConfigured();
+  const target = safeNext(next);
+  const googleHref = '/api/auth/google?next=' + encodeURIComponent(target);
+  if (entry === 'admin') redirect('/dashboard/users');
+  const selected = plans.find(item=>item.id===plan && item.price > 0);
+
+  if (mode === 'private' && entry === 'login') return <AuthShell>
     <section className="auth-card">
-      <div><h1>Masuk ke Asiko</h1><p className="compact-help" style={{marginTop:8}}>Ruang kerja privat untuk pemilik akun.</p></div>
+      <div><h1>Masuk ke Asiko</h1><p className="compact-help" style={{marginTop:8}}>Pakai akun Google, atau username dan kata sandi Anda.</p></div>
       {keluar && <p role="status" className="auth-ok">Anda sudah keluar.</p>}
       {error && <p role="alert" className="auth-alert">{signInErrors[error] ?? 'Login gagal. Coba lagi.'}</p>}
+      {google && <><GoogleButton href={googleHref} label="Masuk dengan Google"/><p className="auth-or"><span>atau</span></p></>}
       <form method="post" action="/api/auth/login" className="form-grid">
-        <input type="hidden" name="next" value={safeNext(next)}/>
-        <label className="full">Username<input name="username" autoComplete="username" required maxLength={200} autoFocus/></label>
+        <input type="hidden" name="next" value={target}/>
+        <label className="full">Username atau email<input name="username" autoComplete="username" required maxLength={254} autoCapitalize="none" spellCheck={false}/></label>
         <label className="full">Kata sandi<PasswordInput/></label>
         <button type="submit" className="btn btn-primary btn-lg">Masuk</button>
       </form>
-      <div className="entry-links"><Link href="/">Kembali ke beranda</Link></div>
+      <div className="entry-links"><Link href="/register">Belum punya akun? Daftar</Link><Link href="/reset">Lupa kata sandi</Link></div>
     </section>
   </AuthShell>;
-  const selected = plans.find(item=>item.id===plan && item.price > 0);
-  const titles: Record<string,string> = {login:'Masuk ke Asiko',register:'Mulai dengan Asiko',reset:'Reset kata sandi',checkout:'Pilih paket Asiko',admin:'Panel admin Asiko'};
-  if (!Object.hasOwn(titles,entry)) notFound();
+
+  if (mode === 'private' && entry === 'register') return <AuthShell>
+    <section className="auth-card">
+      <div><h1>Daftar Asiko</h1><p className="compact-help" style={{marginTop:8}}>Mulai dengan paket Free: {plans[0].videos} video per bulan. Daftar memakai akun Google, lalu lengkapi nama, WhatsApp, username, dan kata sandi.</p></div>
+      {error && <p role="alert" className="auth-alert">{signInErrors[error] ?? 'Pendaftaran gagal. Coba lagi.'}</p>}
+      {google ? <GoogleButton href={googleHref} label="Daftar dengan Google"/> : <p className="auth-alert">Pendaftaran dengan Google belum diaktifkan di server.</p>}
+      <p className="compact-help">Dengan mendaftar, Anda menyetujui <Link className="text-link" href="/legal/terms">syarat</Link> dan <Link className="text-link" href="/legal/privacy">kebijakan privasi</Link> Asiko.</p>
+      <div className="entry-links"><Link href="/login">Sudah punya akun? Masuk</Link></div>
+    </section>
+  </AuthShell>;
+
   return <AuthShell>
     <section className="auth-card">
-      <span className="tag">PRATINJAU</span>
       <h1>{titles[entry]}</h1>
       {entry==='checkout' ? <>
         {selected&&<p><strong>{selected.name}</strong> · <span className="nowrap">{rupiah(selected.price)}</span> per bulan</p>}
-        <p>Transfer dan QRIS akan tersedia setelah rekening tujuan, penyimpanan privat, dan verifikasi pembayaran dikonfigurasi.</p>
-        <Link href="/dashboard/billing" className="btn btn-primary btn-lg">Lihat paket <ArrowUpRight size={16}/></Link>
-      </> : entry==='admin' ? <>
-        <p>Panel produksi membutuhkan autentikasi admin dan izin per peran. Pratinjau ini tidak memuat data pengguna atau pembayaran.</p>
-        <ul><li>SUPPORT · metadata dan tiket</li><li>BILLING · pembayaran dan komisi, maksimal 50 konfirmasi per hari</li><li>OPERATOR · status antrean dan worker</li><li>SUPER · pengelolaan peran</li></ul>
-        <p>Akses ke data pengguna wajib menyertakan alasan minimal 10 karakter dan akan tercatat di riwayat dukungan.</p>
-        <Link href="/dashboard/settings" className="btn btn-outline">Lihat riwayat demo</Link>
+        <p>Pembayaran memakai transfer bank atau QRIS. Admin Asiko mengirim detail pembayaran dan invoice ke WhatsApp dan email akun Anda, lalu mengaktifkan paket setelah pembayaran dikonfirmasi.</p>
+        <Link href="/dashboard/billing" className="btn btn-primary btn-lg">Kembali ke paket <ArrowUpRight size={16}/></Link>
+      </> : entry==='reset' ? <>
+        <p>Masuk dengan akun Google yang Anda pakai saat mendaftar, lalu buat kata sandi baru di <b>Akun &amp; koneksi → Identitas akun</b>.</p>
+        {google ? <GoogleButton href={googleHref} label="Masuk dengan Google"/> : <Link href="/login" className="btn btn-primary btn-lg">Ke halaman masuk</Link>}
+        <div className="entry-links"><Link href="/login">Kembali ke halaman masuk</Link></div>
       </> : <>
-        <p>{entry==='reset'?'Pengiriman tautan reset memerlukan layanan email dan akun produksi.':'Registrasi dan login produksi belum tersedia. Anda bisa mencoba ruang kerja di browser ini.'}</p>
-        <Link href="/dashboard" className="btn btn-primary btn-lg">Buka ruang kerja demo <ArrowUpRight size={16}/></Link>
-        <div className="entry-links">{entry==='login'?<><Link href="/register">Mulai gratis</Link><Link href="/reset">Lupa kata sandi</Link></>:<Link href="/login">Kembali ke halaman masuk</Link>}</div>
+        <p>Ruang kerja ini berjalan tanpa server. Data tersimpan di browser ini saja.</p>
+        <Link href="/dashboard" className="btn btn-primary btn-lg">Buka ruang kerja <ArrowUpRight size={16}/></Link>
+        <div className="entry-links">{entry==='login'?<Link href="/register">Daftar</Link>:<Link href="/login">Kembali ke halaman masuk</Link>}</div>
       </>}
     </section>
   </AuthShell>;
-}
-
-function AuthShell({children}:{children:React.ReactNode}) {
-  return <div className="auth">
-    <aside className="auth-brand">
-      <Logo/>
-      <div><h2>Satu brief. Video jadi. Tayang tepat waktu.</h2><p>Asiko menulis caption, merender video di PC Anda lewat Google Flow, lalu memposting ke TikTok sesuai jadwal.</p></div>
-      <ul className="auth-points"><li><Check size={18}/> Video 10–30 detik, 360p atau 720p</li><li><Check size={18}/> Biaya kredit Flow terlihat sebelum render</li><li><Check size={18}/> Posting privat otomatis sesuai jadwal</li></ul>
-      <span className="auth-mark" style={{['--logo-leg' as string]:'#fff'}}><Monogram size={420}/></span>
-    </aside>
-    <main className="auth-main">
-      <div className="auth-top"><Logo/><ThemeToggle/></div>
-      {children}
-    </main>
-  </div>;
 }

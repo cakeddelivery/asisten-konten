@@ -1,10 +1,10 @@
 import { NextResponse } from 'next/server';
-import { accessMode, authorizedHeaders, denied, privateHeaders } from './lib/private-access';
+import { accessMode, denied, privateHeaders, signedIn } from './lib/private-access';
 
 export function proxy(request: Request) {
   const mode = accessMode();
   if (mode === 'unavailable' && process.env.NODE_ENV !== 'development') return denied(503);
-  if (mode === 'private' && !authorizedHeaders(request.headers)) {
+  if (mode === 'private' && !signedIn(request.headers)) {
     const url = new URL(request.url);
     // Data requests made by the dashboard's own scripts get a plain 401; pages send the browser to the sign-in form.
     if (url.pathname.startsWith('/dashboard/workspace-data') || request.method !== 'GET') return denied(401);

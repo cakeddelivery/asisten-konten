@@ -93,7 +93,7 @@ export function Office({agents,jobs}:{agents:string[];jobs:Job[]}) {
     <ul>{jobs.map(job=>{
       const blocked=statuses[selected]==='blocked';
       const at=stageTime(job,agent);
-      return <li key={job.id}>{time.format(at)} WIB · {job.title}{agent==='Viral Trend Agent'?(job.trend?' · Tren demo':' · Rotasi katalog'):''} · {blocked?'Menunggu integrasi':now<at?'Terjadwal':now<at+2200?'Berjalan':'Selesai dalam simulasi'}</li>;
+      return <li key={job.id}>{time.format(at)} WIB · {job.title}{agent==='Viral Trend Agent'?(job.trend?' · Tren':' · Rotasi katalog'):''} · {blocked?'Menunggu integrasi':now<at?'Terjadwal':now<at+2200?'Berjalan':'Selesai dalam simulasi'}</li>;
     })}</ul>
     {!jobs.length&&<p>Jalankan produksi otomatis dari katalog untuk mengisi jadwal agent.</p>}
   </section>;

@@ -1,0 +1,79 @@
+'use client';
+import Link from 'next/link';
+import { useState } from 'react';
+import { Download, PackagePlus } from 'lucide-react';
+import { plans, rupiah } from '@/lib/plans';
+import type { Product } from '@/lib/catalog';
+
+// Branding Asiko (super admin): ready product entries that describe Asiko itself, with mockup images taken from
+// Asiko's real screens, so Asiko's own TikTok account can be run with Asiko. Facts come from the plans and the
+// production rules in the code, so the videos never promise what Asiko does not do.
+const free = plans[0], pro = plans.find(plan => plan.id === 'PRO')!, business = plans.find(plan => plan.id === 'BUSINESS')!;
+const site = 'https://asistenkonten.my.id';
+export const brandingItems = [
+  { id: '5f1c2a40-7d3e-4b8a-9c11-2a6e0b9d4f01', name: 'Asiko — asisten konten TikTok', image: 'asiko-dashboard.png',
+    knowledge: `Asiko mengubah satu brief menjadi video TikTok 10 sampai 30 detik. Pengguna cukup menulis topik, manfaat utama, dan untuk siapa. Asiko menulis caption, membagi video menjadi paling banyak 4 klip, merender lewat Google Flow di PC pengguna dengan Asiko Connector, menyambung dan mengedit klip, lalu memposting ke TikTok sesuai jadwal. Cocok untuk seller, affiliator, bisnis jasa, dan UMKM. Daftar gratis di asistenkonten.my.id dengan akun Google.` },
+  { id: '5f1c2a40-7d3e-4b8a-9c11-2a6e0b9d4f02', name: 'Paket Free Asiko', image: 'asiko-price-free.png',
+    knowledge: `Paket Free Asiko gratis (${rupiah(free.price)} per bulan): ${free.features.join(', ')}, penyimpanan ${free.storage}. Cukup daftar dengan akun Google, isi nama, WhatsApp, username, dan kata sandi. Tanpa kartu kredit.` },
+  { id: '5f1c2a40-7d3e-4b8a-9c11-2a6e0b9d4f03', name: 'Paket Pro Asiko', image: 'asiko-price-pro.png',
+    knowledge: `Paket Pro Asiko ${rupiah(pro.price)} per bulan: ${pro.features.join(', ')}, penyimpanan ${pro.storage}, analitik ${pro.analytics}. Termasuk Karakter tetap: wajah yang sama di setiap video dari karakter Google Flow dengan foto referensi. Paket Business ${rupiah(business.price)} per bulan untuk ${business.profiles} akun TikTok.` },
+  { id: '5f1c2a40-7d3e-4b8a-9c11-2a6e0b9d4f04', name: 'Jadwal posting otomatis Asiko', image: 'asiko-phone-jadwal.png',
+    knowledge: 'Di Asiko, pengguna mengatur berapa video per hari dan jam rekomendasinya. Asiko mengisi slot berikutnya sendiri, merender video sebelum jadwal, lalu memposting ke TikTok. Semua jadwal terlihat di menu Jadwal lengkap dengan thumbnail video, dan bisa dipantau dari HP.' },
+  { id: '5f1c2a40-7d3e-4b8a-9c11-2a6e0b9d4f05', name: 'Kredit Flow transparan di Asiko', image: 'asiko-kredit.png',
+    knowledge: 'Asiko menampilkan perkiraan kredit Google Flow sebelum video dirender: 3 kredit per detik di 720p dan 1 kredit per detik di 360p. Video 10 detik 720p sekitar 30 kredit. Kredit memakai akun Google Flow milik pengguna sendiri; tagihan akhir mengikuti penawaran Flow saat render.' },
+  { id: '5f1c2a40-7d3e-4b8a-9c11-2a6e0b9d4f06', name: 'Dashboard Asiko di HP', image: 'asiko-phone-produksi.png',
+    knowledge: 'Dashboard Asiko nyaman dipakai di HP, dengan mode terang dan mode malam. Menu utama ada di bawah jempol: Beranda, Produksi, tombol Buat, Jadwal, dan Lainnya. Pengguna bisa melihat video yang sedang dirender, memutar hasil, dan mengecek jadwal tayang dari mana saja.' },
+] as const;
+const images = [...brandingItems.map(item => item.image), 'asiko-phone-beranda.png', 'asiko-icon.png'];
+
+async function storeReferences(items: { productId: string; image: string }[]) {
+  const files = await Promise.all(items.map(async item => {
+    const response = await fetch('/branding/' + item.image);
+    if (!response.ok) throw Error('image');
+    return { id: 'branding-' + item.productId, productId: item.productId, name: item.image, file: new File([await response.blob()], item.image, { type: 'image/png' }) };
+  }));
+  const db = await new Promise<IDBDatabase>((resolve, reject) => { const open = indexedDB.open('asko-product-references', 1); open.onupgradeneeded = () => open.result.createObjectStore('files', { keyPath: 'id' }); open.onsuccess = () => resolve(open.result); open.onerror = () => reject(open.error); });
+  try {
+    const tx = db.transaction('files', 'readwrite');
+    files.forEach(file => tx.objectStore('files').put(file));
+    await new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); });
+  } finally { db.close(); }
+}
+
+export function BrandingKit({ persona, products, save }: { persona: string; products: Product[]; save: (items: Product[]) => Promise<boolean> }) {
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState(false);
+  // Asiko is a service with a website, not a TikTok Shop item, so the entries need the "Bisnis jasa" persona.
+  const fits = persona === 'SERVICE';
+  const added = brandingItems.filter(item => products.some(product => product.id === item.id)).length;
+  async function addAll() {
+    setBusy(true); setNotice('');
+    try {
+      const entries: Product[] = brandingItems.map(item => ({ id: item.id, persona: 'SERVICE', category: '', name: item.name, knowledge: item.knowledge, target: site, shopId: '', weight: 1 }));
+      if (!await save(entries)) return;
+      await storeReferences(brandingItems.map(item => ({ productId: item.id, image: item.image })));
+      setNotice('Produk branding dan foto mockup-nya sudah masuk ke Produk. Buat briefing dengan memilih salah satunya.');
+    } catch { setNotice('Produk tersimpan, tapi foto mockup belum bisa disimpan di browser ini. Unduh gambarnya di bawah dan tambahkan dari menu Produk.'); }
+    finally { setBusy(false); }
+  }
+  return <>
+    {notice && <p className="work-notice" role="status">{notice}</p>}
+    <section className="work-card">
+      <div className="section-title-row"><div><h2>Produk branding Asiko</h2><p className="compact-help">{brandingItems.length} produk siap pakai untuk akun TikTok Asiko. Isinya mengikuti paket dan aturan produksi yang berlaku.</p></div>
+        <button type="button" className="btn btn-primary" onClick={addAll} disabled={busy || !fits}><PackagePlus size={17}/> {added ? 'Perbarui di Produk' : 'Tambahkan ke Produk'}</button></div>
+      {!fits && <p className="work-notice">Asiko adalah layanan dengan website, bukan produk TikTok Shop, jadi produk ini memakai persona <b>Bisnis jasa</b> dengan ajakan ke website. Ubah persona di <Link className="text-link" href="/dashboard/settings#general-settings">Akun &amp; koneksi → Profil</Link> saat memproduksi konten Asiko.</p>}
+      <div className="brand-grid">{brandingItems.map(item => <article className="brand-item" key={item.id}>
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={'/branding/' + item.image} alt={'Mockup ' + item.name} loading="lazy"/>
+        <div><h3>{item.name}</h3><p>{item.knowledge}</p>{products.some(product => product.id === item.id) && <span className="pill pill-ok">Sudah di Produk</span>}</div>
+      </article>)}</div>
+    </section>
+    <section className="work-card">
+      <h2>Gambar mockup</h2>
+      <p className="compact-help">Diambil dari tampilan Asiko yang asli. Pakai sebagai foto referensi produk atau materi posting.</p>
+      <div className="brand-files">{images.map(name => <a key={name} href={'/branding/' + name} download className="brand-file">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={'/branding/' + name} alt="" loading="lazy"/><span><Download size={14}/> {name}</span></a>)}</div>
+    </section>
+  </>;
+}

@@ -1,4 +1,5 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { USER_COOKIE, accountFromSession, ownerAccount, parseUserSession, type Account } from './accounts';
 
 export function accessMode() {
   if (!process.env.ASKO_PRIVATE_ORIGIN && !process.env.ASKO_PRIVATE_PASSWORD &&
@@ -81,8 +82,20 @@ export function readCookie(header: string | null, name: string) {
   return undefined;
 }
 
-// A request is the owner's when it carries the owner's Basic credentials (connector, scripts) or a valid session
-// cookie (a browser that signed in on /login).
-export function authorizedHeaders(headers: { get(name: string): string | null }) {
-  return authorized(headers.get('authorization')) || validSession(readCookie(headers.get('cookie'), SESSION_COOKIE));
+type Headers = { get(name: string): string | null };
+// Who is making the request: the owner (Basic credentials from the connector and scripts, or the owner's own
+// sign-in), or a signed-in Asiko account. Undefined when nobody is signed in.
+export function currentAccount(headers: Headers): Account | undefined {
+  if (authorized(headers.get('authorization')) || validSession(readCookie(headers.get('cookie'), SESSION_COOKIE))) return ownerAccount();
+  return accountFromSession(readCookie(headers.get('cookie'), USER_COOKIE));
+}
+// A request may use the production side (TikTok, Flow, connector, the owner's workspace) when it comes from the
+// owner or a super admin. Ordinary accounts only reach their own workspace.
+export function authorizedHeaders(headers: Headers) {
+  return currentAccount(headers)?.role === 'super_admin';
+}
+// Fast check for the proxy in front of /dashboard: a signature that is valid and not expired, no database read.
+export function signedIn(headers: Headers) {
+  const cookie = headers.get('cookie');
+  return authorized(headers.get('authorization')) || validSession(readCookie(cookie, SESSION_COOKIE)) || !!parseUserSession(readCookie(cookie, USER_COOKIE));
 }

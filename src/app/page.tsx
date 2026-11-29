@@ -164,7 +164,7 @@ export default function Home() {
 
       <section id="faq" className="lp-section container" style={{ paddingTop: 24 }}>
         <div className="lp-faq">
-          <div className="lp-head reveal"><span className="eyebrow">FAQ</span><h2>Pertanyaan yang sering muncul</h2><p>Belum ketemu jawabannya? Coba dulu ruang kerja demo, tanpa perlu daftar.</p><p><Link href="/dashboard" className="text-link">Buka demo <ArrowUpRight size={16}/></Link></p></div>
+          <div className="lp-head reveal"><span className="eyebrow">FAQ</span><h2>Pertanyaan yang sering muncul</h2><p>Belum ketemu jawabannya? Daftar gratis dengan akun Google dan coba sendiri.</p><p><Link href="/register" className="text-link">Daftar gratis <ArrowUpRight size={16}/></Link></p></div>
           <div className="faq-list">{id.faq.map((item, index) => <details key={item.q} open={index === 0} className="reveal" style={{ ['--d' as string]: index % 4 }}>
             <summary>{item.q}<Plus size={20}/></summary><p>{item.a}</p>
           </details>)}</div>
@@ -185,7 +185,7 @@ export default function Home() {
         <div><Logo/><p>Asisten konten TikTok untuk seller, affiliator, bisnis jasa, dan UMKM Indonesia.</p></div>
         <div className="lp-footer-links">
           <div><b>Produk</b><a href="#cara-kerja">Cara kerja</a><a href="#fitur">Fitur</a><a href="#harga">Paket &amp; harga</a></div>
-          <div><b>Ruang kerja</b><Link href="/dashboard">Dashboard demo</Link><Link href="/dashboard/affiliate">Program affiliate</Link><Link href="/login">Masuk</Link></div>
+          <div><b>Ruang kerja</b><Link href="/register">Daftar</Link><Link href="/dashboard/affiliate">Program affiliate</Link><Link href="/login">Masuk</Link></div>
           <div><b>Transparansi</b><Link href="/legal/privacy">Kebijakan privasi</Link><Link href="/legal/terms">Syarat &amp; ketentuan</Link><Link href="/legal/flow">Persetujuan Flow</Link></div>
         </div>
       </div>

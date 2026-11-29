@@ -83,7 +83,7 @@ export function briefForDraft(draftId: string) {
     const { draft, profile } = readWorkspace(draftId) ?? {};
     return draft ? { title: draft.brief.title, goal: draft.brief.goal, audience: draft.brief.audience,
       tone: draft.brief.tone, persona: draft.brief.persona, restrictions: draft.brief.restrictions, cta: draft.brief.cta,
-      voice: profile?.voice === 'male' ? 'male' : 'female', product: draft.product ? {name:draft.product.name,knowledge:draft.product.knowledge,category:draft.product.category} : undefined,
+      voice: profile?.voice === 'male' ? 'male' : 'female', character: profile?.characterName || undefined, product: draft.product ? {name:draft.product.name,knowledge:draft.product.knowledge,category:draft.product.category} : undefined,
       direction: draft.direction } : undefined;
   } catch { return undefined; }
 }
