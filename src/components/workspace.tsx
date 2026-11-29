@@ -751,7 +751,15 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           {notice&&<p className="full work-notice" role="status">{notice}</p>}
         </form>
       </Modal>}
-      {calendarDraft&&<Modal title={calendarDraft.brief.title} onClose={()=>setCalendarDraft(undefined)} wide><div className="result"><VideoThumb draftId={calendarDraft.id} title={calendarDraft.brief.title} productId={calendarDraft.product?.id} duration={calendarDraft.brief.duration+' dtk'}/><div className="draft-preview"><strong>Jadwal posting</strong><p>{calendarDraft.scheduledAt&&wib.format(new Date(calendarDraft.scheduledAt))} WIB</p><p className="caption-preview">{calendarDraft.caption}</p><p>Video dibuat dan diposting privat otomatis.</p></div></div></Modal>}
+      {calendarDraft&&<Modal title={calendarDraft.brief.title} onClose={()=>setCalendarDraft(undefined)} wide><div className="result"><VideoThumb draftId={calendarDraft.id} title={calendarDraft.brief.title} productId={calendarDraft.product?.id} duration={calendarDraft.brief.duration+' dtk'}/><div className="draft-preview"><strong>Jadwal posting</strong><p>{calendarDraft.scheduledAt&&wib.format(new Date(calendarDraft.scheduledAt))} WIB</p><p className="caption-preview">{calendarDraft.caption}</p><p>Video dibuat dan diposting privat otomatis.</p>
+        {(()=>{const queued=queueOf.get(calendarDraft.id);const locked=queued?.state==='rendering'||queued?.state==='ready';return <form className="draft-quality" onSubmit={async event=>{event.preventDefault();const form=new FormData(event.currentTarget);const duration=String(form.get('duration'));const resolution=form.get('resolution')==='360p'?'360p':'720p';const next={...calendarDraft,brief:{...calendarDraft.brief,duration,resolution}} as Draft;if(demo&&await save({...demo,drafts:demo.drafts.map(item=>item.id===next.id?next:item)})){setCalendarDraft(next);setNotice('Durasi dan resolusi diperbarui. Video dibuat dengan pengaturan ini.');}}}>
+          <strong>Kualitas video</strong>
+          <div className="form-grid"><label>Durasi<select name="duration" defaultValue={calendarDraft.brief.duration} disabled={locked}>{flowClipDurations.map(seconds=><option key={seconds} value={seconds}>{seconds} detik</option>)}</select></label>
+          <label>Resolusi<select name="resolution" defaultValue={calendarDraft.brief.resolution ?? '720p'} disabled={locked}><option value="720p">720p</option><option value="360p">360p (±⅓ kredit)</option></select></label></div>
+          <p className="compact-help">{locked?'Video ini sudah dirender atau sedang dirender, jadi durasi dan resolusinya tidak bisa diubah lagi.':`Perkiraan ${flowCreditEstimate(calendarDraft.brief.duration, (calendarDraft.brief.resolution ?? '720p') as '720p')} kredit Flow dengan pengaturan sekarang. Bisa diubah selama belum dirender.`}</p>
+          {!locked&&<button className="btn btn-outline btn-small">Simpan kualitas</button>}
+        </form>;})()}
+        </div></div></Modal>}
       </div>
       </main>
     </div>

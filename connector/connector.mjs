@@ -195,7 +195,13 @@ function statusPayload() {
 async function renderJob(job, profile) {
   let current = profile;
   for (let tries = 0; ; tries++) {
-    try { return await renderer.render(job, current); }
+    try {
+      const result = await renderer.render(job, current);
+      // Which Flow account paid, and the Flow project the clips are in, so the dashboard can link straight to them.
+      const projectUrl = await flowTabs(current.cdpPort).then(tabs => tabs[0]?.tab?.url ?? null).catch(() => null);
+      if (result && !Array.isArray(result)) result.billing = { ...(result.billing ?? {}), account: current.account ?? null, projectUrl };
+      return result;
+    }
     catch (error) {
       if (error?.message !== "flow_not_ready" || tries >= 3) throw error;
       resting.set(restKey(current, current), Date.now() + 30 * 60_000);
@@ -209,7 +215,20 @@ async function renderJob(job, profile) {
     }
   }
 }
-const worker = createWorker({ pickProfile: credits => takeAccount(credits), limit: Number(process.env.ASKO_WORKER_LIMIT || 0), report: () => statusPayload() });
+// A character picture for the Karakter page: any ready account will do, since Flow charges 0 credits for images.
+async function drawCharacter(prompt) {
+  for (let tries = 0; tries < 4; tries++) {
+    const profile = await takeAccount(0).catch(() => undefined);
+    if (!profile) throw Object.assign(new Error("no_profile"), { fail: true });
+    try { return await renderer.renderImage(prompt, profile); }
+    catch (error) {
+      if (error?.message !== "flow_not_ready") throw error;
+      resting.set(restKey(profile, profile), Date.now() + 30 * 60_000);
+    }
+  }
+  throw Object.assign(new Error("flow_not_ready"), { fail: true });
+}
+const worker = createWorker({ drawCharacter, pickProfile: credits => takeAccount(credits), limit: Number(process.env.ASKO_WORKER_LIMIT || 0), report: () => statusPayload() });
 // Production keeps the character and visual direction in the prompt. The Flow media picker for character assets is
 // optional and currently unreliable in some projects; omitting it prevents a picker timeout from blocking an entire
 // scheduled video. Admin/pilot can still render with explicit reference assets when needed.

@@ -107,6 +107,13 @@ export function briefForDraft(draftId: string) {
 
 // The resolution the user chose for this draft's video, so it is rendered, and charged, as they were told it would be.
 // Undefined for a brief saved before resolutions existed.
+// The video length chosen on the draft itself (it can be changed until the render starts).
+export function durationForDraft(draftId: string) {
+  try {
+    const value = Number((readWorkspace(draftId) ?? {}).draft?.brief.duration);
+    return Number.isInteger(value) && value > 0 ? value : undefined;
+  } catch { return undefined; }
+}
 export function resolutionForDraft(draftId: string) {
   try {
     return (readWorkspace(draftId) ?? {}).draft?.brief.resolution;

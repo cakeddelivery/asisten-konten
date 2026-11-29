@@ -8,9 +8,11 @@ import { seal, unseal } from './gemini';
 // video, so the same person appears from the hook to the call to action. Photos are stored encrypted.
 
 export type Gender = 'female' | 'male';
-export type Character = { id: string; name: string; gender: Gender; look: string; source: 'upload' | 'gemini'; prompt: string; active: boolean; createdAt: number };
+export type Character = { id: string; name: string; gender: Gender; look: string; source: 'upload' | 'gemini' | 'flow'; prompt: string; active: boolean; createdAt: number };
 export const maxCharacters = 12;
 export const maxImageBytes = 3_000_000;
+// A picture Google Flow makes comes at full size (it is not resized on the PC), so it may be larger.
+export const maxFlowImageBytes = 12_000_000;
 
 function table<T>(work: (db: DatabaseSync) => T) {
   return withDb(db => {
@@ -24,7 +26,7 @@ function table<T>(work: (db: DatabaseSync) => T) {
   });
 }
 const toCharacter = (row: Record<string, unknown>): Character => ({ id: String(row.id), name: String(row.name), gender: row.gender === 'male' ? 'male' : 'female',
-  look: String(row.look), source: row.source === 'gemini' ? 'gemini' : 'upload', prompt: String(row.prompt ?? ''), active: !!row.active, createdAt: Number(row.created_at) });
+  look: String(row.look), source: row.source === 'gemini' || row.source === 'flow' ? row.source : 'upload', prompt: String(row.prompt ?? ''), active: !!row.active, createdAt: Number(row.created_at) });
 
 // Only real PNG, JPEG or WebP pictures are kept, whatever the browser says the file is.
 export function imageType(bytes: Buffer): 'image/png' | 'image/jpeg' | 'image/webp' | undefined {
@@ -49,11 +51,11 @@ export function characterImage(space: string, id: string) {
   const row = table(db => db.prepare('SELECT mime, image FROM asiko_character WHERE space=? AND id=?').get(space, id)) as { mime: string; image: Uint8Array } | undefined;
   return row ? { mime: row.mime, bytes: unseal(row.image) } : undefined;
 }
-export function addCharacter(space: string, input: { name: string; gender: Gender; look: string; source: 'upload' | 'gemini'; prompt?: string; image: Buffer; profile?: string }, now = Date.now()) {
+export function addCharacter(space: string, input: { name: string; gender: Gender; look: string; source: 'upload' | 'gemini' | 'flow'; prompt?: string; image: Buffer; profile?: string }, now = Date.now()) {
   const profile = input.profile ?? 'main';
   const mime = imageType(input.image);
   const name = cleanName(input.name), look = cleanLook(input.look);
-  if (!mime || input.image.length > maxImageBytes) return { error: 'image' as const };
+  if (!mime || input.image.length > (input.source === 'flow' ? maxFlowImageBytes : maxImageBytes)) return { error: 'image' as const };
   if (!name) return { error: 'name' as const };
   if (look.length < 20) return { error: 'look' as const };
   return table(db => {

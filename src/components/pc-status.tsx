@@ -13,7 +13,7 @@ export type FlowStatus = {
   queue?: QueueItem[];
   lastReportAt?: number | null;
 };
-export type FlowAccount = { authUser?: number; account?: string; credits?: number | null; problem?: string; gate?: string };
+export type FlowAccount = { authUser?: number; account?: string; credits?: number | null; problem?: string; gate?: string; refresh?: string | null; refreshKind?: string | null };
 export type PcState = 'wait' | 'off' | 'warn' | 'busy' | 'ok';
 
 const failNames: Record<string, string> = {
@@ -35,7 +35,9 @@ const problemNames: Record<string, string> = {
 export function flowAccountsOf(status: FlowStatus | undefined) {
   return (status?.profiles ?? []).flatMap(profile => {
     const list = profile.accounts?.length ? profile.accounts : profile.account ? [{ account: profile.account, credits: profile.credits }] : [];
-    return list.map(item => ({ window: profile.id, account: item.account ?? profile.id, credits: typeof item.credits === 'number' ? item.credits : null,
+    return list.map((item: FlowAccount) => ({ window: profile.id, account: item.account ?? profile.id, credits: typeof item.credits === 'number' ? item.credits : null,
+      // When Flow refills this account, as Flow's own panel says it ("daily at 11:21" or a date once it ran out).
+      reset: item.refresh ? (item.refreshKind === 'date' ? 'reset ' + item.refresh : 'reset harian ' + item.refresh) : '',
       active: item.account === profile.account, note: item.gate === 'AGE_RESTRICTED' ? problemNames.account_age_restricted : item.problem ? (problemNames[item.problem] ?? item.problem) : '' }));
   });
 }
@@ -125,7 +127,7 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
       </>}
 
       {flowAccountsOf(status).length > 0 && <div className="pc-pop-list"><b>Akun Flow (terdeteksi otomatis)</b>
-        {flowAccountsOf(status).map(item => <p key={item.window + item.account}><span>{item.account}</span><small data-tone={item.note ? 'bad' : undefined}>{item.note || (item.credits !== null ? item.credits + ' kredit' : 'kredit belum terbaca')}{item.active ? ' · aktif' : ''}</small></p>)}
+        {flowAccountsOf(status).map(item => <p key={item.window + item.account}><span>{item.account}</span><small data-tone={item.note ? 'bad' : undefined}>{item.note || (item.credits !== null ? item.credits + ' kredit' : 'kredit belum terbaca')}{item.reset ? ' · ' + item.reset : ''}{item.active ? ' · aktif' : ''}</small></p>)}
       </div>}
       {waiting.some(fixable) && <FixButton ids={waiting.filter(fixable).map(item => item.draftId)}/>}
       {waiting.filter(item => item.retry).slice(0, 3).map(item => <RetryButton key={item.draftId} id={item.draftId} title={titles[item.draftId] ?? 'video'}/>)}

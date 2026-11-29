@@ -7,7 +7,7 @@ const numbers = new Intl.NumberFormat('id-ID');
 
 export function FlowPool({ accounts, live, busy, connectHref, save, productionProfiles, tiktokAccountId, saveProductionProfile }: {
   // The accounts the connector found by itself in its Flow windows (private dashboard); replaces the manual pool.
-  live?: { window: string; account: string; credits: number | null; active: boolean; note: string }[];
+  live?: { window: string; account: string; credits: number | null; active: boolean; note: string; reset: string }[];
   productionProfiles?: NonNullable<WorkspaceData['productionProfiles']>;
   tiktokAccountId?: string;
   saveProductionProfile?: (value: NonNullable<WorkspaceData['productionProfiles']>[number])=>Promise<boolean>;
@@ -71,7 +71,7 @@ export function FlowPool({ accounts, live, busy, connectHref, save, productionPr
     </div>
     <p id="flow-connect-status" className="compact-help">{connectHref ? 'Akun Flow ditambahkan di halaman connector pada PC yang menjalankan connector (Chrome tempat akun Google login).' : 'Connector lokal belum aktif.'}</p>
     {live && (live.length
-      ? <ul className="flow-account-list">{live.map(item => <li key={item.window + item.account}><span>{item.account}<small>{item.note || (item.active ? 'Aktif di jendela Flow' : 'Siap')} · jendela {item.window}</small></span><b>{item.credits === null ? 'kredit belum terbaca' : numbers.format(item.credits) + ' kredit'}</b></li>)}</ul>
+      ? <ul className="flow-account-list">{live.map(item => <li key={item.window + item.account}><span>{item.account}<small>{item.note || (item.active ? 'Aktif di jendela Flow' : 'Siap')}{item.reset ? ' · ' + item.reset : ''} · jendela {item.window}</small></span><b>{item.credits === null ? 'kredit belum terbaca' : numbers.format(item.credits) + ' kredit'}</b></li>)}</ul>
       : <p className="compact-help">Belum ada akun terdeteksi. Nyalakan PC dan connector; akun Google yang login di jendela Flow connector terdeteksi sendiri saat PC menyala.</p>)}
     <p className="compact-help" role="status">Produksi berjalan saat PC menyala; antrean dilanjutkan saat PC hidup kembali. Akun dipindai ulang otomatis saat connector menyala dan setiap 6 jam.</p>
     {tiktokAccountId && saveProductionProfile && <TikTokProductionProfile accountId={tiktokAccountId} current={productionProfiles?.find(item=>item.accountId===tiktokAccountId)} save={saveProductionProfile}/>}

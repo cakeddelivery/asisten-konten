@@ -5,8 +5,9 @@ import {
   claimConnectorJob, completeConnectorJob, createConnectorJob, ensureConnectorJob, failConnectorJob,
   getConnectorJob, heartbeatConnectorJob, listConnectorJobs, recordBilling, recordConnectorStatus,
 } from '@/lib/connector-jobs';
-import { briefForDraft, productionConfigForDraft, resolutionForDraft } from '@/lib/connector-deliver';
+import { briefForDraft, durationForDraft, productionConfigForDraft, resolutionForDraft } from '@/lib/connector-deliver';
 import { flowClipDurations, flowCreditEstimate } from '@/lib/domain';
+import { claimCharacterJob, failCharacterJob, finishCharacterJob } from '@/lib/character-jobs';
 
 const requestSchema = z.strictObject({
   draftId: z.uuid(),
@@ -24,6 +25,10 @@ const actionSchema = z.discriminatedUnion('action', [
   // The connector's own state, so a dashboard on another machine can show it (see /api/flow/status).
   z.strictObject({ action: z.literal('report'), status: z.record(z.string(), z.unknown()) }),
   z.strictObject({ action: z.literal('complete'), id: z.uuid() }),
+  // Character pictures drawn in Google Flow (0 credits) for the Karakter page.
+  z.strictObject({ action: z.literal('claim_character') }),
+  z.strictObject({ action: z.literal('finish_character'), id: z.uuid(), image: z.string().min(40).max(17_000_000) }),
+  z.strictObject({ action: z.literal('fail_character'), id: z.uuid(), code: z.string().min(1).max(120) }),
   // `billing` is optional: what Flow charged for the clips it finished before the job failed.
   z.strictObject({ action: z.literal('fail'), id: z.uuid(), code: z.string().min(1).max(120),
     billing: z.object({ charged: z.number().nonnegative().nullable().optional(), estimated: z.number().nonnegative().optional() }).passthrough().optional() }),
@@ -49,16 +54,24 @@ export async function POST(request: Request) {
       const job=getConnectorJob(a.id);if(!job)return Response.json({code:'not_found'},{status:404,headers:privateHeaders});
       const info=productionConfigForDraft(job.draftId);if(!info)return Response.json({code:'draft_not_found'},{status:404,headers:privateHeaders});
       if(!info.draft.scheduledAt)return Response.json({code:'draft_not_scheduled'},{status:409,headers:privateHeaders});
-      return Response.json({...job,brief:briefForDraft(job.draftId),resolution:resolutionForDraft(job.draftId)??job.resolution},{headers:privateHeaders});
+      return Response.json({...job,brief:briefForDraft(job.draftId),duration:durationForDraft(job.draftId)??job.duration,resolution:resolutionForDraft(job.draftId)??job.resolution},{headers:privateHeaders});
     }
     if (a.action === 'claim') {
       // Always JSON: a 204 may not carry a body, and "queue is empty" is the common case while polling.
-      const job = claimConnectorJob();
+      const claimed = claimConnectorJob();
+      // The draft's own length and resolution win: they may have been changed after the job was queued.
+      const job = claimed ? { ...claimed, duration: durationForDraft(claimed.draftId) ?? claimed.duration, resolution: resolutionForDraft(claimed.draftId) ?? claimed.resolution } : undefined;
       // The brief is attached so the connector can write the prompt; it is read from the stored draft.
       const brief = job ? briefForDraft(job.draftId) : undefined;
       const credits = job ? flowCreditEstimate(String(job.duration), job.resolution === '360p' ? '360p' : '720p') : undefined;
       return Response.json(job ? { ...job, brief, credits } : { code: 'no_job' }, { headers: privateHeaders });
     }
+    if (a.action === 'claim_character') return Response.json(claimCharacterJob() ?? { code: 'no_job' }, { headers: privateHeaders });
+    if (a.action === 'finish_character') {
+      const saved = finishCharacterJob(a.id, Buffer.from(a.image, 'base64'));
+      return Response.json(saved, { status: 'error' in saved ? 422 : 200, headers: privateHeaders });
+    }
+    if (a.action === 'fail_character') return Response.json({ ok: failCharacterJob(a.id, a.code) }, { headers: privateHeaders });
     if (a.action === 'report') {
       if (JSON.stringify(a.status).length > 50_000) return Response.json({code:'report_too_large'}, {status:413,headers:privateHeaders});
       recordConnectorStatus(a.status);

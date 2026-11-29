@@ -296,7 +296,8 @@ button.thumb:hover .thumb-play{transform:scale(1.08)}
 .flow-pool-primary p{margin:0!important}
 .flow-account-list{display:grid;gap:2px;padding:0;list-style:none;margin:10px 0}
 .flow-account-list li{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;border-bottom:1px solid var(--line);padding:9px 2px;font-size:14px}
-.flow-account-list small{color:var(--muted)}
+.flow-account-list small{display:block;color:var(--muted);font-size:12.5px}
+.flow-account-list li>span{min-width:0;overflow-wrap:anywhere}
 .flow-profile-spec{margin-top:6px}
 .integration-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 0;border-bottom:1px solid var(--line)}
 .integration-row:last-child{border-bottom:0;padding-bottom:0}
@@ -1042,3 +1043,5 @@ button.status-chip{cursor:pointer;color:inherit;font-family:inherit}
 .vcard-state{display:block;font-size:12px;font-weight:700;color:var(--warn);white-space:normal}
 .vcard-state[data-tone="busy"]{color:var(--orange)}
 .compact-status .btn{justify-self:start}
+.draft-quality{display:grid;gap:8px;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+.draft-quality .btn{justify-self:start}

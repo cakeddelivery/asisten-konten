@@ -2,6 +2,7 @@ import { accountRequest, geminiFailure, reply } from '@/lib/account-request';
 import { effectivePlan, type Account } from '@/lib/accounts';
 import { addCharacter, cleanLook, deleteCharacter, imageType, listCharacters, lookPrompt, maxImageBytes, portraitPrompt, updateCharacter, type Gender } from '@/lib/characters';
 import { openProfileOf } from '@/lib/workspace-store';
+import { listCharacterJobs, queueCharacterJob } from '@/lib/character-jobs';
 import { GeminiError, browserMode, geminiConnected, geminiImage, geminiText, spaceOf } from '@/lib/gemini';
 
 const unlocked = (account: Account) => ['PRO', 'BUSINESS'].includes(effectivePlan(account));
@@ -19,7 +20,11 @@ export async function GET(request: Request) {
   const { account, rejection } = accountRequest(request);
   if (rejection) return rejection;
   const space = spaceOf(account);
-  return reply({ unlocked: unlocked(account), gemini: geminiConnected(space), browser: browserMode(space), characters: listCharacters(space, openProfileOf(account)) });
+  const profile = openProfileOf(account);
+  // Drawing in Google Flow runs on the owner's PC (the connector), so it is offered to the accounts that run production.
+  const flow = account.role === 'super_admin';
+  return reply({ unlocked: unlocked(account), gemini: geminiConnected(space), browser: browserMode(space), flow,
+    flowJobs: flow ? listCharacterJobs(space, profile) : [], characters: listCharacters(space, profile) });
 }
 
 export async function POST(request: Request) {
@@ -32,6 +37,16 @@ export async function POST(request: Request) {
   const space = spaceOf(account);
   const describe = async (image: Buffer, mimeType: string) => cleanLook((await geminiText(space, { prompt: lookPrompt, images: [{ mimeType, data: image }], temperature: 0.2 })).text);
   try {
+    // Google Flow draws the portrait on the owner's PC (0 Flow credits); the character appears when it is done.
+    if (body?.mode === 'flow') {
+      if (account.role !== 'super_admin') return reply({ code: 'flow_unavailable', message: 'Membuat karakter lewat Google Flow butuh PC dan Asiko Connector pemilik.' }, 403);
+      const prompt = text('prompt', 600);
+      if (prompt.length < 10) return reply({ code: 'prompt', message: 'Tulis gambaran karakter minimal 10 karakter.' }, 422);
+      if (!text('name', 60)) return reply({ code: 'name', message: errors.name }, 422);
+      try { queueCharacterJob(space, { profile: openProfileOf(account), name: text('name', 60), gender, description: prompt }); }
+      catch (error) { if ((error as { code?: string }).code === 'busy') return reply({ code: 'busy', message: 'Masih ada 3 karakter yang sedang dibuat. Tunggu salah satunya selesai.' }, 429); throw error; }
+      return reply({ queued: true, flowJobs: listCharacterJobs(space, openProfileOf(account)) });
+    }
     if (body?.mode === 'generate') {
       const prompt = text('prompt', 600);
       if (prompt.length < 10) return reply({ code: 'prompt', message: 'Tulis gambaran karakter minimal 10 karakter.' }, 422);
