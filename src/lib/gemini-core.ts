@@ -4,7 +4,7 @@
 
 export const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 
-export type GeminiErrorCode = 'not_connected' | 'key_format' | 'invalid_key' | 'api_disabled' | 'key_restricted' | 'location' | 'quota' | 'model_missing' | 'blocked' | 'empty' | 'unavailable';
+export type GeminiErrorCode = 'not_connected' | 'key_format' | 'invalid_key' | 'api_disabled' | 'key_restricted' | 'location' | 'quota' | 'image_paid' | 'model_missing' | 'blocked' | 'empty' | 'unavailable';
 export class GeminiError extends Error {
   constructor(public code: GeminiErrorCode, public detail = '') { super(code); }
 }
@@ -16,6 +16,7 @@ export const geminiMessages: Record<GeminiErrorCode, string> = {
   key_restricted: 'Key ini dibatasi sehingga tidak boleh memanggil Gemini API. Di Google Cloud → Credentials, ubah pembatasan API key agar mengizinkan "Generative Language API", atau buat key baru di Google AI Studio.',
   location: 'Google menolak lokasi jaringan Anda untuk Gemini API. Matikan VPN bila ada, lalu coba lagi.',
   quota: 'Batas pemakaian Gemini di akun Google Anda sedang habis. Coba lagi nanti atau pilih model lain.',
+  image_paid: 'Model gambar Gemini (Nano Banana) tidak termasuk kuota gratis Gemini API. Aktifkan billing untuk project key ini di Google AI Studio → Billing, lalu coba lagi. Tanpa billing, pakai "Upload dari galeri": Gemini tetap bisa membaca ciri-ciri dari foto dengan key gratis.',
   model_missing: 'Model yang dipilih tidak tersedia untuk key ini. Pilih model lain di Akun & koneksi.',
   blocked: 'Gemini menolak permintaan ini karena aturan keamanannya. Ubah kata-katanya lalu coba lagi.',
   empty: 'Gemini tidak memberi jawaban. Coba lagi.',
@@ -119,10 +120,17 @@ export async function generateText(key: string, model: string, request: TextRequ
 export async function generateImage(key: string, model: string, request: { prompt: string; aspectRatio?: string; images?: InlineImage[] }, base?: string) {
   if (!model) throw new GeminiError('model_missing');
   const parts = [...(request.images ?? []).map(image => ({ inlineData: { mimeType: image.mimeType, data: image.base64 } })), { text: request.prompt }];
-  const data = await geminiCall(key, `/models/${model}:generateContent`, { method: 'POST', timeout: 150_000, base, body: {
-    contents: [{ role: 'user', parts }],
-    generationConfig: { responseModalities: ['TEXT', 'IMAGE'], imageConfig: { aspectRatio: request.aspectRatio ?? '1:1' } },
-  } });
+  let data: Record<string, unknown>;
+  try {
+    data = await geminiCall(key, `/models/${model}:generateContent`, { method: 'POST', timeout: 150_000, base, body: {
+      contents: [{ role: 'user', parts }],
+      generationConfig: { responseModalities: ['TEXT', 'IMAGE'], imageConfig: { aspectRatio: request.aspectRatio ?? '1:1' } },
+    } });
+  } catch (error) {
+    // The free tier has no quota for image models ("limit: 0"), so a quota refusal here means billing is needed.
+    if (error instanceof GeminiError && error.code === 'quota') throw new GeminiError('image_paid', error.detail);
+    throw error;
+  }
   const candidate = firstCandidate(data);
   for (const part of candidate.content?.parts ?? []) {
     const inline = part.inlineData ?? (part.inline_data ? { mimeType: part.inline_data.mime_type, data: part.inline_data.data } : undefined);

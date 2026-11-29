@@ -2,7 +2,7 @@
 // makes the same calls with the account's own key, and only the results go to the Asiko server.
 import { aiCaption, aiVideoDirection, type AiDirection, type Writer } from './ai-copywriter';
 import { ideasPrompt, ideasSystem, parseIdeas, type IdeaInput } from './ai-ideas';
-import { cleanLook, lookPrompt, portraitPrompt, type Gender } from './ai-prompts';
+import { cleanLook, lookPrompt, portraitPrompt, settingPrompt, type Gender } from './ai-prompts';
 import { teamPortraitPrompt } from './ai-team';
 import { GeminiError, geminiMessages, generateImage, generateText, listModels } from './gemini-core';
 
@@ -21,7 +21,7 @@ async function settings(): Promise<Settings> {
   try { return await cached; } catch (error) { cached = undefined; throw error; }
 }
 export function forgetGeminiSettings() { cached = undefined; }
-export const geminiErrorMessage = (error: unknown) => error instanceof GeminiError ? geminiMessages[error.code] + (error.detail && !['location'].includes(error.code) ? ' (' + error.detail.slice(0, 160) + ')' : '') : geminiMessages.unavailable;
+export const geminiErrorMessage = (error: unknown) => error instanceof GeminiError ? geminiMessages[error.code] + (error.detail && !['location', 'image_paid'].includes(error.code) ? ' (' + error.detail.slice(0, 160) + ')' : '') : geminiMessages.unavailable;
 
 // Checks a key from the browser (when the server may not reach Gemini) and returns the models it may use.
 export async function checkKeyInBrowser(key: string) { return listModels(key); }
@@ -66,4 +66,10 @@ export async function describeInBrowser(mimeType: string, base64: string) {
 export async function teamPortraitInBrowser(look: string) {
   const s = await settings();
   return generateImage(s.key, s.imageModel, { prompt: teamPortraitPrompt(look), aspectRatio: '1:1' });
+}
+
+// Background konten: Gemini reads the place in a background photo.
+export async function describeSettingInBrowser(mimeType: string, base64: string) {
+  const s = await settings();
+  return cleanLook((await generateText(s.key, s.textModel, { prompt: settingPrompt, images: [{ mimeType, base64 }], temperature: 0.2 })).text);
 }

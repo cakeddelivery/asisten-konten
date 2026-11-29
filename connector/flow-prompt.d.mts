@@ -22,4 +22,4 @@ export function flowCredits(seconds: number, resolution: '360p' | '720p'): numbe
 export function speechSeconds(line: string): number;
 export type Beat = { weight?: number; text: string; line?: string; sayFirst?: boolean };
 export function planVideo(beats: Beat[], seconds: number, maxClips?: number): { seconds: number; beats: { beat: Beat; seconds: number }[]; durations: number[] }[] | null;
-export function buildScenes(brief: BriefInput, options?: { duration?: number; resolution?: '360p' | '720p'; character?: string; voice?: 'female' | 'male'; look?: string }): Plan;
+export function buildScenes(brief: BriefInput, options?: { duration?: number; resolution?: '360p' | '720p'; character?: string; voice?: 'female' | 'male'; look?: string; setting?: string }): Plan;

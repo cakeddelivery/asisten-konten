@@ -20,6 +20,8 @@ import { BrandingKit } from './branding-kit';
 import { GeminiSettings } from './gemini-settings';
 import { captionInBrowser, geminiErrorMessage } from '@/lib/gemini-browser';
 import { AccountMenu } from './account-menu';
+import { BackgroundLibrary } from './background-library';
+import { moveBrowserPhotos } from '@/lib/media-client';
 import { ProfilesManager } from './profiles-manager';
 import { IdeaFinder, type Idea } from './idea-finder';
 import { StudioMedia } from './studio-media';
@@ -50,7 +52,7 @@ const navItems: Record<string, NavItem> = {
   catalog: { href: '/dashboard/catalog', label: 'Produk', hint: 'Katalog dan foto referensi', icon: Package },
   affiliate: { href: '/dashboard/affiliate', label: 'Affiliate', hint: 'Kode referral dan komisi', icon: BadgePercent },
   billing: { href: '/dashboard/billing', label: 'Paket & tagihan', hint: 'Paket langganan Anda', icon: Wallet },
-  visual: { href: '/dashboard/visual', label: 'Pustaka visual', hint: 'Foto produk dan latar', icon: Images },
+  visual: { href: '/dashboard/visual', label: 'Background konten', short: 'Background', hint: 'Latar video per profil', icon: Images },
   office: { href: '/dashboard/office', label: 'Virtual office', hint: 'Tim agent AI bekerja', icon: Network },
   character: { href: '/dashboard/character', label: 'Karakter', hint: 'Wajah dan suara video Anda', icon: UserRound },
   settings: { href: '/dashboard/settings', label: 'Akun & koneksi', short: 'Akun', hint: 'Identitas, profil bisnis, koneksi', icon: Settings },
@@ -74,7 +76,7 @@ const sectionHints: Record<string, string> = {
   review: 'Pantau semua karyawan AI bekerja, antrean render, dan hasil video.', content: 'Naskah dan caption yang siap ditinjau atau sudah terjadwal.',
   schedule: 'Video yang akan diposting, dalam WIB.', catalog: 'Produk yang dipakai Asiko untuk caption dan video.',
   affiliate: 'Ajak kreator lain dan dapatkan komisi.', billing: 'Pilih paket yang pas dengan ritme konten Anda.',
-  visual: 'Foto produk dan latar untuk produksi.', office: 'Lihat tim agent AI bekerja.',
+  visual: 'Latar tempat yang dipakai di video profil ini. Foto produk ada di menu Produk.', office: 'Lihat tim agent AI bekerja.',
   character: 'Satu karakter yang sama di setiap video Anda.', users: 'Lihat data pengguna, beri akses, dan atur paket.',
   reports: 'Pendapatan, pengeluaran, dan laba bersih Asiko.', branding: 'Produk dan materi promosi untuk akun TikTok Asiko.',
   settings: 'Akun TikTok, produksi, Google Flow, dan profil bisnis.', more: 'Semua menu Asiko ada di sini.',
@@ -262,6 +264,12 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
     void load(); const timer = setInterval(load, 15000);
     return () => { cancelled = true; clearInterval(timer); };
   }, [ops]);
+
+  // Photos that older versions kept only in this browser move to the server once.
+  useEffect(() => {
+    if (!privateMode) return;
+    void moveBrowserPhotos().then(moved => { if (moved) { setNotice(moved + ' foto dari browser ini dipindahkan ke server Asiko.'); dispatchEvent(new Event('asiko:photos')); } }).catch(() => undefined);
+  }, [privateMode]);
 
   // A profile without its own TikTok account takes the active one, so its briefs go to that account.
   useEffect(() => {
@@ -547,7 +555,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
         {notice&&<p role="status" className="work-notice">{notice}</p>}
         {section==='review' && <StudioMedia key={section} review={section==='review'} privateMode={privateMode} products={products} drafts={demo.drafts}/>}
         {section==='review' && <Office agents={teams.flatMap(team=>team.agents)} jobs={demo.drafts.flatMap(item=>item.automatedAt?[{id:item.id,title:item.brief.title,created:item.automatedAt,scheduledAt:item.scheduledAt!,trend:item.trend}]:[])}/>}
-        {section==='visual' && <StudioMedia key={section} review={false} privateMode={privateMode} products={products} drafts={demo.drafts}/>}
+        {section==='visual' && (privateMode ? <BackgroundLibrary profileName={demo.profile.name}/> : <StudioMedia key={section} review={false} privateMode={privateMode} products={products} drafts={demo.drafts}/>)}
         {section==='overview'&&<>
           <section className="welcome">
             <div>
@@ -578,7 +586,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
             <span className="pill pill-plain">Paket {planName}</span>
           </div></section>
         </>}
-        {section==='catalog'&&<Catalog key={demo.profile.persona+demo.profile.category} admin={ops} label={catalogName} persona={demo.profile.persona} category={demo.profile.category} products={products} save={product=>save({...demo,products:[...(demo.products??[]).filter(item=>item.id!==product.id),product]})} generate={automate}/>}
+        {section==='catalog'&&<Catalog key={demo.profile.persona+demo.profile.category} privateMode={privateMode} admin={ops} label={catalogName} persona={demo.profile.persona} category={demo.profile.category} products={products} save={product=>save({...demo,products:[...(demo.products??[]).filter(item=>item.id!==product.id),product]})} generate={automate}/>}
         {section==='brief'&&privateMode&&<IdeaFinder persona={demo.profile.persona} business={demo.profile.name} category={demo.profile.category} products={products}
           use={idea=>{setBriefSeed(idea);setShowBriefForm(true);requestAnimationFrame(()=>document.getElementById('brief-form')?.scrollIntoView({behavior:'smooth',block:'start'}))}}/>}
         {section==='brief'&&!showBriefForm&&<section className="work-card add-product-card"><div><h2>Buat briefing</h2><p>Isi beberapa hal penting. Asiko akan membuat dan menjadwalkan konten.</p></div><button type="button" className="btn btn-primary" onClick={()=>setShowBriefForm(true)}><Plus size={18}/> Buat briefing</button></section>}

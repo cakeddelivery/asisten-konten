@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { useState } from 'react';
 import { ArrowUpRight, Download, PackagePlus, Sparkles } from 'lucide-react';
 import { aiTeam } from '@/lib/ai-team';
+import { shrinkImage, uploadMedia } from '@/lib/media-client';
 import { AgentAvatar, refreshAgentPhotos, useAgentPhotos } from './agent-avatar';
 import { useGemini } from './gemini-settings';
 import { geminiErrorMessage, teamPortraitInBrowser } from '@/lib/gemini-browser';
@@ -30,18 +31,16 @@ export const brandingItems = [
 ] as const;
 const images = [...brandingItems.map(item => item.image), 'asiko-phone-beranda.png', 'asiko-icon.png'];
 
+// Each branding product gets its mockup as its first product photo, on the server.
 async function storeReferences(items: { productId: string; image: string }[]) {
-  const files = await Promise.all(items.map(async item => {
+  for (const item of items) {
+    const existing = await fetch('/api/media?product=' + item.productId, { cache: 'no-store' }).then(r => r.json()).catch(() => ({ photos: [] }));
+    if (existing.photos?.length) continue;
     const response = await fetch('/branding/' + item.image);
     if (!response.ok) throw Error('image');
-    return { id: 'branding-' + item.productId, productId: item.productId, name: item.image, file: new File([await response.blob()], item.image, { type: 'image/png' }) };
-  }));
-  const db = await new Promise<IDBDatabase>((resolve, reject) => { const open = indexedDB.open('asko-product-references', 1); open.onupgradeneeded = () => open.result.createObjectStore('files', { keyPath: 'id' }); open.onsuccess = () => resolve(open.result); open.onerror = () => reject(open.error); });
-  try {
-    const tx = db.transaction('files', 'readwrite');
-    files.forEach(file => tx.objectStore('files').put(file));
-    await new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); });
-  } finally { db.close(); }
+    await uploadMedia({ kind: 'product', product: item.productId, name: item.image, image: await shrinkImage(await response.blob()) });
+  }
+  dispatchEvent(new Event('asiko:photos'));
 }
 
 export function BrandingKit({ persona, products, save }: { persona: string; products: Product[]; save: (items: Product[]) => Promise<boolean> }) {
@@ -57,7 +56,7 @@ export function BrandingKit({ persona, products, save }: { persona: string; prod
       if (!await save(entries)) return;
       await storeReferences(brandingItems.map(item => ({ productId: item.id, image: item.image })));
       setNotice('Produk branding dan foto mockup-nya sudah masuk ke Produk. Buat briefing dengan memilih salah satunya.');
-    } catch { setNotice('Produk tersimpan, tapi foto mockup belum bisa disimpan di browser ini. Unduh gambarnya di bawah dan tambahkan dari menu Produk.'); }
+    } catch { setNotice('Produk tersimpan, tapi foto mockup belum bisa diunggah. Unduh gambarnya di bawah dan tambahkan dari menu Produk.'); }
     finally { setBusy(false); }
   }
   return <>

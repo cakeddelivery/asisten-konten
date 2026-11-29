@@ -31,6 +31,15 @@ export function ThumbProvider({ privateMode, children }: { privateMode: boolean;
   useEffect(() => {
     let urls: string[] = [];
     let cancelled = false;
+    // Signed in: product photos are on the server; the first photo of each product is its cover.
+    if (privateMode) {
+      const load = () => fetch('/api/media?covers=1', { cache: 'no-store' }).then(r => r.ok ? r.json() : { covers: {} })
+        .then(data => { if (!cancelled) setPhotos(Object.fromEntries(Object.entries(data.covers as Record<string, string>).map(([product, id]) => [product, '/api/media/' + id]))); })
+        .catch(() => undefined);
+      void load();
+      addEventListener('asiko:photos', load);
+      return () => { cancelled = true; removeEventListener('asiko:photos', load); };
+    }
     void Promise.all([
       readStore<{ kind: string; target: string; file: File }>(privateMode ? 'asko-private-media' : 'asko-demo-media', 'assets'),
       readStore<{ productId: string; file: File }>('asko-product-references', 'files'),
