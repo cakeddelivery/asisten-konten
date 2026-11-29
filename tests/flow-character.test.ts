@@ -65,3 +65,26 @@ test('a character asked for on the Karakter page is drawn by the connector and s
   assert.deepEqual([listing.characters[0].name, listing.characters[0].source, listing.characters[0].active], ['Sari', 'flow', true]);
   assert.equal(listing.flowJobs[0].state, 'done');
 });
+
+test('a character waiting behind a video that cannot be paid for yet is still drawn', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'asiko-charwait-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const saved = { ...process.env };
+  t.after(() => { process.env = saved; });
+  const origin = 'https://asiko.example';
+  Object.assign(process.env, { ASKO_PRIVATE_ORIGIN: origin, ASKO_DB_PATH: join(dir, 'db.sqlite'), ASKO_STORAGE_KEY: '9'.repeat(64),
+    ASKO_PRIVATE_PASSWORD: 'character-password-that-is-long-enough-2' });
+  const headers = { authorization: 'Basic ' + Buffer.from('owner:' + process.env.ASKO_PRIVATE_PASSWORD).toString('base64'), origin, 'content-type': 'application/json' };
+  const { POST } = await import('../src/app/api/characters/route');
+  const { POST: jobs } = await import('../src/app/api/connector/jobs/route');
+  const { createConnectorJob, getConnectorJob } = await import('../src/lib/connector-jobs');
+  assert.equal((await POST(new Request(origin + '/api/characters', { method: 'POST', headers, body: JSON.stringify({ mode: 'flow', name: 'Asika', gender: 'female', prompt: 'perempuan 28 tahun tanpa jilbab, kemeja denim' }) }))).status, 200);
+  const video = createConnectorJob('45454545-4545-4454-8454-454545454545', 20, '720p', []).id;
+  t.mock.method(globalThis, 'fetch', (async (input: string, init?: RequestInit) => jobs(new Request(String(input), { method: init?.method, headers: new Headers(init?.headers), body: init?.body }))) as unknown as typeof fetch);
+  // No Flow account can pay for the video (60 credits), but the picture costs nothing.
+  const worker = createWorker({ pickProfile: () => undefined, drawCharacter: async () => ({ bytes: png }) });
+  worker.configure(origin, process.env.ASKO_PRIVATE_PASSWORD);
+  const outcome = await worker.tick();
+  assert.equal(outcome.outcome, 'character');
+  assert.equal(getConnectorJob(video)?.error, 'no_profile', 'the video waits, nothing spent');
+});

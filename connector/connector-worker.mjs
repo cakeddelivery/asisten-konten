@@ -57,6 +57,26 @@ export function createWorker(options = {}) {
     return () => clearInterval(interval);
   }
 
+  // One character picture for the Karakter page, if one is waiting. Pictures cost 0 Flow credits, so they are drawn
+  // whenever no video can be worked on: none queued, or the queued one cannot be paid for yet.
+  async function drawNextCharacter() {
+    if (!config.drawCharacter) return undefined;
+    const picture = await call("/api/connector/jobs", { action: "claim_character" }).catch(() => undefined);
+    if (!picture?.id) return undefined;
+    enterRender();
+    try {
+      const made = await config.drawCharacter(picture.prompt);
+      const saved = await call("/api/connector/jobs", { action: "finish_character", id: picture.id, image: Buffer.from(made.bytes).toString("base64") });
+      if (!saved?.id) throw new Error("character_" + (saved?.error ?? saved?.code ?? "not_saved"));
+      state.lastError = null;
+      return { outcome: "character", id: picture.id, error: undefined };
+    } catch (error) {
+      await call("/api/connector/jobs", { action: "fail_character", id: picture.id, code: String(error?.message ?? "failed").slice(0, 120) }).catch(() => {});
+      state.lastError = "character: " + String(error?.message ?? "failed").slice(0, 80);
+      return { outcome: "character_failed", id: picture.id, error: undefined };
+    } finally { exitRender(); }
+  }
+
   // Runs one claim-to-deliver cycle. Returns a short outcome so callers and tests can assert on it.
   async function tick() {
     if (state.busy) return { outcome: "busy" };
@@ -67,23 +87,8 @@ export function createWorker(options = {}) {
       const job = await call("/api/connector/jobs", { action: "claim" });
       if (!job || job.code === "no_job") {
         // No video waiting: draw a character picture for the Karakter page, if one was asked for (0 Flow credits).
-        if (config.drawCharacter) {
-          const picture = await call("/api/connector/jobs", { action: "claim_character" }).catch(() => undefined);
-          if (picture?.id) {
-            enterRender();
-            try {
-              const made = await config.drawCharacter(picture.prompt);
-              const saved = await call("/api/connector/jobs", { action: "finish_character", id: picture.id, image: Buffer.from(made.bytes).toString("base64") });
-              if (!saved?.id) throw new Error("character_" + (saved?.error ?? saved?.code ?? "not_saved"));
-              state.lastError = null;
-              return { outcome: "character", id: picture.id };
-            } catch (error) {
-              await call("/api/connector/jobs", { action: "fail_character", id: picture.id, code: String(error?.message ?? "failed").slice(0, 120) }).catch(() => {});
-              state.lastError = "character: " + String(error?.message ?? "failed").slice(0, 80);
-              return { outcome: "character_failed", id: picture.id };
-            } finally { exitRender(); }
-          }
-        }
+        const drawn = await drawNextCharacter();
+        if (drawn) return drawn;
         state.lastError = null; return { outcome: "idle" };
       }
       claimedId = job.id;
@@ -133,6 +138,14 @@ export function createWorker(options = {}) {
         // spent are recorded even though no video is delivered.
         await call("/api/connector/jobs", { action: "fail", id: claimedId, code: String(error.message).slice(0, 120),
           ...(error.billing ? { billing: error.billing } : {}) }).catch(() => {});
+      }
+      // The video could not start (no account can pay yet, Flow not ready): nothing was spent, so a waiting
+      // character picture (0 credits) is drawn instead of leaving it behind the video.
+      if (claimedId && error.fail && ["no_profile", "insufficient_credits", "flow_not_ready"].includes(error.message)) {
+        const lastError = state.lastError;
+        const drawn = await drawNextCharacter().catch(() => undefined);
+        if (drawn?.outcome === "character") state.lastError = lastError;
+        if (drawn) return { ...drawn, video: error.message };
       }
       return { outcome: error.fatal ? "fatal" : "error", error: error.message, id: claimedId };
     } finally { state.busy = false; }

@@ -1,6 +1,7 @@
 import http from "node:http";
 import { existsSync, mkdirSync } from "node:fs";
 import { loadProfiles, saveProfiles } from "./profiles-store.mjs";
+import { refreshAtOf } from "./flow-refresh.mjs";
 import { chooseAccount } from "./account-pick.mjs";
 import { homedir } from "node:os";
 import { join, isAbsolute } from "node:path";
@@ -186,7 +187,8 @@ function pageHtml() {
 // worker, so a dashboard served from another machine (a VPS) can show whether Flow is ready.
 function statusPayload() {
   return { ok: true, online: true,
-    profiles: profiles.map(p => ({ id: p.id, status: p.status, credits: p.credits, account: p.account, accounts: p.accounts, lastSeen: p.lastSeen })),
+    profiles: profiles.map(p => ({ id: p.id, status: p.status, credits: p.credits, account: p.account, lastSeen: p.lastSeen,
+      accounts: Array.isArray(p.accounts) ? p.accounts.map(a => ({ ...a, refreshAt: refreshAtOf(a.refresh, a.refreshKind) })) : p.accounts })),
     worker: { running: worker.state.running, configured: !!startupWorkerSettings.server, renderer: !!renderer.settings.pilot,
       busy: worker.state.busy, lastError: worker.state.lastError, handled: worker.state.handled, failed: worker.state.failed } };
 }
