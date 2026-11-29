@@ -56,17 +56,23 @@ function candidates(credits) {
   return profiles.filter(p => typeof p.cdpPort === "number" && p.status !== "DISCONNECTED" && p.status !== "NEEDS_LOGIN")
     .flatMap(p => accountsOf(p).map(a => ({ profile: p, ...a })))
     .filter(a => !((resting.get(restKey(a.profile, a)) ?? 0) > Date.now()))
-    .filter(a => typeof a.credits === "number" && a.credits >= credits)
+    // An account whose balance has not been read yet (just scanned, or never shown) is still tried, after the
+    // ones known to afford the job: chooseAccount reads its balance live before trusting it, and the renderer
+    // checks Flow's own balance before spending anything.
+    .filter(a => a.credits === null || a.credits === undefined || (typeof a.credits === "number" && a.credits >= credits))
     // An account whose Flow page is an age/consent gate cannot render; its credits are unusable until its owner
     // verifies the account in the Flow window.
     .filter(a => a.gate !== "AGE_RESTRICTED")
-    .sort((a, b) => b.credits - a.credits);
+    .sort((a, b) => (typeof b.credits === "number" ? b.credits : -1) - (typeof a.credits === "number" ? a.credits : -1));
 }
 // Puts a window on an account and confirms that account is really showing, before a job is rendered there.
 async function useAccount(profile, account) {
   if (!Number.isInteger(account?.authUser)) return false;
-  try { await switchAccount(profile.cdpPort, account.authUser, account.account); return true; }
+  const known = (profile.accounts ?? []).find(a => a.authUser === account.authUser);
+  try { await switchAccount(profile.cdpPort, account.authUser, account.account); if (known) delete known.problem; return true; }
   catch (error) {
+    // Why this account could not be used is shown in the dashboard (e.g. signed out of this Chrome window).
+    if (known) known.problem = String(error.message).slice(0, 60);
     // Google's age gate ("You must be 18 or older") blocks the account for good until its owner verifies it in the
     // Flow window, so the account is remembered as unusable instead of being tried for every job.
     if (error.message === "account_age_restricted") {
@@ -148,6 +154,25 @@ function refresh() {
   return cycle;
 }
 function kick() { refresh(); return profiles; }
+
+// The Google accounts signed in to each Flow window are found by themselves: once shortly after the connector starts
+// (that is, when the PC is switched on) and again every 6 hours, never while a video is rendering. A new account
+// signed in to the window, or one signed out, shows up without anyone pressing "Pindai akun".
+const RESCAN_MS = Number(process.env.ASKO_CONNECTOR_RESCAN_MS || 6 * 3600_000);
+let lastScan = 0;
+async function rescan() {
+  if (isRendering() || cycle) return false;
+  lastScan = Date.now();
+  lastCycle = 0;
+  for (const p of profiles) p.accounts = [];
+  const run = refresh();
+  if (run) await run.catch(() => {});
+  return true;
+}
+setTimeout(function scanLoop() {
+  const due = !lastScan || Date.now() - lastScan >= RESCAN_MS;
+  (due ? rescan() : Promise.resolve(false)).catch(() => {}).finally(() => setTimeout(scanLoop, due && !lastScan ? 60_000 : 5 * 60_000).unref());
+}, 45_000).unref();
 function pageHtml() {
   const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const labels={READY:'Siap',NEEDS_LOGIN:'Perlu login',DISCONNECTED:'Chrome tidak berjalan',NO_ACCOUNT_BUTTON:'Tombol akun tidak ditemukan',NO_CREDIT_LINK:'Saldo tidak terbaca'};
@@ -174,6 +199,9 @@ async function renderJob(job, profile) {
     catch (error) {
       if (error?.message !== "flow_not_ready" || tries >= 3) throw error;
       resting.set(restKey(current, current), Date.now() + 30 * 60_000);
+      const owner = profiles.find(p => p.id === current.id);
+      const known = (owner?.accounts ?? []).find(a => a.authUser === current.authUser);
+      if (known) known.problem = "flow_not_ready";
       console.log(`Akun Flow ${current.account ?? current.id} belum siap (login/proyek); mencoba akun lain.`);
       const next = await takeAccount(Number(job.credits ?? 0)).catch(() => undefined);
       if (!next) throw error;

@@ -5,7 +5,9 @@ import { cleanTimes, flowClipDurations, flowCreditEstimate, flowMaxClips, recomm
 type Accounts = NonNullable<WorkspaceData['flowAccounts']>;
 const numbers = new Intl.NumberFormat('id-ID');
 
-export function FlowPool({ accounts, busy, connectHref, save, productionProfiles, tiktokAccountId, saveProductionProfile }: {
+export function FlowPool({ accounts, live, busy, connectHref, save, productionProfiles, tiktokAccountId, saveProductionProfile }: {
+  // The accounts the connector found by itself in its Flow windows (private dashboard); replaces the manual pool.
+  live?: { window: string; account: string; credits: number | null; active: boolean; note: string }[];
   productionProfiles?: NonNullable<WorkspaceData['productionProfiles']>;
   tiktokAccountId?: string;
   saveProductionProfile?: (value: NonNullable<WorkspaceData['productionProfiles']>[number])=>Promise<boolean>;
@@ -60,15 +62,20 @@ export function FlowPool({ accounts, busy, connectHref, save, productionProfiles
   }
 
   return <section id="flow-pool" className="work-card" aria-labelledby="flow-pool-heading">
-    <div className="flow-pool-primary"><div><h2 id="flow-pool-heading">Google Flow</h2><p>{numbers.format(total)} kredit tercatat · {accounts.length} akun</p></div>
+    <div className="flow-pool-primary"><div><h2 id="flow-pool-heading">Google Flow</h2><p>{live
+      ? `${numbers.format(live.reduce((sum, item) => sum + (item.credits ?? 0), 0))} kredit · ${live.length} akun terdeteksi otomatis`
+      : `${numbers.format(total)} kredit tercatat · ${accounts.length} akun`}</p></div>
       {connectHref
         ? <a className="btn btn-dark" href={connectHref} target="_blank" rel="noopener noreferrer">Tambah akun Flow</a>
         : <button className="btn btn-outline" type="button" disabled aria-describedby="flow-connect-status">Tambah akun Flow</button>}
     </div>
     <p id="flow-connect-status" className="compact-help">{connectHref ? 'Akun Flow ditambahkan di halaman connector pada PC yang menjalankan connector (Chrome tempat akun Google login).' : 'Connector lokal belum aktif.'}</p>
-    <p className="compact-help" role="status">Produksi berjalan saat PC menyala; antrean dilanjutkan saat PC hidup kembali.</p>
+    {live && (live.length
+      ? <ul className="flow-account-list">{live.map(item => <li key={item.window + item.account}><span>{item.account}<small>{item.note || (item.active ? 'Aktif di jendela Flow' : 'Siap')} · jendela {item.window}</small></span><b>{item.credits === null ? 'kredit belum terbaca' : numbers.format(item.credits) + ' kredit'}</b></li>)}</ul>
+      : <p className="compact-help">Belum ada akun terdeteksi. Nyalakan PC dan connector; akun Google yang login di jendela Flow connector terdeteksi sendiri saat PC menyala.</p>)}
+    <p className="compact-help" role="status">Produksi berjalan saat PC menyala; antrean dilanjutkan saat PC hidup kembali. Akun dipindai ulang otomatis saat connector menyala dan setiap 6 jam.</p>
     {tiktokAccountId && saveProductionProfile && <TikTokProductionProfile accountId={tiktokAccountId} current={productionProfiles?.find(item=>item.accountId===tiktokAccountId)} save={saveProductionProfile}/>}
-    {accounts.length > 0 && <details className="flow-profile-spec"><summary>Akun Flow · {accounts.length}</summary>
+    {!live && accounts.length > 0 && <details className="flow-profile-spec"><summary>Akun Flow · {accounts.length}</summary>
       <ul className="flow-account-list">{accounts.map(account => <li key={account.email}><span>{account.email}<small>{account.status === 'REAUTH_REQUIRED' ? 'Perlu login ulang' : account.status === 'UNAVAILABLE' ? 'Tidak tersedia' : 'Siap'} · diperbarui {new Date(account.updatedAt).toLocaleString('id-ID',{timeZone:'Asia/Jakarta'})} WIB</small></span><b>{numbers.format(account.credits)} kredit</b><button type="button" className="btn btn-small btn-outline" disabled={busy} onClick={async()=>{if(await save(accounts.filter(item=>item.email!==account.email))){setSelected('');setNotice('Akun dihapus dari pool.')}}}>Hapus</button></li>)}</ul>
       <details><summary>Perbarui saldo manual</summary><p className="compact-help">Gunakan hanya jika connector tidak dapat membaca saldo otomatis.</p><form className="form-grid" onSubmit={update}><label>Email Google<input name="email" type="email" maxLength={254} required/></label><label>Saldo kredit<input name="credits" type="number" min={0} max={1_000_000} step={1} required/></label><button className="btn btn-outline" disabled={busy}>Simpan saldo</button></form></details>
     </details>}

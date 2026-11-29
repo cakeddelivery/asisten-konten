@@ -20,7 +20,7 @@ import { BrandingKit } from './branding-kit';
 import { GeminiSettings } from './gemini-settings';
 import { captionInBrowser, geminiErrorMessage } from '@/lib/gemini-browser';
 import { AccountMenu } from './account-menu';
-import { FixButton, PcStatus, fixable, pcStateOf, queueLabel, type FlowStatus } from './pc-status';
+import { FixButton, PcStatus, fixable, flowAccountsOf, pcStateOf, queueLabel, type FlowStatus } from './pc-status';
 import { BackgroundLibrary } from './background-library';
 import { moveBrowserPhotos } from '@/lib/media-client';
 import { ProfilesManager } from './profiles-manager';
@@ -695,12 +695,12 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
         </>}
         {settingsTab==='flow'&&<section className="work-card" aria-labelledby="flow-heading"><h2 id="flow-heading">Google Flow</h2>
           <p className="compact-help">Pool akun Google Flow dipakai bersama oleh semua akun TikTok untuk merender video di PC Anda.</p>
-          {(ops || !privateMode) && <><FlowPool accounts={demo.flowAccounts ?? []} busy={busy} connectHref={flowConnectHref}
+          {(ops || !privateMode) && <><FlowPool accounts={demo.flowAccounts ?? []} live={ops && privateMode ? flowAccountsOf(flowStatus) : undefined} busy={busy} connectHref={flowConnectHref}
             save={flowAccounts=>save({...demo,flowAccounts})}/>
-          <div className="integration-row">
-            <div className="integration-label"><strong>Google Flow</strong>
-              <span className="integration-status">{flowPilot ? 'Penghubung lokal dikonfigurasi' : 'Penghubung belum aktif'}</span></div>
-          </div>
+          {ops && privateMode && <div className="integration-row">
+            <div className="integration-label"><strong>PC &amp; connector</strong>
+              <span className="integration-status">{({wait:'Memeriksa…',off:'Offline: nyalakan PC dan connector',warn:'Menyala, Flow belum siap',busy:'Sedang merender video',ok:'Siap'} as Record<string,string>)[pcState]}</span></div>
+          </div>}
           {ops&&<p className="compact-help">Produksi memerlukan PC dan Asiko Connector menyala.</p>}</>}
         </section>}
         {settingsTab==='profil'&&privateMode&&<ProfilesManager tiktokNames={Object.fromEntries((tiktokAccounts ?? []).map(item => [item.openId, '@' + (item.username ?? item.displayName ?? 'tiktok')]))}/>}
