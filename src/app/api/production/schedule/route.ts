@@ -1,4 +1,8 @@
-import { accessMode, authorizedHeaders, denied, privateHeaders } from '@/lib/private-access';
+import { accessMode, authorizedHeaders, currentAccount, denied, privateHeaders } from '@/lib/private-access';
+import { updateWorkspace } from '@/lib/workspace-store';
+import { profileForDraft } from '@/lib/profiles';
+import { activeTikTokAccountId, tiktokAccountIds } from '@/lib/tiktok';
+import { flowClipDurations } from '@/lib/domain';
 import { autoEnqueueScheduledDrafts } from '@/lib/production-scheduler';
 import { productionConfigForDraft } from '@/lib/connector-deliver';
 
@@ -22,5 +26,37 @@ export async function POST(request: Request) {
   try {
     const result = autoEnqueueScheduledDrafts();
     return Response.json({ ok: true, scheduledAt: context.draft.scheduledAt, queued: result.created }, {headers: privateHeaders});
+  } catch { return Response.json({code: 'production_schedule_unavailable'}, {status: 503, headers: privateHeaders}); }
+}
+// "Perbaiki": a scheduled brief that is tied to a TikTok account without production settings (or no longer
+// connected) is moved to its business profile's TikTok account (or the active one), production settings are made
+// for that account when missing, and the brief is queued.
+export async function PATCH(request: Request) {
+  const rejected = gate(request); if (rejected) return rejected;
+  if (request.headers.get('origin') !== process.env.ASKO_PRIVATE_ORIGIN) return Response.json(null, {status: 403});
+  const account = currentAccount(request.headers)!;
+  const body = await request.json().catch(() => null);
+  const draftId = typeof body?.draftId === 'string' ? body.draftId : '';
+  if (!/^[0-9a-f-]{36}$/i.test(draftId)) return Response.json({code: 'invalid_draft'}, {status: 400, headers: privateHeaders});
+  const connected = tiktokAccountIds();
+  const result = updateWorkspace(account, data => {
+    const draft = data.drafts.find(item => item.id === draftId);
+    if (!draft) return 'draft_not_found';
+    if (!draft.scheduledAt) return 'draft_schedule_required';
+    const linked = profileForDraft(data, draft).tiktokAccountId;
+    const target = linked && connected.includes(linked) ? linked : activeTikTokAccountId();
+    if (!target) return 'tiktok_not_connected';
+    const profiles = data.productionProfiles ?? [];
+    const existing = profiles.find(item => item.accountId === target);
+    const duration = (flowClipDurations as readonly string[]).includes(draft.brief.duration) ? draft.brief.duration as '10' : '10';
+    const productionProfiles = existing
+      ? profiles.map(item => item.accountId === target ? { ...item, enabled: true } : item)
+      : [...profiles, { accountId: target, videosPerDay: 1 as const, duration, resolution: draft.brief.resolution === '360p' ? '360p' as const : '720p' as const, recommendedTimes: ['19:00'], enabled: true }];
+    return { ...data, productionProfiles, drafts: data.drafts.map(item => item.id === draftId ? { ...item, tiktokAccountId: target } : item) };
+  });
+  if (typeof result === 'string') return Response.json({code: result}, {status: result === 'conflict' ? 409 : 422, headers: privateHeaders});
+  try {
+    autoEnqueueScheduledDrafts();
+    return Response.json({ ok: true }, {headers: privateHeaders});
   } catch { return Response.json({code: 'production_schedule_unavailable'}, {status: 503, headers: privateHeaders}); }
 }

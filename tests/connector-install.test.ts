@@ -17,6 +17,18 @@ function setup(t: { after: (fn: () => void) => void }) {
   return { dir, origin, owner };
 }
 
+async function connectTikTokAs(t: { mock: { method: (target: typeof globalThis, name: 'fetch', implementation: typeof fetch) => unknown } }, origin: string, openId: string) {
+  Object.assign(process.env, { TIKTOK_DIRECT_POST: 'true', TIKTOK_CLIENT_KEY: 'k', TIKTOK_CLIENT_SECRET: 's', TIKTOK_REDIRECT_URI: origin + '/api/integrations/tiktok/callback' });
+  t.mock.method(globalThis, 'fetch', (async (input: URL | Request | string) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url.endsWith('/oauth/token/')) return Response.json({ open_id: openId, access_token: 'a', refresh_token: 'r', expires_in: 86400, refresh_expires_in: 31_536_000, scope: 'user.info.basic,video.upload,video.publish' });
+    if (url.includes('/user/info/')) return Response.json({ data: { user: { open_id: openId, display_name: 'Riwa', username: 'riwa' } } });
+    throw new TypeError('fetch failed');
+  }) as unknown as typeof fetch);
+  const { connectTikTok, tiktokConfig } = await import('../src/lib/tiktok');
+  await connectTikTok('code', tiktokConfig()!);
+}
+
 test('the installer carries its own connector token, and that token works for the connector routes only', async t => {
   const { origin, owner } = setup(t);
   const { GET: installer } = await import('../src/app/api/connector/installer/route');
@@ -77,6 +89,7 @@ test('the connector bundle is a tar.gz of the connector folder, without logs', a
 
 test('the dashboard can tell why an upcoming video has not been made', async t => {
   const { origin, owner } = setup(t);
+  await connectTikTokAs(t, origin, 'acc-1');
   const { PUT } = await import('../src/app/dashboard/workspace-data/route');
   const { productionQueue, autoEnqueueScheduledDrafts } = await import('../src/lib/production-scheduler');
   const scheduledAt = new Date(Date.now() + 4 * 3_600_000).toISOString();
@@ -104,4 +117,26 @@ test('the dashboard can tell why an upcoming video has not been made', async t =
   assert.equal(body.code, 'flow_host_unavailable');
   assert.equal(body.queue[0].draftId, draftId, 'the queue is shown even while the PC is off');
   assert.ok(body.scheduler.lastRun, 'and when the scheduler last ran');
+});
+
+test('a brief tied to a TikTok account that is no longer connected is named, and one click moves it to the connected account', async t => {
+  const { origin, owner } = setup(t);
+  await connectTikTokAs(t, origin, 'new-account');
+  const { PUT } = await import('../src/app/dashboard/workspace-data/route');
+  const { productionQueue } = await import('../src/lib/production-scheduler');
+  const draftId = '56565656-5656-4565-8565-565656565656';
+  const headers = { ...owner, origin, 'content-type': 'application/json' };
+  const saved = await PUT(new Request(origin + '/dashboard/workspace-data', { method: 'PUT', headers, body: JSON.stringify({ version: 0, data: {
+    profile: { name: 'Riwa Riwi', persona: 'SELLER', category: 'Kuliner', address: '', hours: '' }, products: [],
+    productionProfiles: [{ accountId: 'new-account', videosPerDay: 1, duration: '20', resolution: '720p', recommendedTimes: ['19:00'], enabled: true }],
+    drafts: [{ id: draftId, caption: 'Coba #jasa', scheduledAt: new Date(Date.now() + 3 * 3_600_000).toISOString(), tiktokAccountId: 'old-account',
+      brief: { title: 'Solusi', persona: 'SELLER', goal: 'x', audience: 'y', tone: 'Santai', duration: '15', resolution: '720p', restrictions: '-', cadence: '-', cta: 'Keranjang kuning' } }] } }) }));
+  assert.equal(saved.status, 200);
+  assert.deepEqual(productionQueue().map(item => item.reason), ['tiktok_disconnected']);
+
+  const { PATCH } = await import('../src/app/api/production/schedule/route');
+  assert.equal((await PATCH(new Request(origin + '/api/production/schedule', { method: 'PATCH', headers: owner, body: JSON.stringify({ draftId }) }))).status, 403, 'writes come from the dashboard only');
+  const fixed = await PATCH(new Request(origin + '/api/production/schedule', { method: 'PATCH', headers, body: JSON.stringify({ draftId }) }));
+  assert.equal(fixed.status, 200);
+  assert.deepEqual(productionQueue().map(item => item.state), ['queued'], 'moved to the connected account and queued');
 });

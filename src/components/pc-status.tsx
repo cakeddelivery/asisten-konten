@@ -26,7 +26,7 @@ const failNames: Record<string, string> = {
   pilot_not_configured: 'renderer Flow belum diatur di PC', draft_not_scheduled: 'jadwalnya dihapus',
 };
 const waitNames: Record<string, string> = {
-  no_tiktok: 'belum ada akun TikTok untuk konten ini', no_production: 'produksi akun TikTok ini belum diatur',
+  no_tiktok: 'belum ada akun TikTok untuk konten ini', tiktok_disconnected: 'akun TikTok konten ini sudah tidak tersambung', no_production: 'produksi akun TikTok ini belum diatur',
   production_off: 'produksi otomatis akun ini dimatikan', waiting_scheduler: 'masuk antrean sebentar lagi',
 };
 
@@ -49,6 +49,17 @@ export function queueLabel(item: QueueItem | undefined, pc: PcState) {
   if (item.state === 'queued') return pc === 'off' ? { tone: 'bad', text: 'Menunggu PC' } : pc === 'warn' ? { tone: 'warn', text: 'Menunggu Flow siap' } : { tone: 'warn', text: 'Antre render' };
   if (item.state === 'failed') return { tone: 'bad', text: 'Gagal: ' + (failNames[item.reason ?? ''] ?? item.reason ?? 'render gagal') };
   return { tone: 'warn', text: 'Belum diproduksi: ' + (waitNames[item.reason ?? ''] ?? 'menunggu') };
+}
+
+// Briefs that will never be produced as they are, but can be moved onto the profile's TikTok account with one click.
+export const fixable = (item: QueueItem) => item.state === 'not_queued' && ['tiktok_disconnected', 'no_production', 'no_tiktok'].includes(item.reason ?? '');
+export async function fixQueued(draftIds: string[]) {
+  for (const draftId of draftIds) {
+    const response = await fetch('/api/production/schedule', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ draftId }) });
+    if (!response.ok) { const value = await response.json().catch(() => ({})); throw new Error(value?.code ?? 'fix_failed'); }
+  }
+  // The stored workspace changed on the server: load it fresh.
+  location.reload();
 }
 
 // Explains what the PC/connector is doing and, when it is off, starts it with one click (the asiko-connector: link
@@ -106,10 +117,21 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
       {!!status?.profiles?.length && <div className="pc-pop-list"><b>Akun Flow</b>
         {status.profiles.map(item => <p key={item.id}><span>{item.account || item.id}</span><small>{flowStatusNames[item.status] ?? item.status}{item.credits !== null && item.credits !== undefined ? ' · ' + item.credits + ' kredit' : ''}</small></p>)}
       </div>}
+      {waiting.some(fixable) && <FixButton ids={waiting.filter(fixable).map(item => item.draftId)}/>}
       {waiting.length > 0 && <div className="pc-pop-list"><b>Video berikutnya</b>
         {waiting.slice(0, 4).map(item => { const label = queueLabel(item, state)!; return <p key={item.draftId}><span>{titles[item.draftId] ?? 'Video'}</span><small data-tone={label.tone}>{new Date(item.scheduledAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', weekday: 'short', hour: '2-digit', minute: '2-digit' })} · {label.text}</small></p>; })}
       </div>}
       <Link href="/dashboard/review" className="text-link" onClick={() => setOpen(false)}>Buka CCTV Office</Link>
     </div>}
   </div>;
+}
+
+export function FixButton({ ids }: { ids: string[] }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  return <>
+    <button type="button" className="btn btn-primary btn-small" disabled={busy} onClick={() => { setBusy(true); setError(''); fixQueued(ids).catch(problem => { setBusy(false); setError(problem instanceof Error ? problem.message : 'gagal'); }); }}>
+      {busy ? 'Memperbaiki…' : `Perbaiki ${ids.length} video: pakai akun TikTok profil ini`}</button>
+    {error && <p className="compact-help pc-pop-error">Belum berhasil ({error}). Coba lagi.</p>}
+  </>;
 }

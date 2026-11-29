@@ -6,6 +6,7 @@ import { notifyPush } from './push-notifications';
 import { nextRecommendedSlot } from './domain';
 import type { z } from 'zod';
 import { workspaceSchema, type productionProfile } from './workspace-data';
+import { tiktokAccountIds } from './tiktok';
 
 type Profile = z.infer<typeof productionProfile>;
 
@@ -83,6 +84,7 @@ export function productionQueue(now = Date.now()): QueueItem[] {
   if (!data) return [];
   const jobs = listConnectorJobs(500);
   const profiles = data.productionProfiles ?? [];
+  const connected = tiktokAccountIds();
   return data.drafts.filter(draft => draft.scheduledAt && Date.parse(draft.scheduledAt) > now - 24 * 3600_000)
     .sort((a, b) => Date.parse(a.scheduledAt!) - Date.parse(b.scheduledAt!)).slice(0, 30).map(draft => {
       const own = jobs.filter(job => job.draftId === draft.id);
@@ -91,7 +93,10 @@ export function productionQueue(now = Date.now()): QueueItem[] {
       if (live) return { ...base, state: live.state === 'done' ? 'ready' : live.state === 'queued' ? 'queued' : 'rendering', reason: null } as QueueItem;
       if (own[0]) return { ...base, state: 'failed', reason: own[0].error ?? 'failed' } as QueueItem;
       const profile = draft.tiktokAccountId ? profiles.find(item => item.accountId === draft.tiktokAccountId) : profiles.find(item => item.enabled);
-      const reason = !draft.tiktokAccountId && !profile ? 'no_tiktok' : !profile ? 'no_production' : !profile.enabled ? 'production_off' : 'waiting_scheduler';
+      // A draft made for a TikTok account that is no longer connected (reconnected with another app, removed)
+      // never matches the current account's production settings.
+      const gone = !!draft.tiktokAccountId && !connected.includes(draft.tiktokAccountId);
+      const reason = gone ? 'tiktok_disconnected' : !draft.tiktokAccountId && !profile ? 'no_tiktok' : !profile ? 'no_production' : !profile.enabled ? 'production_off' : 'waiting_scheduler';
       return { ...base, state: 'not_queued', reason } as QueueItem;
     });
 }
