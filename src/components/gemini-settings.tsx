@@ -1,0 +1,112 @@
+'use client';
+import { useEffect, useState, type FormEvent } from 'react';
+import { ArrowUpRight, Eye, EyeOff, KeyRound, Sparkles } from 'lucide-react';
+import { AgentAvatar } from './agent-avatar';
+
+export type GeminiModel = { id: string; label: string };
+export type GeminiState = { connected: false } | { connected: true; hint: string; textModel: string; imageModel: string; connectedAt: number; models?: { text: GeminiModel[]; image: GeminiModel[] } };
+
+// Status of the account's Gemini key, shared by the pages that use it.
+export function useGemini(withModels = false) {
+  const [state, setState] = useState<GeminiState>();
+  async function reload() {
+    try {
+      const response = await fetch('/api/account/ai' + (withModels ? '?models=1' : ''), { cache: 'no-store' });
+      const data = await response.json();
+      if (response.ok) setState(data);
+      else if (withModels) {
+        // The key is stored but the model list failed (quota, network): show the status without the list.
+        const plain = await fetch('/api/account/ai', { cache: 'no-store' }).then(r => r.json());
+        setState(plain);
+      }
+    } catch { setState({ connected: false }); }
+  }
+  useEffect(() => { void reload(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  return { gemini: state, reload, setGemini: setState };
+}
+
+const geminiJobs = [
+  ['Raka', 'Riset ide dan tren, dengan pencarian Google'],
+  ['Sari', 'Naskah, caption, dan hashtag'],
+  ['Bima', 'Kalimat dan arahan adegan video'],
+  ['Karakter', 'Gambar karakter dari prompt dan membaca foto karakter'],
+] as const;
+
+// Akun & koneksi → AI Gemini: the account's own key from Google AI Studio, and the models the AI team uses.
+export function GeminiSettings() {
+  const { gemini, reload, setGemini } = useGemini(true);
+  const [busy, setBusy] = useState(false);
+  const [shown, setShown] = useState(false);
+  const [message, setMessage] = useState('');
+  async function connect(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const key = String(new FormData(form).get('geminiKey') ?? '').trim();
+    if (!key) return;
+    setBusy(true); setMessage('');
+    try {
+      const response = await fetch('/api/account/ai', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key }) });
+      const data = await response.json();
+      if (!response.ok) { setMessage(data.message ?? 'API key belum bisa disambungkan.'); return; }
+      form.reset();
+      setMessage('Gemini tersambung. Tim AI sekarang bekerja dengan Gemini.');
+      await reload();
+    } catch { setMessage('API key belum bisa disambungkan. Coba lagi.'); }
+    finally { setBusy(false); }
+  }
+  async function saveModels(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setBusy(true); setMessage('');
+    try {
+      const response = await fetch('/api/account/ai', { method: 'PATCH', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ textModel: String(form.get('textModel') ?? ''), ...(form.has('imageModel') ? { imageModel: String(form.get('imageModel') ?? '') } : {}) }) });
+      if (!response.ok) throw Error();
+      const data = await response.json();
+      setGemini(current => current?.connected && data.connected ? { ...data, models: current.models } : data);
+      setMessage('Model tersimpan.');
+    } catch { setMessage('Model belum tersimpan. Coba lagi.'); }
+    finally { setBusy(false); }
+  }
+  async function disconnect() {
+    if (!window.confirm('Putuskan Gemini? Tim AI kembali memakai template bawaan.')) return;
+    setBusy(true);
+    try { await fetch('/api/account/ai', { method: 'DELETE' }); setGemini({ connected: false }); setMessage('Gemini diputuskan.'); }
+    finally { setBusy(false); }
+  }
+  return <section className="work-card" id="gemini" aria-labelledby="gemini-heading">
+    <div className="section-title-row"><div><h2 id="gemini-heading"><Sparkles size={18} style={{ verticalAlign: '-3px' }}/> AI Gemini</h2>
+      <p className="compact-help">Pakai API key Gemini dari akun Google Anda sendiri. Batas pemakaian dan biayanya mengikuti akun Google itu, bukan Asiko.</p></div>
+      {gemini && <span className={'pill ' + (gemini.connected ? 'pill-ok' : 'pill-plain')}>{gemini.connected ? 'Tersambung' : 'Belum tersambung'}</span>}</div>
+    {message && <p className="work-notice" role="status">{message}</p>}
+    {!gemini ? <p className="compact-help" role="status">Memuat…</p> : !gemini.connected ? <>
+      <ol className="char-steps">
+        <li>Buka <a className="text-link" href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">Google AI Studio <ArrowUpRight size={14}/></a> dan login dengan akun Google Anda.</li>
+        <li>Klik <b>Create API key</b>, lalu salin key-nya.</li>
+        <li>Tempel di bawah. Asiko mengeceknya ke Google, lalu menyimpannya terenkripsi.</li>
+      </ol>
+      <form className="form-grid" onSubmit={connect}>
+        <label className="full">API key Gemini<span className="pass-field">
+          <input name="geminiKey" type={shown ? 'text' : 'password'} autoComplete="off" spellCheck={false} required minLength={30} maxLength={120} placeholder="AIza…"/>
+          <button type="button" onClick={() => setShown(value => !value)} aria-label={shown ? 'Sembunyikan key' : 'Tampilkan key'} aria-pressed={shown}>{shown ? <EyeOff size={18}/> : <Eye size={18}/>}</button>
+        </span><span className="compact-help">Key gratis cukup untuk mulai. Key dengan billing aktif di Google bisa memakai model yang lebih kuat dengan batas lebih longgar.</span></label>
+        <div className="full"><button className="btn btn-primary" type="submit" disabled={busy}><KeyRound size={16}/> {busy ? 'Mengecek ke Google…' : 'Sambungkan Gemini'}</button></div>
+      </form>
+    </> : <>
+      <p className="compact-help">Key berakhiran <b>…{gemini.hint}</b> · tersambung {new Date(gemini.connectedAt).toLocaleDateString('id-ID', { dateStyle: 'medium' })}. Key tidak pernah ditampilkan lagi.</p>
+      <form className="form-grid align-start" onSubmit={saveModels}>
+        <label>Model untuk menulis &amp; riset
+          {gemini.models ? <select name="textModel" defaultValue={gemini.textModel} key={'t' + gemini.textModel}>{gemini.models.text.map(model => <option key={model.id} value={model.id}>{model.label}</option>)}</select>
+            : <input name="textModel" defaultValue={gemini.textModel} readOnly/>}
+          <span className="compact-help">Urutan teratas paling kuat. Model Pro lebih bagus tapi batas gratisnya lebih kecil.</span></label>
+        <label>Model untuk gambar karakter
+          {gemini.models?.image.length ? <select name="imageModel" defaultValue={gemini.imageModel} key={'i' + gemini.imageModel}>{gemini.models.image.map(model => <option key={model.id} value={model.id}>{model.label}</option>)}</select>
+            : <input value={gemini.imageModel || 'Tidak tersedia untuk key ini'} readOnly/>}
+        </label>
+        {!gemini.models && <p className="full compact-help">Daftar model belum bisa dimuat dari Google. Muat ulang halaman untuk mencoba lagi.</p>}
+        <div className="btn-row full"><button className="btn btn-dark" type="submit" disabled={busy || !gemini.models}>Simpan model</button><button className="btn btn-ghost" type="button" disabled={busy} onClick={disconnect}>Putuskan Gemini</button></div>
+      </form>
+    </>}
+    <ul className="ai-team-list">{geminiJobs.map(([name, job]) => <li key={name}>{name === 'Karakter' ? <span className="ai-worker-avatar"><Sparkles size={15}/></span> : <AgentAvatar name={name}/>}<b>{name}</b><span>{job}</span></li>)}</ul>
+  </section>;
+}

@@ -17,6 +17,8 @@ import { CharacterPage } from './character';
 import { AdminUsers } from './admin-users';
 import { AdminReports } from './admin-reports';
 import { BrandingKit } from './branding-kit';
+import { GeminiSettings } from './gemini-settings';
+import { IdeaFinder, type Idea } from './idea-finder';
 import { StudioMedia } from './studio-media';
 import { editStyle } from '@/lib/edit-style';
 import { cleanCaption, contentCaption } from '@/lib/content-caption';
@@ -130,6 +132,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
   const [activeDraft, setActiveDraft] = useState<string>();
   const [caption, setCaption] = useState('');
   const [showBriefForm, setShowBriefForm] = useState(false);
+  const [briefSeed, setBriefSeed] = useState<Idea>();
   async function copyDraftText(value: string, label: string) {
     try {
       await navigator.clipboard.writeText(value);
@@ -320,12 +323,15 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
     const product = products.find(item=>item.id===form.get('product'));
     let caption = contentCaption(brief,product);
     let direction: Draft['direction'];
-    if(ops){
+    let copyNote='';
+    if(privateMode){
       try{
         const response=await fetch('/api/production/caption',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({title:brief.title,goal:brief.goal,audience:brief.audience,tone:brief.tone,persona:brief.persona,cta:brief.cta,restrictions:brief.restrictions,product:product?{name:product.name,knowledge:product.knowledge,category:product.category}:undefined})});
         const result=await response.json();
         if(response.ok&&typeof result.caption==='string'&&result.caption.trim())caption=result.caption;
         if(response.ok&&result.direction&&Array.isArray(result.direction.lines)&&result.direction.lines.length>=3)direction=result.direction;
+        if(response.ok&&result.source==='gemini')copyNote=' Caption dan naskah ditulis Gemini.';
+        else if(response.ok&&typeof result.message==='string')copyNote=' Caption memakai template: '+result.message;
       }catch{/* template caption already set */}
     }
     let productionProfiles=demo.productionProfiles??[];
@@ -337,10 +343,11 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
     let scheduledAt=nextRecommendedSlot(Date.now(),recommended,demo.drafts.flatMap(item=>item.scheduledAt?[item.scheduledAt]:[]));
     // Free supports one scheduled post per week; don't bypass that plan limit when selecting the automatic slot.
     if(planId==='FREE'){while(scheduled.some(item=>jakartaWeek(Date.parse(item.scheduledAt!))===jakartaWeek(Date.parse(scheduledAt))))scheduledAt=new Date(Date.parse(scheduledAt)+7*86400000).toISOString();}
-    const next: Draft = {id:crypto.randomUUID(), brief, product, caption, scheduledAt, direction, tiktokAccountId: tiktokAccountId || undefined};
+    const next: Draft = {id:crypto.randomUUID(), brief, product, caption, scheduledAt, direction, tiktokAccountId: tiktokAccountId || undefined, ...(briefSeed&&!briefSeed.evergreen?{trend:true}:{})};
     let nextDemo={...demo,drafts:[next,...demo.drafts],productionProfiles};
     if (await save(nextDemo)) {
-      setNotice('Brief tersimpan. Asiko mengatur jadwal produksi otomatis.');
+      setBriefSeed(undefined);
+      setNotice('Brief tersimpan. Asiko mengatur jadwal produksi otomatis.'+copyNote);
       if(ops&&tiktokAccountId){
         try{const response=await fetch('/api/production/schedule',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({draftId:next.id})});const result=await response.json();if(!response.ok)throw Error(result.code??'production_schedule_unavailable');nextDemo={...nextDemo,drafts:nextDemo.drafts.map(item=>item.id===next.id?{...item,scheduledAt:result.scheduledAt}:item)};await save(nextDemo);setNotice('Brief tersimpan · produksi masuk antrean · posting privat '+wib.format(new Date(result.scheduledAt))+' WIB.');}
         catch(error){setNotice('Brief dan jadwal tersimpan. Produksi belum masuk antrean: '+(error instanceof Error?error.message:'periksa Flow/TikTok di Pengaturan.'));}
@@ -425,7 +432,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           const item=navItems[id]; const Icon=item.icon;
           return <div key={id}>
             <Link href={item.href} className={'side-link'+(id==='brief'?' side-link-cta':'')} aria-current={section===id?'page':undefined}><Icon size={18}/><span>{item.label}</span></Link>
-            {id==='settings'&&section==='settings'&&<div className="side-sub"><Link href="/dashboard/settings#tiktok-accounts-heading">TikTok</Link><Link href="/dashboard/settings#account-production-heading">Produksi akun</Link><Link href="/dashboard/settings#general-settings">Google Flow &amp; profil</Link></div>}
+            {id==='settings'&&section==='settings'&&<div className="side-sub"><Link href="/dashboard/settings#gemini">AI Gemini</Link><Link href="/dashboard/settings#tiktok-accounts-heading">TikTok</Link><Link href="/dashboard/settings#account-production-heading">Produksi akun</Link><Link href="/dashboard/settings#general-settings">Google Flow &amp; profil</Link></div>}
           </div>;
         })}
       </div>)}</nav>
@@ -491,17 +498,20 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           </div></section>
         </>}
         {section==='catalog'&&<Catalog key={demo.profile.persona+demo.profile.category} admin={ops} label={catalogName} persona={demo.profile.persona} category={demo.profile.category} products={products} save={product=>save({...demo,products:[...(demo.products??[]).filter(item=>item.id!==product.id),product]})} generate={automate}/>}
+        {section==='brief'&&privateMode&&<IdeaFinder persona={demo.profile.persona} business={demo.profile.name} category={demo.profile.category} products={products}
+          use={idea=>{setBriefSeed(idea);setShowBriefForm(true);requestAnimationFrame(()=>document.getElementById('brief-form')?.scrollIntoView({behavior:'smooth',block:'start'}))}}/>}
         {section==='brief'&&!showBriefForm&&<section className="work-card add-product-card"><div><h2>Buat briefing</h2><p>Isi beberapa hal penting. Asiko akan membuat dan menjadwalkan konten.</p></div><button type="button" className="btn btn-primary" onClick={()=>setShowBriefForm(true)}><Plus size={18}/> Buat briefing</button></section>}
-        {section==='brief'&&showBriefForm&&<form onSubmit={createBrief} className="work-card form-grid">
+        {section==='brief'&&showBriefForm&&<form onSubmit={createBrief} className="work-card form-grid" id="brief-form" key={briefSeed?.title??'blank'}>
+          {briefSeed&&<p className="full work-notice">Ide dari Raka: <b>{briefSeed.title}</b>. Ubah isinya bila perlu.</p>}
           {ops&&tiktokAccountId&&<p className="full compact-help">Akun aktif: <strong>@{tiktokAccount?.username??'TikTok'}</strong> · Asiko mengatur kualitas dan jadwal dari menu Akun.</p>}
           {!privateMode&&<p className="full compact-help">Persona <b>{labels[demo.profile.persona]}</b> · <Link className="text-link" href="/dashboard/settings">Ubah akun</Link></p>}
-          <Field label="Topik atau nama produk" name="title" maxLength={100}/>
-          <Field label="Manfaat utama untuk pelanggan" name="goal" maxLength={200}/>
-          <Field label="Untuk siapa?" name="audience" maxLength={200}/>
+          <Field label="Topik atau nama produk" name="title" defaultValue={briefSeed?.title} maxLength={100}/>
+          <Field label="Manfaat utama untuk pelanggan" name="goal" defaultValue={briefSeed?.goal} maxLength={200}/>
+          <Field label="Untuk siapa?" name="audience" defaultValue={briefSeed?.audience} maxLength={200}/>
           <label>Produk <span className="compact-help">(opsional)</span><select name="product"><option value="">Pilih produk</option>{products.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
           <details className="full"><summary>Lanjutan</summary><div className="form-grid"><Field label="Gaya penyampaian" name="tone" defaultValue="Santai, natural, dan meyakinkan" maxLength={100}/><label>Ajakan<select name="cta">{personaCTAs[demo.profile.persona].map(value=><option key={value}>{value}</option>)}</select></label><Field label="Hal yang harus dihindari" name="restrictions" optional defaultValue="Tidak ada batasan khusus." maxLength={300}/><Field label="Catatan" name="cadence" optional defaultValue="Slot berikutnya" maxLength={150}/>{(!privateMode||!tiktokAccountId)&&<DurationPicker/>}</div></details>
           <p className="full compact-help">Asiko membuat caption, video, editing, dan posting privat otomatis.</p>
-          <div className="btn-row full"><button className="btn btn-primary" type="submit"><Sparkles size={16}/> Mulai produksi</button><button className="btn btn-outline" type="button" onClick={()=>setShowBriefForm(false)}>Batal</button></div>
+          <div className="btn-row full"><button className="btn btn-primary" type="submit"><Sparkles size={16}/> Mulai produksi</button><button className="btn btn-outline" type="button" onClick={()=>{setShowBriefForm(false);setBriefSeed(undefined)}}>Batal</button></div>
         </form>}
         {section==='content'&&<section className="work-card">
           <div className="section-title-row"><div className="seg" role="group" aria-label="Filter status">{([['all','Semua'],['ready','Siap ditinjau'],['scheduled','Terjadwal']] as const).map(([value,label])=><button type="button" key={value} aria-pressed={filter===value} onClick={()=>setFilter(value)}>{label}</button>)}</div></div>
@@ -513,7 +523,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           <div className="aff-tiles"><div className="aff-tile"><b>1 tingkat</b><span>Komisi dari pembayaran pertama</span></div><div className="aff-tile"><b>7 hari</b><span>Masa tahan komisi</span></div><div className="aff-tile"><b>Rp100.000</b><span>Minimal pencairan</span></div></div>
           {demo.affiliate?<div className="aff-code"><div><span className="compact-help">Kode latihan</span><br/><strong>{demo.affiliate}</strong></div><button type="button" className="btn btn-outline btn-small" onClick={()=>void copyDraftText(demo.affiliate!,'Kode affiliate')}><Copy size={15}/> Salin kode</button></div>:<p><button type="button" className="btn btn-primary" onClick={()=>save({...demo,affiliate:'ASIKO'+crypto.randomUUID().slice(0,8).toUpperCase()})}>Buat kode demo</button></p>}
           <p className="compact-help">Referral, komisi, dan pencairan nyata memerlukan akun produksi.</p></section>}
-        {section==='character'&&<CharacterPage plan={planId} voice={demo.profile.voice ?? 'female'} characterName={demo.profile.characterName ?? ''} production={ops}
+        {section==='character'&&<CharacterPage ops={ops} plan={planId} voice={demo.profile.voice ?? 'female'} characterName={demo.profile.characterName ?? ''} production={ops}
           save={value=>save({...demo,profile:{...demo.profile,voice:value.voice,characterName:value.characterName}})}/>}
         {section==='users'&&superAdmin&&<AdminUsers/>}
         {section==='reports'&&superAdmin&&<AdminReports/>}
@@ -532,6 +542,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
               <div><dt>Paket</dt><dd>{superAdmin ? 'Super admin · semua fitur Business' : planName + (viewer.planUntil ? ' · sampai ' + new Date(viewer.planUntil).toLocaleDateString('id-ID',{dateStyle:'medium'}) : '')}</dd></div>
             </dl>
           </section>}
+          {privateMode && <GeminiSettings/>}
           {!ops && privateMode && <section className="work-card"><h2>TikTok & produksi otomatis</h2><p>Koneksi akun TikTok, render video lewat Google Flow, dan posting otomatis untuk akun Anda diaktifkan oleh admin Asiko. Hubungi admin lewat WhatsApp yang terdaftar untuk mengaktifkannya.</p></section>}
           {(ops || !privateMode) && <section className="work-card" aria-labelledby="tiktok-accounts-heading">
             <h2 id="tiktok-accounts-heading">Akun TikTok</h2>
