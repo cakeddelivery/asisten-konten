@@ -8,6 +8,10 @@ export const aiCopywriterConfigured = () => !!apiKey();
 type BriefLike = { title: string; goal: string; audience: string; tone?: string; persona: string; cta: string; restrictions?: string };
 type ProductLike = { name: string; knowledge: string; category?: string };
 
+// A writer answers one system + user message with JSON text, or undefined when it cannot. The default is the
+// server-wide provider above; an account with its own Gemini key passes a Gemini writer instead.
+export type Writer = (messages: {role:'system'|'user'; content:string}[], maxTokens?: number) => Promise<string | undefined>;
+
 function chat(messages: {role:'system'|'user'; content:string}[], maxTokens = 900) {
   const key = apiKey();
   if (!key) return Promise.resolve(undefined);
@@ -42,8 +46,8 @@ export function cleanAiCaption(value: string) {
   return value.replace(/#dibuatdengan[ \t]*ai(?![\p{L}\p{N}_])/giu, '').trim().slice(0, 1800);
 }
 
-export async function aiCaption(brief: BriefLike, product?: ProductLike) {
-  const answer = await chat([
+export async function aiCaption(brief: BriefLike, product?: ProductLike, write: Writer = chat) {
+  const answer = await write([
     { role: 'system', content: 'Kamu copywriter TikTok Indonesia yang menulis caption penjualan yang relevan dan menarik. Jawab HANYA dengan JSON objek, tanpa teks lain.' },
     { role: 'user', content: [
       'Buat caption TikTok Indonesia untuk video singkat berikut.', '',
@@ -77,8 +81,8 @@ export type AiDirection = { lines: string[]; product_notes: string };
 
 // Spoken Indonesian lines and product facts for the video. The prompt planner keeps its tested timeline and
 // uses each line in the beat whose speech window it fits.
-export async function aiVideoDirection(brief: BriefLike, product: ProductLike | undefined) {
-  const answer = await chat([
+export async function aiVideoDirection(brief: BriefLike, product: ProductLike | undefined, write: Writer = chat) {
+  const answer = await write([
     { role: 'system', content: 'Kamu penulis naskah video TikTok Indonesia. Jawab HANYA dengan JSON objek, tanpa teks lain.' },
     // Kept short on purpose: this provider answers the short form reliably and may return nothing for a long one.
     { role: 'user', content: [
@@ -102,8 +106,8 @@ export async function aiVideoDirection(brief: BriefLike, product: ProductLike | 
   return lines.length >= 3 && product_notes ? { lines, product_notes } satisfies AiDirection : undefined;
 }
 
-export async function aiVideoPrompt(brief: BriefLike, product: ProductLike | undefined, options: {duration: number; resolution: string; voice: 'female'|'male'}) {
-  const answer = await chat([
+export async function aiVideoPrompt(brief: BriefLike, product: ProductLike | undefined, options: {duration: number; resolution: string; voice: 'female'|'male'}, write: Writer = chat) {
+  const answer = await write([
     { role: 'system', content: 'Kamu sutradara video AI Indonesia. Jawab HANYA dengan JSON objek, tanpa teks lain.' },
     { role: 'user', content: [
       'Tulis rancangan klip untuk video vertikal 9:16 (Google Flow / Veo) dari brief berikut.', '',

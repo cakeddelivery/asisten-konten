@@ -1,54 +1,161 @@
 'use client';
 import Link from 'next/link';
-import { useState, type FormEvent } from 'react';
-import { ArrowUpRight, Check, Lock, Mic, UserRound } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { ArrowUpRight, Check, ImagePlus, Lock, Mic, Sparkles, Trash2, UserRound, Wand2 } from 'lucide-react';
 import { plans, rupiah } from '@/lib/plans';
 
-// Karakter: who appears and speaks in the videos. The voice is for every plan; a fixed character (a Flow character
-// with reference photos, used by name in every scene) is part of Pro and Business, and shown with an upgrade offer
-// on the other plans so people know it exists.
-export function CharacterPage({ plan, voice, characterName, production, save }: {
-  plan: string; voice: string; characterName: string; production: boolean;
+type Character = { id: string; name: string; gender: 'female' | 'male'; look: string; source: 'upload' | 'gemini'; prompt: string; active: boolean; createdAt: number };
+type Listing = { unlocked: boolean; gemini: boolean; characters: Character[] };
+
+// A gallery photo, made smaller in the browser (longest side 1024 px, JPEG) before it is sent.
+async function shrink(file: File) {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, 1024 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bitmap.width * scale); canvas.height = Math.round(bitmap.height * scale);
+  canvas.getContext('2d')!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  return canvas.toDataURL('image/jpeg', 0.9);
+}
+
+const ideas = [
+  'Perempuan 25 tahun berjilbab krem, wajah ramah, blus putih rapi',
+  'Perempuan 28 tahun tanpa jilbab, rambut hitam sebahu, kemeja denim',
+  'Laki-laki 30 tahun, rambut pendek rapi, kumis tipis, kemeja batik biru',
+  'Ibu 40 tahun berjilbab cokelat, hangat dan keibuan, gamis polos',
+];
+
+// Karakter: who appears and speaks in the videos. The voice is for every plan. Pro and Business make fixed
+// characters right here, from a gallery photo or with Gemini from a prompt, without opening Google Flow.
+export function CharacterPage({ plan, voice, characterName, production, ops, save }: {
+  plan: string; voice: string; characterName: string; production: boolean; ops: boolean;
   save: (value: { voice: 'female' | 'male'; characterName?: string }) => Promise<boolean>;
 }) {
-  const unlocked = plan === 'PRO' || plan === 'BUSINESS';
   const [notice, setNotice] = useState('');
+  const [listing, setListing] = useState<Listing>();
+  const [mode, setMode] = useState<'upload' | 'generate'>('generate');
+  const [busy, setBusy] = useState(false);
+  const [preview, setPreview] = useState('');
   const pro = plans.find(item => item.id === 'PRO')!;
+  const unlocked = listing ? listing.unlocked : plan === 'PRO' || plan === 'BUSINESS';
+  useEffect(() => {
+    fetch('/api/characters', { cache: 'no-store' }).then(r => r.ok ? r.json() : undefined).then(data => data && setListing(data)).catch(() => undefined);
+  }, []);
+  const active = listing?.characters.find(item => item.active);
+
   async function submitVoice(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const value = new FormData(event.currentTarget).get('voice') === 'male' ? 'male' : 'female';
     if (await save({ voice: value, characterName })) setNotice('Suara video tersimpan.');
   }
-  async function submitCharacter(event: FormEvent<HTMLFormElement>) {
+  async function submitFlowName(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const name = String(new FormData(event.currentTarget).get('characterName') ?? '').trim().slice(0, 60);
-    if (await save({ voice: voice === 'male' ? 'male' : 'female', characterName: name || undefined })) setNotice(name ? `Karakter "${name}" dipakai di video berikutnya.` : 'Video kembali memakai pemeran bawaan.');
+    if (await save({ voice: voice === 'male' ? 'male' : 'female', characterName: name || undefined })) setNotice(name ? `Nama karakter Flow "${name}" tersimpan.` : 'Nama karakter Flow dikosongkan.');
   }
+  async function request(method: string, body?: unknown, query = '') {
+    const response = await fetch('/api/characters' + query, { method, headers: body ? { 'content-type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw Error(data.message ?? 'Belum berhasil. Coba lagi.');
+    if (data.characters) setListing(current => current ? { ...current, characters: data.characters } : current);
+    return data;
+  }
+  async function create(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    setBusy(true); setNotice('');
+    try {
+      const base = { name: String(data.get('name') ?? ''), gender: data.get('gender') === 'male' ? 'male' : 'female' };
+      if (mode === 'generate') await request('POST', { ...base, mode, prompt: String(data.get('prompt') ?? '') });
+      else {
+        const file = data.get('photo');
+        if (!(file instanceof File) || !file.size) throw Error('Pilih foto dari galeri.');
+        await request('POST', { ...base, mode, image: await shrink(file), look: String(data.get('look') ?? ''), consent: data.get('consent') === 'on' });
+      }
+      form.reset(); setPreview('');
+      setNotice(mode === 'generate' ? 'Karakter dibuat dengan Gemini dan tersimpan.' : 'Karakter dari foto tersimpan.');
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Belum berhasil. Coba lagi.'); }
+    finally { setBusy(false); }
+  }
+  async function change(id: string, body: Record<string, unknown>, done: string) {
+    try { await request('PATCH', { id, ...body }); setNotice(done); } catch (error) { setNotice(error instanceof Error ? error.message : 'Belum tersimpan.'); }
+  }
+  async function remove(item: Character) {
+    if (!window.confirm(`Hapus karakter ${item.name}?`)) return;
+    try { await request('DELETE', undefined, '?id=' + encodeURIComponent(item.id)); setNotice('Karakter dihapus.'); } catch (error) { setNotice(error instanceof Error ? error.message : 'Belum terhapus.'); }
+  }
+
   return <>
     {notice && <p className="work-notice" role="status">{notice}</p>}
     <section className="work-card">
-      <div className="section-title-row"><div><h2><Mic size={18} style={{ verticalAlign: '-3px' }}/> Suara video</h2><p className="compact-help">Semua paket. Pemeran di video selalu sesuai suara ini.</p></div></div>
+      <div className="section-title-row"><div><h2><Mic size={18} style={{ verticalAlign: '-3px' }}/> Suara video</h2><p className="compact-help">Semua paket. {active ? `Karakter aktif (${active.name}) menentukan suara: ${active.gender === 'male' ? 'laki-laki' : 'perempuan'}.` : 'Pemeran di video selalu sesuai suara ini.'}</p></div></div>
       <form className="form-grid" onSubmit={submitVoice}>
-        <label>Pemeran & suara<select name="voice" defaultValue={voice === 'male' ? 'male' : 'female'}><option value="female">Perempuan</option><option value="male">Laki-laki</option></select></label>
-        <div className="full"><button className="btn btn-dark" type="submit">Simpan suara</button></div>
+        <label>Pemeran & suara<select name="voice" defaultValue={voice === 'male' ? 'male' : 'female'} disabled={!!active}><option value="female">Perempuan</option><option value="male">Laki-laki</option></select></label>
+        <div className="full"><button className="btn btn-dark" type="submit" disabled={!!active}>Simpan suara</button></div>
       </form>
     </section>
-    {unlocked ? <section className="work-card">
-      <div className="section-title-row"><div><h2><UserRound size={18} style={{ verticalAlign: '-3px' }}/> Karakter tetap</h2><p className="compact-help">Wajah yang sama di setiap video, dari karakter di proyek Google Flow Anda.</p></div><span className="pill pill-ok">Aktif di paket Anda</span></div>
-      <ol className="char-steps"><li>Di Google Flow, buat karakter dan unggah foto referensinya.</li><li>Tulis namanya di sini, persis seperti di Flow.</li><li>Video berikutnya memakai karakter itu di setiap adegan.</li></ol>
-      <form className="form-grid" onSubmit={submitCharacter}>
-        <label className="full">Nama karakter di Flow<input name="characterName" defaultValue={characterName} maxLength={60} placeholder="Contoh: Rani"/>
-          <span className="compact-help">Kosongkan untuk memakai pemeran bawaan.{!production && ' Berlaku setelah produksi otomatis aktif untuk akun Anda.'}</span></label>
-        <div className="full"><button className="btn btn-primary" type="submit">Simpan karakter</button></div>
-      </form>
-    </section>
-    : <section className="work-card char-locked">
+    {unlocked ? <>
+      <section className="work-card">
+        <div className="section-title-row"><div><h2><UserRound size={18} style={{ verticalAlign: '-3px' }}/> Karakter saya</h2>
+          <p className="compact-help">Karakter aktif tampil di setiap adegan, dari hook sampai ajakan. Tidak perlu membuka Google Flow.{!production && ' Dipakai saat produksi otomatis aktif untuk akun Anda.'}</p></div>
+          <span className="pill pill-ok">Aktif di paket Anda</span></div>
+        {!listing ? <p className="compact-help" role="status">Memuat karakter…</p> : !listing.characters.length ? <p className="compact-help">Belum ada karakter. Buat yang pertama di bawah; karakter pertama otomatis dipakai.</p>
+          : <ul className="char-grid">{listing.characters.map(item => <li key={item.id} className="char-card" data-active={item.active}>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={`/api/characters/${item.id}/image`} alt={'Foto ' + item.name} loading="lazy"/>
+            <div className="char-body">
+              <strong>{item.name} {item.active && <span className="pill pill-ok"><Check size={12}/> Dipakai</span>}</strong>
+              <small>{item.gender === 'male' ? 'Laki-laki' : 'Perempuan'} · {item.source === 'gemini' ? 'dibuat Gemini' : 'foto galeri'}</small>
+              <details><summary>Ciri-ciri untuk video</summary>
+                <form onSubmit={event => { event.preventDefault(); void change(item.id, { look: String(new FormData(event.currentTarget).get('look') ?? '') }, 'Ciri-ciri tersimpan.'); }}>
+                  <textarea name="look" defaultValue={item.look} rows={4} maxLength={500} aria-label={'Ciri-ciri ' + item.name}/>
+                  <button className="btn btn-outline btn-small" type="submit">Simpan ciri-ciri</button>
+                </form></details>
+              <div className="btn-row">
+                {!item.active && <button type="button" className="btn btn-primary btn-small" onClick={() => change(item.id, { active: true }, `${item.name} dipakai di video berikutnya.`)}>Pakai karakter ini</button>}
+                {item.active && <button type="button" className="btn btn-outline btn-small" onClick={() => change(item.id, { active: false }, 'Video kembali memakai pemeran bawaan.')}>Berhenti pakai</button>}
+                <button type="button" className="btn btn-ghost btn-small" onClick={() => remove(item)} aria-label={'Hapus ' + item.name}><Trash2 size={15}/></button>
+              </div>
+            </div>
+          </li>)}</ul>}
+      </section>
+      <section className="work-card" aria-labelledby="char-new">
+        <h2 id="char-new">Tambah karakter</h2>
+        <div className="seg" role="tablist" aria-label="Cara membuat karakter">
+          <button type="button" role="tab" aria-selected={mode === 'generate'} aria-pressed={mode === 'generate'} onClick={() => setMode('generate')}><Wand2 size={15}/> Buat dengan Gemini</button>
+          <button type="button" role="tab" aria-selected={mode === 'upload'} aria-pressed={mode === 'upload'} onClick={() => setMode('upload')}><ImagePlus size={15}/> Upload dari galeri</button>
+        </div>
+        {mode === 'generate' && listing && !listing.gemini ? <p className="work-notice">Membuat karakter dari prompt memakai Gemini dengan API key Anda sendiri. <Link className="text-link" href="/dashboard/settings#gemini">Sambungkan Gemini <ArrowUpRight size={14}/></Link></p>
+          : <form className="form-grid" onSubmit={create} key={mode}>
+            <label>Nama karakter<input name="name" required maxLength={40} placeholder="Contoh: Rani"/></label>
+            <label>Jenis kelamin & suara<select name="gender" defaultValue="female"><option value="female">Perempuan</option><option value="male">Laki-laki</option></select></label>
+            {mode === 'generate' ? <label className="full">Gambaran karakter<textarea name="prompt" required minLength={10} maxLength={600} rows={3} placeholder="Usia, jilbab atau rambut, pakaian, kesan wajah"/>
+              <span className="char-ideas">{ideas.map(idea => <button type="button" key={idea} className="chip" onClick={event => { const box = event.currentTarget.closest('label')!.querySelector('textarea')!; box.value = idea; box.focus(); }}>{idea}</button>)}</span>
+              <span className="compact-help">Asiko selalu meminta wajah Indonesia yang realistis. Hasilnya dibaca Gemini menjadi ciri-ciri untuk setiap adegan.</span></label>
+            : <>
+              <label className="full char-upload">{preview ? /* eslint-disable-next-line @next/next/no-img-element */ <img src={preview} alt="Pratinjau foto"/> : <span><ImagePlus size={28}/> Pilih foto wajah yang jelas, menghadap kamera</span>}
+                <input name="photo" type="file" accept="image/png,image/jpeg,image/webp" required onChange={event => { const file = event.currentTarget.files?.[0]; setPreview(file ? URL.createObjectURL(file) : ''); }}/></label>
+              <label className="full">Ciri-ciri {listing?.gemini ? <span className="compact-help">(opsional, Gemini membacanya dari foto)</span> : null}
+                <textarea name="look" rows={3} maxLength={500} required={!listing?.gemini} minLength={listing?.gemini ? undefined : 20} placeholder="Contoh: perempuan 25 tahun, kulit sawo matang, jilbab krem, blus putih"/></label>
+              <label className="full check-row"><input type="checkbox" name="consent" required/> Saya pemilik foto ini atau sudah mendapat izin dari orang di foto untuk memakai wajahnya di video.</label>
+            </>}
+            <div className="full"><button className="btn btn-primary" type="submit" disabled={busy}>{mode === 'generate' ? <><Sparkles size={16}/> {busy ? 'Gemini sedang menggambar…' : 'Buat karakter'}</> : busy ? 'Menyimpan…' : 'Simpan karakter'}</button></div>
+          </form>}
+      </section>
+      {ops && <details className="work-card"><summary>Lanjutan · karakter yang sudah ada di Google Flow</summary>
+        <p className="compact-help">Dipakai hanya bila belum ada karakter aktif di atas. Tulis namanya persis seperti di proyek Flow.</p>
+        <form className="form-grid" onSubmit={submitFlowName}>
+          <label className="full">Nama karakter di Flow<input name="characterName" defaultValue={characterName} maxLength={60} placeholder="Contoh: Rani"/></label>
+          <div className="full"><button className="btn btn-outline" type="submit">Simpan</button></div>
+        </form></details>}
+    </> : <section className="work-card char-locked">
       <div className="char-preview" aria-hidden="true">{['Hook', 'Isi', 'Ajakan'].map((label, index) => <span key={label} style={{ ['--i' as string]: index }}><UserRound size={34}/><small>{label}</small></span>)}</div>
       <div>
         <span className="pill pill-accent pill-plain"><Lock size={12}/> Paket Pro & Business</span>
         <h2 style={{ marginTop: 10 }}>Satu wajah yang dikenali penonton</h2>
         <p>Karakter tetap membuat setiap video menampilkan orang yang sama, dari hook sampai ajakan. Penonton mengenali akun Anda lebih cepat.</p>
-        <ul className="char-list">{['Wajah konsisten di semua adegan dan video', 'Memakai foto referensi Anda di Google Flow', 'Suara selalu sesuai pemeran'].map(item => <li key={item}><Check size={16}/>{item}</li>)}</ul>
+        <ul className="char-list">{['Wajah konsisten di semua adegan dan video', 'Buat dari foto galeri atau dari prompt dengan Gemini', 'Tanpa membuka Google Flow', 'Suara selalu sesuai pemeran'].map(item => <li key={item}><Check size={16}/>{item}</li>)}</ul>
         <div className="btn-row" style={{ marginTop: 16 }}>
           <Link href={`/checkout?plan=${pro.id}`} className="btn btn-primary">Upgrade ke Pro · <span className="nowrap">{rupiah(pro.price)}</span>/bln <ArrowUpRight size={16}/></Link>
           <Link href="/dashboard/billing" className="btn btn-outline">Bandingkan paket</Link>

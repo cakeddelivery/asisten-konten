@@ -10,6 +10,8 @@ import { directPostCreator } from './tiktok-direct-post';
 import { enqueueDirectJob } from './tiktok-direct-queue';
 import { workspaceSchema } from './workspace-data';
 import { nextRecommendedSlot } from './domain';
+import { activeCharacter } from './characters';
+import { ADMIN_SPACE } from './gemini';
 
 export class DeliveryError extends Error {
   readonly status: number;
@@ -75,6 +77,14 @@ export function prepareDraftForProduction(draftId:string,accountId:string) {
   finally{db.close()}
 }
 
+// Who appears in the video: the active character made in Karakter (its gender sets the voice and its written look
+// goes into every scene), else the profile's voice and the optional name of a character kept in Google Flow.
+function castFor(profile: { voice?: string; characterName?: string } | undefined) {
+  const made = (() => { try { return activeCharacter(ADMIN_SPACE); } catch { return undefined; } })();
+  if (made) return { voice: made.gender, character: made.name, characterLook: made.look };
+  return { voice: profile?.voice === 'male' ? 'male' : 'female', character: profile?.characterName || undefined };
+}
+
 // Only the brief leaves the server for rendering. Caption, schedule and product stay on the server: the
 // connector needs the creative direction, not the data that decides what gets published and when.
 // `voice` is the character chosen on the account's profile: the voice follows that character.
@@ -83,7 +93,7 @@ export function briefForDraft(draftId: string) {
     const { draft, profile } = readWorkspace(draftId) ?? {};
     return draft ? { title: draft.brief.title, goal: draft.brief.goal, audience: draft.brief.audience,
       tone: draft.brief.tone, persona: draft.brief.persona, restrictions: draft.brief.restrictions, cta: draft.brief.cta,
-      voice: profile?.voice === 'male' ? 'male' : 'female', character: profile?.characterName || undefined, product: draft.product ? {name:draft.product.name,knowledge:draft.product.knowledge,category:draft.product.category} : undefined,
+      ...castFor(profile), product: draft.product ? {name:draft.product.name,knowledge:draft.product.knowledge,category:draft.product.category} : undefined,
       direction: draft.direction } : undefined;
   } catch { return undefined; }
 }

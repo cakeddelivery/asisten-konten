@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import type { WorkspaceData } from '@/lib/workspace-data';
-import { flowClipDurations, flowCreditEstimate, flowMaxClips, type FlowResolution } from '@/lib/domain';
+import { cleanTimes, flowClipDurations, flowCreditEstimate, flowMaxClips, recommendedTimes, type FlowResolution } from '@/lib/domain';
 
 type Accounts = NonNullable<WorkspaceData['flowAccounts']>;
 const numbers = new Intl.NumberFormat('id-ID');
@@ -83,14 +83,29 @@ export function FlowPool({ accounts, busy, connectHref, save, productionProfiles
 }
 
 export function TikTokProductionProfile({accountId,current,save}:{accountId:string;current?:NonNullable<WorkspaceData['productionProfiles']>[number];save:(v:NonNullable<WorkspaceData['productionProfiles']>[number])=>Promise<boolean>}) {
-  const [quantity,setQuantity]=useState<1|3|5|10>(current?.videosPerDay??5); const [duration,setDuration]=useState<'10'|'15'|'20'|'25'|'30'>(current?.duration??'20'); const [resolution,setResolution]=useState<FlowResolution>(current?.resolution??'720p'); const [enabled,setEnabled]=useState(current?.enabled??true);
-  const times=quantity===1?['19:00']:quantity===3?['09:00','15:00','19:00']:quantity===5?['09:00','12:00','15:00','19:00','21:00']:['08:00','11:00','14:00','17:00','19:00','20:00','21:00','22:00','23:00']; const per=flowCreditEstimate(duration,resolution);
+  const [quantity,setQuantity]=useState<1|3|5|10>(current?.videosPerDay??1); const [duration,setDuration]=useState<'10'|'15'|'20'|'25'|'30'>(current?.duration??'20'); const [resolution,setResolution]=useState<FlowResolution>(current?.resolution??'720p'); const [enabled,setEnabled]=useState(current?.enabled??true);
+  // Posting times (WIB): one per video a day. They start as Asiko's suggestion and can be changed freely.
+  const [times,setTimes]=useState<string[]>(()=>current?.recommendedTimes?.length===(current?.videosPerDay??1)?[...current!.recommendedTimes]:recommendedTimes(current?.videosPerDay??1));
+  const [notice,setNotice]=useState('');
+  const per=flowCreditEstimate(duration,resolution);
+  const clean=cleanTimes(times);
+  // Times already typed are kept; the rest are filled with suggestions that are not taken yet.
+  function changeQuantity(next:1|3|5|10){setQuantity(next);setTimes(previous=>{const kept=cleanTimes(previous).slice(0,next);const fill=cleanTimes([...recommendedTimes(next),...recommendedTimes(10)]).filter(time=>!kept.includes(time)).sort((a,b)=>Number(!recommendedTimes(next).includes(a))-Number(!recommendedTimes(next).includes(b)));return cleanTimes([...kept,...fill.slice(0,next-kept.length)]);});}
+  async function submit(){
+    if(clean.length!==quantity)return setNotice('Setiap jam posting harus berbeda dan terisi.');
+    if(await save({accountId,videosPerDay:quantity,duration,resolution,recommendedTimes:clean,enabled}))setNotice('Pengaturan produksi tersimpan. Brief berikutnya diposting di jam ini.');
+  }
   return <div className="form-grid">
-    <label>Video per hari<select value={quantity} onChange={e=>setQuantity(Number(e.target.value) as 1|3|5|10)}>{[1,3,5,10].map(x=><option key={x} value={x}>{x}</option>)}</select></label>
+    <label>Video per hari<select value={quantity} onChange={e=>changeQuantity(Number(e.target.value) as 1|3|5|10)}>{[1,3,5,10].map(x=><option key={x} value={x}>{x}</option>)}</select></label>
     <label>Durasi<select value={duration} onChange={e=>setDuration(e.target.value as '10'|'15'|'20'|'25'|'30')}>{flowClipDurations.map(x=><option key={x} value={x}>{x} detik</option>)}</select></label>
     <label>Resolusi<select value={resolution} onChange={e=>setResolution(e.target.value as FlowResolution)}><option value="360p">360p</option><option value="720p">720p</option></select></label>
-    <label className="check-field"><input type="checkbox" checked={enabled} onChange={e=>setEnabled(e.target.checked)}/> Aktif</label>
-    <button type="button" className="btn btn-dark" onClick={()=>save({accountId,videosPerDay:quantity,duration,resolution,recommendedTimes:times,enabled})}>Simpan pengaturan produksi</button>
-    <p className="full compact-help">{per} kredit/video · {per*quantity} kredit/hari · Jam tayang WIB: {times.join(', ')}.</p>
+    <label className="check-field"><input type="checkbox" checked={enabled} onChange={e=>setEnabled(e.target.checked)}/> Produksi otomatis aktif</label>
+    <fieldset className="full post-times"><legend>Jam posting (WIB)</legend>
+      <div>{times.map((time,index)=><input key={index} type="time" step={60} value={time} aria-label={'Jam posting '+(index+1)} onChange={e=>setTimes(list=>list.map((item,at)=>at===index?e.target.value:item))}/>)}</div>
+      <p className="compact-help">Jam awal adalah saran Asiko (malam hari paling ramai di TikTok Indonesia). Ubah sesuai kapan penonton Anda aktif. <button type="button" className="text-link" onClick={()=>setTimes(recommendedTimes(quantity))}>Kembalikan ke saran</button></p>
+    </fieldset>
+    <button type="button" className="btn btn-dark" onClick={submit}>Simpan pengaturan produksi</button>
+    {notice&&<p className="full" role="status">{notice}</p>}
+    <p className="full compact-help">{per} kredit/video · {per*quantity} kredit/hari · Diposting setiap hari pukul {clean.join(', ') || '-'} WIB. Video dirender lebih dulu di PC Anda, lalu diunggah tepat di jam itu.</p>
   </div>;
 }

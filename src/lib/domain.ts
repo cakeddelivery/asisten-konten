@@ -19,6 +19,16 @@ export function flowCreditEstimate(duration: string, resolution: FlowResolution)
   const seconds = Number(duration);
   return resolution === '720p' ? seconds * 3 : seconds;
 }
+// Posting times (WIB) suggested for a number of videos a day: evening first, the busiest time on TikTok in
+// Indonesia, then spread over the day. Every account can change them in Produksi akun.
+export function recommendedTimes(quantity: 1 | 3 | 5 | 10) {
+  return (quantity === 1 ? ['19:00'] : quantity === 3 ? ['09:00','15:00','19:00'] : quantity === 5 ? ['09:00','12:00','15:00','19:00','21:00']
+    : ['08:00','11:00','14:00','17:00','19:00','20:00','21:00','22:00','23:00','23:30']).slice(0, quantity);
+}
+const validTime = (value: string) => /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+// The times a person typed: valid, without duplicates, in order.
+export function cleanTimes(values: string[]) { return [...new Set(values.filter(validTime))].sort(); }
+
 export function nextRecommendedSlot(now: number, times: string[], scheduledAt: string[] = []) {
   const scheduled = new Set(scheduledAt.map(value => Math.floor(Date.parse(value) / 60_000)));
   const choices = [...new Set(times.filter(value => /^([01]\d|2[0-3]):[0-5]\d$/.test(value)))].sort();

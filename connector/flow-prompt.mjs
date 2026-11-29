@@ -266,6 +266,9 @@ export function buildScenes(brief, options = {}) {
   const base = cast[gender];
   const wantedName = typeof options.character === 'string' ? options.character.trim() : '';
   const member = wantedName && wantedName !== 'female' && wantedName !== 'male' ? { ...base, name: wantedName } : base;
+  // Written look of a character made in Asiko (from a photo or by Gemini): it describes WHO to film.
+  const lookText = typeof options.look === 'string' ? clean(options.look).slice(0, 500) : '';
+  const look = lookText ? lookText.replace(/[.\s]*$/, '.') : '';
   const c = { ...member, subjectCap: member.subject[0].toUpperCase() + member.subject.slice(1) };
   const persona = Object.hasOwn(settingsByPersona, brief.persona) ? brief.persona : 'SELLER';
   const product = unquote(clean(brief.title)).slice(0, 80) || 'produknya';
@@ -310,7 +313,8 @@ export function buildScenes(brief, options = {}) {
       prompt: [
         `Scene ${clipIndex + 1} of ${clips.length}. One continuous shot.`,
         'SECOND-BY-SECOND TIMELINE, in exactly this order:', timeline(clip.durations, clipBeats, c),
-        `Who: the same ${member.person} as the reference image, the only person on screen. ${indonesianRule}`,
+        look ? `Who: one Indonesian ${member.woman}, exactly as described: ${look} The same person, face and clothes in every clip, the only person on screen. ${indonesianRule}`
+          : `Who: the same ${member.person} as the reference image, the only person on screen. ${indonesianRule}`,
         `Voice: ${member.subject === 'she' ? 'a woman' : 'a man'} speaking Indonesian, ${pace}.`,
         `Location: ${settingsByPersona[persona]}. Mood: ${mood}.`, realism,
         `Sound: ${member.possessive} real voice and the real sound of the action (the slap, the click, the pour), no music, no narrator.`,

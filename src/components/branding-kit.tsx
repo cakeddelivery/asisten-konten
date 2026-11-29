@@ -1,7 +1,10 @@
 'use client';
 import Link from 'next/link';
 import { useState } from 'react';
-import { Download, PackagePlus } from 'lucide-react';
+import { ArrowUpRight, Download, PackagePlus, Sparkles } from 'lucide-react';
+import { aiTeam } from '@/lib/ai-team';
+import { AgentAvatar, refreshAgentPhotos, useAgentPhotos } from './agent-avatar';
+import { useGemini } from './gemini-settings';
 import { plans, rupiah } from '@/lib/plans';
 import type { Product } from '@/lib/catalog';
 
@@ -58,6 +61,7 @@ export function BrandingKit({ persona, products, save }: { persona: string; prod
   }
   return <>
     {notice && <p className="work-notice" role="status">{notice}</p>}
+    <TeamPortraits/>
     <section className="work-card">
       <div className="section-title-row"><div><h2>Produk branding Asiko</h2><p className="compact-help">{brandingItems.length} produk siap pakai untuk akun TikTok Asiko. Isinya mengikuti paket dan aturan produksi yang berlaku.</p></div>
         <button type="button" className="btn btn-primary" onClick={addAll} disabled={busy || !fits}><PackagePlus size={17}/> {added ? 'Perbarui di Produk' : 'Tambahkan ke Produk'}</button></div>
@@ -76,4 +80,38 @@ export function BrandingKit({ persona, products, save }: { persona: string; prod
         <img src={'/branding/' + name} alt="" loading="lazy"/><span><Download size={14}/> {name}</span></a>)}</div>
     </section>
   </>;
+}
+
+// Portraits of the AI team, made with the super admin's Gemini key: realistic Indonesian faces, shown to everyone.
+function TeamPortraits() {
+  const { gemini } = useGemini();
+  const times = useAgentPhotos();
+  const [working, setWorking] = useState<string>();
+  const [message, setMessage] = useState('');
+  async function make(names: string[]) {
+    setMessage('');
+    for (const name of names) {
+      setWorking(name);
+      try {
+        const response = await fetch('/api/agents/photos', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name }) });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) { setMessage(data.message ?? `Foto ${name} belum berhasil dibuat.`); break; }
+        await refreshAgentPhotos();
+      } catch { setMessage(`Foto ${name} belum berhasil dibuat.`); break; }
+    }
+    setWorking(undefined);
+  }
+  const missing = aiTeam.filter(member => !times[member.name]).map(member => member.name);
+  return <section className="work-card">
+    <div className="section-title-row"><div><h2>Foto Tim AI</h2><p className="compact-help">Wajah Indonesia yang realistis untuk keenam agent, dibuat dengan Gemini. Tampil untuk semua pengguna.</p></div>
+      {gemini?.connected && <button type="button" className="btn btn-primary" disabled={!!working} onClick={() => make(missing.length ? missing : aiTeam.map(member => member.name))}>
+        <Sparkles size={16}/> {working ? `Membuat foto ${working}…` : missing.length ? `Buat ${missing.length} foto` : 'Buat ulang semua'}</button>}</div>
+    {gemini && !gemini.connected && <p className="work-notice">Sambungkan Gemini dulu. <Link className="text-link" href="/dashboard/settings#gemini">Akun &amp; koneksi → AI Gemini <ArrowUpRight size={14}/></Link></p>}
+    {message && <p className="work-notice" role="alert">{message}</p>}
+    <ul className="team-portraits">{aiTeam.map(member => <li key={member.name} data-busy={working === member.name}>
+      <AgentAvatar name={member.name} className="team-portrait"/>
+      <strong>{member.name}</strong><small>{member.role}</small>
+      {gemini?.connected && <button type="button" className="btn btn-ghost btn-small" disabled={!!working} onClick={() => make([member.name])}>{times[member.name] ? 'Buat ulang' : 'Buat foto'}</button>}
+    </li>)}</ul>
+  </section>;
 }

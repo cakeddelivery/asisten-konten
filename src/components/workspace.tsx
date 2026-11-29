@@ -17,6 +17,8 @@ import { CharacterPage } from './character';
 import { AdminUsers } from './admin-users';
 import { AdminReports } from './admin-reports';
 import { BrandingKit } from './branding-kit';
+import { GeminiSettings } from './gemini-settings';
+import { IdeaFinder, type Idea } from './idea-finder';
 import { StudioMedia } from './studio-media';
 import { editStyle } from '@/lib/edit-style';
 import { cleanCaption, contentCaption } from '@/lib/content-caption';
@@ -130,6 +132,8 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
   const [activeDraft, setActiveDraft] = useState<string>();
   const [caption, setCaption] = useState('');
   const [showBriefForm, setShowBriefForm] = useState(false);
+  const [briefSeed, setBriefSeed] = useState<Idea>();
+  const [postWhen, setPostWhen] = useState<'auto'|'custom'>('auto');
   async function copyDraftText(value: string, label: string) {
     try {
       await navigator.clipboard.writeText(value);
@@ -303,6 +307,12 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
   const [calendarDraft,setCalendarDraft]=useState<Draft>();
   const draft = demo?.drafts.find(item => item.id === activeDraft);
 
+  // The account's daily posting times: those saved in Produksi akun, else 19.00 WIB for a TikTok account that has
+  // none yet (the profile created with its first brief), else the workspace's own times.
+  const postingTimes = ops&&tiktokAccountId
+    ? (demo?.productionProfiles?.find(item=>item.accountId===tiktokAccountId)?.recommendedTimes ?? ['19:00'])
+    : (demo?.production?.recommendedTimes ?? ['19:00']);
+
   async function createBrief(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!demo) return;
@@ -318,49 +328,90 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
     const error = validateBrief(brief, demo.drafts.length, currentPlan.videos);
     if (error) return setNotice(error);
     const product = products.find(item=>item.id===form.get('product'));
-    let caption = contentCaption(brief,product);
-    let direction: Draft['direction'];
-    if(ops){
-      try{
-        const response=await fetch('/api/production/caption',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({title:brief.title,goal:brief.goal,audience:brief.audience,tone:brief.tone,persona:brief.persona,cta:brief.cta,restrictions:brief.restrictions,product:product?{name:product.name,knowledge:product.knowledge,category:product.category}:undefined})});
-        const result=await response.json();
-        if(response.ok&&typeof result.caption==='string'&&result.caption.trim())caption=result.caption;
-        if(response.ok&&result.direction&&Array.isArray(result.direction.lines)&&result.direction.lines.length>=3)direction=result.direction;
-      }catch{/* template caption already set */}
-    }
     let productionProfiles=demo.productionProfiles??[];
     if(ops&&tiktokAccountId&&!savedProduction){
       productionProfiles=[...productionProfiles,{accountId:tiktokAccountId,videosPerDay:1,duration:duration as '10'|'15'|'20'|'25'|'30',resolution:resolution as '360p'|'720p',recommendedTimes:['19:00'],enabled:true}];
     }
-    const production=productionProfiles.find(item=>item.accountId===tiktokAccountId);
-    const recommended=production?.recommendedTimes??demo.production?.recommendedTimes??['19:00'];
-    let scheduledAt=nextRecommendedSlot(Date.now(),recommended,demo.drafts.flatMap(item=>item.scheduledAt?[item.scheduledAt]:[]));
+    let scheduledAt=nextRecommendedSlot(Date.now(),postingTimes,demo.drafts.flatMap(item=>item.scheduledAt?[item.scheduledAt]:[]));
+    if(form.get('when')==='custom'){
+      // A time the person picked (WIB). The video needs time to render on the PC first, so it must be at least 30 minutes away.
+      const date=String(form.get('postDate')??''), time=String(form.get('postTime')??'');
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!/^\d{2}:\d{2}$/.test(time))return setNotice('Pilih tanggal dan jam posting.');
+      scheduledAt=jakartaToUTC(date,time);
+      if(Date.parse(scheduledAt)<Date.now()+30*60000)return setNotice('Pilih jam posting minimal 30 menit dari sekarang, agar video sempat dirender.');
+      if(demo.drafts.some(item=>item.scheduledAt&&Math.abs(Date.parse(item.scheduledAt)-Date.parse(scheduledAt))<60000))return setNotice('Sudah ada video lain di jam itu. Pilih jam lain.');
+      if(planId==='FREE'&&scheduled.some(item=>jakartaWeek(Date.parse(item.scheduledAt!))===jakartaWeek(Date.parse(scheduledAt))))return setNotice('Paket Free menyediakan satu jadwal per minggu.');
+    }
     // Free supports one scheduled post per week; don't bypass that plan limit when selecting the automatic slot.
-    if(planId==='FREE'){while(scheduled.some(item=>jakartaWeek(Date.parse(item.scheduledAt!))===jakartaWeek(Date.parse(scheduledAt))))scheduledAt=new Date(Date.parse(scheduledAt)+7*86400000).toISOString();}
-    const next: Draft = {id:crypto.randomUUID(), brief, product, caption, scheduledAt, direction, tiktokAccountId: tiktokAccountId || undefined};
+    else if(planId==='FREE'){while(scheduled.some(item=>jakartaWeek(Date.parse(item.scheduledAt!))===jakartaWeek(Date.parse(scheduledAt))))scheduledAt=new Date(Date.parse(scheduledAt)+7*86400000).toISOString();}
+    // Written only once the time is valid, so a mistake in the form never spends a Gemini call.
+    const copy = await writeCopy(brief, product);
+    const {caption, direction} = copy;
+    const copyNote = copy.note;
+    const next: Draft = {id:crypto.randomUUID(), brief, product, caption, scheduledAt, direction, tiktokAccountId: tiktokAccountId || undefined, ...(briefSeed&&!briefSeed.evergreen?{trend:true}:{})};
     let nextDemo={...demo,drafts:[next,...demo.drafts],productionProfiles};
     if (await save(nextDemo)) {
-      setNotice('Brief tersimpan. Asiko mengatur jadwal produksi otomatis.');
+      setBriefSeed(undefined);
+      setPostWhen('auto');
+      setNotice('Brief tersimpan. Asiko mengatur jadwal produksi otomatis.'+copyNote);
       if(ops&&tiktokAccountId){
-        try{const response=await fetch('/api/production/schedule',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({draftId:next.id})});const result=await response.json();if(!response.ok)throw Error(result.code??'production_schedule_unavailable');nextDemo={...nextDemo,drafts:nextDemo.drafts.map(item=>item.id===next.id?{...item,scheduledAt:result.scheduledAt}:item)};await save(nextDemo);setNotice('Brief tersimpan · produksi masuk antrean · posting privat '+wib.format(new Date(result.scheduledAt))+' WIB.');}
+        try{const response=await fetch('/api/production/schedule',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({draftId:next.id})});const result=await response.json();if(!response.ok)throw Error(result.code??'production_schedule_unavailable');nextDemo={...nextDemo,drafts:nextDemo.drafts.map(item=>item.id===next.id?{...item,scheduledAt:result.scheduledAt}:item)};await save(nextDemo);setNotice('Brief tersimpan · produksi masuk antrean · posting privat '+wib.format(new Date(result.scheduledAt))+' WIB.'+copyNote);}
         catch(error){setNotice('Brief dan jadwal tersimpan. Produksi belum masuk antrean: '+(error instanceof Error?error.message:'periksa Flow/TikTok di Pengaturan.'));}
         router.push('/dashboard/review');
       }else router.push('/dashboard/content');
     }
   }
 
+  // One click in Produk: the next product in rotation becomes a brief with Sari's caption, posted at the next of the
+  // account's posting times and queued for rendering straight away.
   async function automate(trendingId?: string) {
     if (!demo) return;
     if (demo.drafts.length >= currentPlan.videos) return setNotice('Kuota video paket Anda sudah habis.');
     const product = nextProduct(products,demo.drafts.flatMap(item=>item.automatedAt && item.product?[item.product.id]:[]),trendingId);
     if (!product) return setNotice('Aktifkan bobot minimal satu entri.');
     const now = Date.now();
-    let scheduledAt = now+60*60000;
-    while (scheduled.some(item=>jakartaWeek(Date.parse(item.scheduledAt!))===jakartaWeek(scheduledAt))) scheduledAt+=7*86400000;
+    const savedProduction = ops&&tiktokAccountId ? demo.productionProfiles?.find(item=>item.accountId===tiktokAccountId) : undefined;
+    let productionProfiles = demo.productionProfiles ?? [];
+    if (ops&&tiktokAccountId&&!savedProduction) productionProfiles=[...productionProfiles,{accountId:tiktokAccountId,videosPerDay:1,duration:defaultFlowDuration as '10',resolution:'720p',recommendedTimes:['19:00'],enabled:true}];
+    let scheduledAt = nextRecommendedSlot(now,postingTimes,demo.drafts.flatMap(item=>item.scheduledAt?[item.scheduledAt]:[]));
+    if (planId==='FREE') while (scheduled.some(item=>jakartaWeek(Date.parse(item.scheduledAt!))===jakartaWeek(Date.parse(scheduledAt)))) scheduledAt=new Date(Date.parse(scheduledAt)+7*86400000).toISOString();
     const cta = personaCTAs[demo.profile.persona][0];
-    const brief: Brief = {title:product.name,persona:product.persona,goal:'Kenalkan '+product.name,audience:'Calon pelanggan '+demo.profile.name,tone:'Ramah',duration:defaultFlowDuration,restrictions:'Gunakan informasi dari katalog.',cadence:'Rotasi katalog',cta};
-    const next: Draft = {id:crypto.randomUUID(),brief,product,caption:contentCaption(brief,product),scheduledAt:new Date(scheduledAt).toISOString(),automatedAt:now,trend:product.id===trendingId};
-    if (await save({...demo,drafts:[next,...demo.drafts]})) setNotice('Agent menyiapkan '+product.name+' untuk '+wib.format(scheduledAt)+' WIB. Draft tersimpan di Asiko.');
+    const brief: Brief = {title:product.name,persona:product.persona,goal:'Kenalkan '+product.name,audience:'Calon pelanggan '+demo.profile.name,tone:'Ramah',
+      duration:savedProduction?.duration??defaultFlowDuration,resolution:savedProduction?.resolution??'720p',restrictions:'Gunakan informasi dari katalog.',cadence:'Rotasi katalog',cta};
+    const copy = await writeCopy(brief, product);
+    const next: Draft = {id:crypto.randomUUID(),brief,product,caption:copy.caption,direction:copy.direction,scheduledAt,automatedAt:now,trend:product.id===trendingId,tiktokAccountId:tiktokAccountId||undefined};
+    if (!await save({...demo,drafts:[next,...demo.drafts],productionProfiles})) return;
+    setNotice('Agent menyiapkan '+product.name+' untuk '+wib.format(new Date(scheduledAt))+' WIB.'+copy.note);
+    if (ops&&tiktokAccountId) await queueProduction(next.id);
+  }
+
+  // Sari and Bima: caption and spoken lines from the caption route (Gemini with the account's key when connected),
+  // or the local template when that is not possible.
+  async function writeCopy(brief: Brief, product?: Product): Promise<{caption:string;direction?:Draft['direction'];note:string}> {
+    const fallback = {caption:contentCaption(brief,product),note:''};
+    if (!privateMode) return fallback;
+    try {
+      const response=await fetch('/api/production/caption',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({title:brief.title,goal:brief.goal,audience:brief.audience,tone:brief.tone,persona:brief.persona,cta:brief.cta,restrictions:brief.restrictions,product:product?{name:product.name,knowledge:product.knowledge.slice(0,1500),category:product.category}:undefined})});
+      const result=await response.json();
+      if(!response.ok)return fallback;
+      return {caption:typeof result.caption==='string'&&result.caption.trim()?result.caption:fallback.caption,
+        direction:result.direction&&Array.isArray(result.direction.lines)&&result.direction.lines.length>=3?result.direction:undefined,
+        note:result.source==='gemini'?' Caption dan naskah ditulis Gemini.':typeof result.message==='string'?' Caption memakai template: '+result.message:''};
+    } catch { return fallback; }
+  }
+
+  // Puts a saved brief in the render queue right away (the server also checks every few seconds).
+  async function queueProduction(draftId: string) {
+    try {
+      const response=await fetch('/api/production/schedule',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({draftId})});
+      const result=await response.json();
+      if(!response.ok)throw Error(result.code??'production_schedule_unavailable');
+      setNotice('Produksi masuk antrean · posting '+wib.format(new Date(result.scheduledAt))+' WIB.');
+      return true;
+    } catch(error) {
+      setNotice('Draft dan jadwal tersimpan. Produksi belum masuk antrean: '+(error instanceof Error?error.message:'periksa Flow/TikTok di Pengaturan.'));
+      return false;
+    }
   }
 
   async function storeSchedule(event: FormEvent<HTMLFormElement>) {
@@ -425,7 +476,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           const item=navItems[id]; const Icon=item.icon;
           return <div key={id}>
             <Link href={item.href} className={'side-link'+(id==='brief'?' side-link-cta':'')} aria-current={section===id?'page':undefined}><Icon size={18}/><span>{item.label}</span></Link>
-            {id==='settings'&&section==='settings'&&<div className="side-sub"><Link href="/dashboard/settings#tiktok-accounts-heading">TikTok</Link><Link href="/dashboard/settings#account-production-heading">Produksi akun</Link><Link href="/dashboard/settings#general-settings">Google Flow &amp; profil</Link></div>}
+            {id==='settings'&&section==='settings'&&<div className="side-sub"><Link href="/dashboard/settings#gemini">AI Gemini</Link><Link href="/dashboard/settings#tiktok-accounts-heading">TikTok</Link><Link href="/dashboard/settings#account-production-heading">Produksi akun</Link><Link href="/dashboard/settings#general-settings">Google Flow &amp; profil</Link></div>}
           </div>;
         })}
       </div>)}</nav>
@@ -491,17 +542,22 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           </div></section>
         </>}
         {section==='catalog'&&<Catalog key={demo.profile.persona+demo.profile.category} admin={ops} label={catalogName} persona={demo.profile.persona} category={demo.profile.category} products={products} save={product=>save({...demo,products:[...(demo.products??[]).filter(item=>item.id!==product.id),product]})} generate={automate}/>}
+        {section==='brief'&&privateMode&&<IdeaFinder persona={demo.profile.persona} business={demo.profile.name} category={demo.profile.category} products={products}
+          use={idea=>{setBriefSeed(idea);setShowBriefForm(true);requestAnimationFrame(()=>document.getElementById('brief-form')?.scrollIntoView({behavior:'smooth',block:'start'}))}}/>}
         {section==='brief'&&!showBriefForm&&<section className="work-card add-product-card"><div><h2>Buat briefing</h2><p>Isi beberapa hal penting. Asiko akan membuat dan menjadwalkan konten.</p></div><button type="button" className="btn btn-primary" onClick={()=>setShowBriefForm(true)}><Plus size={18}/> Buat briefing</button></section>}
-        {section==='brief'&&showBriefForm&&<form onSubmit={createBrief} className="work-card form-grid">
-          {ops&&tiktokAccountId&&<p className="full compact-help">Akun aktif: <strong>@{tiktokAccount?.username??'TikTok'}</strong> · Asiko mengatur kualitas dan jadwal dari menu Akun.</p>}
+        {section==='brief'&&showBriefForm&&<form onSubmit={createBrief} className="work-card form-grid" id="brief-form" key={briefSeed?.title??'blank'}>
+          {briefSeed&&<p className="full work-notice">Ide dari Raka: <b>{briefSeed.title}</b>. Ubah isinya bila perlu.</p>}
+          {ops&&tiktokAccountId&&<p className="full compact-help">Akun aktif: <strong>@{tiktokAccount?.username??'TikTok'}</strong> · durasi, resolusi, dan jam posting diatur di <Link className="text-link" href="/dashboard/settings#account-production-heading">Produksi akun</Link>.</p>}
           {!privateMode&&<p className="full compact-help">Persona <b>{labels[demo.profile.persona]}</b> · <Link className="text-link" href="/dashboard/settings">Ubah akun</Link></p>}
-          <Field label="Topik atau nama produk" name="title" maxLength={100}/>
-          <Field label="Manfaat utama untuk pelanggan" name="goal" maxLength={200}/>
-          <Field label="Untuk siapa?" name="audience" maxLength={200}/>
+          <Field label="Topik atau nama produk" name="title" defaultValue={briefSeed?.title} maxLength={100}/>
+          <Field label="Manfaat utama untuk pelanggan" name="goal" defaultValue={briefSeed?.goal} maxLength={200}/>
+          <Field label="Untuk siapa?" name="audience" defaultValue={briefSeed?.audience} maxLength={200}/>
           <label>Produk <span className="compact-help">(opsional)</span><select name="product"><option value="">Pilih produk</option>{products.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+          <PostTimeField mode={postWhen} setMode={setPostWhen} times={postingTimes}
+            taken={demo.drafts.flatMap(item=>item.scheduledAt?[item.scheduledAt]:[])} settingsHref={ops&&tiktokAccountId?'/dashboard/settings#account-production-heading':undefined}/>
           <details className="full"><summary>Lanjutan</summary><div className="form-grid"><Field label="Gaya penyampaian" name="tone" defaultValue="Santai, natural, dan meyakinkan" maxLength={100}/><label>Ajakan<select name="cta">{personaCTAs[demo.profile.persona].map(value=><option key={value}>{value}</option>)}</select></label><Field label="Hal yang harus dihindari" name="restrictions" optional defaultValue="Tidak ada batasan khusus." maxLength={300}/><Field label="Catatan" name="cadence" optional defaultValue="Slot berikutnya" maxLength={150}/>{(!privateMode||!tiktokAccountId)&&<DurationPicker/>}</div></details>
-          <p className="full compact-help">Asiko membuat caption, video, editing, dan posting privat otomatis.</p>
-          <div className="btn-row full"><button className="btn btn-primary" type="submit"><Sparkles size={16}/> Mulai produksi</button><button className="btn btn-outline" type="button" onClick={()=>setShowBriefForm(false)}>Batal</button></div>
+          <p className="full compact-help">{ops||!privateMode?'Asiko membuat caption, video, editing, dan posting privat otomatis di jam yang dipilih.':'Asiko menyimpan caption dan jadwalnya. Video dan posting otomatis berjalan setelah admin mengaktifkan produksi untuk akun Anda.'}</p>
+          <div className="btn-row full"><button className="btn btn-primary" type="submit"><Sparkles size={16}/> Mulai produksi</button><button className="btn btn-outline" type="button" onClick={()=>{setShowBriefForm(false);setBriefSeed(undefined)}}>Batal</button></div>
         </form>}
         {section==='content'&&<section className="work-card">
           <div className="section-title-row"><div className="seg" role="group" aria-label="Filter status">{([['all','Semua'],['ready','Siap ditinjau'],['scheduled','Terjadwal']] as const).map(([value,label])=><button type="button" key={value} aria-pressed={filter===value} onClick={()=>setFilter(value)}>{label}</button>)}</div></div>
@@ -513,7 +569,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           <div className="aff-tiles"><div className="aff-tile"><b>1 tingkat</b><span>Komisi dari pembayaran pertama</span></div><div className="aff-tile"><b>7 hari</b><span>Masa tahan komisi</span></div><div className="aff-tile"><b>Rp100.000</b><span>Minimal pencairan</span></div></div>
           {demo.affiliate?<div className="aff-code"><div><span className="compact-help">Kode latihan</span><br/><strong>{demo.affiliate}</strong></div><button type="button" className="btn btn-outline btn-small" onClick={()=>void copyDraftText(demo.affiliate!,'Kode affiliate')}><Copy size={15}/> Salin kode</button></div>:<p><button type="button" className="btn btn-primary" onClick={()=>save({...demo,affiliate:'ASIKO'+crypto.randomUUID().slice(0,8).toUpperCase()})}>Buat kode demo</button></p>}
           <p className="compact-help">Referral, komisi, dan pencairan nyata memerlukan akun produksi.</p></section>}
-        {section==='character'&&<CharacterPage plan={planId} voice={demo.profile.voice ?? 'female'} characterName={demo.profile.characterName ?? ''} production={ops}
+        {section==='character'&&<CharacterPage ops={ops} plan={planId} voice={demo.profile.voice ?? 'female'} characterName={demo.profile.characterName ?? ''} production={ops}
           save={value=>save({...demo,profile:{...demo.profile,voice:value.voice,characterName:value.characterName}})}/>}
         {section==='users'&&superAdmin&&<AdminUsers/>}
         {section==='reports'&&superAdmin&&<AdminReports/>}
@@ -532,6 +588,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
               <div><dt>Paket</dt><dd>{superAdmin ? 'Super admin · semua fitur Business' : planName + (viewer.planUntil ? ' · sampai ' + new Date(viewer.planUntil).toLocaleDateString('id-ID',{dateStyle:'medium'}) : '')}</dd></div>
             </dl>
           </section>}
+          {privateMode && <GeminiSettings/>}
           {!ops && privateMode && <section className="work-card"><h2>TikTok & produksi otomatis</h2><p>Koneksi akun TikTok, render video lewat Google Flow, dan posting otomatis untuk akun Anda diaktifkan oleh admin Asiko. Hubungi admin lewat WhatsApp yang terdaftar untuk mengaktifkannya.</p></section>}
           {(ops || !privateMode) && <section className="work-card" aria-labelledby="tiktok-accounts-heading">
             <h2 id="tiktok-accounts-heading">Akun TikTok</h2>
@@ -690,3 +747,16 @@ function Field({label,name,type='text',optional=false,maxLength,defaultValue}: {
   return <label>{label}<input name={name} type={type} required={!optional} maxLength={maxLength} defaultValue={defaultValue}/></label>;
 }
 
+
+// When the video is posted: the next of the account's posting times (set in Produksi akun), or a date and time the
+// person picks for this one video. Times are WIB.
+function PostTimeField({mode,setMode,times,taken,settingsHref}:{mode:'auto'|'custom';setMode:(mode:'auto'|'custom')=>void;times:string[];taken:string[];settingsHref?:string}) {
+  const next=nextRecommendedSlot(Date.now(),times,taken);
+  const today=new Date(Date.now()+7*3600000).toISOString().slice(0,10);
+  return <fieldset className="full post-when"><legend>Waktu posting</legend>
+    <label className="check-row"><input type="radio" name="when" value="auto" checked={mode==='auto'} onChange={()=>setMode('auto')}/><span>Jam posting berikutnya · <b>{wib.format(new Date(next))} WIB</b></span></label>
+    <label className="check-row"><input type="radio" name="when" value="custom" checked={mode==='custom'} onChange={()=>setMode('custom')}/><span>Pilih tanggal &amp; jam sendiri</span></label>
+    {mode==='custom'&&<div className="post-when-pick"><input type="date" name="postDate" min={today} required aria-label="Tanggal posting"/><input type="time" name="postTime" step={60} required defaultValue={times[0]} aria-label="Jam posting (WIB)"/><span className="compact-help">WIB</span></div>}
+    <p className="compact-help">Jam posting harian: {times.join(', ')} WIB.{settingsHref&&<> <Link className="text-link" href={settingsHref}>Ubah jam posting</Link></>}</p>
+  </fieldset>;
+}

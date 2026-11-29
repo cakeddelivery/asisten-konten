@@ -9,9 +9,7 @@ import { workspaceSchema, type productionProfile } from './workspace-data';
 
 type Profile = z.infer<typeof productionProfile>;
 
-export function recommendedTimes(quantity: Profile['videosPerDay']) {
-  return (quantity === 1 ? ['19:00'] : quantity === 3 ? ['09:00','15:00','19:00'] : quantity === 5 ? ['09:00','12:00','15:00','19:00','21:00'] : ['08:00','11:00','14:00','17:00','19:00','20:00','21:00','22:00','23:00','23:30']).slice(0, quantity);
-}
+export { recommendedTimes } from './domain';
 
 export async function enqueueDailyProduction(profile: Profile, draftIds: string[], flowProfileIds: string[]) {
   if (!profile.enabled) return {created: 0, skipped: true};
