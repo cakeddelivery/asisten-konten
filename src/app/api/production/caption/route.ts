@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { accountRequest, reply } from '@/lib/account-request';
 import { aiCaption, aiCopywriterConfigured, aiVideoDirection, type Writer } from '@/lib/ai-copywriter';
 import { contentCaption } from '@/lib/content-caption';
-import { GeminiError, geminiConnected, geminiMessages, geminiText, spaceOf } from '@/lib/gemini';
+import { GeminiError, browserMode, geminiConnected, geminiMessages, geminiText, spaceOf } from '@/lib/gemini';
 
 const input = z.object({
   title: z.string().trim().min(1).max(100), goal: z.string().trim().min(1).max(200), audience: z.string().trim().min(1).max(200),
@@ -25,7 +25,10 @@ export async function POST(request: Request) {
   let problem: GeminiError | undefined;
   let write: Writer | undefined;
   let source: 'gemini' | 'ai' = 'ai';
-  if (geminiConnected(space)) {
+  // Browser mode: Google refuses this server's region, so the dashboard writes with Gemini itself.
+  const inBrowser = geminiConnected(space) && browserMode(space);
+  if (inBrowser) write = async () => undefined;
+  else if (geminiConnected(space)) {
     source = 'gemini';
     write = async messages => {
       try {
@@ -40,5 +43,5 @@ export async function POST(request: Request) {
     brief.product ? { id: '00000000-0000-4000-8000-000000000000', persona: 'SELLER', name: brief.product.name, knowledge: brief.product.knowledge,
       category: brief.product.category ?? '', target: '', shopId: '', weight: 0 } : undefined);
   return reply({ caption: ai ?? fallback, direction, source: ai ? source : 'template',
-    ...(problem ? { code: problem.code, message: geminiMessages[problem.code] } : {}) });
+    ...(inBrowser ? { code: 'browser' } : problem ? { code: problem.code, message: geminiMessages[problem.code] } : {}) });
 }

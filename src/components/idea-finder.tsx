@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { useState, type FormEvent } from 'react';
 import { ArrowUpRight, Lightbulb, Search } from 'lucide-react';
 import { useGemini } from './gemini-settings';
+import { geminiErrorMessage, ideasInBrowser } from '@/lib/gemini-browser';
 
 export type Idea = { title: string; goal: string; audience: string; hook: string; why: string; hashtags: string[]; evergreen: boolean };
 type Source = { title: string; url: string };
@@ -23,7 +24,14 @@ export function IdeaFinder({ persona, business, category, products, use }: {
     try {
       const response = await fetch('/api/ai/ideas', { method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ topic: topic || undefined, persona, business, category, products: products.slice(0, 6).map(item => ({ name: item.name.slice(0, 100), knowledge: item.knowledge.slice(0, 400) })) }) });
-      const data = await response.json();
+      let data = await response.json();
+      if (data.code === 'browser' || data.code === 'location') {
+        // Google refuses the Asiko server's region: Raka searches from this browser instead.
+        try { data = await ideasInBrowser({ topic: topic || undefined, persona, business, category, products: products.slice(0, 6).map(item => ({ name: item.name.slice(0, 100), knowledge: item.knowledge.slice(0, 400) })) }); }
+        catch (error) { setError(geminiErrorMessage(error)); return; }
+        if (!data.ideas.length) { setError('Raka belum menemukan ide. Coba lagi atau tulis topik yang lebih jelas.'); return; }
+        setResult(data); return;
+      }
       if (!response.ok) { setError(data.message ?? 'Raka belum bisa mencari ide. Coba lagi.'); return; }
       setResult(data);
     } catch { setError('Raka belum bisa mencari ide. Coba lagi.'); }

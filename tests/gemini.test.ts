@@ -225,3 +225,55 @@ test('production: the super admin\'s active character sets the voice and look th
   const brief = briefForDraft(draftId) as Record<string, unknown>;
   assert.deepEqual([brief.voice, brief.character, brief.characterLook], ['male', 'Joko', 'Indonesian man in his early forties, short hair, brown batik shirt']);
 });
+
+test('browser mode: when Google refuses the server region, the key is used from the browser instead', async t => {
+  env(t);
+  const calls = fakeGemini(t, () => text('{}'));
+  const { GET: keyRoute } = await import('../src/app/api/account/ai/key/route');
+  const located = 'AIzaSy' + 'L'.repeat(33);
+  // Google answers this key with a location refusal, like it does for an unsupported VPS region.
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => new Headers(init?.headers).get('x-goog-api-key') === located
+    ? Response.json({ error: { status: 'FAILED_PRECONDITION', message: 'User location is not supported for the API use.' } }, { status: 400 })
+    : real(input, init)) as typeof fetch;
+  t.after(() => { globalThis.fetch = real; });
+  const pro = person('g-k', 'k@example.com', 'akun.k');
+  setAccountPlan(pro.account.id, 'PRO', 'gift', null);
+  const refused = await (await aiConnect(json('/api/account/ai', 'PUT', pro.headers, { key: located }))).json();
+  assert.equal(refused.code, 'location', 'the dashboard learns it must check the key itself');
+  // The browser checked the key with Google and sends the models it found; the server stores it without calling Google.
+  const before = calls.length;
+  const saved = await (await aiConnect(json('/api/account/ai', 'PUT', pro.headers, { key: located, browser: { textModel: 'gemini-2.5-flash', imageModel: 'gemini-2.5-flash-image' } }))).json();
+  assert.deepEqual([saved.connected, saved.mode, saved.textModel], [true, 'browser', 'gemini-2.5-flash']);
+  assert.equal(calls.length, before, 'no server call to Google in browser mode');
+  // The account's own browser may read its key; a cross-site request may not.
+  assert.equal((await (await keyRoute(json('/api/account/ai/key', 'GET', { ...pro.headers, 'sec-fetch-site': 'same-origin' }))).json()).key, located);
+  assert.equal((await keyRoute(json('/api/account/ai/key', 'GET', { ...pro.headers, 'sec-fetch-site': 'cross-site' }))).status, 403);
+  const other = person('g-l', 'l@example.com', 'akun.l');
+  assert.equal((await keyRoute(json('/api/account/ai/key', 'GET', other.headers))).status, 409, 'nobody else gets it');
+  // Every Gemini feature tells the dashboard to do the call itself.
+  const brief = { title: 'Kopi', goal: 'Teman pagi', audience: 'Pekerja', tone: 'Santai', persona: 'SELLER', cta: 'Keranjang kuning' };
+  const copy = await (await caption(json('/api/production/caption', 'POST', pro.headers, brief))).json();
+  assert.deepEqual([copy.code, copy.source], ['browser', 'template']);
+  assert.equal((await (await ideas(json('/api/ai/ideas', 'POST', pro.headers, { persona: 'SELLER' }))).json()).code, 'browser');
+  assert.equal((await (await addCharacter(json('/api/characters', 'POST', pro.headers, { mode: 'generate', name: 'Rani', prompt: 'Perempuan 25 tahun berjilbab krem' }))).json()).code, 'browser');
+  // The portrait the browser made is stored as a Gemini character.
+  const generated = await addCharacter(json('/api/characters', 'POST', pro.headers, { mode: 'generated', name: 'Rani', gender: 'female', prompt: 'Perempuan 25 tahun berjilbab krem', image: png.toString('base64'), look: 'Indonesian woman in her mid twenties, cream hijab, white blouse.' }));
+  assert.equal(generated.status, 200);
+  assert.equal((await generated.json()).characters[0].source, 'gemini');
+});
+
+test('a server that is refused for its region switches the account to browser mode by itself', async t => {
+  env(t);
+  fakeGemini(t, call => call.url.includes(':generateContent') ? { __status: 400 } : text('{}'));
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => String(input).includes(':generateContent')
+    ? Response.json({ error: { status: 'FAILED_PRECONDITION', message: 'User location is not supported for the API use.' } }, { status: 400 })
+    : real(input, init)) as typeof fetch;
+  t.after(() => { globalThis.fetch = real; });
+  const a = person('g-m', 'm@example.com', 'akun.m');
+  await connectGemini(spaceOf(a.account), keyA);
+  const response = await ideas(json('/api/ai/ideas', 'POST', a.headers, { persona: 'SELLER' }));
+  assert.equal((await response.json()).code, 'location');
+  assert.equal((geminiStatus(spaceOf(a.account)) as { mode: string }).mode, 'browser', 'the next call goes through the browser');
+});

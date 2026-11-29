@@ -3,9 +3,10 @@ import Link from 'next/link';
 import { useEffect, useState, type FormEvent } from 'react';
 import { ArrowUpRight, Check, ImagePlus, Lock, Mic, Sparkles, Trash2, UserRound, Wand2 } from 'lucide-react';
 import { plans, rupiah } from '@/lib/plans';
+import { describeInBrowser, geminiErrorMessage, portraitInBrowser } from '@/lib/gemini-browser';
 
 type Character = { id: string; name: string; gender: 'female' | 'male'; look: string; source: 'upload' | 'gemini'; prompt: string; active: boolean; createdAt: number };
-type Listing = { unlocked: boolean; gemini: boolean; characters: Character[] };
+type Listing = { unlocked: boolean; gemini: boolean; browser?: boolean; characters: Character[] };
 
 // A gallery photo, made smaller in the browser (longest side 1024 px, JPEG) before it is sent.
 async function shrink(file: File) {
@@ -27,8 +28,8 @@ const ideas = [
 
 // Karakter: who appears and speaks in the videos. The voice is for every plan. Pro and Business make fixed
 // characters right here, from a gallery photo or with Gemini from a prompt, without opening Google Flow.
-export function CharacterPage({ plan, voice, characterName, production, ops, save }: {
-  plan: string; voice: string; characterName: string; production: boolean; ops: boolean;
+export function CharacterPage({ plan, voice, characterName, production, ops, save, profileName }: {
+  plan: string; voice: string; characterName: string; production: boolean; ops: boolean; profileName?: string;
   save: (value: { voice: 'female' | 'male'; characterName?: string }) => Promise<boolean>;
 }) {
   const [notice, setNotice] = useState('');
@@ -67,11 +68,25 @@ export function CharacterPage({ plan, voice, characterName, production, ops, sav
     setBusy(true); setNotice('');
     try {
       const base = { name: String(data.get('name') ?? ''), gender: data.get('gender') === 'male' ? 'male' : 'female' };
-      if (mode === 'generate') await request('POST', { ...base, mode, prompt: String(data.get('prompt') ?? '') });
+      if (mode === 'generate') {
+        const prompt = String(data.get('prompt') ?? '');
+        const response = await fetch('/api/characters', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...base, mode, prompt }) });
+        const result = await response.json().catch(() => ({}));
+        if (result.code === 'browser' || result.code === 'location') {
+          // Google refuses the Asiko server's region: Gemini draws the portrait from this browser.
+          const picture = await portraitInBrowser(base.gender as 'female' | 'male', prompt).catch(error => { throw Error(geminiErrorMessage(error)); });
+          await request('POST', { ...base, mode: 'generated', prompt, image: picture.base64, look: picture.look });
+        } else if (!response.ok) throw Error(result.message ?? 'Belum berhasil. Coba lagi.');
+        else if (result.characters) setListing(current => current ? { ...current, characters: result.characters } : current);
+      }
       else {
         const file = data.get('photo');
         if (!(file instanceof File) || !file.size) throw Error('Pilih foto dari galeri.');
-        await request('POST', { ...base, mode, image: await shrink(file), look: String(data.get('look') ?? ''), consent: data.get('consent') === 'on' });
+        const image = await shrink(file);
+        let look = String(data.get('look') ?? '').trim();
+        // In browser mode Gemini reads the photo here, since the server cannot reach it.
+        if (look.length < 20 && listing?.gemini && listing.browser) look = await describeInBrowser('image/jpeg', image.replace(/^data:[^,]*,/, '')).catch(error => { throw Error(geminiErrorMessage(error)); });
+        await request('POST', { ...base, mode, image, look, consent: data.get('consent') === 'on' });
       }
       form.reset(); setPreview('');
       setNotice(mode === 'generate' ? 'Karakter dibuat dengan Gemini dan tersimpan.' : 'Karakter dari foto tersimpan.');
@@ -97,8 +112,8 @@ export function CharacterPage({ plan, voice, characterName, production, ops, sav
     </section>
     {unlocked ? <>
       <section className="work-card">
-        <div className="section-title-row"><div><h2><UserRound size={18} style={{ verticalAlign: '-3px' }}/> Karakter saya</h2>
-          <p className="compact-help">Karakter aktif tampil di setiap adegan, dari hook sampai ajakan. Tidak perlu membuka Google Flow.{!production && ' Dipakai saat produksi otomatis aktif untuk akun Anda.'}</p></div>
+        <div className="section-title-row"><div><h2><UserRound size={18} style={{ verticalAlign: '-3px' }}/> Karakter{profileName ? ' · ' + profileName : ' saya'}</h2>
+          <p className="compact-help">Karakter untuk profil ini saja; setiap profil punya karakternya sendiri. Karakter aktif tampil di setiap adegan, dari hook sampai ajakan, tanpa membuka Google Flow.{!production && ' Dipakai saat produksi otomatis aktif untuk akun Anda.'}</p></div>
           <span className="pill pill-ok">Aktif di paket Anda</span></div>
         {!listing ? <p className="compact-help" role="status">Memuat karakter…</p> : !listing.characters.length ? <p className="compact-help">Belum ada karakter. Buat yang pertama di bawah; karakter pertama otomatis dipakai.</p>
           : <ul className="char-grid">{listing.characters.map(item => <li key={item.id} className="char-card" data-active={item.active}>

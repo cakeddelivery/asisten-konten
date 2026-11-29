@@ -5,6 +5,7 @@ import { ArrowUpRight, Download, PackagePlus, Sparkles } from 'lucide-react';
 import { aiTeam } from '@/lib/ai-team';
 import { AgentAvatar, refreshAgentPhotos, useAgentPhotos } from './agent-avatar';
 import { useGemini } from './gemini-settings';
+import { geminiErrorMessage, teamPortraitInBrowser } from '@/lib/gemini-browser';
 import { plans, rupiah } from '@/lib/plans';
 import type { Product } from '@/lib/catalog';
 
@@ -93,8 +94,17 @@ function TeamPortraits() {
     for (const name of names) {
       setWorking(name);
       try {
-        const response = await fetch('/api/agents/photos', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name }) });
-        const data = await response.json().catch(() => ({}));
+        const post = (body: object) => fetch('/api/agents/photos', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+        let response = await post({ name });
+        let data = await response.json().catch(() => ({}));
+        if (data.code === 'browser' || data.code === 'location') {
+          // Google refuses the Asiko server's region: Gemini draws the portrait from this browser.
+          const member = aiTeam.find(item => item.name === name)!;
+          const picture = await teamPortraitInBrowser(member.look).catch(error => { setMessage(geminiErrorMessage(error)); return undefined; });
+          if (!picture) break;
+          response = await post({ name, image: picture.base64 });
+          data = await response.json().catch(() => ({}));
+        }
         if (!response.ok) { setMessage(data.message ?? `Foto ${name} belum berhasil dibuat.`); break; }
         await refreshAgentPhotos();
       } catch { setMessage(`Foto ${name} belum berhasil dibuat.`); break; }

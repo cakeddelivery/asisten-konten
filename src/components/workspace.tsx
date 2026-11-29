@@ -18,7 +18,9 @@ import { AdminUsers } from './admin-users';
 import { AdminReports } from './admin-reports';
 import { BrandingKit } from './branding-kit';
 import { GeminiSettings } from './gemini-settings';
+import { captionInBrowser, geminiErrorMessage } from '@/lib/gemini-browser';
 import { AccountMenu } from './account-menu';
+import { ProfilesManager } from './profiles-manager';
 import { IdeaFinder, type Idea } from './idea-finder';
 import { StudioMedia } from './studio-media';
 import { editStyle } from '@/lib/edit-style';
@@ -33,7 +35,7 @@ export type Viewer = { id: string; role: 'super_admin' | 'user'; plan: 'FREE'|'B
   email: string; whatsapp: string; planUntil: number | null; planSource: 'free' | 'paid' | 'gift' };
 type Draft = { id: string; brief: Brief; caption: string; scheduledAt?: string; tiktokAccountId?: string; direction?: {lines: string[]; product_notes: string}; product?: Product; automatedAt?: number; trend?: boolean };
 type Profile = { name: string; persona: string; category: string; address: string; hours: string; voice?: string; characterName?: string };
-type Demo = { profile: Profile; drafts: Draft[]; plan?: 'FREE'|'BASIC'|'PRO'|'BUSINESS'; affiliate?: string; products?: Product[]; flowAccounts?: WorkspaceData['flowAccounts']; production?: WorkspaceData['production']; productionProfiles?: WorkspaceData['productionProfiles'] };
+type Demo = { profile: Profile; drafts: Draft[]; plan?: 'FREE'|'BASIC'|'PRO'|'BUSINESS'; affiliate?: string; products?: Product[]; flowAccounts?: WorkspaceData['flowAccounts']; production?: WorkspaceData['production']; productionProfiles?: WorkspaceData['productionProfiles']; profiles?: WorkspaceData['profiles']; activeProfileId?: string };
 // voice: who speaks in this account's videos (the character). Stored with the profile, so every draft follows it.
 const initial: Demo = {profile: {name: 'Toko saya', persona: 'SELLER', category: 'Kuliner', address: '', hours: '', voice: 'female'}, drafts: []};
 const labels: Record<string,string> = { AFFILIATOR: 'Affiliator', SELLER: 'Seller', SERVICE: 'Bisnis jasa', UMKM_OFFLINE: 'UMKM offline' };
@@ -121,7 +123,9 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
     try {
       const response = await fetch('/api/integrations/tiktok/accounts', { method: 'POST', headers: {'content-type':'application/json'}, body: JSON.stringify({openId}) });
       if (!response.ok) throw Error();
-      router.refresh();
+      // The TikTok account chosen here belongs to the profile that is open.
+      if (privateMode) await fetch('/api/profiles', { method: 'PATCH', headers: {'content-type':'application/json'}, body: JSON.stringify({link: openId}) });
+      location.reload();
       setNotice('Akun TikTok aktif diganti.');
     } catch { setNotice('Akun belum bisa diganti. Coba lagi.'); }
     finally { setSwitchingAccount(false); }
@@ -258,6 +262,18 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
     void load(); const timer = setInterval(load, 15000);
     return () => { cancelled = true; clearInterval(timer); };
   }, [ops]);
+
+  // A profile without its own TikTok account takes the active one, so its briefs go to that account.
+  useEffect(() => {
+    if (!ops || !tiktokAccountId || !demo || !demo.profiles) return;
+    const active = demo.profiles.find(item => item.id === demo.activeProfileId);
+    if (!active || active.tiktokAccountId) return;
+    void fetch('/api/profiles', { method: 'PATCH', headers: {'content-type':'application/json'}, body: JSON.stringify({link: tiktokAccountId}) }).then(async response => {
+      if (!response.ok) return;
+      const snapshot = await fetch('/dashboard/workspace-data', {cache:'no-store'}).then(r => r.json());
+      version.current = snapshot.version; setDemo(workspaceSchema.parse(snapshot.data));
+    }).catch(() => undefined);
+  }, [ops, tiktokAccountId, demo?.activeProfileId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function save(next: Demo) {
     if (saving.current) return false;
@@ -406,6 +422,13 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
       const response=await fetch('/api/production/caption',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({title:brief.title,goal:brief.goal,audience:brief.audience,tone:brief.tone,persona:brief.persona,cta:brief.cta,restrictions:brief.restrictions,product:product?{name:product.name,knowledge:product.knowledge.slice(0,1500),category:product.category}:undefined})});
       const result=await response.json();
       if(!response.ok)return fallback;
+      // Browser mode (or the server was just refused for its region): write with Gemini from this browser.
+      if(result.code==='browser'||result.code==='location'){
+        try{
+          const made=await captionInBrowser({title:brief.title,goal:brief.goal,audience:brief.audience,tone:brief.tone,persona:brief.persona,cta:brief.cta,restrictions:brief.restrictions},product?{name:product.name,knowledge:product.knowledge.slice(0,1500),category:product.category}:undefined);
+          return {caption:made.caption??fallback.caption,direction:made.direction,note:made.caption?' Caption dan naskah ditulis Gemini.':' Caption memakai template: '+geminiErrorMessage(made.problem)};
+        }catch(error){return {...fallback,note:' Caption memakai template: '+geminiErrorMessage(error)};}
+      }
       return {caption:typeof result.caption==='string'&&result.caption.trim()?result.caption:fallback.caption,
         direction:result.direction&&Array.isArray(result.direction.lines)&&result.direction.lines.length>=3?result.direction:undefined,
         note:result.source==='gemini'?' Caption dan naskah ditulis Gemini.':typeof result.message==='string'?' Caption memakai template: '+result.message:''};
@@ -511,7 +534,8 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
             : !privateMode ? <span className="tag">Ruang kerja lokal</span> : null}
           {section!=='brief'&&<Link href="/dashboard/brief" className="topbar-add" aria-label="Buat briefing" title="Buat briefing"><Plus size={18}/><span>Briefing</span></Link>}
           <ThemeToggle/>
-          {demo && <AccountMenu privateMode={privateMode} name={viewer?.fullName || demo.profile.name} username={viewer?.username || undefined} label={superAdmin ? 'Super admin' : planName}/>}
+          {demo && <AccountMenu privateMode={privateMode} profileName={demo.profile.name} persona={demo.profile.persona} username={viewer?.username || undefined} label={superAdmin ? 'Super admin' : planName}
+            tiktokNames={Object.fromEntries((tiktokAccounts ?? []).map(item => [item.openId, '@' + (item.username ?? item.displayName ?? 'tiktok')]))}/>}
         </div>
       </header>
       <main className="app-main" id="konten">
@@ -581,7 +605,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           <div className="aff-tiles"><div className="aff-tile"><b>1 tingkat</b><span>Komisi dari pembayaran pertama</span></div><div className="aff-tile"><b>7 hari</b><span>Masa tahan komisi</span></div><div className="aff-tile"><b>Rp100.000</b><span>Minimal pencairan</span></div></div>
           {demo.affiliate?<div className="aff-code"><div><span className="compact-help">Kode latihan</span><br/><strong>{demo.affiliate}</strong></div><button type="button" className="btn btn-outline btn-small" onClick={()=>void copyDraftText(demo.affiliate!,'Kode affiliate')}><Copy size={15}/> Salin kode</button></div>:<p><button type="button" className="btn btn-primary" onClick={()=>save({...demo,affiliate:'ASIKO'+crypto.randomUUID().slice(0,8).toUpperCase()})}>Buat kode demo</button></p>}
           <p className="compact-help">Referral, komisi, dan pencairan nyata memerlukan akun produksi.</p></section>}
-        {section==='character'&&<CharacterPage ops={ops} plan={planId} voice={demo.profile.voice ?? 'female'} characterName={demo.profile.characterName ?? ''} production={ops}
+        {section==='character'&&<CharacterPage profileName={demo.profile.name} ops={ops} plan={planId} voice={demo.profile.voice ?? 'female'} characterName={demo.profile.characterName ?? ''} production={ops}
           save={value=>save({...demo,profile:{...demo.profile,voice:value.voice,characterName:value.characterName}})}/>}
         {section==='users'&&superAdmin&&<AdminUsers/>}
         {section==='reports'&&superAdmin&&<AdminReports/>}
@@ -612,7 +636,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           {!ops && privateMode && <section className="work-card"><h2>TikTok & produksi otomatis</h2><p>Koneksi akun TikTok, render video lewat Google Flow, dan posting otomatis untuk akun Anda diaktifkan oleh admin Asiko. Hubungi admin lewat WhatsApp yang terdaftar untuk mengaktifkannya.</p></section>}
           {(ops || !privateMode) && <section className="work-card" aria-labelledby="tiktok-accounts-heading">
             <h2 id="tiktok-accounts-heading">Akun TikTok</h2>
-            <p className="compact-help">Setiap akun punya profil produksi, jadwal, dan riwayat posting sendiri.</p>
+            <p className="compact-help">Akun TikTok untuk profil <b>{demo.profile.name}</b>. Brief profil ini diproduksi dan diposting ke akun yang dipilih di sini; setiap akun punya jam posting sendiri.</p>
             {ops && (tiktokAccounts?.length ?? 0) > 0 && <label className="account-switcher">Akun aktif<select value={tiktokAccounts?.find(item=>item.active)?.openId??''} disabled={switchingAccount} onChange={event=>void switchTikTok(event.target.value)}>{tiktokAccounts!.map(item=><option key={item.openId} value={item.openId}>@{item.username ?? item.displayName ?? 'akun'}{item.status === 'expired' ? ' · kedaluwarsa' : ''}</option>)}</select></label>}
             {ops && tiktokAccount && <p className="compact-help">Aktif: <strong>@{tiktokAccount.username ?? 'tanpa username'}</strong>{tiktokAccount.displayName && <> · {tiktokAccount.displayName}</>}</p>}
             {ops && <p><button className={tiktok === 'connected' ? 'btn btn-outline' : 'btn btn-dark'} type="button" disabled={connectingTikTok || disconnectingTikTok || uploadingTikTok || switchingAccount} onClick={startTikTokConnection}>
@@ -659,8 +683,9 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           </div>
           {ops&&<p className="compact-help">Produksi memerlukan PC dan Asiko Connector menyala.</p>}</>}
         </section>}
-        {settingsTab==='profil'&&<section className="work-card" aria-labelledby="profile-heading"><h2 id="profile-heading">Profil bisnis</h2>
-          <p className="compact-help">{ops?'Berlaku untuk semua akun TikTok. ':''}Nama usaha dan jenisnya menentukan gaya caption dan ajakan di video.</p>
+        {settingsTab==='profil'&&privateMode&&<ProfilesManager tiktokNames={Object.fromEntries((tiktokAccounts ?? []).map(item => [item.openId, '@' + (item.username ?? item.displayName ?? 'tiktok')]))}/>}
+        {settingsTab==='profil'&&<section className="work-card" aria-labelledby="profile-heading"><h2 id="profile-heading">Profil bisnis · {demo.profile.name}</h2>
+          <p className="compact-help">Hanya untuk profil ini. Nama usaha dan jenisnya menentukan gaya caption dan ajakan di video.</p>
           <form className="form-grid" onSubmit={storeProfile}>
             <Field label="Nama profil" name="name" defaultValue={demo.profile.name} maxLength={80}/>
             <label>Persona<select name="persona" defaultValue={demo.profile.persona}>{Object.entries(labels).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>

@@ -11,6 +11,7 @@ import { enqueueDirectJob } from './tiktok-direct-queue';
 import { workspaceSchema } from './workspace-data';
 import { nextRecommendedSlot } from './domain';
 import { activeCharacter } from './characters';
+import { profileForDraft } from './profiles';
 import { ADMIN_SPACE } from './gemini';
 
 export class DeliveryError extends Error {
@@ -33,7 +34,9 @@ function readWorkspace(draftId: string) {
     const decipher = createDecipheriv('aes-256-gcm', Buffer.from(process.env.ASKO_STORAGE_KEY!, 'hex'), bytes.subarray(0, 12));
     decipher.setAuthTag(bytes.subarray(12, 28));
     const data = workspaceSchema.parse(JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString('utf8')));
-    return { draft: data.drafts.find(draft => draft.id === draftId), profile: data.profile,
+    const draft = data.drafts.find(item => item.id === draftId);
+    // The draft's own business profile decides its voice and character, not the profile open in the dashboard.
+    return { draft, profile: draft ? profileForDraft(data, draft) : data.profile,
       productionProfiles: data.productionProfiles ?? [], flowAccounts: data.flowAccounts ?? [] };
   } finally { db.close(); }
 }
@@ -79,8 +82,8 @@ export function prepareDraftForProduction(draftId:string,accountId:string) {
 
 // Who appears in the video: the active character made in Karakter (its gender sets the voice and its written look
 // goes into every scene), else the profile's voice and the optional name of a character kept in Google Flow.
-function castFor(profile: { voice?: string; characterName?: string } | undefined) {
-  const made = (() => { try { return activeCharacter(ADMIN_SPACE); } catch { return undefined; } })();
+function castFor(profile: { id?: string; voice?: string; characterName?: string } | undefined) {
+  const made = (() => { try { return activeCharacter(ADMIN_SPACE, profile?.id ?? 'main'); } catch { return undefined; } })();
   if (made) return { voice: made.gender, character: made.name, characterLook: made.look };
   return { voice: profile?.voice === 'male' ? 'male' : 'female', character: profile?.characterName || undefined };
 }
