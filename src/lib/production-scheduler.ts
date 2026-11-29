@@ -40,6 +40,17 @@ function readWorkspace(): z.infer<typeof workspaceSchema> | undefined {
 // Every brief that has a posting time and an enabled production profile is put in the render queue by itself,
 // once per draft, so the user never has to press "produce" for each video. Idempotent: a draft that already has a
 // live job is left alone.
+// Failure codes raised before Flow is asked to generate anything, so no credit was spent.
+export const BEFORE_SPEND = new Set(['no_profile', 'flow_not_ready', 'insufficient_credits', 'pilot_not_configured', 'profile_port_missing',
+  'brief_missing', 'invalid_duration', 'too_many_scenes', 'render_not_configured', 'draft_not_scheduled', 'server_not_configured', 'stale_claim']);
+type JobLite = { draftId: string; state: string; error: string | null; creditsCharged?: number | null; createdAt: number };
+// Drafts whose latest job failed after credits were (or may have been) spent.
+export function spentFailures(jobs: JobLite[]) {
+  const latest = new Map<string, JobLite>();
+  for (const job of jobs) { const seen = latest.get(job.draftId); if (!seen || job.createdAt > seen.createdAt) latest.set(job.draftId, job); }
+  return [...latest.values()].filter(job => job.state === 'failed' && (Number(job.creditsCharged ?? 0) > 0 || !BEFORE_SPEND.has(job.error ?? ''))).map(job => job.draftId);
+}
+
 // The scheduler's last pass, so the dashboard can tell "nothing to do" from "it is not running". Kept on globalThis:
 // instrumentation and the route handlers are bundled separately and would otherwise each see their own copy.
 const holder = globalThis as typeof globalThis & { __asikoScheduler?: { lastRun: number | null; error: string | null } };
@@ -50,7 +61,12 @@ export function autoEnqueueScheduledDrafts(now = Date.now()) {
   const data = readWorkspace();
   if (!data) { schedulerState.error = 'workspace_unreadable'; return { created: 0 }; }
   schedulerState.error = null;
-  const queued = new Set(listConnectorJobs(500).filter(job => job.state !== 'failed').map(job => job.draftId));
+  const jobs = listConnectorJobs(500);
+  const queued = new Set(jobs.filter(job => job.state !== 'failed').map(job => job.draftId));
+  // A video whose render failed AFTER Flow charged credits is not tried again by itself: every retry would cost the
+  // same credits again. It waits for "Coba lagi" in the dashboard. Failures before anything was spent (no account
+  // ready, not enough credits, Flow not signed in) are retried automatically.
+  for (const draftId of spentFailures(jobs)) queued.add(draftId);
   const profiles = data.productionProfiles ?? [];
   // Posting times already taken, so a moved draft never lands on top of another one.
   const taken = data.drafts.flatMap(draft => draft.scheduledAt ? [draft.scheduledAt] : []);
@@ -78,7 +94,7 @@ export function autoEnqueueScheduledDrafts(now = Date.now()) {
 
 // Where every upcoming video stands, so the dashboard can say why one has not been made yet.
 export type QueueState = 'queued' | 'rendering' | 'ready' | 'failed' | 'not_queued';
-export type QueueItem = { draftId: string; scheduledAt: string; state: QueueState; reason: string | null };
+export type QueueItem = { draftId: string; scheduledAt: string; state: QueueState; reason: string | null; retry?: boolean };
 export function productionQueue(now = Date.now()): QueueItem[] {
   const data = readWorkspace();
   if (!data) return [];
@@ -91,7 +107,7 @@ export function productionQueue(now = Date.now()): QueueItem[] {
       const live = own.find(job => job.state !== 'failed');
       const base = { draftId: draft.id, scheduledAt: draft.scheduledAt! };
       if (live) return { ...base, state: live.state === 'done' ? 'ready' : live.state === 'queued' ? 'queued' : 'rendering', reason: null } as QueueItem;
-      if (own[0]) return { ...base, state: 'failed', reason: own[0].error ?? 'failed' } as QueueItem;
+      if (own[0]) return { ...base, state: 'failed', reason: own[0].error ?? 'failed', retry: spentFailures(own).length > 0 } as QueueItem;
       const profile = draft.tiktokAccountId ? profiles.find(item => item.accountId === draft.tiktokAccountId) : profiles.find(item => item.enabled);
       // A draft made for a TikTok account that is no longer connected (reconnected with another app, removed)
       // never matches the current account's production settings.

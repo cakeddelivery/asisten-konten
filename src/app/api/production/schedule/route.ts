@@ -4,6 +4,7 @@ import { profileForDraft } from '@/lib/profiles';
 import { activeTikTokAccountId, tiktokAccountIds } from '@/lib/tiktok';
 import { flowClipDurations } from '@/lib/domain';
 import { autoEnqueueScheduledDrafts } from '@/lib/production-scheduler';
+import { ensureScheduledConnectorJob } from '@/lib/connector-jobs';
 import { productionConfigForDraft } from '@/lib/connector-deliver';
 
 function gate(request: Request) {
@@ -24,6 +25,11 @@ export async function POST(request: Request) {
   const profile = context.productionProfiles.find(item => item.accountId === (context.draft.tiktokAccountId ?? '') && item.enabled);
   if (!profile) return Response.json({code: 'production_profile_missing'}, {status: 409, headers: privateHeaders});
   try {
+    // "Coba lagi" after a render that failed once credits were spent: the scheduler does not retry those by itself.
+    if (body?.retry === true) {
+      ensureScheduledConnectorJob(draftId, Number(profile.duration), profile.resolution, [], Math.max(Date.now(), Date.parse(context.draft.scheduledAt)));
+      return Response.json({ ok: true, scheduledAt: context.draft.scheduledAt, queued: 1 }, {headers: privateHeaders});
+    }
     const result = autoEnqueueScheduledDrafts();
     return Response.json({ ok: true, scheduledAt: context.draft.scheduledAt, queued: result.created }, {headers: privateHeaders});
   } catch { return Response.json({code: 'production_schedule_unavailable'}, {status: 503, headers: privateHeaders}); }

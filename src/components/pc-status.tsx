@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { Download, Power, X } from 'lucide-react';
 
-export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'failed' | 'not_queued'; reason: string | null };
+export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'failed' | 'not_queued'; reason: string | null; retry?: boolean };
 export type FlowStatus = {
   code?: string; online?: boolean;
   production?: { requiresPcOn: boolean; message: string };
@@ -57,7 +57,7 @@ export function queueLabel(item: QueueItem | undefined, pc: PcState) {
   if (item.state === 'ready') return { tone: 'ok', text: 'Video siap' };
   if (item.state === 'rendering') return { tone: 'busy', text: 'Sedang dirender' };
   if (item.state === 'queued') return pc === 'off' ? { tone: 'bad', text: 'Menunggu PC' } : pc === 'warn' ? { tone: 'warn', text: 'Menunggu Flow siap' } : { tone: 'warn', text: 'Antre render' };
-  if (item.state === 'failed') return { tone: 'bad', text: 'Gagal: ' + (failNames[item.reason ?? ''] ?? item.reason ?? 'render gagal') };
+  if (item.state === 'failed') return { tone: 'bad', text: 'Gagal: ' + (failNames[item.reason ?? ''] ?? item.reason ?? 'render gagal') + (item.retry ? ' · menunggu “Coba lagi”' : '') };
   return { tone: 'warn', text: 'Belum diproduksi: ' + (waitNames[item.reason ?? ''] ?? 'menunggu') };
 }
 
@@ -128,6 +128,7 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
         {flowAccountsOf(status).map(item => <p key={item.window + item.account}><span>{item.account}</span><small data-tone={item.note ? 'bad' : undefined}>{item.note || (item.credits !== null ? item.credits + ' kredit' : 'kredit belum terbaca')}{item.active ? ' · aktif' : ''}</small></p>)}
       </div>}
       {waiting.some(fixable) && <FixButton ids={waiting.filter(fixable).map(item => item.draftId)}/>}
+      {waiting.filter(item => item.retry).slice(0, 3).map(item => <RetryButton key={item.draftId} id={item.draftId} title={titles[item.draftId] ?? 'video'}/>)}
       {waiting.length > 0 && <div className="pc-pop-list"><b>Video berikutnya</b>
         {waiting.slice(0, 4).map(item => { const label = queueLabel(item, state)!; return <p key={item.draftId}><span>{titles[item.draftId] ?? 'Video'}</span><small data-tone={label.tone}>{new Date(item.scheduledAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', weekday: 'short', hour: '2-digit', minute: '2-digit' })} · {label.text}</small></p>; })}
       </div>}
@@ -144,4 +145,17 @@ export function FixButton({ ids }: { ids: string[] }) {
       {busy ? 'Memperbaiki…' : `Perbaiki ${ids.length} video: pakai akun TikTok profil ini`}</button>
     {error && <p className="compact-help pc-pop-error">Belum berhasil ({error}). Coba lagi.</p>}
   </>;
+}
+
+// A render that failed after Flow charged credits is only tried again on request, since a retry costs credits again.
+export function RetryButton({ id, title }: { id: string; title: string }) {
+  const [state, setState] = useState<'idle' | 'busy' | 'done' | 'error'>('idle');
+  async function retry() {
+    if (!confirm(`Render ulang "${title}"? Ini memakai kredit Flow lagi.`)) return;
+    setState('busy');
+    const response = await fetch('/api/production/schedule', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ draftId: id, retry: true }) }).catch(() => undefined);
+    setState(response?.ok ? 'done' : 'error');
+  }
+  return <button type="button" className="btn btn-outline btn-small" disabled={state === 'busy' || state === 'done'} onClick={retry}>
+    {state === 'done' ? 'Masuk antrean lagi' : state === 'busy' ? 'Memproses…' : state === 'error' ? 'Gagal, coba lagi' : `Coba lagi: ${title}`}</button>;
 }
