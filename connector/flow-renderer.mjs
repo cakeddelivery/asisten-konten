@@ -190,8 +190,38 @@ export function createRenderer(options = {}) {
     } finally { await client.close().catch(() => {}); }
   }
 
+  // One portrait for the Karakter page, drawn by Flow's image model. Flow charges 0 credits for images; max_credits 0
+  // makes the pilot skip the picture (nothing spent) should Flow ever quote a price for it.
+  async function renderImage(prompt, profile) {
+    if (typeof prompt !== "string" || prompt.trim().length < 10) throw fail("prompt_missing");
+    const client = await connect(settings, profile);
+    try {
+      const { flow } = await callTool(client, "flow_status");
+      if (!flow?.signedIn || !flow?.inProject) throw fail("flow_not_ready");
+      const queued = await callTool(client, "flow_generate", { project: "AsKO-karakter", scenes: [{
+        type: "image", aspect_ratio: "3:4", variants: 1, max_credits: 0, retries: 0, prompt: prompt.slice(0, 1500) }] });
+      const ids = (queued?.jobs ?? []).map(item => item.id).filter(Boolean);
+      if (ids.length !== 1) throw fail("flow_queue_failed");
+      let state;
+      for (let attempt = 0; attempt < settings.attempts; attempt++) {
+        state = await callTool(client, "flow_wait", { job_ids: ids, timeout_seconds: settings.waitSeconds });
+        if (state?.finished) break;
+      }
+      const item = (Array.isArray(state?.jobs) ? state.jobs : [])[0];
+      if (!state?.finished || item?.status !== "done") {
+        const reason = item?.error ?? (item?.status === "failed" ? "flow_render_failed" : "flow_render_timeout");
+        throw fail(/polic/i.test(String(reason)) ? "flow_policy_refused" : String(reason).slice(0, 120));
+      }
+      const file = (item.files ?? []).find(name => /\.(png|jpe?g|webp)$/i.test(name));
+      if (!file) throw fail("flow_file_missing");
+      const bytes = await readFile(file);
+      if (!bytes.length) throw fail("flow_file_empty");
+      return { bytes, file, credits: Number.isFinite(item.credits) ? item.credits : 0 };
+    } finally { await client.close().catch(() => {}); }
+  }
+
   function configure(values) { Object.assign(settings, values); }
-  return { render, configure, settings };
+  return { render, renderImage, configure, settings };
 }
 
 export async function readRenderSettings(file) {

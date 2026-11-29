@@ -9,7 +9,10 @@ type Asset = { id: string; kind: 'product' | 'background' | 'video'; target: str
 type Draft = { id: string; brief: {title: string; goal: string; cta: string; duration?:string; resolution?:'360p'|'720p'}; caption: string; scheduledAt?: string; product?: {id: string} };
 type Product = { id: string; name: string };
 type FlowStatus = { profiles: {id:string;status:string;accounts?:{credits:number;account:string}[]}[]; worker: {running:boolean;configured:boolean;renderer:boolean;busy:boolean;lastError:string|null}; code?:string };
-type ProductionJob = { id: string; draftId: string; state: string; error: string | null; creditsEstimated?: number | null; creditsCharged?: number | null };
+type ProductionJob = { id: string; draftId: string; state: string; error: string | null; creditsEstimated?: number | null; creditsCharged?: number | null;
+  billing?: { account?: string; projectUrl?: string; charged?: number | null; estimated?: number } | null };
+// Only Flow's own pages are linked from a render's record.
+const flowLink = (url?: string) => { try { const u = new URL(url ?? ''); return u.protocol === 'https:' && ['flow.google.com', 'labs.google'].includes(u.hostname) ? u.href : undefined; } catch { return undefined; } };
 const photoTypes = ['image/jpeg', 'image/png', 'image/webp'];
 const videoTypes = ['video/mp4', 'video/webm'];
 const jobLabels: Record<string,string> = { queued: 'Dalam antrean', claimed: 'Memulai', running: 'Merender di PC', done: 'Video siap', failed: 'Render gagal' };
@@ -190,6 +193,7 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
             <div className="btn-row"><span className={'pill '+(state==='done'?'pill-ok':state==='failed'?'pill-bad':state?'pill-warn':'')}>{job ? jobLabels[job.state] ?? job.state : 'Menunggu antrean'}</span><span className="pill pill-plain">{draft.brief.duration} detik · {draft.brief.resolution ?? '720p'}</span></div>
             <p className="compact-help">Tayang {wib.format(new Date(draft.scheduledAt!))} WIB · privat</p>
             <p className="result-caption">{draft.caption}</p>
+            {job?.billing?.account && <p className="compact-help">Kredit Flow dari <b>{job.billing.account}</b>{Number.isFinite(job.creditsCharged ?? job.billing.charged) ? ` · ${job.creditsCharged ?? job.billing.charged} kredit` : ''}{flowLink(job.billing.projectUrl) && <> · <a className="text-link" href={flowLink(job.billing.projectUrl)} target="_blank" rel="noopener noreferrer">Buka di Flow</a></>}</p>}
             {job?.error && <p role="alert"><code>{job.error}</code></p>}
             {state === 'done' && !videoUrls[draft.id] && <p><button type="button" className="btn btn-outline btn-small" onClick={() => void previewVideo(draft.id)}>Putar video</button></p>}
           </div>

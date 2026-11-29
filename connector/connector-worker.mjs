@@ -29,11 +29,13 @@ export function createWorker(options = {}) {
 
   async function call(path, body) {
     if (!settings.server) throw Object.assign(new Error("server_not_configured"), { fatal: true });
+    const text = body ? JSON.stringify(body) : undefined;
     const response = await fetch(base() + path, {
       method: body ? "POST" : "GET",
       headers: { "content-type": "application/json", authorization: basic() },
-      body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(20_000),
+      body: text,
+      // A character picture can be several MB: give its upload more time than a status call.
+      signal: AbortSignal.timeout(text && text.length > 1_000_000 ? 180_000 : 20_000),
       redirect: "error",
     });
     return response.json();
@@ -63,7 +65,27 @@ export function createWorker(options = {}) {
     try {
       await report();
       const job = await call("/api/connector/jobs", { action: "claim" });
-      if (!job || job.code === "no_job") { state.lastError = null; return { outcome: "idle" }; }
+      if (!job || job.code === "no_job") {
+        // No video waiting: draw a character picture for the Karakter page, if one was asked for (0 Flow credits).
+        if (config.drawCharacter) {
+          const picture = await call("/api/connector/jobs", { action: "claim_character" }).catch(() => undefined);
+          if (picture?.id) {
+            enterRender();
+            try {
+              const made = await config.drawCharacter(picture.prompt);
+              const saved = await call("/api/connector/jobs", { action: "finish_character", id: picture.id, image: Buffer.from(made.bytes).toString("base64") });
+              if (!saved?.id) throw new Error("character_" + (saved?.error ?? saved?.code ?? "not_saved"));
+              state.lastError = null;
+              return { outcome: "character", id: picture.id };
+            } catch (error) {
+              await call("/api/connector/jobs", { action: "fail_character", id: picture.id, code: String(error?.message ?? "failed").slice(0, 120) }).catch(() => {});
+              state.lastError = "character: " + String(error?.message ?? "failed").slice(0, 80);
+              return { outcome: "character_failed", id: picture.id };
+            } finally { exitRender(); }
+          }
+        }
+        state.lastError = null; return { outcome: "idle" };
+      }
       claimedId = job.id;
       const stop = keepAlive(job.id);
       enterRender();

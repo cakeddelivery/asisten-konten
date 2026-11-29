@@ -107,10 +107,23 @@ export function briefForDraft(draftId: string) {
 
 // The resolution the user chose for this draft's video, so it is rendered, and charged, as they were told it would be.
 // Undefined for a brief saved before resolutions existed.
-export function resolutionForDraft(draftId: string) {
+// Length and resolution of a video: the business profile's production settings (per TikTok account, so each
+// profile/persona can have its own), unless they were changed for this one video, until its render starts.
+function qualityForDraft(draftId: string) {
   try {
-    return (readWorkspace(draftId) ?? {}).draft?.brief.resolution;
+    const value = readWorkspace(draftId);
+    const draft = value?.draft;
+    if (!draft) return undefined;
+    const production = draft.qualityOverride ? undefined : value.productionProfiles.find(item => item.accountId === draft.tiktokAccountId);
+    return { duration: production?.duration ?? draft.brief.duration, resolution: production?.resolution ?? draft.brief.resolution };
   } catch { return undefined; }
+}
+export function durationForDraft(draftId: string) {
+  const value = Number(qualityForDraft(draftId)?.duration);
+  return Number.isInteger(value) && value > 0 ? value : undefined;
+}
+export function resolutionForDraft(draftId: string) {
+  return qualityForDraft(draftId)?.resolution;
 }
 
 // Assembles the clips with the persona's edit style and queues the post for the draft's own schedule.
