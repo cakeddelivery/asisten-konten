@@ -18,6 +18,7 @@ import { AdminUsers } from './admin-users';
 import { AdminReports } from './admin-reports';
 import { BrandingKit } from './branding-kit';
 import { GeminiSettings } from './gemini-settings';
+import { AccountMenu } from './account-menu';
 import { IdeaFinder, type Idea } from './idea-finder';
 import { StudioMedia } from './studio-media';
 import { editStyle } from '@/lib/edit-style';
@@ -41,7 +42,7 @@ type NavItem = { href: string; label: string; short?: string; hint: string; icon
 const navItems: Record<string, NavItem> = {
   overview: { href: '/dashboard', label: 'Beranda', hint: 'Ringkasan hari ini', icon: House },
   brief: { href: '/dashboard/brief', label: 'Buat briefing', short: 'Buat', hint: 'Satu brief jadi video', icon: Plus },
-  review: { href: '/dashboard/review', label: 'Produksi', hint: 'Antrean render dan hasil video', icon: Clapperboard },
+  review: { href: '/dashboard/review', label: 'CCTV Office', short: 'CCTV', hint: 'Pantau tim AI, antrean render, dan hasil video', icon: Clapperboard },
   content: { href: '/dashboard/content', label: 'Draft & caption', hint: 'Tinjau naskah dan caption', icon: FileText },
   schedule: { href: '/dashboard/schedule', label: 'Jadwal', hint: 'Kalender posting', icon: CalendarDays },
   catalog: { href: '/dashboard/catalog', label: 'Produk', hint: 'Katalog dan foto referensi', icon: Package },
@@ -57,18 +58,18 @@ const navItems: Record<string, NavItem> = {
   more: { href: '/dashboard/more', label: 'Lainnya', hint: 'Semua menu', icon: LayoutGrid },
 };
 const sideGroups = [
-  { label: 'Kerja', ids: ['overview', 'brief', 'review', 'content', 'schedule', 'catalog'] },
+  { label: 'Kerja', ids: ['overview', 'review', 'content', 'schedule', 'catalog'] },
   { label: 'Bisnis', ids: ['affiliate', 'billing'] },
-  { label: 'Alat', ids: ['character', 'visual', 'office'] },
+  { label: 'Alat', ids: ['character', 'visual'] },
   { label: 'Akun', ids: ['settings'] },
 ];
 const adminGroup = { label: 'Super admin', ids: ['users', 'reports', 'branding'] };
 const bottomIds = ['overview', 'review', 'brief', 'schedule', 'more'];
-const moreIds = ['content', 'catalog', 'character', 'affiliate', 'billing', 'visual', 'office', 'settings'];
+const moreIds = ['content', 'catalog', 'character', 'affiliate', 'billing', 'visual', 'settings'];
 const adminIds = adminGroup.ids;
 const sectionHints: Record<string, string> = {
   overview: 'Semua pekerjaan Anda di satu tempat.', brief: 'Isi singkat, lalu Asiko mengerjakan sisanya.',
-  review: 'Pantau antrean render dan putar hasil video.', content: 'Naskah dan caption yang siap ditinjau atau sudah terjadwal.',
+  review: 'Pantau semua karyawan AI bekerja, antrean render, dan hasil video.', content: 'Naskah dan caption yang siap ditinjau atau sudah terjadwal.',
   schedule: 'Video yang akan diposting, dalam WIB.', catalog: 'Produk yang dipakai Asiko untuk caption dan video.',
   affiliate: 'Ajak kreator lain dan dapatkan komisi.', billing: 'Pilih paket yang pas dengan ritme konten Anda.',
   visual: 'Foto produk dan latar untuk produksi.', office: 'Lihat tim agent AI bekerja.',
@@ -133,6 +134,17 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
   const [caption, setCaption] = useState('');
   const [showBriefForm, setShowBriefForm] = useState(false);
   const [briefSeed, setBriefSeed] = useState<Idea>();
+  // Akun & koneksi: one view per part, chosen with the tabs or the sidebar (the address keeps the part, e.g. #gemini).
+  const settingsTabs: [string,string][] = [['akun','Identitas'],['gemini','AI Gemini'],['tiktok','TikTok'],...(ops?[['produksi','Produksi akun'],['flow','Google Flow']] as [string,string][]:[]),['profil','Profil bisnis']];
+  const [settingsTab, setSettingsTab] = useState('akun');
+  useEffect(() => {
+    if (section !== 'settings') return;
+    const aliases: Record<string,string> = {'tiktok-accounts-heading':'tiktok','account-production-heading':'produksi','general-settings':'profil','identity-heading':'akun'};
+    const read = () => { const hash = location.hash.slice(1).split('#').pop() ?? ''; const tab = aliases[hash] ?? hash; setSettingsTab(settingsTabs.some(([id]) => id === tab) ? tab : 'akun'); };
+    read();
+    addEventListener('hashchange', read);
+    return () => removeEventListener('hashchange', read);
+  }, [section, ops]); // eslint-disable-line react-hooks/exhaustive-deps
   const [postWhen, setPostWhen] = useState<'auto'|'custom'>('auto');
   async function copyDraftText(value: string, label: string) {
     try {
@@ -463,7 +475,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
   const steps = [
     { title: 'Lengkapi produk', text: 'Caption dan video dibuat dari deskripsi produk. Tanpa produk, hasilnya generik.', href: '/dashboard/catalog', action: 'Tambah produk', done: hasProducts },
     { title: 'Tulis briefing', text: 'Cukup isi topik, manfaat, dan untuk siapa. Sisanya otomatis.', href: '/dashboard/brief', action: 'Buat briefing', done: (demo?.drafts.length ?? 0) > 0 },
-    { title: 'Lihat hasil', text: 'Asiko menulis caption, merender, mengedit, lalu memposting privat sesuai jadwal.', href: '/dashboard/review', action: 'Buka produksi', done: scheduled.length > 0 },
+    { title: 'Lihat hasil', text: 'Asiko menulis caption, merender, mengedit, lalu memposting privat sesuai jadwal.', href: '/dashboard/review', action: 'Buka CCTV Office', done: scheduled.length > 0 },
   ];
   const nextStep = steps.findIndex(step => !step.done);
 
@@ -476,12 +488,11 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           const item=navItems[id]; const Icon=item.icon;
           return <div key={id}>
             <Link href={item.href} className={'side-link'+(id==='brief'?' side-link-cta':'')} aria-current={section===id?'page':undefined}><Icon size={18}/><span>{item.label}</span></Link>
-            {id==='settings'&&section==='settings'&&<div className="side-sub"><Link href="/dashboard/settings#gemini">AI Gemini</Link><Link href="/dashboard/settings#tiktok-accounts-heading">TikTok</Link><Link href="/dashboard/settings#account-production-heading">Produksi akun</Link><Link href="/dashboard/settings#general-settings">Google Flow &amp; profil</Link></div>}
+            {id==='settings'&&section==='settings'&&<div className="side-sub">{settingsTabs.map(([tab,label])=><Link key={tab} href={'/dashboard/settings#'+tab} aria-current={settingsTab===tab?'page':undefined}>{label}</Link>)}</div>}
           </div>;
         })}
       </div>)}</nav>
       <div className="side-foot">
-        <ThemeToggle label/>
         <Link href="/" className="side-link"><ArrowUpRight size={18}/><span>Beranda situs</span></Link>
         {privateMode && <form method="post" action="/api/auth/logout"><button type="submit" className="side-link"><LogOut size={18}/><span>Keluar</span></button></form>}
       </div>
@@ -495,21 +506,23 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
         </div>
         <div className="topbar-right">
           {ops
-            ? <Link href="/dashboard/settings#general-settings" className="status-chip" data-state={flowStatus===undefined?'wait':pcOffline?'off':'ok'} title={flowStatus?.production?.message ?? 'Produksi perlu PC dan Asiko Connector menyala.'}>
+            ? <Link href="/dashboard/settings#profil" className="status-chip" data-state={flowStatus===undefined?'wait':pcOffline?'off':'ok'} title={flowStatus?.production?.message ?? 'Produksi perlu PC dan Asiko Connector menyala.'}>
                 <i/><span>{flowStatus===undefined?'Memeriksa PC…':pcOffline?'PC offline':'PC siap'}</span></Link>
             : !privateMode ? <span className="tag">Ruang kerja lokal</span> : null}
+          {section!=='brief'&&<Link href="/dashboard/brief" className="topbar-add" aria-label="Buat briefing" title="Buat briefing"><Plus size={18}/><span>Briefing</span></Link>}
           <ThemeToggle/>
-          {demo && <Link href="/dashboard/settings" className="topbar-profile"><span className="avatar">{(viewer?.fullName || demo.profile.name).charAt(0).toUpperCase()}</span>{viewer?.username ? '@'+viewer.username : demo.profile.name} <small>· {superAdmin ? 'Super admin' : planName}</small></Link>}
+          {demo && <AccountMenu privateMode={privateMode} name={viewer?.fullName || demo.profile.name} username={viewer?.username || undefined} label={superAdmin ? 'Super admin' : planName}/>}
         </div>
       </header>
       <main className="app-main" id="konten">
       <div className="page" key={section}>
-      <header className="page-head"><div><h1>{title}</h1><p>{sectionHints[section] ?? (privateMode?'Ruang kerja privat Asiko':'Ruang kerja lokal Asiko')}</p></div>{['overview','content'].includes(section)&&<div className="btn-row">{addButton}</div>}</header>
-      {ops && pcOffline && <section className="work-card compact-status" role="status" aria-live="polite"><span className="pill pill-bad">PC atau Connector offline</span><p className="compact-help">{flowStatus?.production?.message ?? 'Produksi perlu PC dan Asiko Connector menyala. Antrean dilanjutkan setelah PC aktif.'}</p><Link className="text-link" href="/dashboard/settings#general-settings">Periksa connector</Link></section>}
+      <header className="page-head"><div><h1>{title}</h1><p>{sectionHints[section] ?? (privateMode?'Ruang kerja privat Asiko':'Ruang kerja lokal Asiko')}</p></div>{section==='content'&&<div className="btn-row">{addButton}</div>}</header>
+      {ops && pcOffline && <section className="work-card compact-status" role="status" aria-live="polite"><span className="pill pill-bad">PC atau Connector offline</span><p className="compact-help">{flowStatus?.production?.message ?? 'Produksi perlu PC dan Asiko Connector menyala. Antrean dilanjutkan setelah PC aktif.'}</p><Link className="text-link" href="/dashboard/settings#profil">Periksa connector</Link></section>}
       {busy&&<p role="status" className="compact-help">Menyimpan…</p>}
       {loadError ? <p role="alert" className="work-notice">{notice || 'Ruang kerja gagal dimuat. Coba muat ulang halaman.'}</p> : !demo ? <p role="status" className="compact-help">Memuat ruang kerja…</p> : <>
         {notice&&<p role="status" className="work-notice">{notice}</p>}
         {section==='review' && <StudioMedia key={section} review={section==='review'} privateMode={privateMode} products={products} drafts={demo.drafts}/>}
+        {section==='review' && <Office agents={teams.flatMap(team=>team.agents)} jobs={demo.drafts.flatMap(item=>item.automatedAt?[{id:item.id,title:item.brief.title,created:item.automatedAt,scheduledAt:item.scheduledAt!,trend:item.trend}]:[])}/>}
         {section==='visual' && <StudioMedia key={section} review={false} privateMode={privateMode} products={products} drafts={demo.drafts}/>}
         {section==='overview'&&<>
           <section className="welcome">
@@ -517,7 +530,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
               <span className="eyebrow" style={{color:'#FF7A33'}}>{upcoming[0]?'Berikutnya tayang':'Halo, '+demo.profile.name}</span>
               <h2>{upcoming[0]?upcoming[0].brief.title:'Siap bikin video berikutnya?'}</h2>
               <p>{upcoming[0]?`${wib.format(new Date(upcoming[0].scheduledAt!))} WIB · ${upcoming[0].brief.duration} detik · posting privat otomatis.`:'Tulis satu brief. Asiko menulis caption, merender video di PC Anda, lalu memposting sesuai jadwal.'}</p>
-              <div className="btn-row"><Link href="/dashboard/brief" className="btn btn-primary"><Plus size={18}/> Buat briefing</Link><Link href="/dashboard/review" className="btn btn-outline">Lihat produksi</Link></div>
+              <div className="btn-row"><Link href="/dashboard/review" className="btn btn-outline">Buka CCTV Office</Link></div>
             </div>
             <div className="welcome-art" style={{['--logo-leg' as string]:'#fff'}}><Monogram size={150}/></div>
           </section>
@@ -547,14 +560,14 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
         {section==='brief'&&!showBriefForm&&<section className="work-card add-product-card"><div><h2>Buat briefing</h2><p>Isi beberapa hal penting. Asiko akan membuat dan menjadwalkan konten.</p></div><button type="button" className="btn btn-primary" onClick={()=>setShowBriefForm(true)}><Plus size={18}/> Buat briefing</button></section>}
         {section==='brief'&&showBriefForm&&<form onSubmit={createBrief} className="work-card form-grid" id="brief-form" key={briefSeed?.title??'blank'}>
           {briefSeed&&<p className="full work-notice">Ide dari Raka: <b>{briefSeed.title}</b>. Ubah isinya bila perlu.</p>}
-          {ops&&tiktokAccountId&&<p className="full compact-help">Akun aktif: <strong>@{tiktokAccount?.username??'TikTok'}</strong> · durasi, resolusi, dan jam posting diatur di <Link className="text-link" href="/dashboard/settings#account-production-heading">Produksi akun</Link>.</p>}
+          {ops&&tiktokAccountId&&<p className="full compact-help">Akun aktif: <strong>@{tiktokAccount?.username??'TikTok'}</strong> · durasi, resolusi, dan jam posting diatur di <Link className="text-link" href="/dashboard/settings#produksi">Produksi akun</Link>.</p>}
           {!privateMode&&<p className="full compact-help">Persona <b>{labels[demo.profile.persona]}</b> · <Link className="text-link" href="/dashboard/settings">Ubah akun</Link></p>}
           <Field label="Topik atau nama produk" name="title" defaultValue={briefSeed?.title} maxLength={100}/>
           <Field label="Manfaat utama untuk pelanggan" name="goal" defaultValue={briefSeed?.goal} maxLength={200}/>
           <Field label="Untuk siapa?" name="audience" defaultValue={briefSeed?.audience} maxLength={200}/>
           <label>Produk <span className="compact-help">(opsional)</span><select name="product"><option value="">Pilih produk</option>{products.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
           <PostTimeField mode={postWhen} setMode={setPostWhen} times={postingTimes}
-            taken={demo.drafts.flatMap(item=>item.scheduledAt?[item.scheduledAt]:[])} settingsHref={ops&&tiktokAccountId?'/dashboard/settings#account-production-heading':undefined}/>
+            taken={demo.drafts.flatMap(item=>item.scheduledAt?[item.scheduledAt]:[])} settingsHref={ops&&tiktokAccountId?'/dashboard/settings#produksi':undefined}/>
           <details className="full"><summary>Lanjutan</summary><div className="form-grid"><Field label="Gaya penyampaian" name="tone" defaultValue="Santai, natural, dan meyakinkan" maxLength={100}/><label>Ajakan<select name="cta">{personaCTAs[demo.profile.persona].map(value=><option key={value}>{value}</option>)}</select></label><Field label="Hal yang harus dihindari" name="restrictions" optional defaultValue="Tidak ada batasan khusus." maxLength={300}/><Field label="Catatan" name="cadence" optional defaultValue="Slot berikutnya" maxLength={150}/>{(!privateMode||!tiktokAccountId)&&<DurationPicker/>}</div></details>
           <p className="full compact-help">{ops||!privateMode?'Asiko membuat caption, video, editing, dan posting privat otomatis di jam yang dipilih.':'Asiko menyimpan caption dan jadwalnya. Video dan posting otomatis berjalan setelah admin mengaktifkan produksi untuk akun Anda.'}</p>
           <div className="btn-row full"><button className="btn btn-primary" type="submit"><Sparkles size={16}/> Mulai produksi</button><button className="btn btn-outline" type="button" onClick={()=>{setShowBriefForm(false);setBriefSeed(undefined)}}>Batal</button></div>
@@ -564,7 +577,6 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           <DraftGrid items={demo.drafts.filter(item=>filter==='all'||(filter==='ready'?!item.scheduledAt:!!item.scheduledAt))} open={openDraft} empty="Belum ada konten untuk status ini."/>
         </section>}
         {section==='schedule'&&<><Agenda items={upcoming} open={setCalendarDraft}/><ContentCalendar items={scheduled} month={calendarMonth} setMonth={setCalendarMonth} open={setCalendarDraft}/></>}
-        {section==='office'&&<Office agents={teams.flatMap(team=>team.agents)} jobs={demo.drafts.flatMap(item=>item.automatedAt?[{id:item.id,title:item.brief.title,created:item.automatedAt,scheduledAt:item.scheduledAt!,trend:item.trend}]:[])}/>}
         {section==='affiliate'&&<section className="work-card"><h2>Program affiliate Asiko</h2><p>Ajak seller, affiliator, atau pemilik usaha lain memakai Asiko. Komisi satu tingkat dari pembayaran pertama referral yang memenuhi syarat.</p>
           <div className="aff-tiles"><div className="aff-tile"><b>1 tingkat</b><span>Komisi dari pembayaran pertama</span></div><div className="aff-tile"><b>7 hari</b><span>Masa tahan komisi</span></div><div className="aff-tile"><b>Rp100.000</b><span>Minimal pencairan</span></div></div>
           {demo.affiliate?<div className="aff-code"><div><span className="compact-help">Kode latihan</span><br/><strong>{demo.affiliate}</strong></div><button type="button" className="btn btn-outline btn-small" onClick={()=>void copyDraftText(demo.affiliate!,'Kode affiliate')}><Copy size={15}/> Salin kode</button></div>:<p><button type="button" className="btn btn-primary" onClick={()=>save({...demo,affiliate:'ASIKO'+crypto.randomUUID().slice(0,8).toUpperCase()})}>Buat kode demo</button></p>}
@@ -576,10 +588,12 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
         {section==='branding'&&superAdmin&&<BrandingKit persona={demo.profile.persona} products={demo.products ?? []} save={async (items: Product[])=>save({...demo,products:[...(demo.products??[]).filter(item=>!items.some((next: Product)=>next.id===item.id)),...items]})}/>}
         {section==='more'&&<>
           <div className="hub">{hubIds.map((key,index)=>{const item=navItems[key];const Icon=item.icon;return <Link key={key} href={item.href} className="hub-link" style={{['--i' as string]:index}}><span className="stat-icon"><Icon size={20}/></span><div><strong>{item.label}</strong><small>{item.hint}</small></div><ChevronRight size={18}/></Link>})}</div>
-          <div className="hub-actions"><ThemeToggle label/><Link href="/" className="btn btn-outline"><ArrowUpRight size={18}/> Beranda situs</Link>{privateMode&&<form method="post" action="/api/auth/logout"><button type="submit" className="btn btn-outline"><LogOut size={18}/> Keluar</button></form>}</div>
+          <div className="hub-actions"><Link href="/" className="btn btn-outline"><ArrowUpRight size={18}/> Beranda situs</Link>{privateMode&&<form method="post" action="/api/auth/logout"><button type="submit" className="btn btn-outline"><LogOut size={18}/> Keluar</button></form>}</div>
         </>}
         {section==='billing'&&<><section className="work-card"><h2>Paket saat ini · {superAdmin?'Super admin (Business)':planName}</h2><p>{demo.drafts.length} dari {currentPlan.videos} video terpakai{viewer?.planUntil?' · berlaku sampai '+new Date(viewer.planUntil).toLocaleDateString('id-ID',{dateStyle:'long'}):''}{viewer?.planSource==='gift'?' · diberikan gratis oleh admin':''}.</p><p className="compact-help">Upgrade lewat transfer bank atau QRIS. Admin mengirim detail pembayaran dan invoice ke WhatsApp dan email akun Anda.</p></section><Pricing compact/></>}
       {section==='settings'&&<div className="settings-stack">
+        <nav className="seg settings-tabs" aria-label="Bagian pengaturan">{settingsTabs.map(([id,label])=><a key={id} href={'#'+id} aria-pressed={settingsTab===id} aria-current={settingsTab===id?'page':undefined}>{label}</a>)}</nav>
+        {settingsTab==='akun'&&<>
           {viewer && viewer.id !== 'owner' && <section className="work-card" aria-labelledby="identity-heading">
             <div className="section-title-row"><div><h2 id="identity-heading">Identitas akun</h2><p className="compact-help">Dipakai untuk login, konfirmasi pembayaran, pengingat, dan invoice.</p></div><Link href="/daftar?next=/dashboard/settings" className="btn btn-outline btn-small">Ubah identitas</Link></div>
             <dl className="facts">
@@ -588,7 +602,13 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
               <div><dt>Paket</dt><dd>{superAdmin ? 'Super admin · semua fitur Business' : planName + (viewer.planUntil ? ' · sampai ' + new Date(viewer.planUntil).toLocaleDateString('id-ID',{dateStyle:'medium'}) : '')}</dd></div>
             </dl>
           </section>}
+          {(!viewer || viewer.id === 'owner') && <section className="work-card"><h2>Login cadangan pemilik</h2><p>Anda masuk dengan login owner. Identitas akun diatur saat masuk dengan Google.</p></section>}
+          <details className="work-card"><summary>Riwayat akses dukungan</summary><p>Belum ada aktivitas.</p></details>
+        </>}
+        {settingsTab==='gemini'&&<>
           {privateMode && <GeminiSettings/>}
+        </>}
+        {settingsTab==='tiktok'&&<>
           {!ops && privateMode && <section className="work-card"><h2>TikTok & produksi otomatis</h2><p>Koneksi akun TikTok, render video lewat Google Flow, dan posting otomatis untuk akun Anda diaktifkan oleh admin Asiko. Hubungi admin lewat WhatsApp yang terdaftar untuk mengaktifkannya.</p></section>}
           {(ops || !privateMode) && <section className="work-card" aria-labelledby="tiktok-accounts-heading">
             <h2 id="tiktok-accounts-heading">Akun TikTok</h2>
@@ -612,6 +632,14 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
             {ops && tiktokResult === 'failed' && <p role="status">Koneksi TikTok gagal. Periksa pengaturan Login Kit dan coba lagi.</p>}
             {disconnectError && <p role="alert">Sambungan TikTok gagal diputuskan. Coba lagi.</p>}
           </section>}
+          {ops && <details className="work-card"><summary>Pengaturan lanjutan akun</summary>
+            <p>Kirim MP4 sendiri ke kotak masuk akun aktif, atau jadwalkan posting privat tanpa antrean otomatis.</p>
+            <TikTokUpload canUpload={tiktok === 'connected' && !!tiktokAccount?.canUpload}
+              disabled={connectingTikTok || disconnectingTikTok} onBusy={setUploadingTikTok}/>
+            <TikTokSchedule/>
+          </details>}
+        </>}
+        {settingsTab==='produksi'&&<>
           {ops && tiktokAccountId && <section className="work-card" aria-labelledby="account-production-heading">
             <h2 id="account-production-heading">Produksi akun ini</h2>
             <p className="compact-help">Atur jumlah posting, durasi, dan resolusi. Asiko mengerjakan sisanya otomatis.</p>
@@ -619,22 +647,10 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
               current={demo.productionProfiles?.find(item => item.accountId === tiktokAccountId)}
               save={profile => save({...demo, productionProfiles: [...(demo.productionProfiles ?? []).filter(item => item.accountId !== profile.accountId), profile]})}/>
           </section>}
-          {ops && <details className="work-card"><summary>Pengaturan lanjutan akun</summary>
-            <p>Kirim MP4 sendiri ke kotak masuk akun aktif, atau jadwalkan posting privat tanpa antrean otomatis.</p>
-            <TikTokUpload canUpload={tiktok === 'connected' && !!tiktokAccount?.canUpload}
-              disabled={connectingTikTok || disconnectingTikTok} onBusy={setUploadingTikTok}/>
-            <TikTokSchedule/>
-          </details>}
-          <details id="general-settings" className="work-card"><summary>{ops?'Pengaturan umum · berlaku untuk semua akun TikTok':'Profil bisnis'}</summary>
-          <p className="compact-help">{ops?'Profil bisnis dan pool Google Flow dipakai bersama oleh semua akun TikTok.':'Nama usaha dan jenisnya menentukan gaya caption dan ajakan di video.'}</p>
-          <form className="form-grid" onSubmit={storeProfile}>
-            <h2 className="full">Profil</h2><Field label="Nama profil" name="name" defaultValue={demo.profile.name} maxLength={80}/>
-            <label>Persona<select name="persona" defaultValue={demo.profile.persona}>{Object.entries(labels).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
-            <label>Kategori UMKM<select name="category" defaultValue={demo.profile.category}><option value="">Pilih kategori</option>{['Kuliner','Fashion','Kecantikan','Kesehatan','Kerajinan','Otomotif','Rumah Tangga','Pendidikan','Hospitality','Retail Lokal','Lainnya'].map(item=><option key={item}>{item}</option>)}</select></label>
-            <Field label="Alamat outlet (UMKM)" name="address" defaultValue={demo.profile.address} optional maxLength={200}/>
-            <Field label="Jam buka (UMKM)" name="hours" defaultValue={demo.profile.hours} optional maxLength={100}/>
-            <p className="full">Zona waktu · Asia/Jakarta</p><button type="submit" className="btn btn-dark">Simpan profil</button>
-          </form>
+          {ops && !tiktokAccountId && <section className="work-card"><h2>Produksi akun</h2><p>Sambungkan akun TikTok dulu. Setelah itu, jumlah video per hari, durasi, resolusi, dan jam posting diatur di sini.</p><p><a className="text-link" href="#tiktok">Buka TikTok</a></p></section>}
+        </>}
+        {settingsTab==='flow'&&<section className="work-card" aria-labelledby="flow-heading"><h2 id="flow-heading">Google Flow</h2>
+          <p className="compact-help">Pool akun Google Flow dipakai bersama oleh semua akun TikTok untuk merender video di PC Anda.</p>
           {(ops || !privateMode) && <><FlowPool accounts={demo.flowAccounts ?? []} busy={busy} connectHref={flowConnectHref}
             save={flowAccounts=>save({...demo,flowAccounts})}/>
           <div className="integration-row">
@@ -642,9 +658,18 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
               <span className="integration-status">{flowPilot ? 'Penghubung lokal dikonfigurasi' : 'Penghubung belum aktif'}</span></div>
           </div>
           {ops&&<p className="compact-help">Produksi memerlukan PC dan Asiko Connector menyala.</p>}</>}
-          </details>
-          <section className="work-card"><h2>Karakter</h2><p>Wajah dan suara video diatur di menu Karakter.</p><p><Link className="text-link" href="/dashboard/character">Buka Karakter <ArrowUpRight size={16} aria-hidden="true"/></Link></p></section>
-          <details className="work-card"><summary>Riwayat akses dukungan</summary><p>Belum ada aktivitas.</p></details>
+        </section>}
+        {settingsTab==='profil'&&<section className="work-card" aria-labelledby="profile-heading"><h2 id="profile-heading">Profil bisnis</h2>
+          <p className="compact-help">{ops?'Berlaku untuk semua akun TikTok. ':''}Nama usaha dan jenisnya menentukan gaya caption dan ajakan di video.</p>
+          <form className="form-grid" onSubmit={storeProfile}>
+            <Field label="Nama profil" name="name" defaultValue={demo.profile.name} maxLength={80}/>
+            <label>Persona<select name="persona" defaultValue={demo.profile.persona}>{Object.entries(labels).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
+            <label>Kategori UMKM<select name="category" defaultValue={demo.profile.category}><option value="">Pilih kategori</option>{['Kuliner','Fashion','Kecantikan','Kesehatan','Kerajinan','Otomotif','Rumah Tangga','Pendidikan','Hospitality','Retail Lokal','Lainnya'].map(item=><option key={item}>{item}</option>)}</select></label>
+            <Field label="Alamat outlet (UMKM)" name="address" defaultValue={demo.profile.address} optional maxLength={200}/>
+            <Field label="Jam buka (UMKM)" name="hours" defaultValue={demo.profile.hours} optional maxLength={100}/>
+            <p className="full">Zona waktu · Asia/Jakarta</p><button type="submit" className="btn btn-dark">Simpan profil</button>
+          </form>
+        </section>}
         </div>}
       </>}
       {draft&&demo&&<Modal title={draft.brief.title} onClose={()=>{setActiveDraft(undefined);setNotice('');setManualCopy(undefined)}} wide>

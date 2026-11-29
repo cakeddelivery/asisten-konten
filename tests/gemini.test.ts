@@ -16,7 +16,9 @@ import { buildScenes } from '../connector/flow-prompt.mjs';
 
 const origin = 'https://asiko.example';
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
-const keyA = 'AIzaSy' + 'A'.repeat(33), keyB = 'AIzaSy' + 'B'.repeat(33), bad = 'AIzaSy' + 'X'.repeat(33);
+const keyA = 'AIzaSy' + 'A'.repeat(33), keyB = 'AIzaSy' + 'B'.repeat(33), bad = 'AIzaSy' + 'X'.repeat(33), disabled = 'AIzaSy' + 'D'.repeat(33);
+// Google's newer key formats can contain dots; Asiko must not reject them itself.
+const dotted = 'AQ.Ab8RN6' + 'k'.repeat(40);
 
 // A stand-in for Google's Gemini API: it records which key and model every call used.
 type Call = { url: string; key: string | null; body: Record<string, unknown> | undefined };
@@ -28,7 +30,8 @@ function fakeGemini(t: { after: (fn: () => void) => void }, answer: (call: Call)
     if (!url.startsWith('https://generativelanguage.googleapis.com/')) return real(input, init);
     const call = { url, key: new Headers(init?.headers).get('x-goog-api-key'), body: init?.body ? JSON.parse(String(init.body)) : undefined };
     calls.push(call);
-    if (call.key === bad) return Response.json({ error: { status: 'INVALID_ARGUMENT', message: 'API key not valid. Please pass a valid API key.' } }, { status: 400 });
+    if (call.key === bad) return Response.json({ error: { status: 'INVALID_ARGUMENT', message: 'API key not valid. Please pass a valid API key.', details: [{ reason: 'API_KEY_INVALID' }] } }, { status: 400 });
+    if (call.key === disabled) return Response.json({ error: { status: 'PERMISSION_DENIED', message: 'Generative Language API has not been used in project 123 before or it is disabled.', details: [{ reason: 'SERVICE_DISABLED' }] } }, { status: 403 });
     if (url.includes('/models?')) return Response.json({ models: [
       { name: 'models/gemini-2.5-flash', displayName: 'Gemini 2.5 Flash', supportedGenerationMethods: ['generateContent'] },
       { name: 'models/gemini-3-pro-preview', displayName: 'Gemini 3 Pro', supportedGenerationMethods: ['generateContent'] },
@@ -71,9 +74,16 @@ test('each account connects its OWN key: verified with Google, stored encrypted,
   const db = env(t);
   const calls = fakeGemini(t, () => text('{}'));
   const a = person('g-a', 'a@example.com', 'akun.a');
+  const otherPerson = person('g-b', 'b@example.com', 'akun.b');
+  const fresh = person('g-b2', 'b2@example.com', 'akun.b2');
+  const other0 = () => fresh;
   const refused = await aiConnect(json('/api/account/ai', 'PUT', a.headers, { key: bad }));
   assert.equal(refused.status, 400);
-  assert.match((await refused.json()).message, /ditolak Google/);
+  const refusal = await refused.json();
+  assert.equal(refusal.code, 'invalid_key');
+  assert.match(refusal.detail, /API key not valid/, 'Google\'s own reason is shown');
+  assert.equal((await (await aiConnect(json('/api/account/ai', 'PUT', a.headers, { key: 'abc def' }))).json()).code, 'key_format', 'a broken paste is caught before Google');
+  assert.equal((await (await aiConnect(json('/api/account/ai', 'PUT', a.headers, { key: disabled }))).json()).code, 'api_disabled');
   const response = await aiConnect(json('/api/account/ai', 'PUT', a.headers, { key: keyA }));
   assert.equal(response.status, 200);
   const status = await response.json();
@@ -88,8 +98,9 @@ test('each account connects its OWN key: verified with Google, stored encrypted,
   assert.equal((await aiModels(json('/api/account/ai', 'PATCH', a.headers, { textModel: 'gemini-3-pro-preview' }))).status, 200);
   assert.equal(geminiStatus(spaceOf(a.account)).connected && (geminiStatus(spaceOf(a.account)) as { textModel: string }).textModel, 'gemini-3-pro-preview');
   assert.equal((await aiModels(json('/api/account/ai', 'PATCH', a.headers, { textModel: '../x' }))).status, 422);
-  assert.ok(calls.every(call => call.key === keyA || call.key === bad));
-  const other = person('g-b', 'b@example.com', 'akun.b');
+  assert.ok(calls.every(call => [keyA, bad, disabled].includes(call.key ?? '')));
+  assert.equal((await aiConnect(json('/api/account/ai', 'PUT', other0().headers, { key: dotted }))).status, 200, 'a key with dots reaches Google and connects');
+  const other = otherPerson;
   assert.equal((await (await aiStatus(json('/api/account/ai', 'GET', other.headers))).json()).connected, false, 'another account does not get A\'s key');
 });
 

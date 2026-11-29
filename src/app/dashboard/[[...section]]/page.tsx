@@ -18,6 +18,8 @@ export default async function Dashboard({ params, searchParams }: {
   const path = '/dashboard' + (section.length ? '/' + section.join('/') : '');
   // proxy.ts already sends a browser without a session to /login; this keeps the page closed if it is reached anyway.
   const account = mode === 'private' ? currentAccount(await headers()) : undefined;
+  // Virtual office is now part of CCTV Office (the production page).
+  if (section[0] === 'office') redirect('/dashboard/review');
   if (mode === 'private' && !account) redirect('/login?next=' + encodeURIComponent(path));
   if (account && !profileComplete(account)) redirect('/daftar?next=' + encodeURIComponent(path));
   const admin = mode !== 'private' || account?.role === 'super_admin';

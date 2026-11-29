@@ -13,13 +13,17 @@ const base = () => (process.env.ASIKO_GEMINI_BASE ?? 'https://generativelanguage
 export const ADMIN_SPACE = 'admin';
 export const spaceOf = (account: Pick<Account, 'id' | 'role'>) => account.role === 'super_admin' ? ADMIN_SPACE : account.id;
 
-export type GeminiErrorCode = 'not_connected' | 'invalid_key' | 'quota' | 'model_missing' | 'blocked' | 'empty' | 'unavailable';
+export type GeminiErrorCode = 'not_connected' | 'key_format' | 'invalid_key' | 'api_disabled' | 'key_restricted' | 'location' | 'quota' | 'model_missing' | 'blocked' | 'empty' | 'unavailable';
 export class GeminiError extends Error {
   constructor(public code: GeminiErrorCode, public detail = '') { super(code); }
 }
 export const geminiMessages: Record<GeminiErrorCode, string> = {
   not_connected: 'Gemini belum tersambung. Masukkan API key di Akun & koneksi.',
-  invalid_key: 'API key Gemini ditolak Google. Periksa atau buat key baru di Google AI Studio.',
+  key_format: 'Itu bukan API key yang utuh. Salin ulang key dari Google AI Studio (tombol salin di samping key), tanpa spasi atau baris baru.',
+  invalid_key: 'Google menyatakan API key ini tidak valid. Buat key baru di Google AI Studio, lalu tempel lagi.',
+  api_disabled: 'Gemini API belum aktif di project Google Cloud pemilik key ini. Buat key dari Google AI Studio (aistudio.google.com/apikey), atau aktifkan "Generative Language API" di project itu.',
+  key_restricted: 'Key ini dibatasi sehingga tidak boleh memanggil Gemini API. Di Google Cloud → Credentials, ubah pembatasan API key agar mengizinkan "Generative Language API", atau buat key baru di Google AI Studio.',
+  location: 'Google menolak karena lokasi server Asiko tidak didukung Gemini API. Pindahkan server ke wilayah yang didukung atau hubungi admin Asiko.',
   quota: 'Batas pemakaian Gemini di akun Google Anda sedang habis. Coba lagi nanti atau pilih model lain.',
   model_missing: 'Model yang dipilih tidak tersedia untuk key ini. Pilih model lain di Akun & koneksi.',
   blocked: 'Gemini menolak permintaan ini karena aturan keamanannya. Ubah kata-katanya lalu coba lagi.',
@@ -52,7 +56,8 @@ function table<T>(work: (db: DatabaseSync) => T) {
 export type GeminiModel = { id: string; label: string };
 export type GeminiStatus = { connected: false } | { connected: true; hint: string; textModel: string; imageModel: string; connectedAt: number };
 
-export const validKeyShape = (value: string) => /^[A-Za-z0-9_-]{30,120}$/.test(value);
+// Any printable key without spaces: Google's key formats change, so Google itself decides whether a key is valid.
+export const validKeyShape = (value: string) => /^[\x21-\x7e]{20,200}$/.test(value);
 const validModelId = (value: string) => /^[a-z0-9][a-z0-9.\-]{2,80}$/.test(value);
 
 async function call(key: string, path: string, init: { method?: string; body?: unknown; timeout?: number } = {}) {
@@ -68,8 +73,14 @@ async function call(key: string, path: string, init: { method?: string; body?: u
   if (response.ok) return data as Record<string, unknown>;
   const message = data?.error?.message ?? '';
   const status = data?.error?.status ?? '';
+  // Google says why in error.details[].reason; that decides what the person has to fix.
+  const reasons = JSON.stringify((data?.error as { details?: unknown } | undefined)?.details ?? []);
   if (response.status === 429 || status === 'RESOURCE_EXHAUSTED') throw new GeminiError('quota', message);
-  if (/api key/i.test(message) || response.status === 401 || response.status === 403) throw new GeminiError('invalid_key', message);
+  if (/SERVICE_DISABLED|has not been used in project|is disabled/i.test(reasons + message)) throw new GeminiError('api_disabled', message);
+  if (/API_KEY_SERVICE_BLOCKED|API_KEY_HTTP_REFERRER_BLOCKED|API_KEY_IP_ADDRESS_BLOCKED|are blocked/i.test(reasons + message)) throw new GeminiError('key_restricted', message);
+  if (/location is not supported/i.test(message) || (status === 'FAILED_PRECONDITION' && /location|region|country/i.test(message))) throw new GeminiError('location', message);
+  if (/API_KEY_INVALID|api key not valid|api key expired/i.test(reasons + message) || response.status === 401) throw new GeminiError('invalid_key', message);
+  if (response.status === 403) throw new GeminiError('key_restricted', message);
   if (response.status === 404) throw new GeminiError('model_missing', message);
   throw new GeminiError(response.status >= 500 ? 'unavailable' : 'blocked', message);
 }
@@ -102,7 +113,7 @@ export function defaultModels(models: { text: GeminiModel[]; image: GeminiModel[
 
 export async function connectGemini(space: string, rawKey: string, now = Date.now()) {
   const key = rawKey.trim();
-  if (!validKeyShape(key)) throw new GeminiError('invalid_key');
+  if (!validKeyShape(key)) throw new GeminiError('key_format');
   const models = await listModels(key);
   if (!models.text.length) throw new GeminiError('model_missing');
   const chosen = defaultModels(models);

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { USER_COOKIE, USER_SESSION_SECONDS, createUserSession, getAccount, saveIdentity } from '@/lib/accounts';
+import { createUserSession, getAccount, saveIdentity } from '@/lib/accounts';
+import { signInKeepingOthers } from '@/lib/account-sessions';
 import { accessMode, currentAccount, privateHeaders } from '@/lib/private-access';
 
 const reply = (data: unknown, status = 200) => NextResponse.json(data, { status, headers: privateHeaders });
@@ -19,6 +20,6 @@ export async function POST(request: Request) {
   const response = reply({ ok: true });
   // A new password changed the session version; this browser stays signed in with a fresh cookie.
   const session = createUserSession(updated);
-  if (session) response.cookies.set(USER_COOKIE, session, { httpOnly: true, secure: (process.env.ASKO_PRIVATE_ORIGIN ?? '').startsWith('https:'), sameSite: 'lax', path: '/', maxAge: USER_SESSION_SECONDS });
+  if (session) signInKeepingOthers(response, request.headers, session, updated.id);
   return response;
 }

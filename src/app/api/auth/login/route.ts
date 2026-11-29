@@ -28,7 +28,7 @@ export async function POST(request: Request) {
     if (!account) { recordSignInFailure(address); return back('invalid'); }
     clearSignInFailures(address);
     if (account.status !== 'active') return back('suspended');
-    return signedInResponse(account, next);
+    return signedInResponse(account, next, request.headers);
   }
   clearSignInFailures(address);
   const session = createSession();
