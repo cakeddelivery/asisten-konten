@@ -177,3 +177,25 @@ test('a render that failed after Flow charged credits is not rendered again by i
   assert.equal(count(), 3, '"Coba lagi" queues it once more');
   assert.deepEqual(productionQueue().map(item => item.state), ['queued']);
 });
+
+test('a video takes its profile\'s duration and resolution, unless it was changed for that video alone', async t => {
+  const { origin, owner } = setup(t);
+  const { PUT } = await import('../src/app/dashboard/workspace-data/route');
+  const { durationForDraft, resolutionForDraft } = await import('../src/lib/connector-deliver');
+  const headers = { ...owner, origin, 'content-type': 'application/json' };
+  const brief = { title: 'Sewa', persona: 'SELLER', goal: 'x', audience: 'y', tone: 'Santai', duration: '30', resolution: '720p', restrictions: '-', cadence: '-', cta: 'Keranjang kuning' };
+  const when = new Date(Date.now() + 3 * 3_600_000).toISOString();
+  const a = '9a9a9a9a-9a9a-49a9-89a9-9a9a9a9a9a9a', b = '9b9b9b9b-9b9b-49b9-89b9-9b9b9b9b9b9b', c = '9c9c9c9c-9c9c-49c9-89c9-9c9c9c9c9c9c';
+  assert.equal((await PUT(new Request(origin + '/dashboard/workspace-data', { method: 'PUT', headers, body: JSON.stringify({ version: 0, data: {
+    profile: { name: 'Riwa', persona: 'SELLER', category: 'Kuliner', address: '', hours: '' }, products: [],
+    productionProfiles: [
+      { accountId: 'akun-a', videosPerDay: 1, duration: '10', resolution: '360p', recommendedTimes: ['19:00'], enabled: true },
+      { accountId: 'akun-b', videosPerDay: 1, duration: '20', resolution: '720p', recommendedTimes: ['12:00'], enabled: true }],
+    drafts: [
+      { id: a, caption: 'a', scheduledAt: when, tiktokAccountId: 'akun-a', brief },
+      { id: b, caption: 'b', scheduledAt: new Date(Date.parse(when) + 60_000 * 5).toISOString(), tiktokAccountId: 'akun-b', brief },
+      { id: c, caption: 'c', scheduledAt: new Date(Date.parse(when) + 60_000 * 10).toISOString(), tiktokAccountId: 'akun-a', brief: { ...brief, duration: '15' }, qualityOverride: true }] } }) }))).status, 200);
+  assert.deepEqual([durationForDraft(a), resolutionForDraft(a)], [10, '360p'], 'profile A');
+  assert.deepEqual([durationForDraft(b), resolutionForDraft(b)], [20, '720p'], 'profile B has its own');
+  assert.deepEqual([durationForDraft(c), resolutionForDraft(c)], [15, '720p'], 'changed for this video alone');
+});

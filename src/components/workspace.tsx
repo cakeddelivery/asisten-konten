@@ -36,7 +36,7 @@ import { workspaceSchema, safeTarget, type WorkspaceData } from '@/lib/workspace
 
 export type Viewer = { id: string; role: 'super_admin' | 'user'; plan: 'FREE'|'BASIC'|'PRO'|'BUSINESS'; username: string; fullName: string;
   email: string; whatsapp: string; planUntil: number | null; planSource: 'free' | 'paid' | 'gift' };
-type Draft = { id: string; brief: Brief; caption: string; scheduledAt?: string; tiktokAccountId?: string; direction?: {lines: string[]; product_notes: string}; product?: Product; automatedAt?: number; trend?: boolean };
+type Draft = { id: string; brief: Brief; caption: string; scheduledAt?: string; tiktokAccountId?: string; direction?: {lines: string[]; product_notes: string}; product?: Product; automatedAt?: number; trend?: boolean; qualityOverride?: boolean };
 type Profile = { name: string; persona: string; category: string; address: string; hours: string; voice?: string; characterName?: string };
 type Demo = { profile: Profile; drafts: Draft[]; plan?: 'FREE'|'BASIC'|'PRO'|'BUSINESS'; affiliate?: string; products?: Product[]; flowAccounts?: WorkspaceData['flowAccounts']; production?: WorkspaceData['production']; productionProfiles?: WorkspaceData['productionProfiles']; profiles?: WorkspaceData['profiles']; activeProfileId?: string };
 // voice: who speaks in this account's videos (the character). Stored with the profile, so every draft follows it.
@@ -142,7 +142,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
   const [showBriefForm, setShowBriefForm] = useState(false);
   const [briefSeed, setBriefSeed] = useState<Idea>();
   // Akun & koneksi: one view per part, chosen with the tabs or the sidebar (the address keeps the part, e.g. #gemini).
-  const settingsTabs: [string,string][] = [['akun','Identitas'],['gemini','AI Gemini'],['tiktok','TikTok'],...(ops?[['produksi','Produksi akun'],['flow','Google Flow']] as [string,string][]:[]),['profil','Profil bisnis']];
+  const settingsTabs: [string,string][] = [['akun','Identitas'],['gemini','AI Gemini'],['tiktok','TikTok'],...(ops?[['produksi','Produksi profil'],['flow','Google Flow']] as [string,string][]:[]),['profil','Profil bisnis']];
   const [settingsTab, setSettingsTab] = useState('akun');
   useEffect(() => {
     if (section !== 'settings') return;
@@ -343,7 +343,14 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
   }
   const title = navItems[section]?.label ?? 'Asiko';
   const addButton = <Link href="/dashboard/brief" className="btn btn-primary"><Plus size={18}/> Briefing baru</Link>;
-  const scheduled = demo?.drafts.filter(draft => draft.scheduledAt) ?? [];
+  // What a video will really be made at: its profile's production settings, unless changed for that video alone
+  // (the same rule the server uses when the connector renders it).
+  const effective = (draft: Draft): Draft => {
+    if (draft.qualityOverride) return draft;
+    const own = demo?.productionProfiles?.find(item => item.accountId === draft.tiktokAccountId);
+    return own ? {...draft, brief: {...draft.brief, duration: own.duration, resolution: own.resolution}} : draft;
+  };
+  const scheduled = (demo?.drafts.filter(draft => draft.scheduledAt) ?? []).map(effective);
   const upcoming = [...scheduled].filter(item => Date.parse(item.scheduledAt!) > Date.now() - 3_600_000)
     .sort((a, b) => Date.parse(a.scheduledAt!) - Date.parse(b.scheduledAt!));
   const [calendarMonth,setCalendarMonth]=useState(()=>new Date());
@@ -563,9 +570,9 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
       {busy&&<p role="status" className="compact-help">Menyimpan…</p>}
       {loadError ? <p role="alert" className="work-notice">{notice || 'Ruang kerja gagal dimuat. Coba muat ulang halaman.'}</p> : !demo ? <p role="status" className="compact-help">Memuat ruang kerja…</p> : <>
         {notice&&<p role="status" className="work-notice">{notice}</p>}
-        {section==='review' && <StudioMedia key={section} review={section==='review'} privateMode={privateMode} products={products} drafts={demo.drafts}/>}
+        {section==='review' && <StudioMedia key={section} review={section==='review'} privateMode={privateMode} products={products} drafts={demo.drafts.map(effective)}/>}
         {section==='review' && <Office agents={teams.flatMap(team=>team.agents)} jobs={demo.drafts.flatMap(item=>item.automatedAt?[{id:item.id,title:item.brief.title,created:item.automatedAt,scheduledAt:item.scheduledAt!,trend:item.trend}]:[])}/>}
-        {section==='visual' && (privateMode ? <BackgroundLibrary profileName={demo.profile.name}/> : <StudioMedia key={section} review={false} privateMode={privateMode} products={products} drafts={demo.drafts}/>)}
+        {section==='visual' && (privateMode ? <BackgroundLibrary profileName={demo.profile.name}/> : <StudioMedia key={section} review={false} privateMode={privateMode} products={products} drafts={demo.drafts.map(effective)}/>)}
         {section==='overview'&&<>
           <section className="welcome">
             <div>
@@ -604,7 +611,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
         {section==='brief'&&!showBriefForm&&<section className="work-card add-product-card"><div><h2>Buat briefing</h2><p>Isi beberapa hal penting. Asiko akan membuat dan menjadwalkan konten.</p></div><button type="button" className="btn btn-primary" onClick={()=>setShowBriefForm(true)}><Plus size={18}/> Buat briefing</button></section>}
         {section==='brief'&&showBriefForm&&<form onSubmit={createBrief} className="work-card form-grid" id="brief-form" key={briefSeed?.title??'blank'}>
           {briefSeed&&<p className="full work-notice">Ide dari Raka: <b>{briefSeed.title}</b>. Ubah isinya bila perlu.</p>}
-          {ops&&tiktokAccountId&&<p className="full compact-help">Akun aktif: <strong>@{tiktokAccount?.username??'TikTok'}</strong> · durasi, resolusi, dan jam posting diatur di <Link className="text-link" href="/dashboard/settings#produksi">Produksi akun</Link>.</p>}
+          {ops&&tiktokAccountId&&<p className="full compact-help">Akun aktif: <strong>@{tiktokAccount?.username??'TikTok'}</strong> · durasi, resolusi, dan jam posting mengikuti <Link className="text-link" href="/dashboard/settings#produksi">Produksi profil</Link>.</p>}
           {!privateMode&&<p className="full compact-help">Persona <b>{labels[demo.profile.persona]}</b> · <Link className="text-link" href="/dashboard/settings">Ubah akun</Link></p>}
           <Field label="Topik atau nama produk" name="title" defaultValue={briefSeed?.title} maxLength={100}/>
           <Field label="Manfaat utama untuk pelanggan" name="goal" defaultValue={briefSeed?.goal} maxLength={200}/>
@@ -685,11 +692,17 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
         </>}
         {settingsTab==='produksi'&&<>
           {ops && tiktokAccountId && <section className="work-card" aria-labelledby="account-production-heading">
-            <h2 id="account-production-heading">Produksi akun ini</h2>
-            <p className="compact-help">Atur jumlah posting, durasi, dan resolusi. Asiko mengerjakan sisanya otomatis.</p>
+            <h2 id="account-production-heading">Produksi profil · {demo.profile.name}</h2>
+            <p className="compact-help">Khusus profil ini{tiktokAccount?.username ? ` (@${tiktokAccount.username})` : ''}: setiap profil punya jumlah posting, durasi, resolusi, dan jam sendiri sesuai personanya. Durasi dan resolusi berlaku untuk semua konten profil ini yang belum dirender, kecuali konten yang diatur sendiri di Jadwal.</p>
             <TikTokProductionProfile accountId={tiktokAccountId}
               current={demo.productionProfiles?.find(item => item.accountId === tiktokAccountId)}
-              save={profile => save({...demo, productionProfiles: [...(demo.productionProfiles ?? []).filter(item => item.accountId !== profile.accountId), profile]})}/>
+              save={profile => save({...demo, productionProfiles: [...(demo.productionProfiles ?? []).filter(item => item.accountId !== profile.accountId), profile],
+                // Videos of this profile that follow its settings (not changed one by one) and are not rendered yet take the new values.
+                drafts: demo.drafts.map(item => {
+                  const state = queueOf.get(item.id)?.state;
+                  const follows = !item.qualityOverride && (!item.tiktokAccountId || item.tiktokAccountId === profile.accountId) && state !== 'rendering' && state !== 'ready';
+                  return follows ? {...item, brief: {...item.brief, duration: profile.duration, resolution: profile.resolution}} : item;
+                })})}/>
           </section>}
           {ops && !tiktokAccountId && <section className="work-card"><h2>Produksi akun</h2><p>Sambungkan akun TikTok dulu. Setelah itu, jumlah video per hari, durasi, resolusi, dan jam posting diatur di sini.</p><p><a className="text-link" href="#tiktok">Buka TikTok</a></p></section>}
         </>}
@@ -752,12 +765,14 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
         </form>
       </Modal>}
       {calendarDraft&&<Modal title={calendarDraft.brief.title} onClose={()=>setCalendarDraft(undefined)} wide><div className="result"><VideoThumb draftId={calendarDraft.id} title={calendarDraft.brief.title} productId={calendarDraft.product?.id} duration={calendarDraft.brief.duration+' dtk'}/><div className="draft-preview"><strong>Jadwal posting</strong><p>{calendarDraft.scheduledAt&&wib.format(new Date(calendarDraft.scheduledAt))} WIB</p><p className="caption-preview">{calendarDraft.caption}</p><p>Video dibuat dan diposting privat otomatis.</p>
-        {(()=>{const queued=queueOf.get(calendarDraft.id);const locked=queued?.state==='rendering'||queued?.state==='ready';return <form className="draft-quality" onSubmit={async event=>{event.preventDefault();const form=new FormData(event.currentTarget);const duration=String(form.get('duration'));const resolution=form.get('resolution')==='360p'?'360p':'720p';const next={...calendarDraft,brief:{...calendarDraft.brief,duration,resolution}} as Draft;if(demo&&await save({...demo,drafts:demo.drafts.map(item=>item.id===next.id?next:item)})){setCalendarDraft(next);setNotice('Durasi dan resolusi diperbarui. Video dibuat dengan pengaturan ini.');}}}>
+        {(()=>{const queued=queueOf.get(calendarDraft.id);const locked=queued?.state==='rendering'||queued?.state==='ready';return <form className="draft-quality" onSubmit={async event=>{event.preventDefault();const form=new FormData(event.currentTarget);const duration=String(form.get('duration'));const resolution=form.get('resolution')==='360p'?'360p':'720p';const next={...calendarDraft,brief:{...calendarDraft.brief,duration,resolution},qualityOverride:true} as Draft;if(demo&&await save({...demo,drafts:demo.drafts.map(item=>item.id===next.id?next:item)})){setCalendarDraft(next);setNotice('Durasi dan resolusi diperbarui. Video dibuat dengan pengaturan ini.');}}}>
           <strong>Kualitas video</strong>
           <div className="form-grid"><label>Durasi<select name="duration" defaultValue={calendarDraft.brief.duration} disabled={locked}>{flowClipDurations.map(seconds=><option key={seconds} value={seconds}>{seconds} detik</option>)}</select></label>
           <label>Resolusi<select name="resolution" defaultValue={calendarDraft.brief.resolution ?? '720p'} disabled={locked}><option value="720p">720p</option><option value="360p">360p (±⅓ kredit)</option></select></label></div>
           <p className="compact-help">{locked?'Video ini sudah dirender atau sedang dirender, jadi durasi dan resolusinya tidak bisa diubah lagi.':`Perkiraan ${flowCreditEstimate(calendarDraft.brief.duration, (calendarDraft.brief.resolution ?? '720p') as '720p')} kredit Flow dengan pengaturan sekarang. Bisa diubah selama belum dirender.`}</p>
-          {!locked&&<button className="btn btn-outline btn-small">Simpan kualitas</button>}
+          {(()=>{const own=demo?.productionProfiles?.find(item=>item.accountId===calendarDraft.tiktokAccountId);return <p className="compact-help">{calendarDraft.qualityOverride?'Diatur khusus untuk konten ini.':own?`Mengikuti pengaturan profil (${own.duration} detik · ${own.resolution}).`:'Mengikuti pengaturan profil.'}</p>;})()}
+          {!locked&&<div className="btn-row"><button className="btn btn-outline btn-small">Simpan kualitas</button>
+            {calendarDraft.qualityOverride&&<button type="button" className="text-link" onClick={async()=>{const own=demo?.productionProfiles?.find(item=>item.accountId===calendarDraft.tiktokAccountId);const next={...calendarDraft,brief:{...calendarDraft.brief,...(own?{duration:own.duration,resolution:own.resolution}:{})},qualityOverride:false} as Draft;if(demo&&await save({...demo,drafts:demo.drafts.map(item=>item.id===next.id?next:item)})){setCalendarDraft(next);setNotice('Konten ini kembali mengikuti pengaturan profil.');}}}>Ikuti pengaturan profil</button>}</div>}
         </form>;})()}
         </div></div></Modal>}
       </div>

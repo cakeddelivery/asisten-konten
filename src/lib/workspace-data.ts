@@ -53,6 +53,8 @@ const draft = z.strictObject({
     product_notes: z.string().trim().max(300),
   }).optional(),
   product: product.optional(), automatedAt: z.number().int().nonnegative().max(8.64e15).optional(), trend: z.boolean().optional(),
+  // True once duration/resolution were changed for this video alone; otherwise they follow the profile's production settings.
+  qualityOverride: z.boolean().optional(),
 }).refine(item => (!item.product || item.product.persona === item.brief.persona) &&
   (item.automatedAt === undefined || !!item.scheduledAt));
 export const productionProfile = z.strictObject({
