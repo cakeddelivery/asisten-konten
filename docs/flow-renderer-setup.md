@@ -179,7 +179,23 @@ Pada jam jadwal, video muncul di akun TikTok sebagai **posting privat** (klien y
 | `creator_options_changed` | TikTok tidak mengizinkan posting privat, atau video lebih panjang dari batas akun |
 | `invalid_caption` | Caption kosong atau lebih dari 2.200 karakter |
 
-## Menyalakan connector otomatis
+## Pasang dari dashboard (tanpa PowerShell)
+
+Cara termudah, terutama untuk PC baru: di dashboard klik tanda status PC di kanan atas → **Belum pernah memasang di PC ini?** → **Unduh pemasang**, lalu klik dua kali `Pasang-Asiko-Connector.cmd`. Bila Windows menampilkan "Windows melindungi PC Anda", klik **Info selengkapnya** → **Tetap jalankan**.
+
+Pemasang itu:
+
+- memeriksa Node.js 22+ (memasangnya dengan `winget` bila belum ada);
+- mengunduh connector dari server Asiko ke `%LOCALAPPDATA%\AsKO\app` (tanpa git);
+- menulis `worker.json` dengan **token connector** sendiri (dibuat saat pemasang diunduh; kata sandi pemilik tidak pernah ditulis ke PC). Hanya 5 token terbaru yang berlaku;
+- mendaftarkan link `asiko-connector://`, sehingga tombol **Nyalakan connector** di dashboard bisa menyalakan connector dan membuka jendela Chrome Flow;
+- memasang shortcut `AsKO Connector.lnk` di folder Startup, lalu menyalakan connector.
+
+Data connector (`profiles.json`, `renderer.json`, profil Chrome) tetap di `%LOCALAPPDATA%\AsKO\connector` dan tidak diubah, kecuali `worker.json`. Menjalankan pemasang lagi memperbarui connector ke versi server; pemasang menolak berjalan saat connector sedang merender.
+
+Status di dashboard: **PC offline** (connector tidak melapor 90 detik), **Flow belum siap** (connector menyala tapi worker/renderer belum diatur atau tidak ada akun Flow `READY`), **Merender video**, **PC siap**. Kartu "Akan tayang" menunjukkan keadaan tiap video: siap, sedang dirender, menunggu PC, gagal (dengan alasannya), atau belum diproduksi (mis. produksi otomatis akun itu mati).
+
+## Menyalakan connector otomatis (cara manual)
 
 `connector/tools/start-connector.ps1` menyalakan connector di latar belakang (bila belum berjalan) dan membuka jendela Chrome Flow setiap profil. Log ada di `%LOCALAPPDATA%\AsKO\connector\autostart.log`, `connector.out.log`, dan `connector.err.log`.
 

@@ -22,7 +22,9 @@ export function createWorker(options = {}) {
   let settings = { server: "", password: "" };
   let rendering = options.render ?? (async () => { throw Object.assign(new Error("render_not_configured"), { fail: true }); });
 
-  const basic = () => "Basic " + Buffer.from("owner:" + settings.password).toString("base64");
+  // A connector token (made by the dashboard's installer) is sent as it is; an owner password as Basic credentials.
+  const basic = () => settings.password.startsWith("asikoc_") ? "Bearer " + settings.password
+    : "Basic " + Buffer.from("owner:" + settings.password).toString("base64");
   const base = () => settings.server.replace(/\/$/, "");
 
   async function call(path, body) {
@@ -136,7 +138,9 @@ export function createWorker(options = {}) {
 export async function readWorkerSettings(file) {
   try {
     const value = JSON.parse((await readFile(file, "utf8")).replace(/^\uFEFF/, ""));
-    return { server: typeof value.server === "string" ? value.server : "", password: typeof value.askoPassword === "string" ? value.askoPassword : "" };
+    const password = typeof value.askoPassword === "string" && value.askoPassword ? value.askoPassword
+      : typeof value.token === "string" && value.token.startsWith("asikoc_") ? value.token : "";
+    return { server: typeof value.server === "string" ? value.server : "", password };
   } catch { return { server: "", password: "" }; }
 }
 
