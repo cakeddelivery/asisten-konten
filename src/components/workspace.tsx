@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowUpRight, BadgePercent, BarChart3, CalendarDays, ChevronLeft, ChevronRight, Clapperboard, Copy, FileText, House, Images, LayoutGrid, LogOut, Megaphone, Network, Package, Plus, Settings, Sparkles, UserRound, UsersRound, Wallet, type LucideIcon } from 'lucide-react';
+import { ArrowUpRight, BadgePercent, BarChart3, CalendarDays, ChevronLeft, ChevronRight, Clapperboard, Copy, FileText, House, Images, LayoutGrid, LogOut, Megaphone, Network, Package, Plus, Power, Settings, Sparkles, UserRound, UsersRound, Wallet, type LucideIcon } from 'lucide-react';
 import { id } from '@/locales/id';
 import { defaultFlowDuration, flowClipDurations, flowMaxClips, jakartaToUTC, nextRecommendedSlot, personaCTAs, validateBrief, validateSchedule, type Brief, flowCreditEstimate } from '@/lib/domain';
 import { plans } from '@/lib/plans';
@@ -20,6 +20,7 @@ import { BrandingKit } from './branding-kit';
 import { GeminiSettings } from './gemini-settings';
 import { captionInBrowser, geminiErrorMessage } from '@/lib/gemini-browser';
 import { AccountMenu } from './account-menu';
+import { PcStatus, pcStateOf, queueLabel, type FlowStatus } from './pc-status';
 import { BackgroundLibrary } from './background-library';
 import { moveBrowserPhotos } from '@/lib/media-client';
 import { ProfilesManager } from './profiles-manager';
@@ -172,7 +173,9 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
   const [tiktokConnectError, setTikTokConnectError] = useState(false);
   const [tiktokConnectMessage, setTikTokConnectMessage] = useState('');
   const [uploadingTikTok, setUploadingTikTok] = useState(false);
-  const [flowStatus, setFlowStatus] = useState<{code?:string;production?:{requiresPcOn:boolean;message:string};sessions?:unknown[];worker?:{running:boolean;configured:boolean;renderer:boolean;busy:boolean;lastError:string|null};profiles?:unknown[]}>();
+  const [flowStatus, setFlowStatus] = useState<FlowStatus>();
+  // After "Nyalakan connector" the status is checked every few seconds for a while, so the chip turns green quickly.
+  const [fastPoll, setFastPoll] = useState(0);
 
   const hasTikTok = tiktok === 'connected' || tiktok === 'expired';
   const [disconnectingTikTok, setDisconnectingTikTok] = useState(false);
@@ -261,9 +264,11 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
     if (!ops) return;
     let cancelled = false;
     const load = async () => { try { const response = await fetch('/api/flow/status', {cache:'no-store'}); const value = await response.json(); if (!cancelled) setFlowStatus(value); } catch { if (!cancelled) setFlowStatus({code:'flow_host_unavailable'}); } };
-    void load(); const timer = setInterval(load, 15000);
-    return () => { cancelled = true; clearInterval(timer); };
-  }, [ops]);
+    const fast = fastPoll > Date.now();
+    void load(); const timer = setInterval(load, fast ? 3000 : 15000);
+    const slow = fast ? setTimeout(() => setFastPoll(0), fastPoll - Date.now()) : undefined;
+    return () => { cancelled = true; clearInterval(timer); if (slow) clearTimeout(slow); };
+  }, [ops, fastPoll]);
 
   // Photos that older versions kept only in this browser move to the server once.
   useEffect(() => {
@@ -501,6 +506,10 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
   const bottomCurrent = (id: string) => id === section || (id === 'more' && child);
   const activeIndex = bottomIds.findIndex(bottomCurrent);
   const pcOffline = flowStatus?.code === 'flow_host_unavailable';
+  const pcState = pcStateOf(flowStatus);
+  const queueOf = new Map((flowStatus?.queue ?? []).map(item => [item.draftId, item]));
+  const draftTitles = Object.fromEntries((demo?.drafts ?? []).map(item => [item.id, item.brief.title]));
+  const startConnector = () => setFastPoll(Date.now() + 90_000);
   const planName = currentPlan.name;
   const hasProducts = (demo?.products ?? []).length > 0;
   const steps = [
@@ -537,8 +546,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
         </div>
         <div className="topbar-right">
           {ops
-            ? <Link href="/dashboard/settings#profil" className="status-chip" data-state={flowStatus===undefined?'wait':pcOffline?'off':'ok'} title={flowStatus?.production?.message ?? 'Produksi perlu PC dan Asiko Connector menyala.'}>
-                <i/><span>{flowStatus===undefined?'Memeriksa PC…':pcOffline?'PC offline':'PC siap'}</span></Link>
+            ? <PcStatus status={flowStatus} titles={draftTitles} onStart={startConnector}/>
             : !privateMode ? <span className="tag">Ruang kerja lokal</span> : null}
           {section!=='brief'&&<Link href="/dashboard/brief" className="topbar-add" aria-label="Buat briefing" title="Buat briefing"><Plus size={18}/><span>Briefing</span></Link>}
           <ThemeToggle/>
@@ -549,7 +557,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
       <main className="app-main" id="konten">
       <div className="page" key={section}>
       <header className="page-head"><div><h1>{title}</h1><p>{sectionHints[section] ?? (privateMode?'Ruang kerja privat Asiko':'Ruang kerja lokal Asiko')}</p></div>{section==='content'&&<div className="btn-row">{addButton}</div>}</header>
-      {ops && pcOffline && <section className="work-card compact-status" role="status" aria-live="polite"><span className="pill pill-bad">PC atau Connector offline</span><p className="compact-help">{flowStatus?.production?.message ?? 'Produksi perlu PC dan Asiko Connector menyala. Antrean dilanjutkan setelah PC aktif.'}</p><Link className="text-link" href="/dashboard/settings#profil">Periksa connector</Link></section>}
+      {ops && pcOffline && <section className="work-card compact-status" role="status" aria-live="polite"><span className="pill pill-bad">PC atau Connector offline</span><p className="compact-help">{flowStatus?.production?.message ?? 'Produksi perlu PC dan Asiko Connector menyala. Antrean dilanjutkan setelah PC aktif.'}</p><a className="btn btn-primary btn-small" href="asiko-connector://start" onClick={startConnector}><Power size={16}/> Nyalakan connector</a></section>}
       {busy&&<p role="status" className="compact-help">Menyimpan…</p>}
       {loadError ? <p role="alert" className="work-notice">{notice || 'Ruang kerja gagal dimuat. Coba muat ulang halaman.'}</p> : !demo ? <p role="status" className="compact-help">Memuat ruang kerja…</p> : <>
         {notice&&<p role="status" className="work-notice">{notice}</p>}
@@ -573,6 +581,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
             <div className="hscroll">{upcoming.slice(0,10).map(item=><button type="button" className="vcard" key={item.id} onClick={()=>setCalendarDraft(item)}>
               <VideoThumb draftId={item.id} title={item.brief.title} productId={item.product?.id} status={shortTime.format(new Date(item.scheduledAt!))} tone="accent"/>
               <span className="vcard-title">{item.brief.title}</span><span className="vcard-meta">{item.brief.duration} detik · {item.brief.resolution ?? '720p'}</span>
+              {ops&&(()=>{const label=queueLabel(queueOf.get(item.id),pcState);return label?<span className="vcard-state" data-tone={label.tone}>{label.text}</span>:null;})()}
             </button>)}</div></>}
           <div className="section-h"><h2>Langkah berikutnya</h2></div>
           <div className="steps">{steps.map((step,index)=><article className="step" key={step.title} data-done={step.done} data-next={index===nextStep}>

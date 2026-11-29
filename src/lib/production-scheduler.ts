@@ -39,9 +39,16 @@ function readWorkspace(): z.infer<typeof workspaceSchema> | undefined {
 // Every brief that has a posting time and an enabled production profile is put in the render queue by itself,
 // once per draft, so the user never has to press "produce" for each video. Idempotent: a draft that already has a
 // live job is left alone.
+// The scheduler's last pass, so the dashboard can tell "nothing to do" from "it is not running". Kept on globalThis:
+// instrumentation and the route handlers are bundled separately and would otherwise each see their own copy.
+const holder = globalThis as typeof globalThis & { __asikoScheduler?: { lastRun: number | null; error: string | null } };
+export const schedulerState = holder.__asikoScheduler ??= { lastRun: null, error: null };
+
 export function autoEnqueueScheduledDrafts(now = Date.now()) {
+  schedulerState.lastRun = now;
   const data = readWorkspace();
-  if (!data) return { created: 0 };
+  if (!data) { schedulerState.error = 'workspace_unreadable'; return { created: 0 }; }
+  schedulerState.error = null;
   const queued = new Set(listConnectorJobs(500).filter(job => job.state !== 'failed').map(job => job.draftId));
   const profiles = data.productionProfiles ?? [];
   // Posting times already taken, so a moved draft never lands on top of another one.
@@ -66,6 +73,27 @@ export function autoEnqueueScheduledDrafts(now = Date.now()) {
     created++;
   }
   return { created };
+}
+
+// Where every upcoming video stands, so the dashboard can say why one has not been made yet.
+export type QueueState = 'queued' | 'rendering' | 'ready' | 'failed' | 'not_queued';
+export type QueueItem = { draftId: string; scheduledAt: string; state: QueueState; reason: string | null };
+export function productionQueue(now = Date.now()): QueueItem[] {
+  const data = readWorkspace();
+  if (!data) return [];
+  const jobs = listConnectorJobs(500);
+  const profiles = data.productionProfiles ?? [];
+  return data.drafts.filter(draft => draft.scheduledAt && Date.parse(draft.scheduledAt) > now - 24 * 3600_000)
+    .sort((a, b) => Date.parse(a.scheduledAt!) - Date.parse(b.scheduledAt!)).slice(0, 30).map(draft => {
+      const own = jobs.filter(job => job.draftId === draft.id);
+      const live = own.find(job => job.state !== 'failed');
+      const base = { draftId: draft.id, scheduledAt: draft.scheduledAt! };
+      if (live) return { ...base, state: live.state === 'done' ? 'ready' : live.state === 'queued' ? 'queued' : 'rendering', reason: null } as QueueItem;
+      if (own[0]) return { ...base, state: 'failed', reason: own[0].error ?? 'failed' } as QueueItem;
+      const profile = draft.tiktokAccountId ? profiles.find(item => item.accountId === draft.tiktokAccountId) : profiles.find(item => item.enabled);
+      const reason = !draft.tiktokAccountId && !profile ? 'no_tiktok' : !profile ? 'no_production' : !profile.enabled ? 'production_off' : 'waiting_scheduler';
+      return { ...base, state: 'not_queued', reason } as QueueItem;
+    });
 }
 
 // Moves a draft that has no video yet onto a new posting time, in the stored workspace (one encrypted row).

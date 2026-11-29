@@ -1,0 +1,115 @@
+'use client';
+import Link from 'next/link';
+import { useEffect, useRef, useState } from 'react';
+import { Download, Power, X } from 'lucide-react';
+
+export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'failed' | 'not_queued'; reason: string | null };
+export type FlowStatus = {
+  code?: string; online?: boolean;
+  production?: { requiresPcOn: boolean; message: string };
+  sessions?: unknown[];
+  worker?: { running: boolean; configured: boolean; renderer: boolean; busy: boolean; lastError: string | null; handled?: number; failed?: number };
+  profiles?: { id: string; status: string; credits: number | null; account?: string | null }[];
+  queue?: QueueItem[];
+  lastReportAt?: number | null;
+};
+export type PcState = 'wait' | 'off' | 'warn' | 'busy' | 'ok';
+
+const flowStatusNames: Record<string, string> = {
+  READY: 'siap', NEEDS_LOGIN: 'perlu login Google', NO_PROJECT: 'belum membuka proyek', OPENING_PROJECT: 'membuka proyek…',
+  DISCONNECTED: 'jendela Chrome tertutup', OPEN: 'terbuka', NO_ACCOUNT_BUTTON: 'halaman Flow belum siap', NO_CREDIT_LINK: 'kredit belum terbaca',
+};
+const failNames: Record<string, string> = {
+  no_profile: 'tidak ada akun Flow yang siap dengan kredit cukup', flow_not_ready: 'Flow belum siap (login atau proyek)',
+  insufficient_credits: 'kredit Flow kurang', flow_policy_refused: 'Flow menolak isi video', flow_render_timeout: 'render terlalu lama',
+  creator_unavailable: 'TikTok belum mengizinkan posting', invalid_caption: 'caption kosong atau terlalu panjang',
+  pilot_not_configured: 'renderer Flow belum diatur di PC', draft_not_scheduled: 'jadwalnya dihapus',
+};
+const waitNames: Record<string, string> = {
+  no_tiktok: 'belum ada akun TikTok untuk konten ini', no_production: 'produksi akun TikTok ini belum diatur',
+  production_off: 'produksi otomatis akun ini dimatikan', waiting_scheduler: 'masuk antrean sebentar lagi',
+};
+
+export function pcStateOf(status: FlowStatus | undefined): PcState {
+  if (!status) return 'wait';
+  if (status.code === 'flow_host_unavailable') return 'off';
+  const worker = status.worker;
+  if (worker?.busy) return 'busy';
+  if (worker && (!worker.running || !worker.configured || !worker.renderer)) return 'warn';
+  if (status.profiles && !status.profiles.some(item => item.status === 'READY')) return 'warn';
+  return 'ok';
+}
+const chipText: Record<PcState, string> = { wait: 'Memeriksa PC…', off: 'PC offline', warn: 'Flow belum siap', busy: 'Merender video', ok: 'PC siap' };
+
+// A short label for one upcoming video: made, being made, waiting for the PC, or why it is not queued.
+export function queueLabel(item: QueueItem | undefined, pc: PcState) {
+  if (!item) return undefined;
+  if (item.state === 'ready') return { tone: 'ok', text: 'Video siap' };
+  if (item.state === 'rendering') return { tone: 'busy', text: 'Sedang dirender' };
+  if (item.state === 'queued') return pc === 'off' ? { tone: 'bad', text: 'Menunggu PC' } : pc === 'warn' ? { tone: 'warn', text: 'Menunggu Flow siap' } : { tone: 'warn', text: 'Antre render' };
+  if (item.state === 'failed') return { tone: 'bad', text: 'Gagal: ' + (failNames[item.reason ?? ''] ?? item.reason ?? 'render gagal') };
+  return { tone: 'warn', text: 'Belum diproduksi: ' + (waitNames[item.reason ?? ''] ?? 'menunggu') };
+}
+
+// Explains what the PC/connector is doing and, when it is off, starts it with one click (the asiko-connector: link
+// the installer registers on the PC). First time on a PC: "Pasang connector" downloads the one-file installer.
+export function PcStatus({ status, titles, onStart }: { status: FlowStatus | undefined; titles: Record<string, string>; onStart: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [started, setStarted] = useState(false);
+  const [install, setInstall] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const state = pcStateOf(status);
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: MouseEvent | KeyboardEvent) => {
+      if (event instanceof KeyboardEvent ? event.key === 'Escape' : !box.current?.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener('mousedown', close); document.addEventListener('keydown', close);
+    return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', close); };
+  }, [open]);
+  useEffect(() => { if (state === 'ok' || state === 'busy') setStarted(false); }, [state]);
+
+  const waiting = (status?.queue ?? []).filter(item => item.state !== 'ready');
+  const worker = status?.worker;
+  const heading = state === 'off' ? 'Connector di PC belum menyala'
+    : state === 'warn' ? (worker && !worker.configured ? 'Connector belum tersambung ke Asiko' : worker && !worker.renderer ? 'Renderer Flow belum diatur' : 'Google Flow belum siap')
+    : state === 'busy' ? 'Connector sedang membuat video' : state === 'ok' ? 'PC dan Google Flow siap' : 'Memeriksa PC…';
+  const text = state === 'off' ? 'Video hanya dibuat saat PC dan Asiko Connector menyala. Klik tombol di bawah untuk menyalakannya.'
+    : state === 'warn' ? (worker && !worker.configured ? 'Pasang ulang connector di PC ini agar tersambung ke akun Asiko Anda.' : 'Buka jendela Chrome Flow di PC, login Google, lalu buka satu proyek Flow.')
+    : state === 'busy' ? 'Biarkan PC menyala dan jangan klik apa pun di jendela Flow sampai selesai.'
+    : 'Video terjadwal dibuat otomatis begitu masuk antrean, lalu diposting pada jamnya.';
+  const start = () => { setStarted(true); onStart(); };
+
+  return <div className="account-menu pc-menu" ref={box}>
+    <button type="button" className="status-chip" data-state={state} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(value => !value)}
+      title={chipText[state]}><i/><span>{chipText[state]}</span></button>
+    {open && <div className="account-pop pc-pop" role="dialog" aria-label="Status PC dan connector">
+      <button type="button" className="account-close" aria-label="Tutup" onClick={() => setOpen(false)}><X size={18}/></button>
+      <p className="pc-pop-title" data-state={state}><i/>{heading}</p>
+      <p className="compact-help">{text}</p>
+      {worker?.lastError && state !== 'off' && <p className="compact-help pc-pop-error">Kendala terakhir: {failNames[worker.lastError] ?? worker.lastError}</p>}
+
+      {(state === 'off' || state === 'warn') && <>
+        <a className="btn btn-primary pc-pop-start" href="asiko-connector://start" onClick={start}><Power size={16}/> Nyalakan connector</a>
+        {started && <p className="compact-help">Bila browser bertanya “Buka Asiko Connector?”, pilih <b>Buka</b>. Status berubah dalam ±30 detik. Tidak terjadi apa-apa? Connector belum terpasang di PC ini: pasang dulu di bawah.</p>}
+        <button type="button" className="text-link pc-pop-more" onClick={() => setInstall(value => !value)}>{install ? 'Tutup cara pasang' : 'Belum pernah memasang di PC ini?'}</button>
+        {install && <div className="pc-install">
+          <a className="btn btn-outline" href="/api/connector/installer" download><Download size={16}/> Unduh pemasang (sekali saja)</a>
+          <ol>
+            <li>Buka file <b>Pasang-Asiko-Connector.cmd</b> yang terunduh. Bila Chrome bertanya, pilih <b>Simpan</b>.</li>
+            <li>Bila muncul “Windows melindungi PC Anda”, klik <b>Info selengkapnya</b> → <b>Tetap jalankan</b>.</li>
+            <li>Tunggu sampai tertulis <b>Selesai</b>. Sesudah itu connector menyala sendiri setiap PC dinyalakan, dan tombol di atas bisa dipakai.</li>
+          </ol>
+        </div>}
+      </>}
+
+      {!!status?.profiles?.length && <div className="pc-pop-list"><b>Akun Flow</b>
+        {status.profiles.map(item => <p key={item.id}><span>{item.account || item.id}</span><small>{flowStatusNames[item.status] ?? item.status}{item.credits !== null && item.credits !== undefined ? ' · ' + item.credits + ' kredit' : ''}</small></p>)}
+      </div>}
+      {waiting.length > 0 && <div className="pc-pop-list"><b>Video berikutnya</b>
+        {waiting.slice(0, 4).map(item => { const label = queueLabel(item, state)!; return <p key={item.draftId}><span>{titles[item.draftId] ?? 'Video'}</span><small data-tone={label.tone}>{new Date(item.scheduledAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', weekday: 'short', hour: '2-digit', minute: '2-digit' })} · {label.text}</small></p>; })}
+      </div>}
+      <Link href="/dashboard/review" className="text-link" onClick={() => setOpen(false)}>Buka CCTV Office</Link>
+    </div>}
+  </div>;
+}

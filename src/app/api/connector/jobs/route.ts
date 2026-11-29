@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { accessMode, authorizedHeaders, denied, privateHeaders } from '@/lib/private-access';
+import { accessMode, denied, privateHeaders } from '@/lib/private-access';
+import { connectorAuthorized } from '@/lib/connector-token';
 import {
   claimConnectorJob, completeConnectorJob, createConnectorJob, ensureConnectorJob, failConnectorJob,
   getConnectorJob, heartbeatConnectorJob, listConnectorJobs, recordBilling, recordConnectorStatus,
@@ -30,7 +31,7 @@ const actionSchema = z.discriminatedUnion('action', [
 
 function gate(request: Request) {
   if (accessMode() !== 'private') return denied(503);
-  if (!authorizedHeaders(request.headers)) return denied(401);
+  if (!connectorAuthorized(request.headers)) return denied(401);
 }
 
 export async function POST(request: Request) {

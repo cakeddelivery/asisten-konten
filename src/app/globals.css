@@ -1014,3 +1014,31 @@ button.topbar-profile{cursor:pointer;color:var(--text);font:inherit;font-size:13
 .bg-grid small{color:var(--muted);font-size:12px}
 @media (max-width:760px){.bg-grid{grid-template-columns:1fr}.photo-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 .product-photos label.btn{display:inline-flex!important;align-items:center;gap:6px;white-space:nowrap}
+
+/* PC / connector status: chip with a panel that can start the connector */
+button.status-chip{cursor:pointer;color:inherit;font-family:inherit}
+.status-chip[data-state="warn"] i{background:var(--warn)}
+.status-chip[data-state="off"]{border-color:color-mix(in srgb,var(--bad) 45%,var(--line))}
+.status-chip[data-state="busy"] i{background:var(--orange);animation:pulse-dot 1.2s infinite}
+.pc-pop{justify-items:stretch;text-align:left;gap:10px}
+.pc-pop-title{display:flex;align-items:center;gap:8px;margin:0;padding-right:28px;font-weight:800;font-size:15px}
+.pc-pop-title i{flex:none;width:10px;height:10px;border-radius:50%;background:var(--ok)}
+.pc-pop-title[data-state="off"] i{background:var(--bad)}
+.pc-pop-title[data-state="warn"] i,.pc-pop-title[data-state="wait"] i{background:var(--warn)}
+.pc-pop-title[data-state="busy"] i{background:var(--orange)}
+.pc-pop .compact-help{margin:0}
+.pc-pop-error{color:var(--bad)}
+.pc-pop-start{justify-content:center}
+.pc-pop-more{justify-self:start;background:none;border:0;padding:0;cursor:pointer;font:inherit;font-size:13px}
+.pc-install{display:grid;gap:8px;padding:12px;border-radius:16px;background:var(--surface);border:1px solid var(--line)}
+.pc-install .btn{justify-content:center}
+.pc-install ol{margin:0;padding-left:18px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.pc-pop-list{display:grid;gap:6px;padding-top:8px;border-top:1px solid var(--line);font-size:13px}
+.pc-pop-list p{display:flex;justify-content:space-between;gap:10px;margin:0;min-width:0}
+.pc-pop-list p span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pc-pop-list small{flex:none;max-width:60%;text-align:right;color:var(--muted)}
+.pc-pop-list small[data-tone="bad"],.vcard-state[data-tone="bad"]{color:var(--bad)}
+.pc-pop-list small[data-tone="ok"],.vcard-state[data-tone="ok"]{color:var(--ok)}
+.vcard-state{display:block;font-size:12px;font-weight:700;color:var(--warn);white-space:normal}
+.vcard-state[data-tone="busy"]{color:var(--orange)}
+.compact-status .btn{justify-self:start}
