@@ -9,16 +9,13 @@ export type FlowStatus = {
   production?: { requiresPcOn: boolean; message: string };
   sessions?: unknown[];
   worker?: { running: boolean; configured: boolean; renderer: boolean; busy: boolean; lastError: string | null; handled?: number; failed?: number };
-  profiles?: { id: string; status: string; credits: number | null; account?: string | null }[];
+  profiles?: { id: string; status: string; credits: number | null; account?: string | null; accounts?: FlowAccount[] }[];
   queue?: QueueItem[];
   lastReportAt?: number | null;
 };
+export type FlowAccount = { authUser?: number; account?: string; credits?: number | null; problem?: string; gate?: string };
 export type PcState = 'wait' | 'off' | 'warn' | 'busy' | 'ok';
 
-const flowStatusNames: Record<string, string> = {
-  READY: 'siap', NEEDS_LOGIN: 'perlu login Google', NO_PROJECT: 'belum membuka proyek', OPENING_PROJECT: 'membuka proyek…',
-  DISCONNECTED: 'jendela Chrome tertutup', OPEN: 'terbuka', NO_ACCOUNT_BUTTON: 'halaman Flow belum siap', NO_CREDIT_LINK: 'kredit belum terbaca',
-};
 const failNames: Record<string, string> = {
   no_profile: 'tidak ada akun Flow yang siap dengan kredit cukup', flow_not_ready: 'Flow belum siap (login atau proyek)',
   insufficient_credits: 'kredit Flow kurang', flow_policy_refused: 'Flow menolak isi video', flow_render_timeout: 'render terlalu lama',
@@ -29,6 +26,19 @@ const waitNames: Record<string, string> = {
   no_tiktok: 'belum ada akun TikTok untuk konten ini', tiktok_disconnected: 'akun TikTok konten ini sudah tidak tersambung', no_production: 'produksi akun TikTok ini belum diatur',
   production_off: 'produksi otomatis akun ini dimatikan', waiting_scheduler: 'masuk antrean sebentar lagi',
 };
+
+const problemNames: Record<string, string> = {
+  account_not_in_window: 'tidak login di jendela Flow connector', account_mismatch: 'jendela membuka akun lain',
+  flow_not_ready: 'belum login atau belum ada proyek', account_age_restricted: 'perlu verifikasi umur di Google',
+};
+// Every Google account the connector found in its Flow windows, with its balance and what is wrong with it, if anything.
+export function flowAccountsOf(status: FlowStatus | undefined) {
+  return (status?.profiles ?? []).flatMap(profile => {
+    const list = profile.accounts?.length ? profile.accounts : profile.account ? [{ account: profile.account, credits: profile.credits }] : [];
+    return list.map(item => ({ window: profile.id, account: item.account ?? profile.id, credits: typeof item.credits === 'number' ? item.credits : null,
+      active: item.account === profile.account, note: item.gate === 'AGE_RESTRICTED' ? problemNames.account_age_restricted : item.problem ? (problemNames[item.problem] ?? item.problem) : '' }));
+  });
+}
 
 export function pcStateOf(status: FlowStatus | undefined): PcState {
   if (!status) return 'wait';
@@ -114,8 +124,8 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
         </div>}
       </>}
 
-      {!!status?.profiles?.length && <div className="pc-pop-list"><b>Akun Flow</b>
-        {status.profiles.map(item => <p key={item.id}><span>{item.account || item.id}</span><small>{flowStatusNames[item.status] ?? item.status}{item.credits !== null && item.credits !== undefined ? ' · ' + item.credits + ' kredit' : ''}</small></p>)}
+      {flowAccountsOf(status).length > 0 && <div className="pc-pop-list"><b>Akun Flow (terdeteksi otomatis)</b>
+        {flowAccountsOf(status).map(item => <p key={item.window + item.account}><span>{item.account}</span><small data-tone={item.note ? 'bad' : undefined}>{item.note || (item.credits !== null ? item.credits + ' kredit' : 'kredit belum terbaca')}{item.active ? ' · aktif' : ''}</small></p>)}
       </div>}
       {waiting.some(fixable) && <FixButton ids={waiting.filter(fixable).map(item => item.draftId)}/>}
       {waiting.length > 0 && <div className="pc-pop-list"><b>Video berikutnya</b>

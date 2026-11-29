@@ -40,11 +40,7 @@ export default async function Dashboard({ params, searchParams }: {
     email: account.email, whatsapp: account.whatsapp ?? '', planUntil: account.planUntil, planSource: account.planSource } : undefined;
   return <Workspace section={section[0] ?? 'overview'} privateMode={mode==='private'} admin={admin} viewer={viewer}
     flowPilot={ops && !!process.env.ASKO_FLOW_PILOT_DIR}
-    flowConnectHref={ops && section[0] === 'settings'
-      ? process.env.NODE_ENV === 'development'
-        ? (process.env.ASKO_FLOW_CONNECT_URL ?? 'http://127.0.0.1:8787')
-        : flowConnectUrl()
-      : undefined}
+    flowConnectHref={ops && section[0] === 'settings' ? flowConnectUrl() : undefined}
     tiktok={tiktok} tiktokAccount={tiktokProfile}
     tiktokAccountId={accountId}
     tiktokAccounts={accounts}
