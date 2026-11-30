@@ -13,7 +13,7 @@ export type FlowStatus = {
   queue?: QueueItem[];
   lastReportAt?: number | null;
 };
-export type FlowAccount = { authUser?: number; account?: string; credits?: number | null; problem?: string; gate?: string; refresh?: string | null; refreshKind?: string | null };
+export type FlowAccount = { authUser?: number; account?: string; credits?: number | null; problem?: string; gate?: string; refresh?: string | null; refreshKind?: string | null; refreshAt?: string | null };
 export type PcState = 'wait' | 'off' | 'warn' | 'busy' | 'ok';
 
 const failNames: Record<string, string> = {
@@ -31,13 +31,38 @@ const problemNames: Record<string, string> = {
   account_not_in_window: 'tidak login di jendela Flow connector', account_mismatch: 'jendela membuka akun lain',
   flow_not_ready: 'belum login atau belum ada proyek', account_age_restricted: 'perlu verifikasi umur di Google',
 };
+// The viewer's own Indonesian zone name (WIB, WITA, WIT), from the browser's time zone.
+function zoneName(timeZone: string) {
+  if (['Asia/Jakarta', 'Asia/Pontianak'].includes(timeZone)) return 'WIB';
+  if (timeZone === 'Asia/Makassar') return 'WITA';
+  if (timeZone === 'Asia/Jayapura') return 'WIT';
+  return new Intl.DateTimeFormat('id-ID', { timeZoneName: 'short' }).formatToParts(new Date()).find(part => part.type === 'timeZoneName')?.value ?? '';
+}
+const clock24 = (text: string) => text.replace(/(\d{1,2}):(\d{2})\s?(AM|PM)/i, (_, h, m, ap) => `${String((Number(h) % 12) + (/pm/i.test(ap) ? 12 : 0)).padStart(2, '0')}:${m}`);
+// When Flow refills an account, in the viewer's time zone on a 24-hour clock, e.g. "reset harian 11:21 WIB".
+export function resetText(item: FlowAccount, now = new Date()) {
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const at = item.refreshAt ? new Date(item.refreshAt) : undefined;
+  if (at && !Number.isNaN(at.getTime())) {
+    const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone }).format(at);
+    if (item.refreshKind !== 'date') return `reset harian ${time} ${zoneName(timeZone)}`;
+    const sameDay = (a: Date, b: Date) => a.toLocaleDateString('en-CA', { timeZone }) === b.toLocaleDateString('en-CA', { timeZone });
+    const tomorrow = new Date(now.getTime() + 86_400_000);
+    const day = sameDay(at, now) ? 'hari ini' : sameDay(at, tomorrow) ? 'besok' : at.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', timeZone });
+    return `reset ${day} ${time} ${zoneName(timeZone)}`;
+  }
+  // An older connector sends only Flow's own words: shown on a 24-hour clock in the PC's time.
+  if (!item.refresh) return '';
+  return (item.refreshKind === 'date' ? 'reset ' : 'reset harian ') + clock24(item.refresh);
+}
+
 // Every Google account the connector found in its Flow windows, with its balance and what is wrong with it, if anything.
 export function flowAccountsOf(status: FlowStatus | undefined) {
   return (status?.profiles ?? []).flatMap(profile => {
     const list = profile.accounts?.length ? profile.accounts : profile.account ? [{ account: profile.account, credits: profile.credits }] : [];
     return list.map((item: FlowAccount) => ({ window: profile.id, account: item.account ?? profile.id, credits: typeof item.credits === 'number' ? item.credits : null,
       // When Flow refills this account, as Flow's own panel says it ("daily at 11:21" or a date once it ran out).
-      reset: item.refresh ? (item.refreshKind === 'date' ? 'reset ' + item.refresh : 'reset harian ' + item.refresh) : '',
+      reset: resetText(item),
       active: item.account === profile.account, note: item.gate === 'AGE_RESTRICTED' ? problemNames.account_age_restricted : item.problem ? (problemNames[item.problem] ?? item.problem) : '' }));
   });
 }
