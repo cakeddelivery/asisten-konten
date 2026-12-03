@@ -1050,3 +1050,5 @@ button.status-chip{cursor:pointer;color:inherit;font-family:inherit}
 .shop-products{display:grid;gap:6px;width:100%;padding-top:6px}
 .shop-products p{display:flex;justify-content:space-between;align-items:center;gap:10px;margin:0}
 .shop-products small{display:block;color:var(--muted);font-size:12px}
+.vps-install{display:grid;gap:6px;padding-top:10px;border-top:1px solid var(--line)}
+.vps-command{display:block;padding:8px;border-radius:10px;background:var(--surface-2);font-size:11.5px;overflow-wrap:anywhere;user-select:all}
