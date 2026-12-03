@@ -8,8 +8,9 @@ import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { readRenderSettings } from "../flow-renderer.mjs";
+import { connectorHome } from "../platform.mjs";
 
-const root = process.env.ASKO_CONNECTOR_HOME || join(process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "AsKO", "connector");
+const root = connectorHome();
 const settings = await readRenderSettings(join(root, "renderer.json"));
 if (!settings.pilot) { console.error("GAGAL: renderer.json belum ada atau tanpa \"pilot\""); process.exit(1); }
 const requirePilot = createRequire(join(settings.pilot, "package.json"));

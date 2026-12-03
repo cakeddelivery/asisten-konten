@@ -12,16 +12,17 @@ import { isRendering } from "./connector-worker.mjs";
 // Several Google accounts live in ONE Chrome window (the user signs in to each of them once); this module moves
 // the window from account to account, so a few windows can serve many accounts.
 import { authUserOf, closeGateTabs, discoverAccounts, flowTabs, readActiveAccount, switchAccount } from "./flow-accounts.mjs";
+import { connectorHome, chromePath } from "./platform.mjs";
 
 const port = Number(process.env.ASKO_CONNECTOR_PORT || 8787);
-const root = process.env.ASKO_CONNECTOR_HOME || join(process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "AsKO", "connector");
+const root = connectorHome();
 const file = join(root, "profiles.json");
 mkdirSync(root, {recursive:true});
 let profiles = loadProfiles(file);
 const save = () => saveProfiles(file, profiles);
 const send = (res, status, data) => { res.writeHead(status, {"content-type":"application/json","cache-control":"no-store"}); res.end(JSON.stringify(data)); };
 const read = req => new Promise((resolve, reject) => { const chunks=[]; req.on("data", c => chunks.push(c)); req.on("end", () => { try { resolve(JSON.parse(Buffer.concat(chunks).toString() || "{}")); } catch { reject(Error("invalid_json")); } }); });
-const chrome = () => [process.env.ASKO_CHROME_PATH, join(process.env.ProgramFiles || "C:\\Program Files", "Google", "Chrome", "Application", "chrome.exe"), join(process.env.LOCALAPPDATA || "", "Google", "Chrome", "Application", "chrome.exe")].filter(Boolean).find(existsSync);
+const chrome = () => chromePath();
 // A profile may point at an existing Chrome profile directory (e.g. the Flow pilot sessions), so no new sign-in is needed.
 function profileDir(p) { return p.profileDir ? p.profileDir : join(root,"chrome-profiles",p.id); }
 async function open(profile) {
