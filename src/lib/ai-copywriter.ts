@@ -81,6 +81,9 @@ export type AiDirection = { lines: string[]; product_notes: string };
 
 // Spoken Indonesian lines and product facts for the video. The prompt planner keeps its tested timeline and
 // uses each line in the beat whose speech window it fits.
+// Spoken lines never name a price: it differs per channel and changes with promos, and the cart shows the real one.
+const NO_PRICE = /\brp\.?\s?\d|\d+\s?(ribu|rb|k|juta|jt)\b|\bharga\b|\bdiskon\b|%/i;
+
 export async function aiVideoDirection(brief: BriefLike, product: ProductLike | undefined, write: Writer = chat) {
   const answer = await write([
     { role: 'system', content: 'Kamu penulis naskah video TikTok Indonesia. Jawab HANYA dengan JSON objek, tanpa teks lain.' },
@@ -90,14 +93,14 @@ export async function aiVideoDirection(brief: BriefLike, product: ProductLike | 
       'Produk: ' + (product?.knowledge ?? brief.goal).slice(0, 400),
       'Nada: ' + (brief.tone ?? 'Santai') + '. Audiens: ' + brief.audience.slice(0, 80) + '.',
       'Ajakan di akhir: ' + brief.cta + '.',
-      'Aturan: "lines" berisi 5-6 kalimat Bahasa Indonesia pendek (maksimal 9 kata), tanpa bahasa Inggris, tanpa klaim di luar deskripsi produk, kalimat terakhir adalah ajakan sesuai kolom Ajakan.',
+      'Aturan: "lines" berisi 5-6 kalimat Bahasa Indonesia pendek (maksimal 9 kata), tanpa bahasa Inggris, tanpa klaim di luar deskripsi produk, tanpa menyebut harga, angka rupiah, atau diskon (harga tampil di keranjang, bukan di video), kalimat terakhir adalah ajakan sesuai kolom Ajakan.',
       '"product_notes" adalah SATU kalimat ringkas FAKTA PRODUK dari deskripsi (bukan ringkasan tugas), maksimal 20 kata.',
       'Jawab hanya JSON: {"lines": string[], "product_notes": string}',
     ].join('\n') },
   ], 500);
   let parsed: {lines?: unknown; product_notes?: unknown} = {};
   try { parsed = JSON.parse(answer ?? ''); } catch { /* no direction: the scripted lines are used */ }
-  const lines = Array.isArray(parsed.lines) ? parsed.lines.map(line => str(line).slice(0, 160)).filter(line => line && !/\b(the|and|with|this|that|please|click|check)\b/i.test(line)).slice(0, 8) : [];
+  const lines = Array.isArray(parsed.lines) ? parsed.lines.map(line => str(line).slice(0, 160)).filter(line => line && !/\b(the|and|with|this|that|please|click|check)\b/i.test(line) && !NO_PRICE.test(line)).slice(0, 8) : [];
   // The model sometimes describes its own task instead of the product; only a short, factual-looking note is used.
   const rawNotes = str(parsed.product_notes);
   const notes = (rawNotes.length <= 200 && !/kalimat|naskah|video|audiens|alur/i.test(rawNotes) ? rawNotes : '').slice(0, 300);
