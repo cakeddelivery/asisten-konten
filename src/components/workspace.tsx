@@ -20,6 +20,7 @@ import { BrandingKit } from './branding-kit';
 import { GeminiSettings } from './gemini-settings';
 import { captionInBrowser, geminiErrorMessage } from '@/lib/gemini-browser';
 import { AccountMenu } from './account-menu';
+import { TikTokShopSettings } from './tiktok-shop-settings';
 import { FixButton, PcStatus, fixable, flowAccountsOf, nextRefill, pcStateOf, queueLabel, type FlowStatus } from './pc-status';
 import { BackgroundLibrary } from './background-library';
 import { moveBrowserPhotos } from '@/lib/media-client';
@@ -142,7 +143,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
   const [showBriefForm, setShowBriefForm] = useState(false);
   const [briefSeed, setBriefSeed] = useState<Idea>();
   // Akun & koneksi: one view per part, chosen with the tabs or the sidebar (the address keeps the part, e.g. #gemini).
-  const settingsTabs: [string,string][] = [['akun','Identitas'],['gemini','AI Gemini'],['tiktok','TikTok'],...(ops?[['produksi','Produksi profil'],['flow','Google Flow']] as [string,string][]:[]),['profil','Profil bisnis']];
+  const settingsTabs: [string,string][] = [['akun','Identitas'],['gemini','AI Gemini'],['tiktok','TikTok'],...(ops?[['produksi','Produksi profil'],['tiktok-shop','TikTok Shop'],['flow','Google Flow']] as [string,string][]:[]),['profil','Profil bisnis']];
   const [settingsTab, setSettingsTab] = useState('akun');
   useEffect(() => {
     if (section !== 'settings') return;
@@ -178,6 +179,12 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
   const [flowStatus, setFlowStatus] = useState<FlowStatus>();
   // After "Nyalakan connector" the status is checked every few seconds for a while, so the chip turns green quickly.
   const [fastPoll, setFastPoll] = useState(0);
+  // TikTok Shop creators connected for the yellow cart (read once for the production settings).
+  const [shopCreators, setShopCreators] = useState<{openId:string;username:string;canPost:boolean}[]>([]);
+  useEffect(() => {
+    if (!ops || section !== 'settings') return;
+    fetch('/api/integrations/tiktok-shop', {cache:'no-store'}).then(r => r.ok ? r.json() : undefined).then(value => value && setShopCreators(value.connections ?? [])).catch(() => undefined);
+  }, [ops, section]);
 
   const hasTikTok = tiktok === 'connected' || tiktok === 'expired';
   const [disconnectingTikTok, setDisconnectingTikTok] = useState(false);
@@ -690,11 +697,12 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
             <TikTokSchedule/>
           </details>}
         </>}
+        {settingsTab==='tiktok-shop'&&ops&&<TikTokShopSettings onChange={setShopCreators}/>}
         {settingsTab==='produksi'&&<>
           {ops && tiktokAccountId && <section className="work-card" aria-labelledby="account-production-heading">
             <h2 id="account-production-heading">Produksi profil · {demo.profile.name}</h2>
             <p className="compact-help">Khusus profil ini{tiktokAccount?.username ? ` (@${tiktokAccount.username})` : ''}: setiap profil punya jumlah posting, durasi, resolusi, dan jam sendiri sesuai personanya. Durasi dan resolusi berlaku untuk semua konten profil ini yang belum dirender, kecuali konten yang diatur sendiri di Jadwal.</p>
-            <TikTokProductionProfile accountId={tiktokAccountId}
+            <TikTokProductionProfile accountId={tiktokAccountId} shopCreators={shopCreators}
               current={demo.productionProfiles?.find(item => item.accountId === tiktokAccountId)}
               save={profile => save({...demo, productionProfiles: [...(demo.productionProfiles ?? []).filter(item => item.accountId !== profile.accountId), profile],
                 // Videos of this profile that follow its settings (not changed one by one) and are not rendered yet take the new values.

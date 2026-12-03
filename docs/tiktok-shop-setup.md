@@ -44,13 +44,11 @@ TikTok Shop. API ini terpisah dari app TikTok for Developers yang sudah dipakai 
 ## Langkah 3: Aktifkan izin creator
 
 1. Buka app tadi → **Manage API**.
-2. Aktifkan scope yang diawali **`creator.`** untuk:
-   - profil creator (*Get Creator Profile*),
-   - produk toko dan showcase (*Get Shop Products*, *Get Showcase Products*),
-   - unggah dan posting video belanja (*Upload Shoppable Video File*, *Post Shoppable Video*,
-     *Get Shoppable Video Status*, *Pre-check Shoppable Video*).
-3. Kalau ada scope yang berstatus beta atau perlu pengajuan (allowlist), ajukan dari halaman itu. Selama belum
-   disetujui, Asiko tetap memposting video biasa tanpa keranjang.
+2. Aktifkan scope **Content Posting (`creator.video.write`)**. Menurut referensi API, scope ini sudah cukup untuk
+   semua yang dipakai Asiko: profil creator, produk showcase, unggah video, posting video belanja, dan status video.
+   (Opsional: *Read Showcase Products* `creator.showcase.read` dan *Affiliate Information* `creator.affiliate.info`.)
+3. Kalau scope berstatus beta atau perlu pengajuan (allowlist), ajukan dari halaman itu. Selama belum disetujui,
+   Asiko tetap memposting video biasa tanpa keranjang.
 
 ## Langkah 4: Simpan kunci app ke server Asiko
 
@@ -72,15 +70,24 @@ Partner Center menyediakan toko pengembangan: **Development Kits → Development
 belum pernah berbelanja, tautkan sebagai *Test Account*, lalu undang sebagai *Marketing Account* dari Seller Center
 toko pengembangan itu. Undangan harus diterima di aplikasi TikTok (Inbox → System notifications) dalam 48 jam.
 
-## Cara kerjanya nanti di Asiko
+## Cara memakainya di Asiko
 
-1. Di **Akun & koneksi → TikTok Shop**, klik **Sambungkan TikTok Shop**. Asiko membuka
-   `https://shop.tiktok.com/alliance/creator/auth?app_key=…&state=…`; creator login dan menyetujui izin.
-   Creator bisa saja tidak mencentang semua izin, jadi Asiko memeriksa izin yang benar-benar diberikan.
-2. Di **Produk**, pilih produk TikTok Shop dari showcase/toko (ID produk terisi otomatis).
-3. Saat video diposting: unggah file → *Post Shoppable Video* dengan `product_link_info` berisi `product_id` dan
-   judul anchor (kurang dari 30 karakter, tanpa tanda baca/emoji), serta `is_ai_generated: true`.
-4. Asiko membaca status publikasi dan kuota posting (mis. `3/day`) yang dikembalikan TikTok.
+1. **Akun & koneksi → TikTok Shop → Sambungkan TikTok Shop.** Creator login di TikTok dan menyetujui izin
+   (pastikan *Content Posting* dicentang). Akun muncul di daftar beserta jenisnya (creator affiliate, akun marketing,
+   atau akun resmi toko).
+2. **Lihat produk** pada akun itu → **Salin ID** produk yang mau dipromosikan. Tempel di **Produk → produk →
+   Pengaturan lanjutan → ID TikTok Shop**.
+3. **Akun & koneksi → Produksi profil →** centang **Posting dengan keranjang kuning** dan pilih akun TikTok Shop-nya.
+4. Selesai. Pada jam posting, video yang produknya punya ID TikTok Shop diunggah lewat TikTok Shop dan diposting
+   dengan keranjang kuning (judul anchor dibuat otomatis dari nama produk, kurang dari 30 karakter, tanpa tanda
+   baca/emoji, dan ditandai konten AI). Asiko membaca status tayangnya dari TikTok Shop.
+
+**Penting: video dengan keranjang kuning langsung tayang PUBLIK.** API TikTok Shop tidak punya pilihan privat. Video
+tanpa ID produk, atau profil yang tidak mengaktifkan keranjang kuning, tetap diposting lewat jalur biasa (privat
+sampai app TikTok lolos audit).
+
+Bila posting lewat TikTok Shop gagal (mis. produk tidak memenuhi syarat atau kuota harian habis), video tidak
+dialihkan diam-diam: statusnya ditandai *review* dengan kode `shop_…` di Jadwal, supaya bisa dicek.
 
 ## Batasan dari TikTok
 

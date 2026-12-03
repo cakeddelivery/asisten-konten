@@ -89,7 +89,11 @@ export function FlowPool({ accounts, live, busy, connectHref, save, productionPr
   </section>;
 }
 
-export function TikTokProductionProfile({accountId,current,save}:{accountId:string;current?:NonNullable<WorkspaceData['productionProfiles']>[number];save:(v:NonNullable<WorkspaceData['productionProfiles']>[number])=>Promise<boolean>}) {
+export function TikTokProductionProfile({accountId,current,save,shopCreators=[]}:{accountId:string;current?:NonNullable<WorkspaceData['productionProfiles']>[number];save:(v:NonNullable<WorkspaceData['productionProfiles']>[number])=>Promise<boolean>;
+  // TikTok Shop creators connected in Akun & koneksi → TikTok Shop (for the yellow cart).
+  shopCreators?:{openId:string;username:string;canPost:boolean}[]}) {
+  const [shopAnchor,setShopAnchor]=useState(current?.shopAnchor??false);
+  const [shopCreatorId,setShopCreatorId]=useState(current?.shopCreatorId??shopCreators.find(item=>item.canPost)?.openId??'');
   const [quantity,setQuantity]=useState<1|3|5|10>(current?.videosPerDay??1); const [duration,setDuration]=useState<'10'|'15'|'20'|'25'|'30'>(current?.duration??'20'); const [resolution,setResolution]=useState<FlowResolution>(current?.resolution??'720p'); const [enabled,setEnabled]=useState(current?.enabled??true);
   // Posting times (WIB): one per video a day. They start as Asiko's suggestion and can be changed freely.
   const [times,setTimes]=useState<string[]>(()=>current?.recommendedTimes?.length===(current?.videosPerDay??1)?[...current!.recommendedTimes]:recommendedTimes(current?.videosPerDay??1));
@@ -100,7 +104,8 @@ export function TikTokProductionProfile({accountId,current,save}:{accountId:stri
   function changeQuantity(next:1|3|5|10){setQuantity(next);setTimes(previous=>{const kept=cleanTimes(previous).slice(0,next);const fill=cleanTimes([...recommendedTimes(next),...recommendedTimes(10)]).filter(time=>!kept.includes(time)).sort((a,b)=>Number(!recommendedTimes(next).includes(a))-Number(!recommendedTimes(next).includes(b)));return cleanTimes([...kept,...fill.slice(0,next-kept.length)]);});}
   async function submit(){
     if(clean.length!==quantity)return setNotice('Setiap jam posting harus berbeda dan terisi.');
-    if(await save({accountId,videosPerDay:quantity,duration,resolution,recommendedTimes:clean,enabled}))setNotice('Pengaturan produksi tersimpan. Brief berikutnya diposting di jam ini.');
+    if(shopAnchor&&!shopCreators.some(item=>item.openId===shopCreatorId))return setNotice('Pilih akun TikTok Shop untuk keranjang kuning, atau sambungkan dulu di tab TikTok Shop.');
+    if(await save({accountId,videosPerDay:quantity,duration,resolution,recommendedTimes:clean,enabled,...(shopAnchor?{shopAnchor:true,shopCreatorId}:{})}))setNotice('Pengaturan produksi tersimpan. Brief berikutnya diposting di jam ini.');
   }
   return <div className="form-grid">
     <label>Video per hari<select value={quantity} onChange={e=>changeQuantity(Number(e.target.value) as 1|3|5|10)}>{[1,3,5,10].map(x=><option key={x} value={x}>{x}</option>)}</select></label>
@@ -110,6 +115,13 @@ export function TikTokProductionProfile({accountId,current,save}:{accountId:stri
     <fieldset className="full post-times"><legend>Jam posting (WIB)</legend>
       <div>{times.map((time,index)=><input key={index} type="time" step={60} value={time} aria-label={'Jam posting '+(index+1)} onChange={e=>setTimes(list=>list.map((item,at)=>at===index?e.target.value:item))}/>)}</div>
       <p className="compact-help">Jam awal adalah saran Asiko (malam hari paling ramai di TikTok Indonesia). Ubah sesuai kapan penonton Anda aktif. <button type="button" className="text-link" onClick={()=>setTimes(recommendedTimes(quantity))}>Kembalikan ke saran</button></p>
+    </fieldset>
+    <fieldset className="full shop-anchor"><legend>Keranjang kuning (TikTok Shop)</legend>
+      <label className="check-field"><input type="checkbox" checked={shopAnchor} disabled={!shopCreators.length} onChange={e=>setShopAnchor(e.target.checked)}/> Posting dengan keranjang kuning</label>
+      {shopCreators.length>0&&shopAnchor&&<label>Akun TikTok Shop<select value={shopCreatorId} onChange={e=>setShopCreatorId(e.target.value)}>{shopCreators.map(item=><option key={item.openId} value={item.openId} disabled={!item.canPost}>@{item.username||item.openId}{item.canPost?'':' (izin posting belum diberikan)'}</option>)}</select></label>}
+      <p className="compact-help">{shopCreators.length
+        ?'Video yang produknya punya ID TikTok Shop diposting lewat TikTok Shop dengan keranjang kuning. Penting: video ini langsung tayang PUBLIK (TikTok Shop tidak punya pilihan privat). Video tanpa ID produk tetap diposting biasa.'
+        :'Sambungkan akun TikTok Shop dulu di Akun & koneksi → TikTok Shop.'}</p>
     </fieldset>
     <button type="button" className="btn btn-dark" onClick={submit}>Simpan pengaturan produksi</button>
     {notice&&<p className="full" role="status">{notice}</p>}

@@ -1045,3 +1045,8 @@ button.status-chip{cursor:pointer;color:inherit;font-family:inherit}
 .compact-status .btn{justify-self:start}
 .draft-quality{display:grid;gap:8px;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
 .draft-quality .btn{justify-self:start}
+.shop-anchor{display:grid;gap:8px;border:1px solid var(--line);border-radius:14px;padding:12px}
+.shop-anchor legend{font-weight:700;padding:0 6px}
+.shop-products{display:grid;gap:6px;width:100%;padding-top:6px}
+.shop-products p{display:flex;justify-content:space-between;align-items:center;gap:10px;margin:0}
+.shop-products small{display:block;color:var(--muted);font-size:12px}
