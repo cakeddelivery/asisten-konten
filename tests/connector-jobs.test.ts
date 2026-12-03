@@ -121,23 +121,23 @@ test('a finished job leaves the queue and a failed job records its error', t => 
   assert.equal(claimConnectorJob(), undefined, 'terminal jobs are never handed out again');
 });
 
-test('a stale claim is recovered once it stops heartbeating', t => {
+test('a stale claim is recovered, but a render that died while running is not rendered again by itself', t => {
   freshDb(t);
   const job = createConnectorJob('11111111-1111-4111-8111-111111111111', 4, '720p', ['sesi-a']);
   const t0 = 1_000_000;
   assert.equal(claimConnectorJob(t0)?.id, job.id);
   assert.equal(claimConnectorJob(t0 + CLAIM_MS - 1), undefined, 'a live claim is left alone');
-  assert.equal(heartbeatConnectorJob(job.id, t0 + 10_000), true, 'the owner keeps it alive');
-  assert.equal(claimConnectorJob(t0 + CLAIM_MS), undefined, 'still alive after the heartbeat');
-  assert.equal(claimConnectorJob(t0 + 10_000 + CLAIM_MS)?.id, job.id, 'recovered after the claim expires');
-  assert.equal(heartbeatConnectorJob(job.id, t0 + 10_000 + CLAIM_MS + 1), true, 'the new owner can heartbeat');
+  // Never started rendering (no heartbeat): nothing was spent, so another connector may take it.
+  assert.equal(claimConnectorJob(t0 + CLAIM_MS)?.id, job.id, 'recovered after the claim expires');
+  const t1 = t0 + CLAIM_MS;
+  assert.equal(heartbeatConnectorJob(job.id, t1 + 1), true, 'the new owner starts rendering');
   assert.equal(getConnectorJob(job.id)?.state, 'running');
-  // The most realistic failure: the connector dies while the job is `running`, after a heartbeat.
-  const died = t0 + 10_000 + CLAIM_MS + 1;
-  assert.equal(claimConnectorJob(died + CLAIM_MS - 1), undefined, 'a live running job is never taken over');
-  assert.equal(claimConnectorJob(died + CLAIM_MS + 1)?.id, job.id, 'a job that died while running is recovered too');
-  assert.equal(completeConnectorJob(job.id), true);
-  assert.equal(heartbeatConnectorJob(job.id), false, 'a finished job rejects heartbeats');
+  assert.equal(claimConnectorJob(t1 + CLAIM_MS - 1), undefined, 'a live running job is never taken over');
+  // The connector dies mid-render (PC off, restart): Flow may already have charged credits.
+  assert.equal(claimConnectorJob(t1 + 1 + CLAIM_MS), undefined, 'not handed out again');
+  const after = getConnectorJob(job.id);
+  assert.deepEqual([after?.state, after?.error], ['failed', 'render_interrupted'], 'it waits for "Coba lagi" instead');
+  assert.equal(heartbeatConnectorJob(job.id), false, 'a failed job rejects heartbeats');
 });
 
 test('listConnectorJobs returns newest first', t => {

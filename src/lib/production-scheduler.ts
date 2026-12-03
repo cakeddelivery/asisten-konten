@@ -117,6 +117,20 @@ export function productionQueue(now = Date.now()): QueueItem[] {
     });
 }
 
+// A video that finished rendering long after its posting time (PC was off, credits ran out) is not posted at
+// whatever hour it happens to be ready: it moves to its profile's next posting time. Returns the new time, or
+// undefined when it is still on time (or cannot be moved).
+export const LATE_GRACE_MS = 30 * 60_000;
+export function moveLateDraft(draftId: string, now = Date.now()) {
+  const data = readWorkspace();
+  const draft = data?.drafts.find(item => item.id === draftId);
+  if (!data || !draft?.scheduledAt || Date.parse(draft.scheduledAt) >= now - LATE_GRACE_MS) return undefined;
+  const profile = (data.productionProfiles ?? []).find(item => item.accountId === draft.tiktokAccountId);
+  const taken = data.drafts.filter(item => item.id !== draftId).flatMap(item => item.scheduledAt ? [item.scheduledAt] : []);
+  const next = nextRecommendedSlot(now, profile?.recommendedTimes ?? ['19:00'], taken);
+  return rescheduleDraft(draftId, next) ? next : undefined;
+}
+
 // Moves a draft that has no video yet onto a new posting time, in the stored workspace (one encrypted row).
 function rescheduleDraft(draftId: string, scheduledAt: string) {
   const path = process.env.ASKO_DB_PATH;

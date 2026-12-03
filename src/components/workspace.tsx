@@ -20,7 +20,7 @@ import { BrandingKit } from './branding-kit';
 import { GeminiSettings } from './gemini-settings';
 import { captionInBrowser, geminiErrorMessage } from '@/lib/gemini-browser';
 import { AccountMenu } from './account-menu';
-import { FixButton, PcStatus, fixable, flowAccountsOf, pcStateOf, queueLabel, type FlowStatus } from './pc-status';
+import { FixButton, PcStatus, fixable, flowAccountsOf, nextRefill, pcStateOf, queueLabel, type FlowStatus } from './pc-status';
 import { BackgroundLibrary } from './background-library';
 import { moveBrowserPhotos } from '@/lib/media-client';
 import { ProfilesManager } from './profiles-manager';
@@ -584,14 +584,14 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
             <div className="welcome-art" style={{['--logo-leg' as string]:'#fff'}}><Monogram size={150}/></div>
           </section>
           <div className="work-stats">
-            {([['Video dibuat',String(demo.drafts.length),Clapperboard],['Terjadwal',String(scheduled.length),CalendarDays],['Produk',hasProducts?String((demo.products??[]).length):'Belum ada',Package]] as const).map(([label,value,Icon])=><article className="stat" key={label}><span className="stat-icon"><Icon size={20}/></span><div><strong>{value}</strong><span>{label}</span></div></article>)}
+            {([['Konten dibuat',String(demo.drafts.length),Clapperboard],['Terjadwal',String(scheduled.length),CalendarDays],['Produk',hasProducts?String((demo.products??[]).length):'Belum ada',Package]] as const).map(([label,value,Icon])=><article className="stat" key={label}><span className="stat-icon"><Icon size={20}/></span><div><strong>{value}</strong><span>{label}</span></div></article>)}
           </div>
           {ops&&(()=>{const broken=(flowStatus?.queue??[]).filter(fixable);return broken.length?<section className="work-card compact-status" role="status"><span className="pill pill-warn">{broken.length} video belum diproduksi</span><p className="compact-help">{queueLabel(broken[0],pcState)?.text}. Asiko bisa memindahkannya ke akun TikTok profil ini dan langsung memasukkannya ke antrean render.</p><FixButton ids={broken.map(item=>item.draftId)}/></section>:null;})()}
           {upcoming.length>0&&<><div className="section-h"><h2>Akan tayang</h2><Link href="/dashboard/schedule" className="text-link">Lihat jadwal</Link></div>
             <div className="hscroll">{upcoming.slice(0,10).map(item=><button type="button" className="vcard" key={item.id} onClick={()=>setCalendarDraft(item)}>
               <VideoThumb draftId={item.id} title={item.brief.title} productId={item.product?.id} status={shortTime.format(new Date(item.scheduledAt!))} tone="accent"/>
               <span className="vcard-title">{item.brief.title}</span><span className="vcard-meta">{item.brief.duration} detik · {item.brief.resolution ?? '720p'}</span>
-              {ops&&(()=>{const label=queueLabel(queueOf.get(item.id),pcState);return label?<span className="vcard-state" data-tone={label.tone}>{label.text}</span>:null;})()}
+              {ops&&(()=>{const label=queueLabel(queueOf.get(item.id),pcState,nextRefill(flowStatus));return label?<span className="vcard-state" data-tone={label.tone}>{label.text}</span>:null;})()}
             </button>)}</div></>}
           <div className="section-h"><h2>Langkah berikutnya</h2></div>
           <div className="steps">{steps.map((step,index)=><article className="step" key={step.title} data-done={step.done} data-next={index===nextStep}>
