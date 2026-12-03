@@ -2,6 +2,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomUUID, createCipheriv, createDecipheriv } from 'node:crypto';
 import { DirectPostError, initializePrivatePost } from './tiktok-direct-post';
 import { tiktokUploadToken } from './tiktok';
+import { TikTokShopError, listShopConnections, postShoppableVideo, shoppableVideoStatus } from './tiktok-shop';
+import { shoppablePlan } from './production-scheduler';
 
 type Job = { id:string; account:string; caption:string; due:number; duration:number; state:string; media:Uint8Array; publish_id:string|null; draft_id?:string|null; open_id?:string|null };
 function dbWork<T>(work:(db:DatabaseSync)=>T){
@@ -62,6 +64,13 @@ export async function runDirectWorker(){
     try{
       const payload=JSON.parse(unseal(job.media).toString('utf8'));
       const video=Buffer.from(payload.video,'base64');
+      // Yellow cart: the profile posts this video through TikTok Shop with its product anchor (published publicly).
+      const shop=job.draft_id?shoppablePlan(job.draft_id,listShopConnections().map(item=>item.openId)):undefined;
+      if(shop){
+        const posted=await postShoppableVideo(shop.creator,{video,caption:payload.caption,productId:shop.productId,productName:shop.productName});
+        dbWork(db=>db.prepare("UPDATE direct_job SET publish_id=?, state='processing' WHERE id=?").run(`tts:${shop.creator}:${posted.videoId}`,job.id));
+        return;
+      }
       const {publishId,uploadUrl}=await initializePrivatePost({accountId:job.account,caption:payload.caption,videoBytes:video.length,durationSeconds:job.duration,openId:job.open_id??undefined});
       dbWork(db=>db.prepare('UPDATE direct_job SET publish_id=? WHERE id=?').run(publishId,job.id));
       const response=await fetch(uploadUrl,{method:'PUT',headers:{'Content-Type':'video/mp4','Content-Length':String(video.length),'Content-Range':`bytes 0-${video.length-1}/${video.length}`},body:new Uint8Array(video),redirect:'error',signal:AbortSignal.timeout(90_000)});
@@ -69,6 +78,13 @@ export async function runDirectWorker(){
       dbWork(db=>db.prepare("UPDATE direct_job SET state='processing' WHERE id=?").run(job.id));
     }catch(error){
       const known = error instanceof DirectPostError;
+      if (error instanceof TikTokShopError) {
+        dbWork(db=>{
+          db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(job.id,'shop_'+error.code,error.detail.slice(0,200)||null);
+          db.prepare("UPDATE direct_job SET state='review' WHERE id=?").run(job.id);
+        });
+        return;
+      }
       const code = known ? error.code : error instanceof Error && /^(account_changed|creator_options_changed|publish_scope_required|invalid_video_metadata)$/.test(error.message)
         ? error.message : 'publication_uncertain';
       dbWork(db=>{
@@ -81,6 +97,17 @@ export async function runDirectWorker(){
     WHERE state IN ('processing','review','sending') AND publish_id IS NOT NULL AND next_check<=? ORDER BY next_check LIMIT 1) RETURNING *`)
     .get(Date.now()+30_000,Date.now()) as Job|undefined);
   if(!pending)return;
+  // A shoppable video: its result comes from TikTok Shop.
+  if(pending.publish_id?.startsWith('tts:')){
+    const [,creator,videoId]=pending.publish_id.split(':');
+    const status=await shoppableVideoStatus(creator,videoId).catch(()=>'PROCESSING');
+    if(status==='SUCCESS'||status==='FAIL')dbWork(db=>{
+      if(status==='FAIL')db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(pending.id,'shop_post_failed',null);
+      else db.prepare('DELETE FROM direct_job_error WHERE id=?').run(pending.id);
+      db.prepare('UPDATE direct_job SET state=? WHERE id=?').run(status==='SUCCESS'?'PUBLISH_COMPLETE':'FAILED',pending.id);
+    });
+    return;
+  }
   const account=await tiktokUploadToken('video.publish',pending.open_id??undefined);
   if(account?.accountId!==pending.account)return;
   const response=await fetch('https://open.tiktokapis.com/v2/post/publish/status/fetch/',{method:'POST',headers:{authorization:'Bearer '+account.token,'content-type':'application/json'},body:JSON.stringify({publish_id:pending.publish_id}),redirect:'error',signal:AbortSignal.timeout(15_000)});

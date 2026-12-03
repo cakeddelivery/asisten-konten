@@ -62,6 +62,8 @@ export const productionProfile = z.strictObject({
   videosPerDay: z.union([z.literal(1), z.literal(3), z.literal(5), z.literal(10)]),
   duration: z.enum(['10','15','20','25','30']), resolution: z.enum(['360p','720p']),
   recommendedTimes: z.array(z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)).min(1).max(10), enabled: z.boolean(),
+  // Yellow cart: post through TikTok Shop with the product's anchor (public), using this connected Shop creator.
+  shopAnchor: z.boolean().optional(), shopCreatorId: z.string().min(1).max(200).optional(),
 });
 
 export const workspaceSchema = z.strictObject({

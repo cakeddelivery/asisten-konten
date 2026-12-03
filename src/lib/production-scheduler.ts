@@ -117,6 +117,18 @@ export function productionQueue(now = Date.now()): QueueItem[] {
     });
 }
 
+// What the posting worker needs to know about a draft: whether its profile posts it with a TikTok Shop product
+// anchor, and with which creator and product. Undefined means an ordinary (private) post.
+export function shoppablePlan(draftId: string, connected: string[]) {
+  const data = readWorkspace();
+  const draft = data?.drafts.find(item => item.id === draftId);
+  if (!data || !draft) return undefined;
+  const profile = (data.productionProfiles ?? []).find(item => item.accountId === draft.tiktokAccountId);
+  const productId = draft.product?.shopId?.trim() ?? '';
+  if (!profile?.shopAnchor || !profile.shopCreatorId || !connected.includes(profile.shopCreatorId) || !/^\d{5,30}$/.test(productId)) return undefined;
+  return { creator: profile.shopCreatorId, productId, productName: draft.product!.name };
+}
+
 // A video that finished rendering long after its posting time (PC was off, credits ran out) is not posted at
 // whatever hour it happens to be ready: it moves to its profile's next posting time. Returns the new time, or
 // undefined when it is still on time (or cannot be moved).
