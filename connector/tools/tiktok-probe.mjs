@@ -4,28 +4,30 @@
 //
 //   node tools/tiktok-probe.mjs                      open TikTok Studio in Asiko's own Chrome window and survey it
 //   node tools/tiktok-probe.mjs --video <file.mp4>   also pick that video, so the full posting form can be surveyed
+//   On a Linux VPS desktop (VNC): DISPLAY=:1 node tools/tiktok-probe.mjs --profile-dir ~/.config/google-chrome
 //
 // First run: a Chrome window opens on TikTok. Log in there once (the login is kept in that window's own profile).
-// The survey is saved to %LOCALAPPDATA%\AsKO\connector\tiktok-probe.json; send that file to whoever maintains Asiko.
+// The survey is saved to the connector folder (Windows %LOCALAPPDATA%\AsKO\connector, Linux ~/.asiko/connector) as tiktok-probe.json; send that file to whoever maintains Asiko.
 // It holds page structure only (labels, buttons, field names), not cookies, passwords or messages.
 import { spawn } from "node:child_process";
 import { existsSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { readRenderSettings } from "../flow-renderer.mjs";
+import { connectorHome, chromePath } from "../platform.mjs";
 
 const args = process.argv.slice(2);
 const option = name => { const i = args.indexOf("--" + name); return i >= 0 ? args[i + 1] : undefined; };
-const root = process.env.ASKO_CONNECTOR_HOME || join(process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "AsKO", "connector");
+const root = connectorHome();
 const port = Number(option("port") ?? 9500);
-const profileDir = join(root, "chrome-profiles", option("id") ?? "tiktok-1");
+// --profile-dir uses an existing Chrome profile (e.g. the one already signed in to Flow on a VPS desktop).
+const profileDir = option("profile-dir") ?? join(root, "chrome-profiles", option("id") ?? "tiktok-1");
 // --url replaces the page (for testing the survey against a local copy).
 const UPLOAD = option("url") ?? "https://www.tiktok.com/tiktokstudio/upload";
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const log = text => console.log(text);
 
-const chrome = () => [process.env.ASKO_CHROME_PATH, join(process.env.ProgramFiles || "C:\\Program Files", "Google", "Chrome", "Application", "chrome.exe"),
-  join(process.env.LOCALAPPDATA || "", "Google", "Chrome", "Application", "chrome.exe")].filter(Boolean).find(existsSync);
+const chrome = () => chromePath();
 const tabs = () => fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(3000) }).then(r => r.json()).catch(() => undefined);
 
 // One CDP session on a tab.

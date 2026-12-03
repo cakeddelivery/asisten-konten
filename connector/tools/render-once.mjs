@@ -14,13 +14,14 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createRenderer, readRenderSettings } from "../flow-renderer.mjs";
 import { buildScenes, flowCredits, videoDurations } from "../flow-prompt.mjs";
+import { connectorHome } from "../platform.mjs";
 
 const args = process.argv.slice(2);
 const option = name => { const i = args.indexOf("--" + name); return i >= 0 ? args[i + 1] : undefined; };
 const confirmed = args.includes("--yes");
 const die = message => { console.error("GAGAL: " + message); process.exit(1); };
 
-const root = process.env.ASKO_CONNECTOR_HOME || join(process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "AsKO", "connector");
+const root = connectorHome();
 const settings = await readRenderSettings(join(root, "renderer.json"));
 if (!settings.pilot) die(`renderer.json belum ada atau tanpa "pilot" (${join(root, "renderer.json")})`);
 if (!settings.output) die('renderer.json belum berisi "output"');
