@@ -105,6 +105,9 @@ export function createWorker(options = {}) {
         job.brief = {...job.brief,...latest?.brief};
         job.duration = latest?.duration ?? job.duration;
         job.resolution = latest?.resolution ?? job.resolution;
+        // Marks the job running before Flow may spend anything: if this PC dies from here on, the server does not
+        // render it again by itself (that could charge the credits twice).
+        await call("/api/connector/jobs", { action: "heartbeat", id: job.id }).catch(() => {});
         const rendered = await rendering(job, profile);
         const clips = Array.isArray(rendered) ? rendered : rendered?.clips;
         // A video is made of at most 4 clips (3 joins): the most the prompt planner ever cuts it into.

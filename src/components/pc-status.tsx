@@ -21,6 +21,7 @@ const failNames: Record<string, string> = {
   insufficient_credits: 'kredit Flow kurang', flow_policy_refused: 'Flow menolak isi video', flow_render_timeout: 'render terlalu lama',
   creator_unavailable: 'TikTok belum mengizinkan posting', invalid_caption: 'caption kosong atau terlalu panjang',
   pilot_not_configured: 'renderer Flow belum diatur di PC', draft_not_scheduled: 'jadwalnya dihapus',
+  render_interrupted: 'render terputus (PC mati atau connector dinyalakan ulang saat merender)',
 };
 const waitNames: Record<string, string> = {
   no_tiktok: 'belum ada akun TikTok untuk konten ini', tiktok_disconnected: 'akun TikTok konten ini sudah tidak tersambung', no_production: 'produksi akun TikTok ini belum diatur',
@@ -79,8 +80,26 @@ export function pcStateOf(status: FlowStatus | undefined): PcState {
 const chipText: Record<PcState, string> = { wait: 'Memeriksa PC…', off: 'PC offline', warn: 'Flow belum siap', busy: 'Merender video', ok: 'PC siap' };
 
 // A short label for one upcoming video: made, being made, waiting for the PC, or why it is not queued.
-export function queueLabel(item: QueueItem | undefined, pc: PcState) {
+// The soonest moment any Flow account refills, as "07:52 WIB" (today) or "besok 07:52 WIB", in the viewer's zone.
+export function nextRefill(status: FlowStatus | undefined, now = new Date()) {
+  const times = (status?.profiles ?? []).flatMap(profile => profile.accounts ?? []).map(item => Date.parse(item.refreshAt ?? ''))
+    .filter(time => Number.isFinite(time) && time > now.getTime()).sort((a, b) => a - b);
+  if (!times.length) return '';
+  const at = new Date(times[0]);
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone }).format(at);
+  const day = (d: Date) => d.toLocaleDateString('en-CA', { timeZone });
+  return `${day(at) === day(now) ? '' : 'besok '}${time} ${zoneName(timeZone)}`.trim();
+}
+
+// Failures before Flow spent anything are retried by themselves: shown as waiting, not as an error.
+const waitingFor: Record<string, string> = { no_profile: 'Menunggu kredit Flow', insufficient_credits: 'Menunggu kredit Flow', flow_not_ready: 'Menunggu Flow siap (login/proyek)' };
+export function queueLabel(item: QueueItem | undefined, pc: PcState, refill = '') {
   if (!item) return undefined;
+  if (item.state === 'failed' && !item.retry && waitingFor[item.reason ?? '']) {
+    const credits = item.reason !== 'flow_not_ready';
+    return { tone: 'warn', text: waitingFor[item.reason!] + (credits && refill ? ` · terisi ulang ${refill}` : '') };
+  }
   if (item.state === 'ready') return { tone: 'ok', text: 'Video siap' };
   if (item.state === 'rendering') return { tone: 'busy', text: 'Sedang dirender' };
   if (item.state === 'queued') return pc === 'off' ? { tone: 'bad', text: 'Menunggu PC' } : pc === 'warn' ? { tone: 'warn', text: 'Menunggu Flow siap' } : { tone: 'warn', text: 'Antre render' };
@@ -157,7 +176,7 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
       {waiting.some(fixable) && <FixButton ids={waiting.filter(fixable).map(item => item.draftId)}/>}
       {waiting.filter(item => item.retry).slice(0, 3).map(item => <RetryButton key={item.draftId} id={item.draftId} title={titles[item.draftId] ?? 'video'}/>)}
       {waiting.length > 0 && <div className="pc-pop-list"><b>Video berikutnya</b>
-        {waiting.slice(0, 4).map(item => { const label = queueLabel(item, state)!; return <p key={item.draftId}><span>{titles[item.draftId] ?? 'Video'}</span><small data-tone={label.tone}>{new Date(item.scheduledAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', weekday: 'short', hour: '2-digit', minute: '2-digit' })} · {label.text}</small></p>; })}
+        {waiting.slice(0, 4).map(item => { const label = queueLabel(item, state, nextRefill(status))!; return <p key={item.draftId}><span>{titles[item.draftId] ?? 'Video'}</span><small data-tone={label.tone}>{new Date(item.scheduledAt).toLocaleString('id-ID', { weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false })} · {label.text}</small></p>; })}
       </div>}
       <Link href="/dashboard/review" className="text-link" onClick={() => setOpen(false)}>Buka CCTV Office</Link>
     </div>}

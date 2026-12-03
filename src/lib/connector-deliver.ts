@@ -8,6 +8,7 @@ import { cleanCaption } from './content-caption';
 import { maxTikTokVideoBytes } from './tiktok-video';
 import { directPostCreator } from './tiktok-direct-post';
 import { enqueueDirectJob } from './tiktok-direct-queue';
+import { moveLateDraft } from './production-scheduler';
 import { workspaceSchema } from './workspace-data';
 import { nextRecommendedSlot } from './domain';
 import { activeCharacter } from './characters';
@@ -141,7 +142,9 @@ export async function deliverConnectorJob(jobId: string, clips: Clip[]) {
   const video = await assembleVideo(clips.map(clip => new Blob([new Uint8Array(clip.bytes)], { type: 'video/mp4' })),
     editStyle(draft.brief.persona, draft.brief.tone).fade);
   const duration = clips.reduce((sum, clip) => sum + clip.duration, 0);
-  const due = Date.parse(draft.scheduledAt);
+  // Ready long after its time: posted at the profile's next posting time instead of right now.
+  const moved = moveLateDraft(job.draftId);
+  const due = Date.parse(moved ?? draft.scheduledAt);
   const creator = await directPostCreator(draft.tiktokAccountId).catch(() => undefined);
   if (!creator) throw new DeliveryError('creator_unavailable', 409);
   if (!creator.allowPrivate || duration > creator.maxDuration) throw new DeliveryError('creator_options_changed', 409);
