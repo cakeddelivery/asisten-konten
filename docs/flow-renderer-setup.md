@@ -195,6 +195,29 @@ Data connector (`profiles.json`, `renderer.json`, profil Chrome) tetap di `%LOCA
 
 Status di dashboard: **PC offline** (connector tidak melapor 90 detik), **Flow belum siap** (connector menyala tapi worker/renderer belum diatur atau tidak ada akun Flow `READY`), **Merender video**, **PC siap**. Kartu "Akan tayang" menunjukkan keadaan tiap video: siap, sedang dirender, menunggu PC, gagal (dengan alasannya), atau belum diproduksi (mis. produksi otomatis akun itu mati).
 
+## Pasang di VPS Linux (PC boleh mati)
+
+Untuk VPS dengan desktop (Xvfb + VNC/noVNC) dan Google Chrome/Chromium yang sudah login Flow (dan TikTok):
+
+1. Dashboard → tanda status PC → **Belum pernah memasang di PC ini?** → **Buat perintah pasang VPS** → **Salin perintah**.
+2. Tempel di terminal VPS (SSH). Tambahkan profil Chrome yang sudah login, misalnya
+   `--chrome-profile /home/ubuntu/.config/google-chrome`, dan sesuaikan `--display` dengan layar VNC (default `:99`).
+
+Pemasang itu:
+
+- memeriksa Node.js 22+ dan Chrome/Chromium;
+- mengunduh connector dari server Asiko ke `~/.asiko/app`; data di `~/.asiko/connector` (token di `worker.json`, izin 600);
+- mendaftarkan profil Chrome yang diberikan (`vps-1`, `vps-2`, …, port CDP mulai 9400); profil lama dipertahankan;
+- memasang layanan systemd **asiko-connector** (menyala saat VPS menyala, restart otomatis, membuka semua profil Chrome di layar VNC);
+- memasang **asiko-vnc-guard**: port 5900 dan 6080 hanya bisa dibuka dari VPS itu sendiri (buka dari luar lewat tunnel SSH);
+- menolak berjalan saat connector sedang merender.
+
+Perintah berguna: `sudo journalctl -u asiko-connector -f` (log), `sudo systemctl restart asiko-connector` (nyalakan ulang).
+
+Catatan: jangan jalankan dua program yang memakai profil Chrome yang sama (misalnya driver lain dan connector). Chrome
+hanya boleh dibuka satu proses per profil; tutup jendela Chrome profil itu sebelum layanan dinyalakan. Renderer Flow
+(`renderer.json` dengan folder pilot) disiapkan terpisah.
+
 ## Menyalakan connector otomatis (cara manual)
 
 `connector/tools/start-connector.ps1` menyalakan connector di latar belakang (bila belum berjalan) dan membuka jendela Chrome Flow setiap profil. Log ada di `%LOCALAPPDATA%\AsKO\connector\autostart.log`, `connector.out.log`, dan `connector.err.log`.

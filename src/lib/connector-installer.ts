@@ -99,3 +99,141 @@ try {
 `;
   return (cmd.join('\n') + ps).replace(/\r?\n/g, '\r\n');
 }
+
+// The Linux installer (a VPS with a desktop reached over VNC), fetched with one command:
+//   curl -fsSL -H "Authorization: Bearer <token>" <origin>/api/connector/install-script | bash -s -- --display :99
+// It installs the connector into ~/.asiko/app (data in ~/.asiko/connector), signs it in with the same token,
+// registers existing Chrome profiles given with --chrome-profile (kept on re-runs), runs it as a systemd service that
+// starts with the machine and opens those profiles on DISPLAY, and keeps the VNC ports (5900, 6080) closed to the
+// internet at every boot. Re-running it updates the connector; it refuses while a video is rendering.
+export function linuxInstallerScript(server: string, token: string) {
+  const origin = new URL(server).origin;
+  if (!/^[A-Za-z0-9_-]{20,120}$/.test(token)) throw new Error('bad token');
+  return `#!/usr/bin/env bash
+# Asiko Connector untuk Linux (VPS). Dibuat untuk ${origin}.
+set -euo pipefail
+SERVER='${origin}'
+TOKEN='${token}'
+DISPLAY_NUM=':99'
+PROFILES=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --display) DISPLAY_NUM="$2"; shift 2 ;;
+    --chrome-profile) PROFILES+=("$2"); shift 2 ;;
+    *) echo "Opsi tidak dikenal: $1"; exit 1 ;;
+  esac
+done
+step() { printf '\\n== %s\\n' "$1"; }
+APP="$HOME/.asiko/app"
+DATA="$HOME/.asiko/connector"
+
+step 'Memeriksa Node.js dan Chrome'
+NODE="$(command -v node || true)"
+[ -n "$NODE" ] || { echo 'Node.js belum terpasang (butuh versi 22 atau lebih baru).'; exit 1; }
+MAJOR="$("$NODE" -p 'process.versions.node.split(".")[0]')"
+[ "$MAJOR" -ge 22 ] || { echo "Node.js $("$NODE" -v) terlalu lama; butuh versi 22 atau lebih baru."; exit 1; }
+CHROME="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium-browser || command -v chromium || true)"
+[ -n "$CHROME" ] || { echo 'Google Chrome / Chromium tidak ditemukan.'; exit 1; }
+echo "Node $("$NODE" -v) · Chrome $CHROME · layar $DISPLAY_NUM"
+
+step 'Memeriksa connector yang sedang berjalan'
+if curl -fsS -m 3 http://127.0.0.1:8787/worker 2>/dev/null | grep -q '"busy":true'; then
+  echo 'Connector sedang merender video. Tunggu sampai selesai, lalu jalankan perintah ini lagi.'; exit 1
+fi
+
+step 'Mengunduh connector dari Asiko'
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+curl -fsS -H "Authorization: Bearer $TOKEN" "$SERVER/api/connector/bundle" -o "$TMP/connector.tgz"
+mkdir -p "$TMP/app" "$DATA"
+tar -xzf "$TMP/connector.tgz" -C "$TMP/app"
+[ -f "$TMP/app/connector.mjs" ] || { echo 'Paket connector tidak lengkap.'; exit 1; }
+
+step 'Memasang'
+sudo systemctl stop asiko-connector 2>/dev/null || true
+rm -rf "$APP"
+mkdir -p "$(dirname "$APP")"
+mv "$TMP/app" "$APP"
+umask 077
+printf '{"server":"%s","token":"%s"}\\n' "$SERVER" "$TOKEN" > "$DATA/worker.json"
+chmod 600 "$DATA/worker.json"
+# Existing Chrome profiles (already signed in to Flow/TikTok) are added once; profiles already known are kept.
+if [ \${#PROFILES[@]} -gt 0 ]; then
+  ASKO_DATA="$DATA" "$NODE" -e '
+    const fs = require("fs"), path = require("path");
+    const file = path.join(process.env.ASKO_DATA, "profiles.json");
+    let list = []; try { list = JSON.parse(fs.readFileSync(file, "utf8")); } catch {}
+    for (const dir of process.argv.slice(1)) {
+      const full = path.resolve(dir);
+      if (!fs.existsSync(full)) { console.log("Lewati (tidak ada): " + full); continue; }
+      if (list.some(p => p.profileDir === full)) { console.log("Sudah terdaftar: " + full); continue; }
+      const n = list.length + 1, used = new Set(list.map(p => p.cdpPort));
+      let port = 9400; while (used.has(port)) port++;
+      list.push({ id: "vps-" + n, email: "vps-" + n + "@asiko.local", status: "DISCONNECTED", credits: null, plan: null, lastSeen: null, profileDir: full, cdpPort: port });
+      console.log("Profil vps-" + n + ": " + full + " (port " + port + ")");
+    }
+    fs.writeFileSync(file, JSON.stringify(list, null, 1));
+  ' "\${PROFILES[@]}"
+fi
+
+step 'Menjaga port VNC tertutup dari internet (setiap boot)'
+sudo tee /usr/local/sbin/asiko-vnc-guard >/dev/null <<'GUARD'
+#!/bin/sh
+# Only this machine itself may reach VNC (5900) and noVNC (6080); open them from outside through an SSH tunnel.
+for p in 5900 6080; do
+  iptables -C INPUT -p tcp --dport "$p" ! -s 127.0.0.1 -j DROP 2>/dev/null || iptables -I INPUT -p tcp --dport "$p" ! -s 127.0.0.1 -j DROP
+  ip6tables -C INPUT -p tcp --dport "$p" ! -s ::1 -j DROP 2>/dev/null || ip6tables -I INPUT -p tcp --dport "$p" ! -s ::1 -j DROP
+done
+GUARD
+sudo chmod 755 /usr/local/sbin/asiko-vnc-guard
+sudo tee /etc/systemd/system/asiko-vnc-guard.service >/dev/null <<UNIT
+[Unit]
+Description=Asiko: tutup port VNC dari internet
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/asiko-vnc-guard
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+step 'Menyalakan otomatis setiap VPS menyala'
+sudo tee /etc/systemd/system/asiko-connector.service >/dev/null <<UNIT
+[Unit]
+Description=Asiko Connector (Google Flow + posting)
+After=network-online.target asiko-vnc-guard.service
+Wants=network-online.target
+
+[Service]
+User=$USER
+WorkingDirectory=$APP
+Environment=HOME=$HOME
+Environment=DISPLAY=$DISPLAY_NUM
+Environment=ASKO_CHROME_PATH=$CHROME
+Environment=ASKO_OPEN_PROFILES_ON_START=1
+ExecStart=$NODE $APP/connector.mjs
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+sudo systemctl daemon-reload
+sudo systemctl enable --now asiko-vnc-guard.service >/dev/null
+sudo systemctl enable asiko-connector.service >/dev/null
+sudo systemctl restart asiko-connector.service
+
+step 'Memeriksa'
+for i in $(seq 1 30); do curl -fsS -m 2 http://127.0.0.1:8787/health >/dev/null 2>&1 && break; sleep 1; done
+if ! curl -fsS -m 2 http://127.0.0.1:8787/health >/dev/null 2>&1; then
+  echo 'Connector belum menjawab. Lihat: sudo journalctl -u asiko-connector -n 50'; exit 1
+fi
+curl -fsS -m 3 http://127.0.0.1:8787/worker; echo
+echo
+echo 'Selesai. Connector berjalan sebagai layanan asiko-connector dan menyala sendiri setiap VPS menyala.'
+echo 'Log: sudo journalctl -u asiko-connector -f   ·   Port VNC hanya bisa dibuka lewat tunnel SSH.'
+`;
+}

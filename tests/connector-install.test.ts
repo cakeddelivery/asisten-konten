@@ -217,3 +217,32 @@ test('a video ready long after its time moves to the profile\'s next posting tim
   assert.equal(moveLateDraft(onTime, now), undefined, 'a few minutes late still posts now');
   assert.equal(moveLateDraft(late, now), new Date('2026-11-30T19:00:00+07:00').toISOString(), 'last night\'s video posts at tonight\'s 19:00');
 });
+
+test('the VPS installer is one command with its own token, and the script it fetches is valid bash', async t => {
+  const { origin, owner } = setup(t);
+  const { POST: makeCommand } = await import('../src/app/api/connector/installer/route');
+  const { GET: script } = await import('../src/app/api/connector/install-script/route');
+  assert.equal((await makeCommand(new Request(origin + '/api/connector/installer', { method: 'POST', headers: owner }))).status, 403, 'only from the dashboard');
+  const made = await (await makeCommand(new Request(origin + '/api/connector/installer', { method: 'POST', headers: { ...owner, origin } }))).json();
+  const token = /Bearer (asikoc_[\w-]+)/.exec(made.command)?.[1];
+  assert.ok(token);
+  assert.match(made.command, /^ curl -fsSL .*\/api\/connector\/install-script \| bash -s -- --display :99$/);
+  assert.equal((await script(new Request(origin + '/api/connector/install-script'))).status, 401);
+  const text = await (await script(new Request(origin + '/api/connector/install-script', { headers: { authorization: 'Bearer ' + token } }))).text();
+  assert.ok(text.includes(`TOKEN='${token}'`) && text.includes(`SERVER='${origin}'`));
+  assert.ok(!text.includes(process.env.ASKO_PRIVATE_PASSWORD!), 'never the owner password');
+  const file = join(process.env.ASKO_DB_PATH!, '..', 'install.sh');
+  writeFileSync(file, text);
+  execFileSync('bash', ['-n', file]);
+
+  // The profile step adds existing Chrome profiles once, with free CDP ports, and keeps the ones already known.
+  const snippet = /"\$NODE" -e '([\s\S]*?)' "\$\{PROFILES\[@\]\}"/.exec(text)?.[1];
+  assert.ok(snippet);
+  const data = join(process.env.ASKO_DB_PATH!, '..', 'data');
+  execFileSync('mkdir', ['-p', data, join(data, 'chrome-a')]);
+  const run = (...dirs: string[]) => execFileSync('node', ['-e', snippet!, ...dirs], { env: { ...process.env, ASKO_DATA: data }, encoding: 'utf8' });
+  run(join(data, 'chrome-a'), join(data, 'missing'));
+  run(join(data, 'chrome-a'));
+  const profiles = JSON.parse(execFileSync('cat', [join(data, 'profiles.json')], { encoding: 'utf8' }));
+  assert.deepEqual(profiles.map((p: { id: string; cdpPort: number; profileDir: string }) => [p.id, p.cdpPort, p.profileDir]), [['vps-1', 9400, join(data, 'chrome-a')]]);
+});

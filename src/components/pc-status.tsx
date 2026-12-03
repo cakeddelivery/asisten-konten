@@ -167,6 +167,7 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
             <li>Bila muncul “Windows melindungi PC Anda”, klik <b>Info selengkapnya</b> → <b>Tetap jalankan</b>.</li>
             <li>Tunggu sampai tertulis <b>Selesai</b>. Sesudah itu connector menyala sendiri setiap PC dinyalakan, dan tombol di atas bisa dipakai.</li>
           </ol>
+          <VpsInstall/>
         </div>}
       </>}
 
@@ -204,4 +205,26 @@ export function RetryButton({ id, title }: { id: string; title: string }) {
   }
   return <button type="button" className="btn btn-outline btn-small" disabled={state === 'busy' || state === 'done'} onClick={retry}>
     {state === 'done' ? 'Masuk antrean lagi' : state === 'busy' ? 'Memproses…' : state === 'error' ? 'Gagal, coba lagi' : `Coba lagi: ${title}`}</button>;
+}
+
+// "Pasang di VPS (Linux)": one command for the VPS terminal, so production runs while the PC is off.
+export function VpsInstall() {
+  const [command, setCommand] = useState('');
+  const [state, setState] = useState<'idle' | 'busy' | 'copied' | 'error'>('idle');
+  async function make() {
+    setState('busy');
+    const response = await fetch('/api/connector/installer', { method: 'POST' }).catch(() => undefined);
+    const value = await response?.json().catch(() => undefined);
+    if (!response?.ok || !value?.command) return setState('error');
+    setCommand(value.command); setState('idle');
+  }
+  return <div className="vps-install"><b>Atau pasang di VPS (Linux)</b>
+    <p className="compact-help">Produksi tetap jalan walau PC mati. VPS perlu desktop (VNC) dengan Chrome yang sudah login Flow/TikTok.</p>
+    {!command ? <button type="button" className="btn btn-outline" disabled={state === 'busy'} onClick={() => void make()}>{state === 'busy' ? 'Membuat…' : state === 'error' ? 'Gagal, coba lagi' : 'Buat perintah pasang VPS'}</button>
+      : <><code className="vps-command">{command}</code>
+        <button type="button" className="btn btn-outline btn-small" onClick={() => { void navigator.clipboard?.writeText(command); setState('copied'); }}>{state === 'copied' ? 'Tersalin' : 'Salin perintah'}</button>
+        <ol><li>Tempel di terminal VPS (SSH) lalu Enter.</li>
+          <li>Pakai profil Chrome yang sudah login: tambahkan <code>--chrome-profile /home/ubuntu/.config/google-chrome</code> di akhir perintah.</li>
+          <li>Perintah ini berisi kunci connector: jangan dibagikan. Membuat perintah baru membuat kunci lama tidak berlaku setelah 5 kunci baru.</li></ol></>}
+  </div>;
 }

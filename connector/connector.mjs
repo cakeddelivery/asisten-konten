@@ -270,4 +270,14 @@ const server=http.createServer(async(req,res)=>{const url=new URL(req.url,"http:
   if(req.method==="GET"&&url.pathname==="/pick"){ kick(); const p=pick(Number(url.searchParams.get("credits")));return send(res,p?200:404,p||{code:"no_profile"});}
   send(res,404,{code:"not_found"});
 } catch(e){send(res,e.message==="invalid_json"?400:500,{code:e.message||"connector_error"});}});
-server.listen(port,"127.0.0.1",()=>{ console.log("AsKO Local Connector: http://127.0.0.1:"+port); setInterval(refresh, REFRESH_MS); refresh(); });
+server.listen(port,"127.0.0.1",()=>{ console.log("AsKO Local Connector: http://127.0.0.1:"+port); setInterval(refresh, REFRESH_MS); refresh();
+  // On a server (the Linux service sets this) nobody clicks "Buka Flow": every profile's Chrome is started here,
+  // one after another, so renders can begin as soon as the machine is up.
+  if (process.env.ASKO_OPEN_PROFILES_ON_START === "1") void (async () => {
+    for (const p of profiles) {
+      try { await open(p); console.log("Chrome profil " + p.id + " dibuka."); }
+      catch (error) { console.error("Profil " + p.id + " gagal dibuka: " + error.message); }
+      await new Promise(resolve => setTimeout(resolve, 3000));
+    }
+  })();
+});
