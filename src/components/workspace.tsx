@@ -585,7 +585,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
             <div>
               <span className="eyebrow" style={{color:'#FF7A33'}}>{upcoming[0]?'Berikutnya tayang':'Halo, '+demo.profile.name}</span>
               <h2>{upcoming[0]?upcoming[0].brief.title:'Siap bikin video berikutnya?'}</h2>
-              <p>{upcoming[0]?`${wib.format(new Date(upcoming[0].scheduledAt!))} WIB · ${upcoming[0].brief.duration} detik · posting privat otomatis.`:'Tulis satu brief. Asiko menulis caption, merender video di PC Anda, lalu memposting sesuai jadwal.'}</p>
+              <p>{upcoming[0]?`${wib.format(new Date(upcoming[0].scheduledAt!))} WIB · ${upcoming[0].brief.duration} detik · diposting otomatis.`:'Tulis satu brief. Asiko menulis caption, merender video di PC Anda, lalu memposting sesuai jadwal.'}</p>
               <div className="btn-row"><Link href="/dashboard/review" className="btn btn-outline">Buka CCTV Office</Link></div>
             </div>
             <div className="welcome-art" style={{['--logo-leg' as string]:'#fff'}}><Monogram size={150}/></div>
@@ -773,7 +773,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           {notice&&<p className="full work-notice" role="status">{notice}</p>}
         </form>
       </Modal>}
-      {calendarDraft&&<Modal title={calendarDraft.brief.title} onClose={()=>setCalendarDraft(undefined)} wide><div className="result"><VideoThumb draftId={calendarDraft.id} title={calendarDraft.brief.title} productId={calendarDraft.product?.id} duration={calendarDraft.brief.duration+' dtk'}/><div className="draft-preview"><strong>Jadwal posting</strong><p>{calendarDraft.scheduledAt&&wib.format(new Date(calendarDraft.scheduledAt))} WIB</p><p className="caption-preview">{calendarDraft.caption}</p><p>Video dibuat dan diposting privat otomatis.</p>
+      {calendarDraft&&<Modal title={calendarDraft.brief.title} onClose={()=>setCalendarDraft(undefined)} wide><div className="result"><VideoThumb draftId={calendarDraft.id} title={calendarDraft.brief.title} productId={calendarDraft.product?.id} duration={calendarDraft.brief.duration+' dtk'}/><div className="draft-preview"><strong>Jadwal posting</strong><p>{calendarDraft.scheduledAt&&wib.format(new Date(calendarDraft.scheduledAt))} WIB</p><p className="caption-preview">{calendarDraft.caption}</p><p>Video dibuat dan diposting otomatis.</p>
         {(()=>{const queued=queueOf.get(calendarDraft.id);const locked=['rendering','ready','posting','posted','post_failed'].includes(queued?.state??'');return <form className="draft-quality" onSubmit={async event=>{event.preventDefault();const form=new FormData(event.currentTarget);const duration=String(form.get('duration'));const resolution=form.get('resolution')==='360p'?'360p':'720p';const next={...calendarDraft,brief:{...calendarDraft.brief,duration,resolution},qualityOverride:true} as Draft;if(demo&&await save({...demo,drafts:demo.drafts.map(item=>item.id===next.id?next:item)})){setCalendarDraft(next);setNotice('Durasi dan resolusi diperbarui. Video dibuat dengan pengaturan ini.');}}}>
           <strong>Kualitas video</strong>
           <div className="form-grid"><label>Durasi<select name="duration" defaultValue={calendarDraft.brief.duration} disabled={locked}>{flowClipDurations.map(seconds=><option key={seconds} value={seconds}>{seconds} detik</option>)}</select></label>
