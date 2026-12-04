@@ -15,6 +15,8 @@ import { activeCharacter } from './characters';
 import { profileForDraft } from './profiles';
 import { activeBackground } from './media';
 import { ADMIN_SPACE } from './gemini';
+import { isBrowserAccount } from './browser-tiktok';
+import { activeTikTokAccountId } from './tiktok';
 
 export class DeliveryError extends Error {
   readonly status: number;
@@ -145,13 +147,19 @@ export async function deliverConnectorJob(jobId: string, clips: Clip[]) {
   // Ready long after its time: posted at the profile's next posting time instead of right now.
   const moved = moveLateDraft(job.draftId);
   const due = Date.parse(moved ?? draft.scheduledAt);
-  const creator = await directPostCreator(draft.tiktokAccountId).catch(() => undefined);
-  if (!creator) throw new DeliveryError('creator_unavailable', 409);
-  if (!creator.allowPrivate || duration > creator.maxDuration) throw new DeliveryError('creator_options_changed', 409);
-
   const caption = cleanCaption(draft.caption);
   if (!caption.trim() || caption.length > 2200) throw new DeliveryError('invalid_caption', 422);
   const id = randomUUID();
+  // An account signed in to a connector's Chrome window: the connector posts it there through TikTok Studio at `due`.
+  const target = draft.tiktokAccountId ?? activeTikTokAccountId();
+  if (isBrowserAccount(target)) {
+    if (!enqueueDirectJob(id, target, caption, due, duration, Buffer.from(video), job.draftId, target)) throw new DeliveryError('schedule_conflict', 409);
+    completeConnectorJob(jobId);
+    return { id, due, duration };
+  }
+  const creator = await directPostCreator(draft.tiktokAccountId).catch(() => undefined);
+  if (!creator) throw new DeliveryError('creator_unavailable', 409);
+  if (!creator.allowPrivate || duration > creator.maxDuration) throw new DeliveryError('creator_options_changed', 409);
   const stored = enqueueDirectJob(id, creator.account.accountId, caption, due, duration, Buffer.from(video),job.draftId,draft.tiktokAccountId);
   if (!stored) throw new DeliveryError('schedule_conflict', 409);
   completeConnectorJob(jobId);

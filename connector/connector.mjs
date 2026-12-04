@@ -8,7 +8,9 @@ import { join, isAbsolute } from "node:path";
 import { spawn } from "node:child_process";
 import { createWorker, readWorkerSettings } from "./connector-worker.mjs";
 import { createRenderer, readRenderSettings } from "./flow-renderer.mjs";
-import { isRendering } from "./connector-worker.mjs";
+import { enterPost, exitPost, isPosting, isRendering } from "./connector-worker.mjs";
+import { postToTikTok, readTikTokAccount } from "./tiktok-poster.mjs";
+import { rm, writeFile } from "node:fs/promises";
 // Several Google accounts live in ONE Chrome window (the user signs in to each of them once); this module moves
 // the window from account to account, so a few windows can serve many accounts.
 import { authUserOf, closeGateTabs, discoverAccounts, flowTabs, readActiveAccount, signInPending, switchAccount } from "./flow-accounts.mjs";
@@ -173,8 +175,9 @@ async function inspect(profile) {
 const REFRESH_MS = Number(process.env.ASKO_CONNECTOR_REFRESH_MS || 15000);
 let cycle = null, lastCycle = 0;
 function refresh() {
-  // Never open the account panel while a render is in progress (it shares the Flow tab with the pilot).
-  if (isRendering()) return null;
+  // Never open the account panel while a render is in progress (it shares the Flow tab with the pilot), nor while
+  // a video is being posted in the same window.
+  if (isRendering() || isPosting()) return null;
   if (cycle) return cycle;
   if (Date.now() - lastCycle < REFRESH_MS) return null;
   cycle = (async () => {
@@ -190,7 +193,7 @@ function kick() { refresh(); return profiles; }
 const RESCAN_MS = Number(process.env.ASKO_CONNECTOR_RESCAN_MS || 6 * 3600_000);
 let lastScan = 0;
 async function rescan() {
-  if (isRendering() || cycle) return false;
+  if (isRendering() || isPosting() || cycle) return false;
   lastScan = Date.now();
   lastCycle = 0;
   for (const p of profiles) p.accounts = [];
@@ -202,6 +205,55 @@ setTimeout(function scanLoop() {
   const due = !lastScan || Date.now() - lastScan >= RESCAN_MS;
   (due ? rescan() : Promise.resolve(false)).catch(() => {}).finally(() => setTimeout(scanLoop, due && !lastScan ? 60_000 : 5 * 60_000).unref());
 }, 45_000).unref();
+// The TikTok account signed in to each window, so Asiko can post to it there (TikTok Studio, see tiktok-poster.mjs).
+// Read shortly after start and every 6 hours, never during a render or a post. profiles.json may name the account
+// by hand (`tiktokUsername`) when it cannot be read; ASKO_TIKTOK_USERNAME does the same for the first window.
+const TIKTOK_CHECK_MS = 6 * 3600_000;
+async function checkTikTok() {
+  for (const [index, p] of profiles.entries()) {
+    if (typeof p.cdpPort !== "number" || p.status === "DISCONNECTED" || isRendering() || isPosting()) continue;
+    const manual = p.tiktokUsername || (index === 0 ? process.env.ASKO_TIKTOK_USERNAME : undefined);
+    // Holds the window like a post does, so no render starts while a TikTok tab is in front of Flow's.
+    enterPost();
+    const read = await readTikTokAccount(p.cdpPort).catch(() => ({ loggedIn: null })).finally(() => { exitPost(); return activateFlow(p.cdpPort); });
+    const username = read.username ?? (read.loggedIn !== false && manual ? String(manual).replace(/^@/, "") : undefined);
+    p.tiktok = { loggedIn: username ? true : read.loggedIn, username, displayName: read.displayName, checkedAt: new Date().toISOString() };
+    if (username) console.log(`TikTok di jendela ${p.id}: @${username}`);
+  }
+  save();
+}
+setTimeout(function tiktokLoop() {
+  checkTikTok().catch(() => {}).finally(() => setTimeout(tiktokLoop, TIKTOK_CHECK_MS).unref());
+}, 90_000).unref();
+const tiktokWindows = () => profiles.filter(p => typeof p.cdpPort === "number" && p.tiktok?.username && p.tiktok.loggedIn !== false && p.status !== "DISCONNECTED");
+// Posts one claimed video in the window of its TikTok account, then puts Flow's tab in front again.
+async function postVideo(job, bytes) {
+  const profile = tiktokWindows().find(p => p.tiktok.username.toLowerCase() === String(job.username).toLowerCase());
+  if (!profile) throw Object.assign(new Error("tiktok_window_missing"), { retry: true });
+  const dir = join(root, "posts"); mkdirSync(dir, { recursive: true });
+  const videoPath = join(dir, job.id + ".mp4");
+  await writeFile(videoPath, bytes);
+  console.log(`Memposting ke TikTok @${profile.tiktok.username}: ${job.title ?? job.id}`);
+  try {
+    const result = await postToTikTok({ port: profile.cdpPort, videoPath, caption: job.caption, privacy: job.privacy, product: job.product,
+      jobId: job.id, debugDir: join(root, "post-debug"), log: line => console.log(line) });
+    console.log(`Terposting di @${profile.tiktok.username}${result?.url ? ": " + result.url : ""}`);
+    return result;
+  } catch (error) {
+    console.error(`Posting gagal (${error?.step ?? "?"}): ${error?.message}`);
+    if (error?.message === "tiktok_login_required") { profile.tiktok = { ...profile.tiktok, loggedIn: false }; save(); }
+    throw error;
+  } finally {
+    await rm(videoPath, { force: true }).catch(() => {});
+    await activateFlow(profile.cdpPort);
+  }
+}
+// Flow only works in the tab that is in front (a hidden tab ignores clicks), so it is put back in front.
+async function activateFlow(port) {
+  const flow = await flowTabs(port).catch(() => []);
+  if (flow[0]?.tab?.id) await fetch(`http://127.0.0.1:${port}/json/activate/${flow[0].tab.id}`, { signal: AbortSignal.timeout(3000) }).catch(() => {});
+}
+
 function pageHtml() {
   const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const labels={READY:'Siap',NEEDS_LOGIN:'Perlu login',DISCONNECTED:'Chrome tidak berjalan',NO_ACCOUNT_BUTTON:'Tombol akun tidak ditemukan',NO_CREDIT_LINK:'Saldo tidak terbaca'};
@@ -217,8 +269,10 @@ function statusPayload() {
   return { ok: true, online: true, machine: process.env.ASKO_MACHINE_NAME || hostname(),
     profiles: profiles.map(p => ({ id: p.id, status: p.status, credits: p.credits, account: p.account, lastSeen: p.lastSeen,
       accounts: Array.isArray(p.accounts) ? p.accounts.map(a => ({ ...a, refreshAt: refreshAtOf(a.refresh, a.refreshKind) })) : p.accounts })),
+    // TikTok accounts signed in to this machine's windows: Asiko posts to them here (only the public username).
+    tiktok: tiktokWindows().map(p => ({ profileId: p.id, username: p.tiktok.username, displayName: p.tiktok.displayName })),
     worker: { running: worker.state.running, configured: !!startupWorkerSettings.server, renderer: !!renderer.settings.pilot,
-      busy: isRendering(), lastError: worker.state.lastError, handled: worker.state.handled, failed: worker.state.failed } };
+      busy: isRendering(), posting: isPosting(), lastError: worker.state.lastError, handled: worker.state.handled, failed: worker.state.failed, posted: worker.state.posted } };
 }
 // Renders on the chosen account; when that account's Flow page is not ready (checked before any credit is spent),
 // the account rests for 30 minutes and the next account that can pay is tried.
@@ -260,8 +314,9 @@ async function drawCharacter(prompt) {
 }
 // A machine that cannot render yet (no Flow pilot configured, or no Flow window) only reports its state: it does not
 // take jobs, so a second machine being set up never takes work away from the one that can do it.
-const canClaim = () => !!renderer.settings.pilot && profiles.length > 0;
-const worker = createWorker({ drawCharacter, canClaim, pickProfile: credits => takeAccount(credits), limit: Number(process.env.ASKO_WORKER_LIMIT || 0), report: () => statusPayload() });
+const canClaim = () => !!renderer.settings.pilot && profiles.length > 0 && !isPosting();
+const worker = createWorker({ drawCharacter, canClaim, pickProfile: credits => takeAccount(credits), limit: Number(process.env.ASKO_WORKER_LIMIT || 0), report: () => statusPayload(),
+  postAccounts: () => tiktokWindows().map(p => p.tiktok.username), postVideo });
 // Production keeps the character and visual direction in the prompt. The Flow media picker for character assets is
 // optional and currently unreliable in some projects; omitting it prevents a picker timeout from blocking an entire
 // scheduled video. Admin/pilot can still render with explicit reference assets when needed.
@@ -292,7 +347,9 @@ const server=http.createServer(async(req,res)=>{const url=new URL(req.url,"http:
   if(req.method==="POST"&&url.pathname==="/refresh"){ lastCycle = 0; const run = refresh(); if (run) await run; return send(res,200,profiles); }
   // Explicitly rescan every running window: useful after the user logs another Google account into it.
   if(req.method==="POST"&&url.pathname==="/scan"){ lastCycle = 0; for (const p of profiles) { p.accounts = []; } const run = refresh(); if (run) await run; return send(res,200,profiles); }
-  if(req.method==="GET"&&url.pathname==="/health"){ kick(); return send(res,200,{ok:true,profiles:profiles.map(p=>({id:p.id,status:p.status,credits:p.credits,account:p.account,accounts:p.accounts,lastSeen:p.lastSeen}))}); }
+  // Reads the TikTok account of every window now (e.g. right after signing in to TikTok in the VNC window).
+  if(req.method==="POST"&&url.pathname==="/tiktok"){ if(isRendering()||isPosting()) return send(res,409,{code:"busy"}); await checkTikTok(); return send(res,200,profiles.map(p=>({id:p.id,tiktok:p.tiktok??null}))); }
+  if(req.method==="GET"&&url.pathname==="/health"){ kick(); return send(res,200,{ok:true,profiles:profiles.map(p=>({id:p.id,status:p.status,credits:p.credits,account:p.account,accounts:p.accounts,tiktok:p.tiktok??null,lastSeen:p.lastSeen}))}); }
   if(req.method==="GET"&&url.pathname==="/status"){ kick(); return send(res,200,statusPayload()); }
   if(req.method==="GET"&&url.pathname==="/profiles"){ kick(); return send(res,200,profiles); }
   if(req.method==="POST"&&url.pathname==="/profiles"){const x=await read(req); const dir=x.profileDir?String(x.profileDir):undefined; const cdpPort=Number(x.cdpPort); if(!x.id||!/^[A-Za-z0-9_-]{1,40}$/.test(String(x.id))||!String(x.email).includes("@")||(dir!==undefined&&!isAbsolute(dir))||(x.cdpPort!==undefined&&!(Number.isInteger(cdpPort)&&cdpPort>=1024&&cdpPort<65536&&cdpPort!==port&&!profiles.some(p=>p.cdpPort===cdpPort)))) return send(res,400,{code:"invalid_profile"}); if(profiles.some(p=>p.id===x.id)) return send(res,409,{code:"duplicate_profile"}); const p={id:String(x.id),email:String(x.email).toLowerCase(),status:"DISCONNECTED",credits:null,plan:null,lastSeen:null,...(dir?{profileDir:dir}:{}),...(x.cdpPort!==undefined?{cdpPort}:{})}; profiles.push(p);save();return send(res,201,p);}

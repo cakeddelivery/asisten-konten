@@ -1,0 +1,448 @@
+import { mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
+// Posts a finished video in TikTok Studio, in a Chrome window where the owner is signed in to TikTok (on the VPS:
+// the same window as Flow). It does what a person does: open the upload page, pick the video, wait until TikTok has
+// processed it, type the caption, choose who may watch, tag the product (yellow cart) and press Post. Every click
+// moves the mouse there first and every caption is typed key by key, with irregular pauses.
+//
+// The selectors and the order of the steps come from a driver that already posted to this account successfully
+// (TikTok Studio, December 2026). Each element has a list of ways to find it: a stable data-e2e or class first,
+// visible text (English and Indonesian) as fallbacks. When none matches, the step fails with a clear code and a
+// screenshot is kept in the connector folder (post-debug), so the page change can be seen.
+
+export const UPLOAD_URL = "https://www.tiktok.com/tiktokstudio/upload?from=webapp";
+
+// Specs: { xpath } | { css } | { text, exact? } (visible text of a button-like element), tried in order.
+export const SELECTORS = Object.freeze({
+  root: [{ css: "#root" }],
+  fileInput: [{ css: 'input[type="file"][accept*="video"]', hidden: true }, { css: 'input[type="file"]', hidden: true }],
+  selectVideos: [{ text: "Select videos" }, { text: "Select video" }, { text: "Pilih video" }],
+  // Upload finished and processed: the resolution label appears next to the file name.
+  processed: [{ xpath: "//div[contains(@class, 'resolution-label-text')]" }],
+  uploadStatus: [{ css: '[data-e2e="upload_status_container"]' }],
+  // "A video you were editing wasn't saved. Continue editing?" from an earlier, unfinished upload.
+  discardDraft: [{ xpath: "//div[@role='dialog' or @aria-modal='true']//button[.//div[text()='Discard'] or normalize-space(.)='Discard' or normalize-space(.)='Buang']" }],
+  // "Turn on automatic content checks?": Cancel. Never "Turn on": that changes the account's settings.
+  contentChecksCancel: [{ xpath: "//button[.//div[text()='Cancel'] and ancestor::div[contains(., 'Turn on automatic content checks?')]]" },
+    { xpath: "//button[normalize-space(.)='Batal' and ancestor::div[contains(., 'pemeriksaan konten')]]" }],
+  joyrideSkip: [{ xpath: "//button[contains(., 'Skip')]" }, { text: "Lewati" }],
+  gotIt: [{ text: "Got it" }, { text: "Mengerti" }],
+  splitWindowNotNow: [{ xpath: "//button[./div[text()='Not now']]" }, { text: "Not now" }, { text: "Lain kali" }],
+  cookieBanner: [{ css: "tiktok-cookie-banner div.button-wrapper button" }],
+  caption: [{ css: '[data-e2e="caption_container"] [contenteditable="true"]' }, { xpath: "//div[@contenteditable='true']" }],
+  mentionBox: [{ xpath: "//div[contains(@class, 'mention-list-popover')]" }],
+  visibility: [{ xpath: "//div[@data-e2e='video_visibility_container']//button[@role='combobox']" }, { xpath: "//div[contains(@class,'tiktok-select-selector')]" }],
+  addLink: [{ xpath: "//div[@data-e2e='anchor_container']//button[contains(@class, 'Button__root') and contains(., 'Add')]" },
+    { xpath: "//button[contains(@class, 'Button__root') and contains(., 'Add')]" }, { text: "Add link" }, { text: "Tambahkan tautan" }, { text: "Tambah tautan" }],
+  productSearch: [{ xpath: "//input[@placeholder='Search products']" }, { xpath: "//input[contains(@placeholder, 'Search product')]" }, { xpath: "//input[contains(@placeholder, 'Cari produk')]" }],
+  next: [{ xpath: "//button[contains(@class, 'TUXButton--primary') and .//div[text()='Next']]" }, { text: "Next" }, { text: "Berikutnya" }, { text: "Selanjutnya" }],
+  add: [{ xpath: "//button[contains(@class, 'TUXButton--primary') and .//div[text()='Add']]" }, { text: "Add" }, { text: "Tambahkan" }],
+  productChip: [{ css: '[data-e2e="anchor_container"] .anchor-tag' }],
+  post: [{ xpath: "//button[@data-e2e='post_video_button']" }],
+  postNow: [{ xpath: "//button[.//div[text()='Post now']]" }, { text: "Post now" }, { text: "Posting sekarang" }],
+  posted: [{ xpath: "//div[contains(text(), 'Your video has been uploaded') or contains(text(), 'Video published')]" },
+    { text: "Your video has been uploaded", exact: false }, { text: "Video published", exact: false }, { text: "Video telah diunggah", exact: false }, { text: "Video Anda telah diunggah", exact: false }],
+});
+// Who may watch, as the visibility menu names it.
+export const PRIVACY_LABELS = Object.freeze({ public: ["Everyone", "Semua orang", "Publik"], friends: ["Friends", "Teman"], private: ["Only you", "Only me", "Hanya kamu", "Hanya saya"] });
+
+export class PostError extends Error {
+  // `retry`: TikTok has certainly not published anything yet (the step failed before Post was pressed).
+  constructor(code, { retry = false, step } = {}) { super(code); this.code = code; this.retry = retry; this.step = step; }
+}
+
+export const humanDelay = (min, max, rand = Math.random) => Math.round(min + (max - min) * rand());
+
+// The caption as a person would type it: words, the whitespace between them, and hashtags/mentions (after which
+// TikTok opens a suggestion list that has to be confirmed).
+export function captionTokens(caption) {
+  const parts = String(caption ?? "").replace(/\r\n?/g, "\n").split(/(\s+)/).filter(part => part !== "");
+  return parts.map(part => /^\s+$/.test(part) ? { space: part } : { word: part, tag: /^[#@]/.test(part) });
+}
+
+// Finds the first visible element matching one of the specs, scrolls it into view, marks it and returns where it is.
+export const FINDER = `((specs, token) => {
+  const norm = t => String(t || '').replace(/\\s+/g, ' ').trim();
+  const shown = e => { if (!e || !e.isConnected) return false; const r = e.getBoundingClientRect(); const s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) !== 0; };
+  const byXpath = x => { const out = []; const r = document.evaluate(x, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null); for (let i = 0; i < r.snapshotLength; i++) out.push(r.snapshotItem(i)); return out; };
+  const byText = (t, exact) => [...document.querySelectorAll('button,[role=button],[role=option],[role=tab],[role=menuitem],a,label,div,span')]
+    .filter(e => { const s = norm(e.innerText); return exact === false ? s.toLowerCase().includes(t.toLowerCase()) : s.toLowerCase() === t.toLowerCase(); })
+    .sort((a, b) => norm(a.innerText).length - norm(b.innerText).length || b.querySelectorAll('*').length - a.querySelectorAll('*').length);
+  for (const spec of specs) {
+    let list = [];
+    try { list = spec.xpath ? byXpath(spec.xpath) : spec.css ? [...document.querySelectorAll(spec.css)] : spec.text ? byText(spec.text, spec.exact) : []; } catch { list = []; }
+    const found = list.find(e => spec.hidden ? e.isConnected : shown(e));
+    if (!found) continue;
+    const target = spec.text ? (found.closest('button,[role=button],[role=option],[role=tab],[role=menuitem],a,label') || found) : found;
+    if (!spec.hidden) target.scrollIntoView({ block: 'center', inline: 'center' });
+    if (token) target.setAttribute('data-asiko-pick', token);
+    const r = target.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height, text: norm(target.innerText).slice(0, 120),
+      disabled: target.disabled === true || target.getAttribute('aria-disabled') === 'true' || target.getAttribute('data-disabled') === 'true' };
+  }
+  return null;
+})`;
+
+// Small CDP client for one tab.
+async function connect(wsUrl) {
+  const ws = new WebSocket(wsUrl);
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { try { ws.close(); } catch {} reject(new PostError("cdp_unreachable", { retry: true })); }, 10_000);
+    ws.onopen = () => { clearTimeout(timer); resolve(); };
+    ws.onerror = () => { clearTimeout(timer); reject(new PostError("cdp_unreachable", { retry: true })); };
+  });
+  let next = 1;
+  const call = (method, params = {}, timeoutMs = 60_000) => new Promise((ok, fail) => {
+    const id = next++;
+    const timer = setTimeout(() => { ws.removeEventListener("message", onMessage); fail(new Error("cdp_timeout " + method)); }, timeoutMs);
+    function onMessage(event) {
+      const message = JSON.parse(event.data);
+      if (message.id !== id) return;
+      clearTimeout(timer); ws.removeEventListener("message", onMessage);
+      message.error ? fail(new Error(message.error.message)) : ok(message.result);
+    }
+    ws.addEventListener("message", onMessage);
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+  return { call, close: () => { try { ws.close(); } catch {} } };
+}
+
+const KEYS = { Enter: { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" }, Backspace: { key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 },
+  Escape: { key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 } };
+const typable = ch => /^[\x20-\x7e]$/.test(ch);
+
+// The page as the posting steps see it. `cdp` is a connected tab; tests pass a fake with the same methods.
+export function cdpPage(cdp, { sleep = ms => new Promise(r => setTimeout(r, ms)), rand = Math.random } = {}) {
+  let mouse = { x: 200 + rand() * 300, y: 150 + rand() * 200 };
+  let picks = 0;
+  const evaluate = async expression => {
+    const { result, exceptionDetails } = await cdp.call("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
+    if (exceptionDetails) throw new Error(String(exceptionDetails.exception?.description ?? "page_error").split("\n")[0]);
+    return result?.value;
+  };
+  const key = async (name, extra = {}) => {
+    const k = KEYS[name];
+    await cdp.call("Input.dispatchKeyEvent", { type: k.text ? "keyDown" : "rawKeyDown", ...k, ...extra });
+    await sleep(humanDelay(30, 90, rand));
+    await cdp.call("Input.dispatchKeyEvent", { type: "keyUp", key: k.key, code: k.code, windowsVirtualKeyCode: k.windowsVirtualKeyCode, ...extra });
+  };
+  return {
+    sleep, rand, evaluate, now: () => Date.now(),
+    find: (specs, mark = false) => evaluate(`${FINDER}(${JSON.stringify(specs)}, ${mark ? JSON.stringify("p" + (++picks)) : "null"})`),
+    // Moves the mouse there along a slightly uneven path, then presses and releases like a hand would.
+    async clickAt(x, y) {
+      const steps = 6 + Math.floor(rand() * 10);
+      const from = mouse;
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps, ease = t * t * (3 - 2 * t);
+        const px = from.x + (x - from.x) * ease + (i < steps ? (rand() - 0.5) * 3 : 0);
+        const py = from.y + (y - from.y) * ease + (i < steps ? (rand() - 0.5) * 3 : 0);
+        await cdp.call("Input.dispatchMouseEvent", { type: "mouseMoved", x: px, y: py });
+        await sleep(humanDelay(8, 25, rand));
+      }
+      mouse = { x, y };
+      await sleep(humanDelay(60, 180, rand));
+      await cdp.call("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
+      await sleep(humanDelay(40, 120, rand));
+      await cdp.call("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+    },
+    press: name => key(name),
+    async selectAll() {
+      await cdp.call("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Control", code: "ControlLeft", windowsVirtualKeyCode: 17, modifiers: 2 });
+      await cdp.call("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 2, commands: ["selectAll"] });
+      await cdp.call("Input.dispatchKeyEvent", { type: "keyUp", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 2 });
+      await cdp.call("Input.dispatchKeyEvent", { type: "keyUp", key: "Control", code: "ControlLeft", windowsVirtualKeyCode: 17 });
+    },
+    async typeChar(ch) {
+      if (ch === "\n") return key("Enter");
+      if (!typable(ch)) return cdp.call("Input.insertText", { text: ch });
+      await cdp.call("Input.dispatchKeyEvent", { type: "keyDown", key: ch, text: ch, unmodifiedText: ch });
+      await cdp.call("Input.dispatchKeyEvent", { type: "keyUp", key: ch });
+    },
+    async setFile(specs, path) {
+      await cdp.call("DOM.enable");
+      const { root } = await cdp.call("DOM.getDocument", { depth: 0 });
+      for (const spec of specs) {
+        if (!spec.css) continue;
+        const { nodeId } = await cdp.call("DOM.querySelector", { nodeId: root.nodeId, selector: spec.css }).catch(() => ({ nodeId: 0 }));
+        if (!nodeId) continue;
+        await cdp.call("DOM.setFileInputFiles", { nodeId, files: [path] });
+        return true;
+      }
+      return false;
+    },
+    async screenshot() { const { data } = await cdp.call("Page.captureScreenshot", { format: "png" }, 20_000); return Buffer.from(data, "base64"); },
+    async goto(url) { await cdp.call("Page.navigate", { url }); },
+    url: () => evaluate("location.href"),
+  };
+}
+
+// ---------- the steps (page = cdpPage(...) or a test fake) ----------
+
+const clock = page => (page.now ? page.now() : Date.now());
+async function waitFor(page, specs, { timeoutMs, step, every = 1000, retry = true }) {
+  const until = clock(page) + timeoutMs;
+  for (;;) {
+    const found = await page.find(specs, true).catch(() => null);
+    if (found) return found;
+    if (clock(page) >= until) throw new PostError("ui_changed_" + step, { retry, step });
+    await page.sleep(every);
+  }
+}
+async function clickFound(page, found) {
+  await page.clickAt(found.x + (page.rand() - 0.5) * Math.min(found.w * 0.4, 16), found.y + (page.rand() - 0.5) * Math.min(found.h * 0.4, 8));
+}
+async function click(page, specs, options) { const found = await waitFor(page, specs, options); await clickFound(page, found); return found; }
+async function clickIfVisible(page, specs, timeoutMs = 3000) {
+  const until = clock(page) + timeoutMs;
+  for (;;) {
+    const found = await page.find(specs, true).catch(() => null);
+    if (found) { await clickFound(page, found); return true; }
+    if (clock(page) >= until) return false;
+    await page.sleep(500);
+  }
+}
+const pause = (page, min, max) => page.sleep(humanDelay(min, max, page.rand));
+
+export const CHECK_LOGIN = `(() => /\\/login/.test(location.pathname) || !!document.querySelector('[data-e2e=top-login-button]'))()`;
+export const CHECK_CAPTCHA = `(() => { const t = (document.body && document.body.innerText || '').toLowerCase();
+  return !!document.querySelector('#captcha-verify-container,.captcha_verify_container,[id*=captcha_container],[class*=captcha-verify]')
+    || [...document.querySelectorAll('iframe')].some(f => /captcha|verify/.test(f.src || ''))
+    || /drag the slider|verify to continue|geser untuk|selesaikan verifikasi/.test(t); })()`;
+export const CHECK_RATE_LIMIT = `(() => /exceeded the frequency|posting quota|newbie period|too many|terlalu sering|batas posting/.test((document.body && document.body.innerText || '').toLowerCase()))()`;
+
+async function guard(page, step) {
+  if (await page.evaluate(CHECK_LOGIN).catch(() => false)) throw new PostError("tiktok_login_required", { step });
+  if (await page.evaluate(CHECK_CAPTCHA).catch(() => false)) throw new PostError("captcha", { step });
+}
+
+export const READ_CAPTION = `(() => { const e = document.querySelector('[data-e2e="caption_container"] [contenteditable="true"]') || document.querySelector('[contenteditable="true"]'); return e ? e.innerText : ''; })()`;
+// Types the caption into the editor and checks that it arrived.
+export async function typeCaption(page, caption) {
+  await click(page, SELECTORS.caption, { timeoutMs: 30_000, step: "caption" });
+  await page.sleep(humanDelay(300, 700, page.rand));
+  await page.selectAll();
+  await page.press("Backspace");
+  await page.sleep(humanDelay(300, 600, page.rand));
+  // After a hashtag the space that closes it is typed already.
+  let spaced = false;
+  for (const token of captionTokens(caption)) {
+    if (token.space) {
+      const space = spaced && token.space.startsWith(" ") ? token.space.slice(1) : token.space;
+      spaced = false;
+      for (const ch of space) { await page.typeChar(ch === "\n" ? "\n" : " "); await page.sleep(humanDelay(40, 120, page.rand)); }
+      continue;
+    }
+    for (const ch of token.word) { await page.typeChar(ch); await page.sleep(humanDelay(20, 70, page.rand)); }
+    if (token.tag) {
+      // TikTok opens its hashtag/mention list; Enter takes the typed tag as it is offered at the top.
+      await page.typeChar(" ");
+      await page.sleep(600);
+      if (await page.find(SELECTORS.mentionBox).catch(() => null)) await page.press("Enter");
+      await page.sleep(300);
+      spaced = true;
+    } else if (page.rand() < 0.08) await page.sleep(humanDelay(250, 900, page.rand));
+  }
+  const typed = await page.evaluate(READ_CAPTION).catch(() => "");
+  const plain = s => String(s).replace(/\s+/g, "");
+  if (plain(typed).length < plain(caption).length * 0.7) throw new PostError("caption_not_set", { retry: true, step: "caption" });
+}
+
+export async function setPrivacy(page, privacy) {
+  const labels = PRIVACY_LABELS[privacy] ?? PRIVACY_LABELS.public;
+  const box = await click(page, SELECTORS.visibility, { timeoutMs: 15_000, step: "privacy" });
+  if (labels.some(label => box.text?.toLowerCase() === label.toLowerCase())) { await page.press("Escape"); return; }
+  await pause(page, 900, 1500);
+  await click(page, labels.flatMap(label => [{ xpath: `//div[@role='option' and contains(., '${label}')]` }, { text: label }]), { timeoutMs: 10_000, step: "privacy_option" });
+  await pause(page, 600, 1000);
+}
+
+// Picks the product in the "Add link → Products" dialog: by TikTok Shop product ID, else by name, else the only result.
+export const PICK_PRODUCT = `((id, name) => {
+  const norm = t => String(t || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+  const rows = [...document.querySelectorAll('tr, [role=row]')].filter(r => r.querySelector('input[type=radio]'));
+  const row = (id && rows.find(r => norm(r.innerText).includes(norm(id)))) || (name && rows.find(r => norm(r.innerText).includes(norm(name))))
+    || (rows.length === 1 ? rows[0] : null);
+  if (!row) return { rows: rows.length };
+  const radio = row.querySelector('input[type=radio]');
+  const shown = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  let target = radio; while (target && !shown(target)) target = target.parentElement;
+  target = target || row;
+  target.scrollIntoView({ block: 'center' });
+  const r = target.getBoundingClientRect();
+  return { rows: rows.length, x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height };
+})`;
+
+export async function attachProduct(page, product) {
+  // "Add link" only exists for accounts that may tag products (TikTok Shop affiliate / seller).
+  const add = await waitFor(page, SELECTORS.addLink, { timeoutMs: 12_000, step: "add_link" })
+    .catch(() => { throw new PostError("product_link_unavailable", { step: "add_link" }); });
+  await clickFound(page, add);
+  await pause(page, 1200, 2500);
+  await clickIfVisible(page, SELECTORS.next, 3000);
+  await pause(page, 800, 1800);
+  const queries = [product.id, product.name].filter(Boolean);
+  let picked = null;
+  for (const query of queries) {
+    await click(page, SELECTORS.productSearch, { timeoutMs: 15_000, step: "product_search" });
+    await page.selectAll(); await page.press("Backspace");
+    for (const ch of String(query).slice(0, 80)) { await page.typeChar(ch); await page.sleep(humanDelay(30, 90, page.rand)); }
+    await page.press("Enter");
+    await page.sleep(3000);
+    const hit = await page.evaluate(`${PICK_PRODUCT}(${JSON.stringify(product.id ?? "")}, ${JSON.stringify(query === product.id ? "" : String(product.name ?? ""))})`).catch(() => null);
+    if (hit?.x) { await clickFound(page, hit); picked = hit; break; }
+  }
+  if (!picked) throw new PostError("product_not_found", { step: "product_pick" });
+  await pause(page, 800, 1800);
+  await click(page, SELECTORS.next, { timeoutMs: 10_000, step: "product_next", retry: false });
+  await pause(page, 800, 1800);
+  await click(page, SELECTORS.add, { timeoutMs: 10_000, step: "product_add", retry: false });
+  for (let i = 0; i < 15; i++) { if (await page.find(SELECTORS.productChip).catch(() => null)) return; await page.sleep(1000); }
+  throw new PostError("product_not_attached", { step: "product_verify" });
+}
+
+// The whole post. Returns { url? } once TikTok confirms it; throws PostError otherwise.
+/**
+ * @param {any} page
+ * @param {{ videoPath: string, caption: string, privacy?: string, product?: { id?: string, name?: string }, onStep?: (step: string) => unknown }} options
+ */
+export async function runPost(page, { videoPath, caption, privacy = "public", product, onStep = () => {} }) {
+  let step = "open";
+  const mark = async name => { step = name; await onStep(name); };
+  try {
+    await waitFor(page, SELECTORS.root, { timeoutMs: 45_000, step: "open" });
+    await pause(page, 1500, 3000);
+    await guard(page, "open");
+    await clickIfVisible(page, SELECTORS.cookieBanner, 2000);
+    await clickIfVisible(page, SELECTORS.splitWindowNotNow, 2000);
+    await clickIfVisible(page, SELECTORS.discardDraft, 2000);
+    await mark("upload");
+    // The file goes straight into the page's file field (what "Select videos" opens), so no system dialog appears.
+    let set = false;
+    for (let i = 0; i < 30 && !set; i++) { set = await page.setFile(SELECTORS.fileInput, videoPath).catch(() => false); if (!set) await page.sleep(1000); }
+    if (!set) throw new PostError("ui_changed_upload", { retry: true, step: "upload" });
+    await waitFor(page, SELECTORS.processed, { timeoutMs: 180_000, step: "processing", every: 2000 });
+    await mark("uploaded");
+    await pause(page, 1500, 3500);
+    await clickIfVisible(page, SELECTORS.contentChecksCancel, 4000);
+    await clickIfVisible(page, SELECTORS.joyrideSkip, 3000);
+    await clickIfVisible(page, SELECTORS.gotIt, 3000);
+    await pause(page, 500, 1200);
+    await mark("caption");
+    await typeCaption(page, caption);
+    await pause(page, 800, 1800);
+    await mark("privacy");
+    await setPrivacy(page, privacy);
+    await pause(page, 800, 1800);
+    if (product?.id || product?.name) { await mark("product"); await attachProduct(page, product); await pause(page, 1000, 2500); }
+    await guard(page, "before_post");
+    await mark("post");
+    let button = await waitFor(page, SELECTORS.post, { timeoutMs: 15_000, step: "post" });
+    for (let i = 0; i < 60 && button.disabled; i++) { await page.sleep(2000); button = await waitFor(page, SELECTORS.post, { timeoutMs: 5000, step: "post" }); }
+    if (button.disabled) throw new PostError("post_button_disabled", { retry: true, step: "post" });
+    await clickFound(page, button);
+  } catch (error) {
+    if (error instanceof PostError) throw error;
+    throw new PostError("browser_step_failed", { retry: true, step });
+  }
+  // From here TikTok may have published the video: nothing is tried again by itself.
+  try {
+    await page.sleep(1500);
+    await clickIfVisible(page, SELECTORS.postNow, 5000);
+    for (let i = 0; i < 60; i++) {
+      if (await page.find(SELECTORS.posted).catch(() => null)) break;
+      const url = await page.url().catch(() => "");
+      if (/tiktokstudio\/content/.test(url)) break;
+      if (await page.evaluate(CHECK_RATE_LIMIT).catch(() => false)) throw new PostError("rate_limited", { step: "confirm" });
+      if (await page.evaluate(CHECK_CAPTCHA).catch(() => false)) throw new PostError("captcha_after_post", { step: "confirm" });
+      if (i === 59) throw new PostError("publication_uncertain", { step: "confirm" });
+      await page.sleep(1000);
+    }
+    await page.sleep(3000);
+    const url = await page.evaluate(`(() => { const a = document.querySelector('a[href*="/video/"]'); return a ? a.href : null; })()`).catch(() => null);
+    return { url: typeof url === "string" && /^https:\/\/www\.tiktok\.com\/@[\w.]+\/video\/\d+/.test(url) ? url : undefined };
+  } catch (error) {
+    if (error instanceof PostError) throw error;
+    throw new PostError("publication_uncertain", { step: "confirm" });
+  }
+}
+
+// ---------- tabs on a Chrome window (CDP port) ----------
+
+const devtools = (port, path, method = "GET") => fetch(`http://127.0.0.1:${port}${path}`, { method, signal: AbortSignal.timeout(5000) });
+
+async function openTab(port, url) {
+  const response = await devtools(port, "/json/new?" + url, "PUT").catch(() => undefined);
+  if (!response?.ok) throw new PostError("chrome_unreachable", { retry: true });
+  return response.json();
+}
+const closeTab = (port, id) => devtools(port, "/json/close/" + id).catch(() => {});
+
+async function keepDebug(dir, name, bytes) {
+  try {
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, name), bytes);
+    // Only the newest screenshots are kept.
+    const files = await Promise.all((await readdir(dir)).map(async file => ({ file, time: (await stat(join(dir, file))).mtimeMs })));
+    for (const old of files.sort((a, b) => b.time - a.time).slice(20)) await rm(join(dir, old.file), { force: true });
+  } catch { /* a missing screenshot never hides the real error */ }
+}
+
+// Opens a new tab in the window on `port`, posts, and closes the tab again (Flow's tab is left as it was).
+export async function postToTikTok({ port, videoPath, caption, privacy, product, jobId = "post", debugDir, log = () => {} }) {
+  const tab = await openTab(port, UPLOAD_URL);
+  let cdp;
+  try {
+    cdp = await connect(tab.webSocketDebuggerUrl);
+    await cdp.call("Page.enable");
+    await cdp.call("Runtime.enable");
+    await cdp.call("Page.bringToFront").catch(() => {});
+    const page = cdpPage(cdp);
+    try {
+      return await runPost(page, { videoPath, caption, privacy, product, onStep: step => log("TikTok: " + step) });
+    } catch (error) {
+      if (debugDir) await keepDebug(debugDir, `${jobId.slice(0, 8)}-${error?.step ?? "error"}.png`, await page.screenshot().catch(() => Buffer.alloc(0)));
+      throw error;
+    }
+  } finally {
+    cdp?.close();
+    // The tab is closed after a short wait, so an upload TikTok is still finishing is not cut off.
+    await new Promise(resolve => setTimeout(resolve, 4000));
+    await closeTab(port, tab.id);
+  }
+}
+
+// Which TikTok account is signed in to the window on `port`: { loggedIn, username?, displayName? }. Reads it from a
+// TikTok tab that is already open, else from a tab it opens and closes again. Reads nothing but the public username.
+export const READ_ACCOUNT = `(async () => {
+  if (/\\/login/.test(location.pathname)) return { loggedIn: false };
+  try {
+    const r = await fetch('/passport/web/account/info/?aid=1988', { credentials: 'include' });
+    const d = (await r.json()).data;
+    if (d && (d.username || d.unique_id)) return { loggedIn: true, username: d.username || d.unique_id, displayName: d.screen_name || d.name || undefined };
+  } catch {}
+  try {
+    const s = document.getElementById('__UNIVERSAL_DATA_FOR_REHYDRATION__');
+    const u = s && JSON.parse(s.textContent).__DEFAULT_SCOPE__['webapp.app-context'].user;
+    if (u && u.uniqueId) return { loggedIn: true, username: u.uniqueId, displayName: u.nickName || undefined };
+  } catch {}
+  const m = [...document.querySelectorAll('a[href*="/@"]')].map(e => /\\/@([A-Za-z0-9_.]{2,24})/.exec(e.getAttribute('href') || '')).find(Boolean);
+  if (m) return { loggedIn: true, username: m[1] };
+  return { loggedIn: document.querySelector('[data-e2e=top-login-button]') ? false : null };
+})()`;
+export async function readTikTokAccount(port) {
+  const list = await devtools(port, "/json/list").then(r => r.json()).catch(() => []);
+  const existing = list.find(item => item.type === "page" && /^https:\/\/www\.tiktok\.com\//.test(item.url));
+  const tab = existing ?? await openTab(port, "https://www.tiktok.com/tiktokstudio/upload?from=webapp");
+  try {
+    if (!existing) await new Promise(resolve => setTimeout(resolve, 9000));
+    const cdp = await connect(tab.webSocketDebuggerUrl);
+    try {
+      const { result } = await cdp.call("Runtime.evaluate", { expression: READ_ACCOUNT, returnByValue: true, awaitPromise: true }, 20_000);
+      const value = result?.value ?? {};
+      return { loggedIn: value.loggedIn ?? null, username: typeof value.username === "string" && /^[A-Za-z0-9_.]{2,24}$/.test(value.username) ? value.username : undefined,
+        displayName: typeof value.displayName === "string" ? value.displayName.slice(0, 80) : undefined };
+    } finally { cdp.close(); }
+  } finally { if (!existing) await closeTab(port, tab.id); }
+}

@@ -70,6 +70,26 @@ Bila render gagal, job dilaporkan `fail` dengan kode singkat (mis. `flow_not_rea
 
 Tes renderer berjalan tanpa Chrome atau Flow (`npm test`); render sungguhan hanya bisa dicoba di mesin yang memiliki Chrome, login Flow, dan pilot. Langkah setup dan uji render sekali jalan (`node tools/render-once.mjs`, tambah `--yes` untuk render sungguhan): [docs/flow-renderer-setup.md](../docs/flow-renderer-setup.md).
 
+## Posting TikTok lewat Chrome (TikTok Studio)
+
+Akun TikTok yang sudah login di jendela Chrome connector (mis. `vps-1` di VPS) dipakai untuk posting tanpa API TikTok:
+
+- Connector membaca akun yang login (hanya username publik) ±90 detik setelah menyala, lalu setiap 6 jam, dan
+  melaporkannya ke Asiko. Akun itu muncul di Pengaturan → TikTok dengan tanda **Chrome VPS**. Baca ulang sekarang:
+  `curl -X POST http://127.0.0.1:8787/tiktok`. Bila username tidak terbaca, isi `tiktokUsername` di `profiles.json`
+  (atau `ASKO_TIKTOK_USERNAME` untuk jendela pertama).
+- Saat jam posting tiba, worker mengambil video (`claim_post`), membuka tab TikTok Studio di jendela itu, mengunggah,
+  menunggu TikTok selesai memproses, mengetik caption huruf demi huruf, memilih siapa yang bisa menonton, menautkan
+  produk (bila "keranjang kuning" aktif di Produksi profil), lalu menekan Post. Semua klik memakai gerakan mouse dan
+  jeda acak. Tab ditutup lagi dan tab Flow dikembalikan ke depan.
+- Posting tidak pernah berjalan bersamaan dengan render. Antara dua posting satu akun minimal 15 menit, paling banyak
+  12 posting per 24 jam (`ASIKO_BROWSER_POST_DAILY_MAX` di server).
+- Gagal sebelum Post ditekan: dicoba lagi 20 menit kemudian (maksimal 3 kali). Gagal atau terputus sesudah Post:
+  tidak diulang sendiri (bisa saja sudah tayang) dan muncul sebagai "Posting berhenti" dengan tombol "Coba posting
+  lagi". Screenshot halaman saat gagal disimpan di `post-debug/`.
+- Tes cepat: Pengaturan → TikTok → Pengaturan lanjutan akun → unggah MP4 dan pilih waktu; connector mempostingnya
+  sebagai **Hanya saya**.
+
 ## Berkas
 
 - `connector.mjs` server dan logika CDP.

@@ -3,12 +3,12 @@ import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { Download, Power, X } from 'lucide-react';
 
-export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'failed' | 'not_queued'; reason: string | null; retry?: boolean };
+export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued'; reason: string | null; retry?: boolean };
 export type FlowStatus = {
   code?: string; online?: boolean;
   production?: { requiresPcOn: boolean; message: string };
   sessions?: unknown[];
-  worker?: { running: boolean; configured: boolean; renderer: boolean; busy: boolean; lastError: string | null; handled?: number; failed?: number };
+  worker?: { running: boolean; configured: boolean; renderer: boolean; busy: boolean; posting?: boolean; lastError: string | null; handled?: number; failed?: number; posted?: number };
   profiles?: { id: string; status: string; credits: number | null; account?: string | null; accounts?: FlowAccount[] }[];
   queue?: QueueItem[];
   lastReportAt?: number | null;
@@ -30,6 +30,16 @@ const failNames: Record<string, string> = {
   render_interrupted: 'render terputus (PC mati atau connector dinyalakan ulang saat merender)',
   not_ready_to_render: 'connector belum bisa merender (pilot Flow atau jendela Flow belum diatur)',
 };
+// Why a post through the connector's Chrome window (TikTok Studio) stopped.
+const postNames: Record<string, string> = {
+  tiktok_login_required: 'TikTok minta login ulang di jendela Chrome connector', captcha: 'TikTok menampilkan captcha; selesaikan lewat VNC',
+  captcha_after_post: 'captcha muncul setelah Post; periksa akun dulu', product_link_unavailable: 'akun ini belum bisa menautkan produk (tombol Add link tidak ada)',
+  product_not_found: 'produk tidak ditemukan di etalase akun', product_not_attached: 'produk gagal ditautkan', rate_limited: 'TikTok membatasi posting (terlalu sering)',
+  publication_uncertain: 'Post sudah ditekan tapi konfirmasi tidak terbaca; periksa akun dulu', browser_post_interrupted: 'posting terputus (connector dinyalakan ulang); periksa akun dulu',
+  caption_not_set: 'caption tidak masuk', post_button_disabled: 'tombol Post tidak aktif', video_unavailable: 'video tidak bisa diunduh dari server',
+  tiktok_window_missing: 'jendela Chrome akun ini tidak menyala', chrome_unreachable: 'Chrome connector tidak menjawab', cdp_unreachable: 'Chrome connector tidak menjawab',
+};
+const postName = (code: string | null) => !code ? 'gagal' : postNames[code] ?? (code.startsWith('ui_changed_') ? 'halaman TikTok berubah (' + code.slice(11) + ')' : code);
 const waitNames: Record<string, string> = {
   no_tiktok: 'belum ada akun TikTok untuk konten ini', tiktok_disconnected: 'akun TikTok konten ini sudah tidak tersambung', no_production: 'produksi akun TikTok ini belum diatur',
   production_off: 'produksi otomatis akun ini dimatikan', waiting_scheduler: 'masuk antrean sebentar lagi',
@@ -110,6 +120,10 @@ export function queueLabel(item: QueueItem | undefined, pc: PcState, refill = ''
     const credits = item.reason !== 'flow_not_ready';
     return { tone: 'warn', text: waitingFor[item.reason!] + (credits && refill ? ` · terisi ulang ${refill}` : '') };
   }
+  if (item.state === 'posted') return { tone: 'ok', text: 'Sudah diposting' };
+  if (item.state === 'posting') return { tone: 'busy', text: 'Sedang diposting' };
+  if (item.state === 'post_failed') return { tone: 'bad', text: 'Posting berhenti: ' + postName(item.reason) };
+  if (item.state === 'ready' && item.reason) return { tone: 'warn', text: 'Posting diulang sebentar lagi: ' + postName(item.reason) };
   if (item.state === 'ready') return { tone: 'ok', text: 'Video siap' };
   if (item.state === 'rendering') return { tone: 'busy', text: 'Sedang dirender' };
   // Rendering starts 12 hours before the post (server: RENDER_AHEAD_MS); until then the video simply waits its turn.
@@ -149,25 +163,26 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
   }, [open]);
   useEffect(() => { if (state === 'ok' || state === 'busy') setStarted(false); }, [state]);
 
-  const waiting = (status?.queue ?? []).filter(item => item.state !== 'ready');
+  const waiting = (status?.queue ?? []).filter(item => item.state !== 'ready' && item.state !== 'posted');
+  const stopped = (status?.queue ?? []).filter(item => item.state === 'post_failed');
   const worker = status?.worker;
   const heading = state === 'off' ? 'Connector di PC belum menyala'
     : state === 'warn' ? (worker && !worker.configured ? 'Connector belum tersambung ke Asiko' : worker && !worker.renderer ? 'Renderer Flow belum diatur' : 'Google Flow belum siap')
-    : state === 'busy' ? 'Connector sedang membuat video' : state === 'ok' ? 'PC dan Google Flow siap' : 'Memeriksa PC…';
+    : state === 'busy' ? (worker?.posting ? 'Connector sedang memposting ke TikTok' : 'Connector sedang membuat video') : state === 'ok' ? 'PC dan Google Flow siap' : 'Memeriksa PC…';
   const text = state === 'off' ? 'Video hanya dibuat saat PC dan Asiko Connector menyala. Klik tombol di bawah untuk menyalakannya.'
     : state === 'warn' ? (worker && !worker.configured ? 'Pasang ulang connector di PC ini agar tersambung ke akun Asiko Anda.' : 'Buka jendela Chrome Flow di PC, login Google, lalu buka satu proyek Flow.')
-    : state === 'busy' ? 'Biarkan PC menyala dan jangan klik apa pun di jendela Flow sampai selesai.'
+    : state === 'busy' ? (worker?.posting ? 'Video diunggah lewat TikTok Studio di jendela Chrome connector. Jangan klik apa pun di jendela itu sampai selesai.' : 'Biarkan PC menyala dan jangan klik apa pun di jendela Flow sampai selesai.')
     : 'Video terjadwal dibuat otomatis begitu masuk antrean, lalu diposting pada jamnya.';
   const start = () => { setStarted(true); onStart(); };
 
   return <div className="account-menu pc-menu" ref={box}>
     <button type="button" className="status-chip" data-state={state} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(value => !value)}
-      title={chipText[state]}><i/><span>{chipText[state]}</span></button>
+      title={worker?.posting ? 'Memposting ke TikTok' : chipText[state]}><i/><span>{worker?.posting ? 'Memposting ke TikTok' : chipText[state]}</span></button>
     {open && <div className="account-pop pc-pop" role="dialog" aria-label="Status PC dan connector">
       <button type="button" className="account-close" aria-label="Tutup" onClick={() => setOpen(false)}><X size={18}/></button>
       <p className="pc-pop-title" data-state={state}><i/>{heading}</p>
       <p className="compact-help">{text}</p>
-      {worker?.lastError && state !== 'off' && <p className="compact-help pc-pop-error">Kendala terakhir: {failNames[worker.lastError] ?? worker.lastError}</p>}
+      {worker?.lastError && state !== 'off' && <p className="compact-help pc-pop-error">Kendala terakhir: {worker.lastError.startsWith('posting: ') ? 'posting TikTok: ' + postName(worker.lastError.slice(9)) : failNames[worker.lastError] ?? worker.lastError}</p>}
 
       {(state === 'off' || state === 'warn') && <>
         <a className="btn btn-primary pc-pop-start" href="asiko-connector://start" onClick={start}><Power size={16}/> Nyalakan connector</a>
@@ -196,6 +211,7 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
       </div>}
       {waiting.some(fixable) && <FixButton ids={waiting.filter(fixable).map(item => item.draftId)}/>}
       {waiting.filter(item => item.retry).slice(0, 3).map(item => <RetryButton key={item.draftId} id={item.draftId} title={titles[item.draftId] ?? 'video'}/>)}
+      {stopped.slice(0, 3).map(item => <RetryButton key={'post-' + item.draftId} id={item.draftId} title={titles[item.draftId] ?? 'video'} post/>)}
       {waiting.length > 0 && <div className="pc-pop-list"><b>Video berikutnya</b>
         {waiting.slice(0, 4).map(item => { const label = queueLabel(item, state, nextRefill(status))!; return <p key={item.draftId}><span>{titles[item.draftId] ?? 'Video'}</span><small data-tone={label.tone}>{new Date(item.scheduledAt).toLocaleString('id-ID', { weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false })} · {label.text}</small></p>; })}
       </div>}
@@ -220,16 +236,18 @@ export function FixButton({ ids }: { ids: string[] }) {
 }
 
 // A render that failed after Flow charged credits is only tried again on request, since a retry costs credits again.
-export function RetryButton({ id, title }: { id: string; title: string }) {
+// `post`: the video is made, only its post stopped; posting it again costs no credits, but it may already be on
+// TikTok when the post stopped after "Post" was pressed, so the owner checks the account first.
+export function RetryButton({ id, title, post = false }: { id: string; title: string; post?: boolean }) {
   const [state, setState] = useState<'idle' | 'busy' | 'done' | 'error'>('idle');
   async function retry() {
-    if (!confirm(`Render ulang "${title}"? Ini memakai kredit Flow lagi.`)) return;
+    if (!confirm(post ? `Posting ulang "${title}" sekarang? Pastikan video ini belum muncul di akun TikTok, supaya tidak tayang dua kali.` : `Render ulang "${title}"? Ini memakai kredit Flow lagi.`)) return;
     setState('busy');
-    const response = await fetch('/api/production/schedule', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ draftId: id, retry: true }) }).catch(() => undefined);
+    const response = await fetch('/api/production/schedule', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(post ? { draftId: id, retryPost: true } : { draftId: id, retry: true }) }).catch(() => undefined);
     setState(response?.ok ? 'done' : 'error');
   }
   return <button type="button" className="btn btn-outline btn-small" disabled={state === 'busy' || state === 'done'} onClick={retry}>
-    {state === 'done' ? 'Masuk antrean lagi' : state === 'busy' ? 'Memproses…' : state === 'error' ? 'Gagal, coba lagi' : `Coba lagi: ${title}`}</button>;
+    {state === 'done' ? (post ? 'Diposting sebentar lagi' : 'Masuk antrean lagi') : state === 'busy' ? 'Memproses…' : state === 'error' ? 'Gagal, coba lagi' : `${post ? 'Coba posting lagi' : 'Coba lagi'}: ${title}`}</button>;
 }
 
 // "Pasang di VPS (Linux)": one command for the VPS terminal, so production runs while the PC is off.

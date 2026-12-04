@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
+import { browserAccount, browserAccountFresh, isBrowserAccount, listBrowserAccounts } from './browser-tiktok';
 
 export const tiktokCallback = '/api/integrations/tiktok/callback';
 export const tiktokConnect = '/api/integrations/tiktok/connect';
@@ -77,10 +78,33 @@ function migrateLegacy(db: DatabaseSync) {
   }
 }
 
-export function tiktokAccountIds() {
+// Accounts connected through TikTok's API (OAuth).
+function apiAccountIds() {
   try {
     return withDatabase(db => (db.prepare('SELECT open_id FROM tiktok_connection').all() as {open_id:string}[]).map(r => r.open_id));
   } catch { return []; }
+}
+
+// Every account Asiko can post to: connected through TikTok's API, or signed in to a connector's Chrome window
+// (lib/browser-tiktok: posted by the connector through TikTok Studio).
+export function tiktokAccountIds() {
+  return [...apiAccountIds(), ...listBrowserAccounts().map(item => item.accountId)];
+}
+
+// The first account a connector reports becomes the one worked on, when none is chosen yet (no API account either),
+// so the owner never has to press "Sambungkan TikTok" for an account that is already signed in on the VPS.
+export function adoptBrowserAccount(accountIds: string[]) {
+  if (!accountIds.length) return;
+  try {
+    withDatabase(db => {
+      const active = db.prepare('SELECT open_id FROM tiktok_active WHERE id=1').get() as {open_id:string}|undefined;
+      const known = active && (isBrowserAccount(active.open_id) ? !!browserAccount(active.open_id)
+        : !!db.prepare('SELECT 1 FROM tiktok_connection WHERE open_id=?').get(active.open_id));
+      if (known) return;
+      if (!active && db.prepare('SELECT 1 FROM tiktok_connection LIMIT 1').get()) return;
+      db.prepare('INSERT INTO tiktok_active VALUES (1,?) ON CONFLICT(id) DO UPDATE SET open_id=excluded.open_id').run(accountIds[0]);
+    });
+  } catch { /* the account can still be chosen by hand */ }
 }
 
 export function activeTikTokAccountId() {
@@ -130,6 +154,11 @@ async function getProfile(token: string, openId: string, profileScope: boolean) 
 
 export async function tiktokAccount() {
   try {
+    const active = activeTikTokAccountId();
+    if (isBrowserAccount(active)) {
+      const account = browserAccount(active);
+      return account ? { displayName: account.displayName, username: account.username, canUpload: true, openId: account.accountId } : undefined;
+    }
     const connection = readConnection();
     if (!connection) return;
     const scopes = connection.scope?.split(',') ?? [];
@@ -146,12 +175,18 @@ export async function tiktokAccount() {
 }
 
 export function tiktokAccountId() {
+  const active = activeTikTokAccountId();
+  if (isBrowserAccount(active)) return browserAccount(active)?.accountId;
   try { return readConnection()?.open_id; } catch { return undefined; }
 }
 
 export async function listTikTokAccounts() {
-  const ids = tiktokAccountIds();
-  return Promise.all(ids.map(async openId => {
+  const ids = apiAccountIds();
+  const active = activeTikTokAccountId();
+  // Accounts signed in to a connector's Chrome window: posted through TikTok Studio by the connector.
+  const browser = listBrowserAccounts().map(item => ({ openId: item.accountId, username: item.username as string|undefined, displayName: item.displayName,
+    status: browserAccountFresh(item) ? 'connected' as const : 'expired' as const, active: item.accountId === active, canPublish: true, browser: true }));
+  const api = await Promise.all(ids.map(async openId => {
     const connection = readConnection(openId);
     if (!connection) return { openId, username: undefined as string|undefined, displayName: undefined as string|undefined,
       status: 'unavailable' as const, active: false, canPublish: false };
@@ -161,20 +196,25 @@ export async function listTikTokAccounts() {
     return {
       openId, username: profile?.username ?? connection.username, displayName: profile?.displayName ?? connection.displayName,
       status: connection.refreshUntil > Date.now() ? 'connected' as const : 'expired' as const,
-      active: openId === activeTikTokAccountId(), canPublish: scopes.includes('video.publish'),
+      active: openId === active, canPublish: scopes.includes('video.publish'),
     };
   }));
+  return [...api, ...browser];
 }
 
 export function disconnectTikTok() {
   withDatabase(db => {
     const openId = (db.prepare('SELECT open_id FROM tiktok_active WHERE id=1').get() as {open_id:string}|undefined)?.open_id;
-    if (openId) db.prepare('DELETE FROM tiktok_connection WHERE open_id=?').run(openId);
+    // An account signed in to a connector's Chrome stays listed (the connector keeps reporting it); it is only no
+    // longer the one worked on. Signing out of TikTok in that Chrome window removes it for good.
+    if (openId && !isBrowserAccount(openId)) db.prepare('DELETE FROM tiktok_connection WHERE open_id=?').run(openId);
     db.prepare('DELETE FROM tiktok_active WHERE id=1').run();
   });
 }
 
 export function tiktokStatus() {
+  const active = activeTikTokAccountId();
+  if (isBrowserAccount(active)) { const account = browserAccount(active); return !account ? 'disconnected' : browserAccountFresh(account) ? 'connected' : 'expired'; }
   if (!tiktokConfig()) return 'unconfigured';
   try {
     const connection = readConnection();
@@ -186,6 +226,7 @@ export function tiktokStatus() {
 }
 
 export function tiktokAccountStatus(openId: string) {
+  if (isBrowserAccount(openId)) { const account = browserAccount(openId); return !account ? 'disconnected' : browserAccountFresh(account) ? 'connected' : 'expired'; }
   if (!tiktokConfig()) return 'unconfigured';
   try {
     const connection = readConnection(openId);

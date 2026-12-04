@@ -93,7 +93,21 @@ export function autoEnqueueScheduledDrafts(now = Date.now()) {
 }
 
 // Where every upcoming video stands, so the dashboard can say why one has not been made yet.
-export type QueueState = 'queued' | 'rendering' | 'ready' | 'failed' | 'not_queued';
+export type QueueState = 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued';
+// The posting state of each draft's newest finished video (table of lib/tiktok-direct-queue), read directly so this
+// module does not import the queue (which imports this one).
+function postStates(draftIds: string[]) {
+  const states = new Map<string, { state: string; error: string | null }>();
+  const path = process.env.ASKO_DB_PATH;
+  if (!draftIds.length || !path || !isAbsolute(path)) return states;
+  const db = new DatabaseSync(path);
+  try {
+    const rows = db.prepare(`SELECT j.draft_id, j.state, e.code FROM direct_job j LEFT JOIN direct_job_error e ON e.id=j.id
+      WHERE j.draft_id IN (${draftIds.map(() => '?').join(',')}) ORDER BY j.due`).all(...draftIds) as { draft_id: string; state: string; code: string | null }[];
+    for (const row of rows) states.set(row.draft_id, { state: row.state, error: row.code });
+  } catch { /* no video posted yet */ } finally { db.close(); }
+  return states;
+}
 export type QueueItem = { draftId: string; scheduledAt: string; state: QueueState; reason: string | null; retry?: boolean };
 export function productionQueue(now = Date.now()): QueueItem[] {
   const data = readWorkspace();
@@ -101,11 +115,20 @@ export function productionQueue(now = Date.now()): QueueItem[] {
   const jobs = listConnectorJobs(500);
   const profiles = data.productionProfiles ?? [];
   const connected = tiktokAccountIds();
-  return data.drafts.filter(draft => draft.scheduledAt && Date.parse(draft.scheduledAt) > now - 24 * 3600_000)
-    .sort((a, b) => Date.parse(a.scheduledAt!) - Date.parse(b.scheduledAt!)).slice(0, 30).map(draft => {
+  const upcoming = data.drafts.filter(draft => draft.scheduledAt && Date.parse(draft.scheduledAt) > now - 24 * 3600_000)
+    .sort((a, b) => Date.parse(a.scheduledAt!) - Date.parse(b.scheduledAt!)).slice(0, 30);
+  const posts = postStates(upcoming.map(draft => draft.id));
+  return upcoming.map(draft => {
       const own = jobs.filter(job => job.draftId === draft.id);
       const live = own.find(job => job.state !== 'failed');
       const base = { draftId: draft.id, scheduledAt: draft.scheduledAt! };
+      const post = posts.get(draft.id);
+      if (live?.state === 'done' && post) {
+        if (post.state === 'PUBLISH_COMPLETE') return { ...base, state: 'posted', reason: null } as QueueItem;
+        if (post.state === 'posting' || post.state === 'sending' || post.state === 'processing') return { ...base, state: 'posting', reason: null } as QueueItem;
+        if (post.state === 'review' || post.state === 'FAILED') return { ...base, state: 'post_failed', reason: post.error ?? 'publication_uncertain' } as QueueItem;
+        if (post.error) return { ...base, state: 'ready', reason: post.error } as QueueItem;
+      }
       if (live) return { ...base, state: live.state === 'done' ? 'ready' : live.state === 'queued' ? 'queued' : 'rendering', reason: null } as QueueItem;
       if (own[0]) return { ...base, state: 'failed', reason: own[0].error ?? 'failed', retry: spentFailures(own).length > 0 } as QueueItem;
       const profile = draft.tiktokAccountId ? profiles.find(item => item.accountId === draft.tiktokAccountId) : profiles.find(item => item.enabled);
@@ -169,4 +192,15 @@ function rescheduleDraft(draftId: string, scheduledAt: string) {
     return true;
   } catch { try { db.exec('ROLLBACK'); } catch { /* nothing to roll back */ } return false; }
   finally { db.close(); }
+}
+// What the connector needs to post a draft's video in TikTok Studio: who may watch it, and the product to tag with
+// the yellow cart when the account's production profile asks for it (searched in the account's showcase by its
+// TikTok Shop ID, else by name).
+export function browserPostPlan(draftId: string | null | undefined) {
+  const data = readWorkspace();
+  const draft = draftId ? data?.drafts.find(item => item.id === draftId) : undefined;
+  const profile = (data?.productionProfiles ?? []).find(item => item.accountId === draft?.tiktokAccountId);
+  const product = profile?.shopAnchor && draft?.product ? { id: /^\d{5,30}$/.test(draft.product.shopId.trim()) ? draft.product.shopId.trim() : undefined, name: draft.product.name } : undefined;
+  // A video scheduled by hand without a draft (Pengaturan lanjutan) is a test: only the owner sees it.
+  return { privacy: !draft ? 'private' as const : profile?.browserPrivacy ?? 'public', product, title: draft?.brief.title };
 }

@@ -66,6 +66,8 @@ export const productionProfile = z.strictObject({
   shopAnchor: z.boolean().optional(), shopCreatorId: z.string().min(1).max(200).optional(),
   // Autopilot: Asiko writes and schedules this account's videos every day by itself (see lib/autopilot).
   autopilot: z.boolean().optional(),
+  // Who may watch a video posted through a connector's Chrome window (TikTok Studio). Absent means everyone.
+  browserPrivacy: z.enum(['public','friends','private']).optional(),
 });
 
 export const workspaceSchema = z.strictObject({

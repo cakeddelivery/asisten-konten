@@ -8,6 +8,10 @@ import {
 import { briefForDraft, durationForDraft, productionConfigForDraft, resolutionForDraft } from '@/lib/connector-deliver';
 import { flowClipDurations, flowCreditEstimate } from '@/lib/domain';
 import { claimCharacterJob, failCharacterJob, finishCharacterJob } from '@/lib/character-jobs';
+import { browserAccountId, recordBrowserAccounts, validUsername } from '@/lib/browser-tiktok';
+import { adoptBrowserAccount } from '@/lib/tiktok';
+import { claimBrowserPost, finishBrowserPost } from '@/lib/tiktok-direct-queue';
+import { browserPostPlan } from '@/lib/production-scheduler';
 
 const requestSchema = z.strictObject({
   draftId: z.uuid(),
@@ -29,6 +33,10 @@ const actionSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('claim_character') }),
   z.strictObject({ action: z.literal('finish_character'), id: z.uuid(), image: z.string().min(40).max(17_000_000) }),
   z.strictObject({ action: z.literal('fail_character'), id: z.uuid(), code: z.string().min(1).max(120) }),
+  // Posting through the connector's Chrome window (TikTok Studio), for the TikTok accounts signed in there.
+  z.strictObject({ action: z.literal('claim_post'), usernames: z.array(z.string().max(30)).min(1).max(20) }),
+  z.strictObject({ action: z.literal('finish_post'), id: z.uuid(), ok: z.boolean(), code: z.string().regex(/^[a-z0-9_]{1,60}$/).optional(),
+    retry: z.boolean().optional(), url: z.url().max(300).optional() }),
   // `billing` is optional: what Flow charged for the clips it finished before the job failed.
   z.strictObject({ action: z.literal('fail'), id: z.uuid(), code: z.string().min(1).max(120),
     billing: z.object({ charged: z.number().nonnegative().nullable().optional(), estimated: z.number().nonnegative().optional() }).passthrough().optional() }),
@@ -75,7 +83,21 @@ export async function POST(request: Request) {
     if (a.action === 'report') {
       if (JSON.stringify(a.status).length > 50_000) return Response.json({code:'report_too_large'}, {status:413,headers:privateHeaders});
       recordConnectorStatus(a.status);
+      // The TikTok accounts signed in to the connector's Chrome windows become accounts Asiko can post to.
+      const machine = typeof a.status.machine === 'string' ? a.status.machine : 'default';
+      adoptBrowserAccount(recordBrowserAccounts(machine, a.status.tiktok));
       return Response.json({ok:true}, {headers:privateHeaders});
+    }
+    if (a.action === 'claim_post') {
+      const post = claimBrowserPost(a.usernames.filter(validUsername).map(browserAccountId));
+      if (!post) return Response.json({ code: 'no_job' }, { headers: privateHeaders });
+      const plan = browserPostPlan(post.draftId);
+      return Response.json({ ...post, username: post.account.slice('browser:'.length), privacy: plan.privacy, product: plan.product, title: plan.title }, { headers: privateHeaders });
+    }
+    if (a.action === 'finish_post') {
+      const ok = finishBrowserPost(a.id, a.ok ? { ok: true, url: a.url && /^https:\/\/www\.tiktok\.com\//.test(a.url) ? a.url : undefined }
+        : { ok: false, code: a.code ?? 'browser_post_failed', retry: a.retry });
+      return Response.json({ ok }, { status: ok ? 200 : 409, headers: privateHeaders });
     }
     if (a.action === 'heartbeat') return Response.json({ok:heartbeatConnectorJob(a.id)}, {headers:privateHeaders});
     if (a.action === 'complete') return Response.json({ok:completeConnectorJob(a.id)}, {headers:privateHeaders});
