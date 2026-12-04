@@ -1,5 +1,5 @@
 import http from "node:http";
-import { existsSync, mkdirSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { loadProfiles, saveProfiles } from "./profiles-store.mjs";
 import { refreshAtOf } from "./flow-refresh.mjs";
 import { chooseAccount } from "./account-pick.mjs";
@@ -50,8 +50,24 @@ async function open(profile) {
   // outside every monitor, and Flow then ignores every click and key and never renders its asset list, so the pilot
   // waits for a list that cannot appear (seen 2026-11-27: every render ended in "waiting for Asset list"). The
   // window is kept small in the bottom-right corner of the main screen instead: on screen, out of the way.
-  const child=spawn(exe,["--user-data-dir="+dir,"--remote-debugging-port="+profile.cdpPort,"--no-first-run","--no-default-browser-check",...windowArgs(),"https://flow.google.com/?hl=en"],{detached:true,stdio:"ignore",windowsHide:true});
-  child.unref(); return true;
+  // Chrome's own messages go to chrome-<profile>.log next to the connector's data, so a Chrome that will not start
+  // (no screen, a blocked sandbox) says why. ASKO_CHROME_ARGS adds switches, e.g. "--no-sandbox" on a server whose
+  // system blocks Chrome's sandbox.
+  const logFile = join(root, "chrome-" + profile.id + ".log");
+  const out = openSync(logFile, "a");
+  const extra = (process.env.ASKO_CHROME_ARGS ?? "").split(/\s+/).filter(arg => /^--[\w-]+(=[^\s]*)?$/.test(arg));
+  const child=spawn(exe,["--user-data-dir="+dir,"--remote-debugging-port="+profile.cdpPort,"--no-first-run","--no-default-browser-check",...windowArgs(),...extra,"https://flow.google.com/?hl=en"],{detached:true,stdio:["ignore",out,out],windowsHide:true});
+  child.unref(); closeSync(out);
+  // Only reported as open once Chrome answers on its debugging port.
+  for (let i = 0; i < 30; i++) {
+    await new Promise(resolve => setTimeout(resolve, 500));
+    const up = await fetch(`http://127.0.0.1:${profile.cdpPort}/json/version`, { signal: AbortSignal.timeout(700) }).then(r => r.ok, () => false);
+    if (up) return true;
+    if (child.exitCode !== null) break;
+  }
+  profile.status = "DISCONNECTED"; save();
+  const tail = (() => { try { return readFileSync(logFile, "utf8").split("\n").filter(line => line && !/dbus|fontconfig|gtk/i.test(line)).slice(-3).join(" | "); } catch { return ""; } })();
+  throw Error("chrome_not_started" + (tail ? ": " + tail.slice(0, 300) : ""));
 }
 // The accounts of a window: [{ authUser, account, credits, refresh, refreshKind }]. A profile saved before windows
 // held several accounts has no list, so it is treated as holding the one account it already reported.
