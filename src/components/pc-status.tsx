@@ -179,6 +179,11 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
       {waiting.length > 0 && <div className="pc-pop-list"><b>Video berikutnya</b>
         {waiting.slice(0, 4).map(item => { const label = queueLabel(item, state, nextRefill(status))!; return <p key={item.draftId}><span>{titles[item.draftId] ?? 'Video'}</span><small data-tone={label.tone}>{new Date(item.scheduledAt).toLocaleString('id-ID', { weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false })} · {label.text}</small></p>; })}
       </div>}
+      {/* Installing on another PC or a VPS is possible in every state, also while this connector is busy. */}
+      {state !== 'off' && state !== 'warn' && <details className="pc-more"><summary>Pasang connector di PC lain atau VPS</summary>
+        <a className="btn btn-outline" href="/api/connector/installer" download><Download size={16}/> Unduh pemasang Windows</a>
+        <VpsInstall/>
+      </details>}
       <Link href="/dashboard/review" className="text-link" onClick={() => setOpen(false)}>Buka CCTV Office</Link>
     </div>}
   </div>;
