@@ -212,7 +212,7 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
         {Object.values(status.autopilot.problems ?? {}).map(code => <p key={code}><span>Tertahan</span><small data-tone="bad">{autopilotProblems[code] ?? code}</small></p>)}
       </div>}
       {flowAccountsOf(status).length > 0 && <div className="pc-pop-list"><b>Akun Flow (terdeteksi otomatis)</b>
-        {flowAccountsOf(status).map(item => <p key={item.window + item.account}><span>{item.account}</span><small data-tone={item.note ? 'bad' : undefined}>{item.note || (item.credits !== null ? item.credits + ' kredit' : 'kredit belum terbaca')}{item.reset ? ' · ' + item.reset : ''}{item.active ? ' · aktif' : ''}</small></p>)}
+        {flowAccountsOf(status).map(item => <p key={item.window + item.account}><span>{item.account}</span><small data-tone={item.note ? 'bad' : undefined}>{item.window.includes('/') ? item.window.split('/')[0] + ' · ' : ''}{item.note || (item.credits !== null ? item.credits + ' kredit' : 'kredit belum terbaca')}{item.reset ? ' · ' + item.reset : ''}{item.active ? ' · aktif' : ''}</small></p>)}
       </div>}
       {waiting.some(fixable) && <FixButton ids={waiting.filter(fixable).map(item => item.draftId)}/>}
       {waiting.filter(item => item.retry).slice(0, 3).map(item => <RetryButton key={item.draftId} id={item.draftId} title={titles[item.draftId] ?? 'video'}/>)}

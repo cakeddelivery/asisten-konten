@@ -1088,3 +1088,16 @@ button.status-chip{cursor:pointer;color:inherit;font-family:inherit}
 .screen-head h1 small{font-size:14px;font-weight:500;color:var(--muted)}
 .screen-view[data-zoom=true]{overflow:auto;max-height:80vh}
 .screen-view[data-zoom=true] img{width:auto;max-width:none}
+/* Status popup: long names (a product title on a button, a machine name, an e-mail) wrap or shorten inside the
+   popup instead of widening it past the screen; on a phone the popup scrolls above the bottom bar. */
+.pc-pop{grid-template-columns:minmax(0,1fr)}
+.pc-pop>*{min-width:0;max-width:100%}
+.pc-pop .btn{white-space:normal;text-align:center;line-height:1.3;height:auto;min-height:38px;padding-top:8px;padding-bottom:8px;overflow-wrap:anywhere}
+.pc-pop .compact-help{overflow-wrap:anywhere}
+.pc-pop-list small{min-width:0;overflow-wrap:anywhere}
+@media (max-width:760px){
+  .pc-pop{max-height:calc(100dvh - 64px - var(--bottom-h,72px) - env(safe-area-inset-bottom) - 20px);overflow-y:auto;overscroll-behavior:contain}
+  .pc-pop-list p{flex-wrap:wrap;column-gap:10px;row-gap:0}
+  .pc-pop-list p span{flex:1 1 auto;min-width:0}
+  .pc-pop-list small{flex:0 1 auto;max-width:100%;margin-left:auto}
+}

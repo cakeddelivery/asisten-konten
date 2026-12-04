@@ -12,17 +12,22 @@ type ProductLike = { name: string; knowledge: string; category?: string };
 // server-wide provider above; an account with its own Gemini key passes a Gemini writer instead.
 export type Writer = (messages: {role:'system'|'user'; content:string}[], maxTokens?: number) => Promise<string | undefined>;
 
-function chat(messages: {role:'system'|'user'; content:string}[], maxTokens = 900) {
+// The server-wide provider (ASKO_AI_URL / ASKO_AI_MODEL / ASKO_AI_API_KEY), any OpenAI-compatible chat API.
+export function chat(messages: {role:'system'|'user'; content:string}[], maxTokens = 900) {
   const key = apiKey();
   if (!key) return Promise.resolve(undefined);
   // The provider occasionally answers with an empty message; a short pause and up to three tries make a result reliable.
+  // Some OpenAI-compatible providers (e.g. some models on NVIDIA's API) refuse `response_format`: after one 400 the
+  // request is sent without it; the prompts ask for JSON anyway and the answer is parsed loosely.
+  let jsonMode = true;
   const attempt = () => fetch(providerUrl + '/chat/completions', {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key },
-    body: JSON.stringify({ model: providerModel, messages, temperature: 0.7, max_tokens: maxTokens, response_format: {type:'json_object'} }),
-    signal: AbortSignal.timeout(25_000),
+    body: JSON.stringify({ model: providerModel, messages, temperature: 0.7, max_tokens: maxTokens, ...(jsonMode ? { response_format: {type:'json_object'} } : {}) }),
+    signal: AbortSignal.timeout(45_000),
     redirect: 'error',
   }).then(async response => {
+    if (response.status === 400 && jsonMode) { jsonMode = false; throw Error('ai_copy_json_mode'); }
     if (!response.ok) throw Error('ai_copy_unavailable');
     const data = await response.json();
     const text = data?.choices?.[0]?.message?.content;
