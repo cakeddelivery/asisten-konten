@@ -62,6 +62,9 @@ export function resetText(item: FlowAccount, now = new Date()) {
 // Every Google account the connector found in its Flow windows, with its balance and what is wrong with it, if anything.
 export function flowAccountsOf(status: FlowStatus | undefined) {
   return (status?.profiles ?? []).flatMap(profile => {
+    // A window nobody is signed in to yet still shows, so it is clear a sign-in is waiting there.
+    if (!profile.accounts?.length && !profile.account && profile.status === 'NEEDS_LOGIN')
+      return [{ window: profile.id, account: profile.id, credits: null, active: false, reset: '', note: 'perlu login Google di jendela Chrome (VNC)' }];
     const list = profile.accounts?.length ? profile.accounts : profile.account ? [{ account: profile.account, credits: profile.credits }] : [];
     return list.map((item: FlowAccount) => ({ window: profile.id, account: item.account ?? profile.id, credits: typeof item.credits === 'number' ? item.credits : null,
       // When Flow refills this account, as Flow's own panel says it ("daily at 11:21" or a date once it ran out).

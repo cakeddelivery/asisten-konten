@@ -11,7 +11,7 @@ import { createRenderer, readRenderSettings } from "./flow-renderer.mjs";
 import { isRendering } from "./connector-worker.mjs";
 // Several Google accounts live in ONE Chrome window (the user signs in to each of them once); this module moves
 // the window from account to account, so a few windows can serve many accounts.
-import { authUserOf, closeGateTabs, discoverAccounts, flowTabs, readActiveAccount, switchAccount } from "./flow-accounts.mjs";
+import { authUserOf, closeGateTabs, discoverAccounts, flowTabs, readActiveAccount, signInPending, switchAccount } from "./flow-accounts.mjs";
 import { connectorHome, chromePath } from "./platform.mjs";
 
 const port = Number(process.env.ASKO_CONNECTOR_PORT || 8787);
@@ -132,6 +132,9 @@ async function inspect(profile) {
     const port = profile.cdpPort;
     // A gate tab (age/consent) in this window would be picked by the pilot in place of the real Flow tab.
     if (await closeGateTabs(port)) save();
+    // Not signed in yet, or signing in right now (Flow's /about page, Google's sign-in pages): no tab is opened or
+    // moved, so the person typing their email and password in the VNC window is never interrupted.
+    if (!(await flowTabs(port)).length && await signInPending(port)) { profile.status = "NEEDS_LOGIN"; profile.credits = null; profile.lastSeen = new Date().toISOString(); return; }
     // Chrome may be running on a fresh window with no Flow tab yet: open one, as the old inspector did.
     if (!(await flowTabs(port)).length) {
       await fetch(`http://127.0.0.1:${port}/json/new?https://flow.google.com/?hl=en`, { method: "PUT", signal: AbortSignal.timeout(3000) }).catch(() => {});
