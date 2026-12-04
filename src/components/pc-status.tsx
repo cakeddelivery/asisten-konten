@@ -13,6 +13,11 @@ export type FlowStatus = {
   queue?: QueueItem[];
   lastReportAt?: number | null;
   machines?: { machine: string; profiles: number; renderer: boolean; busy: boolean }[];
+  autopilot?: { lastRun: number | null; created: number; lastCreatedAt: number | null; problems: Record<string, string> };
+};
+const autopilotProblems: Record<string, string> = {
+  no_products: 'belum ada produk aktif di profil ini (menu Produk)', no_business_profile: 'akun TikTok ini belum terhubung ke profil bisnis',
+  quota_full: 'kuota konten penuh; hapus konten lama yang sudah tayang',
 };
 export type FlowAccount = { authUser?: number; account?: string; credits?: number | null; problem?: string; gate?: string; refresh?: string | null; refreshKind?: string | null; refreshAt?: string | null };
 export type PcState = 'wait' | 'off' | 'warn' | 'busy' | 'ok';
@@ -107,6 +112,9 @@ export function queueLabel(item: QueueItem | undefined, pc: PcState, refill = ''
   }
   if (item.state === 'ready') return { tone: 'ok', text: 'Video siap' };
   if (item.state === 'rendering') return { tone: 'busy', text: 'Sedang dirender' };
+  // Rendering starts 12 hours before the post (server: RENDER_AHEAD_MS); until then the video simply waits its turn.
+  const renderFrom = Date.parse(item.scheduledAt) - 12 * 3_600_000;
+  if (item.state === 'queued' && renderFrom > Date.now()) return { tone: 'ok', text: 'Dirender mulai ' + new Date(renderFrom).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) + ' WIB' };
   if (item.state === 'queued') return pc === 'off' ? { tone: 'bad', text: 'Menunggu PC' } : pc === 'warn' ? { tone: 'warn', text: 'Menunggu Flow siap' } : { tone: 'warn', text: 'Antre render' };
   if (item.state === 'failed') return { tone: 'bad', text: 'Gagal: ' + (failNames[item.reason ?? ''] ?? item.reason ?? 'render gagal') + (item.retry ? ' · menunggu “Coba lagi”' : '') };
   return { tone: 'warn', text: 'Belum diproduksi: ' + (waitNames[item.reason ?? ''] ?? 'menunggu') };
@@ -178,6 +186,10 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
 
       {(status?.machines?.length ?? 0) > 1 && <div className="pc-pop-list"><b>Mesin connector</b>
         {status!.machines!.map(item => <p key={item.machine}><span>{item.machine}</span><small data-tone={item.renderer && item.profiles ? (item.busy ? 'busy' : 'ok') : 'bad'}>{item.busy ? 'merender' : item.renderer && item.profiles ? 'siap merender' : 'belum bisa merender'} · {item.profiles} jendela Flow</small></p>)}
+      </div>}
+      {status?.autopilot?.lastRun && <div className="pc-pop-list"><b>Autopilot</b>
+        <p><span>{status.autopilot.lastCreatedAt ? 'Terakhir menulis konten ' + new Date(status.autopilot.lastCreatedAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', dateStyle: 'short', timeStyle: 'short' }) + ' WIB' : 'Belum ada konten baru yang perlu ditulis'}</span><small>{status.autopilot.created} konten sejak server menyala</small></p>
+        {Object.values(status.autopilot.problems ?? {}).map(code => <p key={code}><span>Tertahan</span><small data-tone="bad">{autopilotProblems[code] ?? code}</small></p>)}
       </div>}
       {flowAccountsOf(status).length > 0 && <div className="pc-pop-list"><b>Akun Flow (terdeteksi otomatis)</b>
         {flowAccountsOf(status).map(item => <p key={item.window + item.account}><span>{item.account}</span><small data-tone={item.note ? 'bad' : undefined}>{item.note || (item.credits !== null ? item.credits + ' kredit' : 'kredit belum terbaca')}{item.reset ? ' · ' + item.reset : ''}{item.active ? ' · aktif' : ''}</small></p>)}

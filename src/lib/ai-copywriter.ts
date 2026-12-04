@@ -46,7 +46,12 @@ export function cleanAiCaption(value: string) {
   return value.replace(/#dibuatdengan[ \t]*ai(?![\p{L}\p{N}_])/giu, '').trim().slice(0, 1800);
 }
 
-export async function aiCaption(brief: BriefLike, product?: ProductLike, write: Writer = chat) {
+// Tags that say nothing about the video: TikTok does not reward them and they crowd out specific ones.
+const GENERIC_TAG = /^#(fyp|fypシ|foryou|foryoupage|viral|tiktok|xyzbca|trending)$/i;
+
+// `avoidTags`: hashtags of the account's latest videos, so each video gets its own set instead of the same five.
+export async function aiCaption(brief: BriefLike, product?: ProductLike, write: Writer = chat, options: { avoidTags?: string[] } = {}) {
+  const avoid = [...new Set((options.avoidTags ?? []).map(item => tag(item).toLowerCase()))].slice(0, 30);
   const answer = await write([
     { role: 'system', content: 'Kamu copywriter TikTok Indonesia yang menulis caption penjualan yang relevan dan menarik. Jawab HANYA dengan JSON objek, tanpa teks lain.' },
     { role: 'user', content: [
@@ -62,15 +67,19 @@ export async function aiCaption(brief: BriefLike, product?: ProductLike, write: 
       'Aturan:',
       '- Pembuka (hook) 1 kalimat yang langsung menarik perhatian target.',
       '- Isi 1-2 kalimat manfaat atau detail SPESIFIK dari deskripsi produk, bukan basa-basi.',
+      '- Satu kalimat yang mengajak penonton berkomentar (misalnya pertanyaan ringan untuk mereka).',
       '- Ajakan singkat sesuai kolom Ajakan.',
-      '- 3-5 hashtag spesifik: produk, kategori, manfaat, dan kota bila ada. Tanpa hashtag generik (#fyp, #viral, #foryou, #tiktok).',
+      '- Tanpa menyebut harga, angka rupiah, atau diskon.',
+      '- 3-6 hashtag spesifik: produk, kategori, manfaat, dan kota bila ada. Tanpa hashtag generik (#fyp, #viral, #foryou, #tiktok).',
+      ...(avoid.length ? ['- Kombinasi hashtag harus berbeda dari video sebelumnya: pakai paling banyak 2 hashtag dari daftar ini: ' + avoid.join(' ')] : []),
       '- Tanpa klaim yang tidak ada di deskripsi produk.',
       'JSON: {"hook": string, "body": string, "cta": string, "hashtags": string[]}',
     ].join('\n') },
   ], 500);
   let parsed: {hook?: unknown; body?: unknown; cta?: unknown; hashtags?: unknown} = {};
   try { parsed = JSON.parse(answer ?? ''); } catch { /* fall back to the template */ }
-  const hashtags = Array.isArray(parsed.hashtags) ? parsed.hashtags.slice(0, 5).map(tag).filter(item => item.length > 1) : [];
+  const hashtags = Array.isArray(parsed.hashtags)
+    ? [...new Set(parsed.hashtags.map(tag).filter(item => item.length > 1 && !GENERIC_TAG.test(item)))].slice(0, 6) : [];
   const result = [str(parsed.hook), str(parsed.body), str(parsed.cta), hashtags.join(' ')].filter(Boolean).join('\n\n');
   return str(parsed.hook) && result.length >= 30 ? cleanAiCaption(result) : undefined;
 }
@@ -93,7 +102,7 @@ export async function aiVideoDirection(brief: BriefLike, product: ProductLike | 
       'Produk: ' + (product?.knowledge ?? brief.goal).slice(0, 400),
       'Nada: ' + (brief.tone ?? 'Santai') + '. Audiens: ' + brief.audience.slice(0, 80) + '.',
       'Ajakan di akhir: ' + brief.cta + '.',
-      'Aturan: "lines" berisi 5-6 kalimat Bahasa Indonesia pendek (maksimal 9 kata), tanpa bahasa Inggris, tanpa klaim di luar deskripsi produk, tanpa menyebut harga, angka rupiah, atau diskon (harga tampil di keranjang, bukan di video), kalimat terakhir adalah ajakan sesuai kolom Ajakan.',
+      'Aturan: "lines" berisi 5-6 kalimat Bahasa Indonesia pendek (maksimal 9 kata), tanpa bahasa Inggris, tanpa klaim di luar deskripsi produk, tanpa menyebut harga, angka rupiah, atau diskon (harga tampil di keranjang, bukan di video), salah satu kalimat sebelum yang terakhir mengajak penonton berkomentar, kalimat terakhir adalah ajakan sesuai kolom Ajakan.',
       '"product_notes" adalah SATU kalimat ringkas FAKTA PRODUK dari deskripsi (bukan ringkasan tugas), maksimal 20 kata.',
       'Jawab hanya JSON: {"lines": string[], "product_notes": string}',
     ].join('\n') },

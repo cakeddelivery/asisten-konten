@@ -80,8 +80,10 @@ test('from product and brief to a TikTok post at the chosen time, with nothing p
   assert.equal(job.draftId, draftId);
   assert.equal(job.dueAt, Date.parse(scheduledAt));
 
-  // 4. The PC connector takes the job, renders, and sends the clips back; the video waits for its time.
-  assert.equal(claimConnectorJob()?.id, job.id);
+  // 4. The connector takes the job once its post is less than 12 hours away (not before: the brief can still be
+  // changed, and each day's videos use that day's Flow credits), renders, and sends the clips back.
+  assert.equal(claimConnectorJob(Date.parse(scheduledAt) - 13 * 3_600_000), undefined);
+  assert.equal(claimConnectorJob(Date.parse(scheduledAt) - 11 * 3_600_000)?.id, job.id);
   const { briefForDraft } = await import('../src/lib/connector-deliver');
   assert.equal(briefForDraft(draftId)?.product?.name, 'Kopi Susu Aren', 'the connector receives the product with the brief');
   const form = new FormData();
