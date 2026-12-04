@@ -16,13 +16,24 @@ export function listTabs(port) {
     .then(tabs => (Array.isArray(tabs) ? tabs : []).filter(tab => tab.type === 'page'));
 }
 
+// A window whose Flow page is Flow's public /about page, or whose tab is on Google's sign-in pages: nobody is signed in
+// yet, or someone is signing in right now. Such a window is left exactly as it is.
+export async function signInPending(port) {
+  return (await listTabs(port)).some(tab => /^https:\/\/flow\.google\.com\/about(?:[/?#]|$)/.test(tab.url ?? '') || /^https:\/\/accounts\.google\.com\//.test(tab.url ?? ''));
+}
+
 // Closes every Flow tab that sits on one of Google's gates (age/consent). The pilot picks a Flow tab by host alone,
 // so a gate tab left open in the window makes the pilot render there and report "no project is open" although the
 // connector put another tab inside a project. A gate tab can never become a working page by itself, so closing it
 // loses nothing. Returns how many were closed.
 export async function closeGateTabs(port) {
   let closed = 0;
-  for (const tab of (await listTabs(port)).filter(isGate)) {
+  const pages = await listTabs(port);
+  // The last tab is never closed: Chrome on Linux exits with its last window, and a window that is signed out of
+  // Google shows only Flow's /about page (seen on a fresh VPS profile: Chrome quit minutes after every start).
+  const gates = pages.filter(isGate);
+  if (gates.length === pages.length) gates.pop();
+  for (const tab of gates) {
     const ok = await fetch(`http://127.0.0.1:${port}/json/close/${tab.id}`, { signal: AbortSignal.timeout(3000) })
       .then(response => response.text()).then(text => text.trim() === 'Target is closing').catch(() => false);
     if (ok) closed++;
