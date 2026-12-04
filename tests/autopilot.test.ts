@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { AUTOPILOT_LEAD_MS, planAutopilot, runAutopilot, withCommentInvite } from '../src/lib/autopilot';
+import { AUTOPILOT_ANGLES, AUTOPILOT_LEAD_MS, planAutopilot, rewriteRepeatedDrafts, runAutopilot, withCommentInvite, writeAutopilotDraft } from '../src/lib/autopilot';
 import { readPayload, writePayload } from '../src/lib/workspace-store';
 import { workspaceSchema, type WorkspaceData } from '../src/lib/workspace-data';
 
@@ -97,4 +97,41 @@ test('a run writes the drafts into the stored workspace with AI copy, no price, 
 test('without the AI the template caption still invites comments, above its hashtags', () => {
   assert.equal(withCommentInvite('Mukena adem.\n\nCek keranjang kuning.\n\n#mukena #rayon'),
     'Mukena adem.\n\nCek keranjang kuning.\n\nMenurut kamu cocok buat siapa? Tulis di komentar, ya.\n\n#mukena #rayon');
+});
+
+test('three videos of the same product are three different videos, also without the AI', async () => {
+  const { buildScenes } = await import('../connector/flow-prompt.mjs');
+  const one = workspace({ products: [product] });
+  const { slots } = planAutopilot(one, NOW, 3);
+  assert.equal(slots.length, 3);
+  assert.deepEqual(slots.map(slot => slot.angle), [0, 1, 2]);
+  const noAi = async () => undefined;
+  const drafts = await Promise.all(slots.map(slot => writeAutopilotDraft(slot, [], noAi, NOW)));
+  assert.equal(new Set(drafts.map(draft => draft.brief.goal)).size, 3, 'another message each time');
+  assert.equal(new Set(drafts.map(draft => draft.caption)).size, 3, 'another caption each time');
+  const prompts = drafts.map(draft => JSON.stringify(buildScenes({ ...draft.brief, direction: draft.direction }).scenes.map((scene: { prompt: string }) => scene.prompt)));
+  assert.equal(new Set(prompts).size, 3, 'another script for Flow each time');
+  // The spoken lines really reach the script (they fit the timeline), and the call to action stays.
+  drafts.forEach((draft, index) => assert.ok(prompts[index].includes(draft.direction!.lines[0]), 'line used: ' + draft.direction!.lines[0]));
+  assert.ok(prompts.every(prompt => prompt.includes('Cek keranjang kuning ya.')));
+  // A 10-second video uses the angle's first line too.
+  const short = buildScenes({ ...drafts[0].brief, duration: '10', direction: { lines: [AUTOPILOT_ANGLES[2].lines[0]], product_notes: '' } }, { duration: 10 });
+  assert.ok(JSON.stringify(short.scenes).includes(AUTOPILOT_ANGLES[2].lines[0]));
+});
+
+test('drafts written before angles, still waiting to render, are rewritten so they differ', async () => {
+  const one = workspace({ products: [product] });
+  const { slots } = planAutopilot(one, NOW, 3);
+  const old = await Promise.all(slots.map(slot => writeAutopilotDraft({ ...slot, angle: 0 }, [], async () => undefined, NOW)));
+  // The old brief: "Kenalkan <name>", the same caption three times, no script.
+  for (const draft of old) { draft.brief.goal = 'Kenalkan ' + product.name; delete draft.direction; draft.caption = 'Sama persis #mukena'; }
+  const data = workspaceSchema.parse({ ...one, drafts: old });
+  const started = new Set([data.drafts[2].id]);
+  assert.equal(rewriteRepeatedDrafts(data, NOW, started), 1, 'the first stays as it is, a started render is left alone');
+  assert.equal(data.drafts[0].caption, 'Sama persis #mukena');
+  assert.notEqual(data.drafts[1].caption, 'Sama persis #mukena');
+  assert.ok(data.drafts[1].direction?.lines.length);
+  assert.equal(data.drafts[2].caption, 'Sama persis #mukena');
+  assert.ok(workspaceSchema.safeParse(data).success);
+  assert.equal(rewriteRepeatedDrafts(data, NOW, started), 0, 'once only');
 });
