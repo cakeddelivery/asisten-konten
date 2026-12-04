@@ -27,10 +27,14 @@ export const geminiMessages: Record<GeminiErrorCode, string> = {
 export const validKeyShape = (value: string) => /^[\x21-\x7e]{20,200}$/.test(value);
 export const validModelId = (value: string) => /^[a-z0-9][a-z0-9.\-]{2,80}$/.test(value);
 
-export async function geminiCall(key: string, path: string, init: { method?: string; body?: unknown; timeout?: number; base?: string } = {}) {
+// Where a call goes: Google directly, another address (a relay, ASIKO_GEMINI_BASE), or another way of sending it
+// (`fetch`: through a connector machine in a supported region, see gemini-relay.ts).
+export type GeminiRoute = string | { base?: string; fetch?: typeof fetch };
+export async function geminiCall(key: string, path: string, init: { method?: string; body?: unknown; timeout?: number; base?: GeminiRoute } = {}) {
   let response: Response;
+  const route = typeof init.base === 'object' ? init.base : { base: init.base };
   try {
-    response = await fetch((init.base ?? GEMINI_BASE).replace(/\/$/, '') + path, {
+    response = await (route.fetch ?? fetch)((route.base ?? GEMINI_BASE).replace(/\/$/, '') + path, {
       method: init.method ?? 'GET', redirect: 'error', signal: AbortSignal.timeout(init.timeout ?? 60_000),
       headers: { 'x-goog-api-key': key, ...(init.body ? { 'content-type': 'application/json' } : {}) },
       body: init.body ? JSON.stringify(init.body) : undefined,
@@ -59,7 +63,7 @@ const byStrength = (a: GeminiModel, b: GeminiModel) => versionOf(b.id) - version
   || Number(/preview|exp/.test(a.id)) - Number(/preview|exp/.test(b.id)) || a.id.localeCompare(b.id);
 
 // The models this key may use, strongest first, split into writing models and image models.
-export async function listModels(key: string, base?: string) {
+export async function listModels(key: string, base?: GeminiRoute) {
   const data = await geminiCall(key, '/models?pageSize=1000', { timeout: 20_000, base });
   const models = (Array.isArray(data.models) ? data.models : []) as { name?: string; displayName?: string; supportedGenerationMethods?: string[] }[];
   const usable = models.flatMap(model => {
@@ -94,7 +98,7 @@ export type TextAnswer = { text: string; sources: { title: string; url: string }
 
 // Writing (and reading photos). `search` lets Gemini look things up on Google, so ideas about what is trending come
 // from the web instead of being made up; the pages it used are returned.
-export async function generateText(key: string, model: string, request: TextRequest, base?: string): Promise<TextAnswer> {
+export async function generateText(key: string, model: string, request: TextRequest, base?: GeminiRoute): Promise<TextAnswer> {
   const parts = [...(request.images ?? []).map(image => ({ inlineData: { mimeType: image.mimeType, data: image.base64 } })), { text: request.prompt }];
   const data = await geminiCall(key, `/models/${model}:generateContent`, { method: 'POST', timeout: request.search ? 90_000 : 60_000, base, body: {
     ...(request.system ? { systemInstruction: { parts: [{ text: request.system }] } } : {}),
@@ -117,7 +121,7 @@ export async function generateText(key: string, model: string, request: TextRequ
 }
 
 // Pictures with an image model ("Nano Banana" family). Returns the first image Gemini made.
-export async function generateImage(key: string, model: string, request: { prompt: string; aspectRatio?: string; images?: InlineImage[] }, base?: string) {
+export async function generateImage(key: string, model: string, request: { prompt: string; aspectRatio?: string; images?: InlineImage[] }, base?: GeminiRoute) {
   if (!model) throw new GeminiError('model_missing');
   const parts = [...(request.images ?? []).map(image => ({ inlineData: { mimeType: image.mimeType, data: image.base64 } })), { text: request.prompt }];
   let data: Record<string, unknown>;

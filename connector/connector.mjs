@@ -12,6 +12,7 @@ import { enterPost, exitPost, isPosting, isRendering } from "./connector-worker.
 import { postToTikTok, readTikTokAccount } from "./tiktok-poster.mjs";
 import { rm, writeFile } from "node:fs/promises";
 import { createScreen, isControlling } from "./remote-screen.mjs";
+import { createGeminiRelay } from "./gemini-relay.mjs";
 // Several Google accounts live in ONE Chrome window (the user signs in to each of them once); this module moves
 // the window from account to account, so a few windows can serve many accounts.
 import { authUserOf, closeGateTabs, discoverAccounts, flowTabs, readActiveAccount, signInPending, switchAccount } from "./flow-accounts.mjs";
@@ -361,6 +362,11 @@ const screen = createScreen({
   log: line => console.log(line),
 });
 if (process.env.ASKO_SCREEN !== "0") screen.start();
+// Gemini for the Asiko server, from this machine's location (Google refuses the server's). ASKO_GEMINI_RELAY=0 turns it off.
+const geminiRelay = createGeminiRelay({ server: () => screenSettings.server,
+  auth: () => screenSettings.password.startsWith("asikoc_") ? "Bearer " + screenSettings.password : "Basic " + Buffer.from("owner:" + screenSettings.password).toString("base64"),
+  log: line => console.log(line) });
+if (process.env.ASKO_GEMINI_RELAY !== "0") geminiRelay.start();
 
 const server=http.createServer(async(req,res)=>{const url=new URL(req.url,"http://127.0.0.1:"+port); try {
   // Worker control: status always available; start needs the server URL and owner password.
