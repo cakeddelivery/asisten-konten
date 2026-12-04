@@ -218,7 +218,7 @@ function statusPayload() {
     profiles: profiles.map(p => ({ id: p.id, status: p.status, credits: p.credits, account: p.account, lastSeen: p.lastSeen,
       accounts: Array.isArray(p.accounts) ? p.accounts.map(a => ({ ...a, refreshAt: refreshAtOf(a.refresh, a.refreshKind) })) : p.accounts })),
     worker: { running: worker.state.running, configured: !!startupWorkerSettings.server, renderer: !!renderer.settings.pilot,
-      busy: worker.state.busy, lastError: worker.state.lastError, handled: worker.state.handled, failed: worker.state.failed } };
+      busy: isRendering(), lastError: worker.state.lastError, handled: worker.state.handled, failed: worker.state.failed } };
 }
 // Renders on the chosen account; when that account's Flow page is not ready (checked before any credit is spent),
 // the account rests for 30 minutes and the next account that can pay is tried.
@@ -287,7 +287,7 @@ const server=http.createServer(async(req,res)=>{const url=new URL(req.url,"http:
         return ok?send(res,202,{running:true,renderer:!!renderer.settings.pilot}):send(res,409,{code:"worker_not_started"});
         }
       return send(res,400,{code:"invalid_action"}); }
-    return send(res,200,{running:worker.state.running,configured:!!settings.server,renderer:!!renderer.settings.pilot,...worker.state}); }
+    return send(res,200,{running:worker.state.running,configured:!!settings.server,renderer:!!renderer.settings.pilot,...worker.state,busy:isRendering()}); }
   if(req.method==="GET"&&url.pathname==="/"){ res.writeHead(200,{"content-type":"text/html; charset=utf-8","cache-control":"no-store","content-security-policy":"default-src 'self'; script-src 'unsafe-inline'"}); return res.end(pageHtml()); }
   if(req.method==="POST"&&url.pathname==="/refresh"){ lastCycle = 0; const run = refresh(); if (run) await run; return send(res,200,profiles); }
   // Explicitly rescan every running window: useful after the user logs another Google account into it.

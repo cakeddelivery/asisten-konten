@@ -94,7 +94,7 @@ export function TikTokProductionProfile({accountId,current,save,shopCreators=[]}
   shopCreators?:{openId:string;username:string;canPost:boolean}[]}) {
   const [shopAnchor,setShopAnchor]=useState(current?.shopAnchor??false);
   const [shopCreatorId,setShopCreatorId]=useState(current?.shopCreatorId??shopCreators.find(item=>item.canPost)?.openId??'');
-  const [quantity,setQuantity]=useState<1|3|5|10>(current?.videosPerDay??1); const [duration,setDuration]=useState<'10'|'15'|'20'|'25'|'30'>(current?.duration??'20'); const [resolution,setResolution]=useState<FlowResolution>(current?.resolution??'720p'); const [enabled,setEnabled]=useState(current?.enabled??true);
+  const [quantity,setQuantity]=useState<1|3|5|10>(current?.videosPerDay??1); const [duration,setDuration]=useState<'10'|'15'|'20'|'25'|'30'>(current?.duration??'20'); const [resolution,setResolution]=useState<FlowResolution>(current?.resolution??'720p'); const [enabled,setEnabled]=useState(current?.enabled??true); const [autopilot,setAutopilot]=useState(current?.autopilot??false);
   // Posting times (WIB): one per video a day. They start as Asiko's suggestion and can be changed freely.
   const [times,setTimes]=useState<string[]>(()=>current?.recommendedTimes?.length===(current?.videosPerDay??1)?[...current!.recommendedTimes]:recommendedTimes(current?.videosPerDay??1));
   const [notice,setNotice]=useState('');
@@ -105,13 +105,17 @@ export function TikTokProductionProfile({accountId,current,save,shopCreators=[]}
   async function submit(){
     if(clean.length!==quantity)return setNotice('Setiap jam posting harus berbeda dan terisi.');
     if(shopAnchor&&!shopCreators.some(item=>item.openId===shopCreatorId))return setNotice('Pilih akun TikTok Shop untuk keranjang kuning, atau sambungkan dulu di tab TikTok Shop.');
-    if(await save({accountId,videosPerDay:quantity,duration,resolution,recommendedTimes:clean,enabled,...(shopAnchor?{shopAnchor:true,shopCreatorId}:{})}))setNotice('Pengaturan produksi tersimpan. Brief berikutnya diposting di jam ini.');
+    if(await save({accountId,videosPerDay:quantity,duration,resolution,recommendedTimes:clean,enabled,...(autopilot?{autopilot:true}:{}),...(shopAnchor?{shopAnchor:true,shopCreatorId}:{})}))setNotice(autopilot?'Tersimpan. Autopilot menulis dan menjadwalkan konten akun ini sendiri, mulai dalam 10 menit.':'Pengaturan produksi tersimpan. Brief berikutnya diposting di jam ini.');
   }
   return <div className="form-grid">
     <label>Video per hari<select value={quantity} onChange={e=>changeQuantity(Number(e.target.value) as 1|3|5|10)}>{[1,3,5,10].map(x=><option key={x} value={x}>{x}</option>)}</select></label>
     <label>Durasi<select value={duration} onChange={e=>setDuration(e.target.value as '10'|'15'|'20'|'25'|'30')}>{flowClipDurations.map(x=><option key={x} value={x}>{x} detik</option>)}</select></label>
     <label>Resolusi<select value={resolution} onChange={e=>setResolution(e.target.value as FlowResolution)}><option value="360p">360p</option><option value="720p">720p</option></select></label>
     <label className="check-field"><input type="checkbox" checked={enabled} onChange={e=>setEnabled(e.target.checked)}/> Produksi otomatis aktif</label>
+    <fieldset className="full autopilot"><legend>Autopilot</legend>
+      <label className="check-field"><input type="checkbox" checked={autopilot} disabled={!enabled} onChange={e=>setAutopilot(e.target.checked)}/> Buat konten sendiri setiap hari</label>
+      <p className="compact-help">Asiko menulis konten untuk setiap jam posting di bawah, hari ini (yang masih lebih dari 3 jam lagi) dan besok: produk bergiliran dari menu Produk profil ini, caption dan naskah tanpa harga, ada ajakan komentar, dan hashtag yang berganti setiap video. Konten muncul di Jadwal dan bisa diubah atau dihapus sebelum dirender.</p>
+    </fieldset>
     <fieldset className="full post-times"><legend>Jam posting (WIB)</legend>
       <div>{times.map((time,index)=><input key={index} type="time" step={60} value={time} aria-label={'Jam posting '+(index+1)} onChange={e=>setTimes(list=>list.map((item,at)=>at===index?e.target.value:item))}/>)}</div>
       <p className="compact-help">Jam awal adalah saran Asiko (malam hari paling ramai di TikTok Indonesia). Ubah sesuai kapan penonton Anda aktif. <button type="button" className="text-link" onClick={()=>setTimes(recommendedTimes(quantity))}>Kembalikan ke saran</button></p>

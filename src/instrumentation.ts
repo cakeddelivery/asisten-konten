@@ -21,4 +21,14 @@ export async function register() {
     finally { working = false; }
   }, 5000);
   timer.unref();
+  // Autopilot writes new drafts (two AI calls each), so it runs every 10 minutes rather than every few seconds.
+  const { runAutopilot } = await import('./lib/autopilot');
+  let writing = false;
+  const autopilot = async () => {
+    if (writing) return;
+    writing = true;
+    try { await runAutopilot(); } catch { console.error('AsKO autopilot could not write drafts'); } finally { writing = false; }
+  };
+  setTimeout(autopilot, 60_000).unref();
+  setInterval(autopilot, 10 * 60_000).unref();
 }

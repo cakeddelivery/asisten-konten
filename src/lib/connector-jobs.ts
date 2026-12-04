@@ -98,13 +98,17 @@ export function ensureScheduledConnectorJob(draftId:string,duration:number,resol
 // A job goes `running` with its first heartbeat, which the connector sends right before Flow may spend credits. One
 // that stops heartbeating while running (PC switched off, connector restarted mid-render) may already have cost
 // credits, so it is NOT rendered again by itself: it fails as render_interrupted and waits for "Coba lagi".
+// A video is rendered at most this long before it is posted: drafts written ahead (Autopilot writes tomorrow's) can
+// still be changed until then, and each day's videos are paid from that day's Flow credits. The soonest post goes first.
+export const RENDER_AHEAD_MS = 12 * 3600_000;
 export function claimConnectorJob(now = Date.now()) {
   const row = dbWork(db => {
     const lost = db.prepare(`UPDATE connector_job SET state='failed', finished_at=?, claim_expires=NULL WHERE state='running' AND claim_expires<=? RETURNING id`).all(now, now) as { id: string }[];
     for (const { id } of lost) db.prepare('INSERT OR REPLACE INTO connector_job_error VALUES(?,?)').run(id, 'render_interrupted');
     return db.prepare(`UPDATE connector_job SET state='claimed', started_at=COALESCE(started_at,?), claim_expires=?
     WHERE id=(SELECT id FROM connector_job WHERE (state='queued' OR (state='claimed' AND claim_expires<=?))
-    ORDER BY created_at LIMIT 1) RETURNING *`).get(now, now + CLAIM_MS, now) as Row | undefined;
+      AND (due_at IS NULL OR due_at<=?)
+    ORDER BY COALESCE(due_at, created_at), created_at LIMIT 1) RETURNING *`).get(now, now + CLAIM_MS, now, now + RENDER_AHEAD_MS) as Row | undefined;
   });
   return row ? toJob(row) : undefined;
 }

@@ -94,6 +94,19 @@ export function setGeminiModels(space: string, models: { textModel?: string; ima
 export function geminiKeyFor(space: string) { return stored(space)?.key; }
 export const browserMode = (space: string) => stored(space)?.mode === 'browser';
 export function setGeminiMode(space: string, mode: GeminiMode) { table(db => db.prepare('UPDATE ai_key SET mode=? WHERE space=?').run(mode, space)); }
+// Browser mode is a fallback, not a verdict for ever: the server may reach Gemini again (Google updated where the
+// server's address is, or ASIKO_GEMINI_BASE now points at a relay in a supported region). One tiny request decides;
+// when it goes through, the account is back on the server, where Autopilot can write without a browser open.
+// Returns 'server' when it worked, else the error code ('location' when Google still refuses the server's location).
+export async function tryServerMode(space: string) {
+  const row = stored(space);
+  if (!row) return 'not_connected' as const;
+  try {
+    await generateText(row.key, row.textModel, { prompt: 'Jawab satu kata: ok', temperature: 0 }, base());
+    setGeminiMode(space, 'server');
+    return 'server' as const;
+  } catch (error) { return error instanceof GeminiError ? error.code : 'unavailable' as const; }
+}
 export function disconnectGemini(space: string) {
   table(db => db.prepare('DELETE FROM ai_key WHERE space=?').run(space));
 }

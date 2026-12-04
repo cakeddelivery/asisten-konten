@@ -137,3 +137,15 @@ test('the connector reports its state to the server, and a dashboard on another 
   const unauthorized = await flowStatus(new Request(origin + '/api/flow/status'));
   assert.equal(unauthorized.status, 401, 'and the status is only shown to the owner');
 });
+
+test('an idle poll reports the connector as not rendering (the dashboard said "Merender video" all day)', async t => {
+  const { origin, password } = server(t);
+  // The report is taken the way connector.mjs takes it: busy only while a render or a picture is running.
+  const worker = createWorker({ report: () => ({ ok: true, online: true, machine: 'VPS', profiles: [],
+    worker: { running: true, configured: true, renderer: true, busy: isRendering(), lastError: null, handled: 0, failed: 0 } }) });
+  worker.configure(origin, password);
+  const outcome = await worker.tick();
+  assert.equal(outcome.outcome, 'idle');
+  const status = readConnectorStatus()?.status as { worker: { busy: boolean } };
+  assert.equal(status.worker.busy, false);
+});

@@ -64,6 +64,8 @@ export const productionProfile = z.strictObject({
   recommendedTimes: z.array(z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)).min(1).max(10), enabled: z.boolean(),
   // Yellow cart: post through TikTok Shop with the product's anchor (public), using this connected Shop creator.
   shopAnchor: z.boolean().optional(), shopCreatorId: z.string().min(1).max(200).optional(),
+  // Autopilot: Asiko writes and schedules this account's videos every day by itself (see lib/autopilot).
+  autopilot: z.boolean().optional(),
 });
 
 export const workspaceSchema = z.strictObject({
