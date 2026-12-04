@@ -19,9 +19,12 @@ export function Catalog({label,persona,category,products,save,generate,admin=fal
     const form=event.currentTarget;
     const data=new FormData(form);
     const field=(name:string)=>String(data.get(name)??'').trim();
-    const name=field('name'),knowledge=field('knowledge'),target=field('target'),weight=Number(field('weight'));
-    // The ID may be pasted as a product link; a product link in the URL field gives it too.
-    const typedId=field('shopId'),shopId=shopIdFrom(typedId)||(typedId?'':shopIdFrom(target));
+    const name=field('name'),knowledge=field('knowledge'),weight=Number(field('weight'));
+    // A product link pasted into the ID field (e.g. the app's vt.tokopedia.com share link, which holds no ID) is kept
+    // as the product's URL instead of being refused; without an ID the product is found by its name in the showcase.
+    const typedId=field('shopId'),typedLink=/^https:\/\//i.test(typedId)?typedId:'';
+    const target=field('target')||(shop&&typedLink&&!shopIdFrom(typedLink)?typedLink:'');
+    const shopId=shopIdFrom(typedId)||shopIdFrom(target);
     try {
       if(!name || !knowledge || !Number.isInteger(weight) || weight<0 || weight>100) throw Error('Isi nama, pengetahuan produk, dan bobot 0–100.');
       if(target) {
@@ -29,7 +32,7 @@ export function Catalog({label,persona,category,products,save,generate,admin=fal
         if(url.protocol!=='https:' || url.username || url.password) throw Error('Gunakan URL HTTPS.');
         if(shop && !shopHost(url.hostname)) throw Error('Gunakan URL produk TikTok Shop atau Tokopedia.');
       }
-      if(shop && typedId && !shopId) throw Error('ID produk tidak ditemukan di link itu. Link Tokopedia/vt.tokopedia.com tidak memuat ID: kosongkan saja (produk dicari dengan namanya di etalase), atau salin ID dari Seller Center → Produk → Kelola produk.');
+      if(shop && typedId && !typedLink && !shopId) throw Error('ID produk TikTok Shop berupa angka panjang (biasanya diawali 17…). Kosongkan saja bila belum tahu: produk dicari dengan namanya di etalase.');
     } catch(cause) {
       return setError(cause instanceof Error ? cause.message : 'Periksa kembali data katalog.');
     }
