@@ -1,5 +1,8 @@
 export type Product = { id: string; persona: string; category: string; name: string; knowledge: string; target: string; shopId: string; weight: number };
 export const isShop = (persona: string) => ['SELLER','AFFILIATOR'].includes(persona);
+// Product links a TikTok Shop seller or affiliate actually has. In Indonesia TikTok Shop runs inside Tokopedia, so the
+// app's "Share" button gives vt.tokopedia.com/t/... (and product pages live on tokopedia.com).
+export const shopHost = (hostname: string) => /(^|\.)(tiktok\.com|tiktokglobalshop\.com|tiktokshop\.com|tokopedia\.com|tokopedia\.link)$/i.test(hostname);
 export function catalogLabel(persona: string, category: string) {
   if (persona === 'SERVICE') return 'Layanan';
   if (persona === 'UMKM_OFFLINE') return ({Kuliner:'Menu',Hospitality:'Layanan',Pendidikan:'Program'} as Record<string,string>)[category] ?? 'Produk & layanan';
