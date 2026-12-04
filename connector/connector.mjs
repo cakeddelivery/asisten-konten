@@ -3,7 +3,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { loadProfiles, saveProfiles } from "./profiles-store.mjs";
 import { refreshAtOf } from "./flow-refresh.mjs";
 import { chooseAccount } from "./account-pick.mjs";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { join, isAbsolute } from "node:path";
 import { spawn } from "node:child_process";
 import { createWorker, readWorkerSettings } from "./connector-worker.mjs";
@@ -187,7 +187,7 @@ function pageHtml() {
 // What the connector reports about itself: GET /status here, and the same report sent to the AsKO server by the
 // worker, so a dashboard served from another machine (a VPS) can show whether Flow is ready.
 function statusPayload() {
-  return { ok: true, online: true,
+  return { ok: true, online: true, machine: process.env.ASKO_MACHINE_NAME || hostname(),
     profiles: profiles.map(p => ({ id: p.id, status: p.status, credits: p.credits, account: p.account, lastSeen: p.lastSeen,
       accounts: Array.isArray(p.accounts) ? p.accounts.map(a => ({ ...a, refreshAt: refreshAtOf(a.refresh, a.refreshKind) })) : p.accounts })),
     worker: { running: worker.state.running, configured: !!startupWorkerSettings.server, renderer: !!renderer.settings.pilot,
@@ -231,7 +231,10 @@ async function drawCharacter(prompt) {
   }
   throw Object.assign(new Error("flow_not_ready"), { fail: true });
 }
-const worker = createWorker({ drawCharacter, pickProfile: credits => takeAccount(credits), limit: Number(process.env.ASKO_WORKER_LIMIT || 0), report: () => statusPayload() });
+// A machine that cannot render yet (no Flow pilot configured, or no Flow window) only reports its state: it does not
+// take jobs, so a second machine being set up never takes work away from the one that can do it.
+const canClaim = () => !!renderer.settings.pilot && profiles.length > 0;
+const worker = createWorker({ drawCharacter, canClaim, pickProfile: credits => takeAccount(credits), limit: Number(process.env.ASKO_WORKER_LIMIT || 0), report: () => statusPayload() });
 // Production keeps the character and visual direction in the prompt. The Flow media picker for character assets is
 // optional and currently unreliable in some projects; omitting it prevents a picker timeout from blocking an entire
 // scheduled video. Admin/pilot can still render with explicit reference assets when needed.

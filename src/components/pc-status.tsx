@@ -12,6 +12,7 @@ export type FlowStatus = {
   profiles?: { id: string; status: string; credits: number | null; account?: string | null; accounts?: FlowAccount[] }[];
   queue?: QueueItem[];
   lastReportAt?: number | null;
+  machines?: { machine: string; profiles: number; renderer: boolean; busy: boolean }[];
 };
 export type FlowAccount = { authUser?: number; account?: string; credits?: number | null; problem?: string; gate?: string; refresh?: string | null; refreshKind?: string | null; refreshAt?: string | null };
 export type PcState = 'wait' | 'off' | 'warn' | 'busy' | 'ok';
@@ -22,6 +23,7 @@ const failNames: Record<string, string> = {
   creator_unavailable: 'TikTok belum mengizinkan posting', invalid_caption: 'caption kosong atau terlalu panjang',
   pilot_not_configured: 'renderer Flow belum diatur di PC', draft_not_scheduled: 'jadwalnya dihapus',
   render_interrupted: 'render terputus (PC mati atau connector dinyalakan ulang saat merender)',
+  not_ready_to_render: 'connector belum bisa merender (pilot Flow atau jendela Flow belum diatur)',
 };
 const waitNames: Record<string, string> = {
   no_tiktok: 'belum ada akun TikTok untuk konten ini', tiktok_disconnected: 'akun TikTok konten ini sudah tidak tersambung', no_production: 'produksi akun TikTok ini belum diatur',
@@ -171,6 +173,9 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
         </div>}
       </>}
 
+      {(status?.machines?.length ?? 0) > 1 && <div className="pc-pop-list"><b>Mesin connector</b>
+        {status!.machines!.map(item => <p key={item.machine}><span>{item.machine}</span><small data-tone={item.renderer && item.profiles ? (item.busy ? 'busy' : 'ok') : 'bad'}>{item.busy ? 'merender' : item.renderer && item.profiles ? 'siap merender' : 'belum bisa merender'} · {item.profiles} jendela Flow</small></p>)}
+      </div>}
       {flowAccountsOf(status).length > 0 && <div className="pc-pop-list"><b>Akun Flow (terdeteksi otomatis)</b>
         {flowAccountsOf(status).map(item => <p key={item.window + item.account}><span>{item.account}</span><small data-tone={item.note ? 'bad' : undefined}>{item.note || (item.credits !== null ? item.credits + ' kredit' : 'kredit belum terbaca')}{item.reset ? ' · ' + item.reset : ''}{item.active ? ' · aktif' : ''}</small></p>)}
       </div>}
