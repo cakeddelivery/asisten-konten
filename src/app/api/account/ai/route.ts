@@ -1,5 +1,5 @@
 import { accountRequest, geminiFailure, reply } from '@/lib/account-request';
-import { connectGemini, disconnectGemini, geminiModels, geminiStatus, setGeminiModels, spaceOf } from '@/lib/gemini';
+import { connectGemini, disconnectGemini, geminiModels, geminiStatus, setGeminiModels, spaceOf, tryServerMode } from '@/lib/gemini';
 
 // The account's own Gemini API key. GET reports the status (never the key); ?models=1 also lists the models the
 // key may use. PUT connects a key after Google accepts it; PATCH picks models; DELETE disconnects.
@@ -32,6 +32,17 @@ export async function PATCH(request: Request) {
   const value = (input: unknown) => typeof input === 'string' ? input : undefined;
   if (!setGeminiModels(spaceOf(account), { textModel: value(body?.textModel), imageModel: value(body?.imageModel) })) return reply({ code: 'invalid_model' }, 422);
   return reply(geminiStatus(spaceOf(account)));
+}
+
+// POST {action:'server_check'}: tries Gemini from the server again and switches back from browser mode when it works.
+export async function POST(request: Request) {
+  const { account, rejection } = accountRequest(request);
+  if (rejection) return rejection;
+  const body = await request.json().catch(() => undefined) as { action?: unknown } | undefined;
+  if (body?.action !== 'server_check') return reply({ code: 'invalid_action' }, 400);
+  const space = spaceOf(account);
+  const result = await tryServerMode(space);
+  return reply({ ...geminiStatus(space), serverCheck: result });
 }
 
 export async function DELETE(request: Request) {

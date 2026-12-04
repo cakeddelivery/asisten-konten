@@ -86,6 +86,21 @@ export function GeminiSettings() {
     } catch { setMessage('Model belum tersimpan. Coba lagi.'); }
     finally { setBusy(false); }
   }
+  // Browser mode: the server tries Gemini again (its location may be accepted now, or a relay is set up).
+  async function serverCheck() {
+    setBusy(true); setMessage('');
+    try {
+      const response = await fetch('/api/account/ai', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'server_check' }) });
+      const data = await response.json();
+      if (!response.ok) throw Error();
+      forgetGeminiSettings();
+      if (data.serverCheck === 'server') { setMessage('Berhasil: server Asiko sekarang bisa memakai Gemini. Autopilot menulis caption dan naskah dengan Gemini.'); await reload(); }
+      else setMessage(data.serverCheck === 'location'
+        ? 'Google masih menolak lokasi server Asiko. Pasang relay Gemini (lihat panduan di bawah), lalu coba lagi.'
+        : 'Server belum bisa memakai Gemini (' + String(data.serverCheck) + '). Coba lagi nanti.');
+    } catch { setMessage('Pemeriksaan gagal. Coba lagi.'); }
+    finally { setBusy(false); }
+  }
   async function disconnect() {
     if (!window.confirm('Putuskan Gemini? Tim AI kembali memakai template bawaan.')) return;
     setBusy(true);
@@ -112,7 +127,11 @@ export function GeminiSettings() {
       </form>
     </> : <>
       <p className="compact-help">Key berakhiran <b>…{gemini.hint}</b> · tersambung {new Date(gemini.connectedAt).toLocaleDateString('id-ID', { dateStyle: 'medium' })}. Key tidak pernah ditampilkan lagi.</p>
-      {gemini.mode === 'browser' && <p className="work-notice">Server Asiko berada di wilayah yang belum didukung Gemini, jadi Gemini dipanggil langsung dari browser Anda dengan key ini. Hasilnya sama; hanya hasil kerja yang dikirim ke server Asiko.</p>}
+      {gemini.mode === 'browser' && <div className="work-notice">
+        <p>Google menolak lokasi server Asiko, jadi Gemini sekarang hanya bekerja dari browser Anda: saat Anda membuat brief di dashboard. <b>Autopilot</b> berjalan di server tanpa browser, jadi selama ini ia memakai penulis cadangan.</p>
+        <p className="compact-help">Agar server bisa memakai Gemini: pasang relay Gemini gratis di Cloudflare (panduan <code>docs/gemini-relay.md</code>), isi alamatnya di server sebagai <code>ASIKO_GEMINI_BASE</code>, lalu tekan tombol ini. Asiko juga mencoba sendiri setiap 6 jam.</p>
+        <button type="button" className="btn btn-outline btn-small" disabled={busy} onClick={serverCheck}>{busy ? 'Memeriksa…' : 'Coba lagi dari server'}</button>
+      </div>}
       <form className="form-grid align-start" onSubmit={saveModels}>
         <label>Model untuk menulis &amp; riset
           {gemini.models ? <select name="textModel" defaultValue={gemini.textModel} key={'t' + gemini.textModel}>{gemini.models.text.map(model => <option key={model.id} value={model.id}>{model.label}</option>)}</select>

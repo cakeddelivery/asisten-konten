@@ -277,3 +277,23 @@ test('a server that is refused for its region switches the account to browser mo
   assert.equal((await response.json()).code, 'location');
   assert.equal((geminiStatus(spaceOf(a.account)) as { mode: string }).mode, 'browser', 'the next call goes through the browser');
 });
+
+test('an account in browser mode moves back to the server once Gemini answers from there (a relay, or Google changed its mind)', async t => {
+  env(t);
+  let refuse = true;
+  fakeGemini(t, () => text('ok'));
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => refuse && String(input).includes(':generateContent')
+    ? Response.json({ error: { status: 'FAILED_PRECONDITION', message: 'User location is not supported for the API use.' } }, { status: 400 })
+    : real(input, init)) as typeof fetch;
+  t.after(() => { globalThis.fetch = real; });
+  const { POST: check } = await import('../src/app/api/account/ai/route');
+  const a = person('g-r', 'r@example.com', 'akun.r');
+  setAccountPlan(a.account.id, 'PRO', 'gift', null);
+  await aiConnect(json('/api/account/ai', 'PUT', a.headers, { key: keyA, browser: { textModel: 'gemini-2.5-flash', imageModel: '' } }));
+  const still = await (await check(json('/api/account/ai', 'POST', a.headers, { action: 'server_check' }))).json();
+  assert.deepEqual([still.serverCheck, still.mode], ['location', 'browser']);
+  refuse = false;
+  const back = await (await check(json('/api/account/ai', 'POST', a.headers, { action: 'server_check' }))).json();
+  assert.deepEqual([back.serverCheck, back.mode], ['server', 'server']);
+});

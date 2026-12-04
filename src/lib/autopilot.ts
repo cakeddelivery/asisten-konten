@@ -5,7 +5,7 @@ import { aiCaption, aiCopywriterConfigured, aiVideoDirection, type Writer } from
 import { contentCaption } from './content-caption';
 import { nextProduct } from './catalog';
 import { personaCTAs } from './domain';
-import { ADMIN_SPACE, browserMode, geminiConnected, geminiText } from './gemini';
+import { ADMIN_SPACE, browserMode, geminiConnected, geminiText, tryServerMode } from './gemini';
 import { MAIN_PROFILE, profilesOf, type BusinessProfile } from './profiles';
 import { readPayload, writePayload } from './workspace-store';
 import { workspaceSchema, type WorkspaceData } from './workspace-data';
@@ -90,8 +90,15 @@ export function autopilotBrief(slot: AutopilotSlot): Brief {
 }
 
 // Server-side writer for the owner's workspace: the owner's Gemini key when Gemini works from this server, else the
-// server's own copywriter, else none (the local template is used).
-function ownerWriter(): Writer | undefined {
+// server's own copywriter, else none (the local template is used). An account left in browser mode (the server's
+// location was refused once) is tried from the server again every 6 hours, since nobody's browser is open here.
+const SERVER_RETRY_MS = 6 * 3600_000;
+let lastServerTry = 0;
+async function ownerWriter(now = Date.now()): Promise<Writer | undefined> {
+  if (geminiConnected(ADMIN_SPACE) && browserMode(ADMIN_SPACE) && now - lastServerTry >= SERVER_RETRY_MS) {
+    lastServerTry = now;
+    await tryServerMode(ADMIN_SPACE).catch(() => undefined);
+  }
   if (geminiConnected(ADMIN_SPACE) && !browserMode(ADMIN_SPACE)) {
     return async messages => {
       try {
@@ -113,7 +120,7 @@ export function withCommentInvite(caption: string) {
 
 const hashtagsOf = (caption: string) => caption.match(/#[\p{L}\p{N}_]+/gu) ?? [];
 
-export async function writeAutopilotDraft(slot: AutopilotSlot, recentCaptions: string[], write: Writer | undefined = ownerWriter(), now = Date.now()): Promise<Draft> {
+export async function writeAutopilotDraft(slot: AutopilotSlot, recentCaptions: string[], write: Writer | undefined, now = Date.now()): Promise<Draft> {
   const brief = autopilotBrief(slot);
   const product = { name: slot.product.name, knowledge: slot.product.knowledge, category: slot.product.category };
   const avoidTags = recentCaptions.flatMap(hashtagsOf);
@@ -173,7 +180,7 @@ export async function runAutopilot(now = Date.now(), write?: Writer) {
   const { slots, problems } = planAutopilot(data, now);
   autopilotState.problems = problems;
   if (!slots.length) return 0;
-  const writer = write ?? ownerWriter();
+  const writer = write ?? await ownerWriter(now);
   const drafts: Draft[] = [];
   for (const slot of slots) {
     // Captions of the account's latest videos (and of the ones written in this run) keep the hashtags varied.
