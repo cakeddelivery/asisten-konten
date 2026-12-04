@@ -1,3 +1,5 @@
+import { parseJsonLoose } from './gemini-core';
+
 // AI copywriter for captions and video prompts. When the provider is unreachable or answers with
 // something unusable, callers fall back to the local templates, so production never stalls on copy.
 const providerUrl = (process.env.ASKO_AI_URL ?? 'https://api.kelontongai.id/v1').replace(/\/$/, '');
@@ -12,17 +14,22 @@ type ProductLike = { name: string; knowledge: string; category?: string };
 // server-wide provider above; an account with its own Gemini key passes a Gemini writer instead.
 export type Writer = (messages: {role:'system'|'user'; content:string}[], maxTokens?: number) => Promise<string | undefined>;
 
-function chat(messages: {role:'system'|'user'; content:string}[], maxTokens = 900) {
+// The server-wide provider (ASKO_AI_URL / ASKO_AI_MODEL / ASKO_AI_API_KEY), any OpenAI-compatible chat API.
+export function chat(messages: {role:'system'|'user'; content:string}[], maxTokens = 900) {
   const key = apiKey();
   if (!key) return Promise.resolve(undefined);
   // The provider occasionally answers with an empty message; a short pause and up to three tries make a result reliable.
+  // Some OpenAI-compatible providers (e.g. some models on NVIDIA's API) refuse `response_format`: after one 400 the
+  // request is sent without it; the prompts ask for JSON anyway and the answer is parsed loosely.
+  let jsonMode = true;
   const attempt = () => fetch(providerUrl + '/chat/completions', {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key },
-    body: JSON.stringify({ model: providerModel, messages, temperature: 0.7, max_tokens: maxTokens, response_format: {type:'json_object'} }),
-    signal: AbortSignal.timeout(25_000),
+    body: JSON.stringify({ model: providerModel, messages, temperature: 0.7, max_tokens: maxTokens, ...(jsonMode ? { response_format: {type:'json_object'} } : {}) }),
+    signal: AbortSignal.timeout(45_000),
     redirect: 'error',
   }).then(async response => {
+    if (response.status === 400 && jsonMode) { jsonMode = false; throw Error('ai_copy_json_mode'); }
     if (!response.ok) throw Error('ai_copy_unavailable');
     const data = await response.json();
     const text = data?.choices?.[0]?.message?.content;
@@ -77,7 +84,7 @@ export async function aiCaption(brief: BriefLike, product?: ProductLike, write: 
     ].join('\n') },
   ], 500);
   let parsed: {hook?: unknown; body?: unknown; cta?: unknown; hashtags?: unknown} = {};
-  try { parsed = JSON.parse(answer ?? ''); } catch { /* fall back to the template */ }
+  parsed = parseJsonLoose(answer ?? '') ?? {}; // a fenced or prefixed JSON answer is accepted; anything else falls back to the template
   const hashtags = Array.isArray(parsed.hashtags)
     ? [...new Set(parsed.hashtags.map(tag).filter(item => item.length > 1 && !GENERIC_TAG.test(item)))].slice(0, 6) : [];
   const result = [str(parsed.hook), str(parsed.body), str(parsed.cta), hashtags.join(' ')].filter(Boolean).join('\n\n');
@@ -108,7 +115,7 @@ export async function aiVideoDirection(brief: BriefLike, product: ProductLike | 
     ].join('\n') },
   ], 500);
   let parsed: {lines?: unknown; product_notes?: unknown} = {};
-  try { parsed = JSON.parse(answer ?? ''); } catch { /* no direction: the scripted lines are used */ }
+  parsed = parseJsonLoose(answer ?? '') ?? {}; // no direction: the scripted lines are used
   const lines = Array.isArray(parsed.lines) ? parsed.lines.map(line => str(line).slice(0, 160)).filter(line => line && !/\b(the|and|with|this|that|please|click|check)\b/i.test(line) && !NO_PRICE.test(line)).slice(0, 8) : [];
   // The model sometimes describes its own task instead of the product; only a short, factual-looking note is used.
   const rawNotes = str(parsed.product_notes);
@@ -139,7 +146,7 @@ export async function aiVideoPrompt(brief: BriefLike, product: ProductLike | und
     ].join('\n') },
   ], 700);
   let clips: unknown;
-  try { clips = JSON.parse(answer ?? '').clips; } catch { /* fall back to the scripted planner */ }
+  clips = parseJsonLoose<{clips?: unknown}>(answer ?? '')?.clips; // else the scripted planner is used
   if (!Array.isArray(clips) || clips.length < 1 || clips.length > 4) return undefined;
   const plan: AiClipPlan[] = clips.map(clip => ({
     seconds: Number((clip as {seconds?: unknown}).seconds),

@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { isAbsolute } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { aiCaption, aiCopywriterConfigured, aiVideoDirection, type Writer } from './ai-copywriter';
+import { aiCaption, aiCopywriterConfigured, aiVideoDirection, chat, type Writer } from './ai-copywriter';
 import { contentCaption } from './content-caption';
 import { listConnectorJobs } from './connector-jobs';
 import { relayAvailable } from './gemini-relay';
@@ -133,7 +133,8 @@ async function ownerWriter(now = Date.now()): Promise<Writer | undefined> {
       try {
         return (await geminiText(ADMIN_SPACE, { json: true, system: messages.filter(m => m.role === 'system').map(m => m.content).join('\n'),
           prompt: messages.filter(m => m.role === 'user').map(m => m.content).join('\n\n') })).text;
-      } catch { return undefined; }
+      // Gemini's free quota ran out (or Google is busy): the server's own provider writes instead, when one is set.
+      } catch { return aiCopywriterConfigured() ? chat(messages) : undefined; }
     };
   }
   return aiCopywriterConfigured() ? undefined : async () => undefined;
