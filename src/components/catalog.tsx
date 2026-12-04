@@ -1,6 +1,6 @@
 'use client';
 import { useState, type FormEvent } from 'react';
-import { isShop, type Product } from '@/lib/catalog';
+import { isShop, shopHost, type Product } from '@/lib/catalog';
 import { ProductPhotos } from './product-photos';
 
 export function Catalog({label,persona,category,products,save,generate,admin=false,privateMode=true}: {
@@ -25,7 +25,7 @@ export function Catalog({label,persona,category,products,save,generate,admin=fal
       if(target) {
         const url=new URL(target);
         if(url.protocol!=='https:' || url.username || url.password) throw Error('Gunakan URL HTTPS.');
-        if(shop && !/(^|\.)(tiktok\.com|tiktokglobalshop\.com|tiktokshop\.com)$/i.test(url.hostname)) throw Error('Gunakan URL produk TikTok Shop.');
+        if(shop && !shopHost(url.hostname)) throw Error('Gunakan URL produk TikTok Shop atau Tokopedia.');
       }
       if(shop && ((!target&&!shopId) || (shopId && !/^\d+$/.test(shopId)))) throw Error('Isi ID produk TikTok Shop berupa angka atau URL produk.');
     } catch(cause) {

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { isShop } from './catalog';
+import { isShop, shopHost } from './catalog';
 import { personaCTAs } from './domain';
 import { plans } from './plans';
 
@@ -8,7 +8,7 @@ export function safeTarget(target: string, persona: string) {
   try {
     const url = new URL(target);
     return url.protocol === 'https:' && !url.username && !url.password &&
-      (!isShop(persona) || /(^|\.)(tiktok\.com|tiktokglobalshop\.com|tiktokshop\.com)$/i.test(url.hostname));
+      (!isShop(persona) || shopHost(url.hostname));
   } catch {
     return false;
   }
