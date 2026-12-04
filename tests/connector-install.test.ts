@@ -246,3 +246,22 @@ test('the VPS installer is one command with its own token, and the script it fet
   const profiles = JSON.parse(execFileSync('cat', [join(data, 'profiles.json')], { encoding: 'utf8' }));
   assert.deepEqual(profiles.map((p: { id: string; cdpPort: number; profileDir: string }) => [p.id, p.cdpPort, p.profileDir]), [['vps-1', 9400, join(data, 'chrome-a')]]);
 });
+
+test('two connectors (PC and VPS) report side by side, and the dashboard shows them together', async t => {
+  const { origin, owner } = setup(t);
+  const { recordConnectorStatus, readConnectorStatus } = await import('../src/lib/connector-jobs');
+  recordConnectorStatus({ machine: 'DESKTOP-PC', profiles: [{ id: 'sesi-a', status: 'READY', credits: 50 }], worker: { running: true, configured: true, renderer: true, busy: true, lastError: null, handled: 2, failed: 0 } });
+  recordConnectorStatus({ machine: 'VM-18-187', profiles: [], worker: { running: true, configured: true, renderer: false, busy: false, lastError: 'not_ready_to_render', handled: 0, failed: 0 } });
+  const merged = readConnectorStatus()!;
+  assert.equal(merged.fresh, true);
+  const status = merged.status as { machines: { machine: string }[]; profiles: { id: string }[]; worker: { busy: boolean; renderer: boolean; lastError: string | null; handled: number } };
+  assert.deepEqual(status.machines.map(item => item.machine).sort(), ['DESKTOP-PC', 'VM-18-187']);
+  assert.deepEqual(status.profiles.map(item => item.id), ['DESKTOP-PC/sesi-a']);
+  assert.equal(status.worker.busy, true, 'busy when any machine renders');
+  assert.equal(status.worker.lastError, null, 'the machine that can render speaks for the worker');
+  assert.equal(status.worker.handled, 2);
+  const { GET } = await import('../src/app/api/flow/status/route');
+  t.mock.method(globalThis, 'fetch', (async () => { throw new TypeError('fetch failed'); }) as unknown as typeof fetch);
+  const shown = await (await GET(new Request(origin + '/api/flow/status', { headers: owner }))).json();
+  assert.equal(shown.machines.length, 2);
+});

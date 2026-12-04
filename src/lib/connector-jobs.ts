@@ -142,11 +142,39 @@ export function listConnectorJobs(limit = 50) {
 // another machine than the connector (a VPS) cannot ask the connector directly, so it shows this last report.
 export const CONNECTOR_REPORT_FRESH_MS = 90_000;
 export function recordConnectorStatus(status: unknown, now = Date.now()) {
-  dbWork(db => db.prepare('INSERT INTO connector_status(id,payload,reported_at) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, reported_at=excluded.reported_at')
-    .run(JSON.stringify(status), now));
+  // Each machine (the owner's PC, a VPS) keeps its own report; the dashboard shows them together.
+  const machine = typeof (status as { machine?: unknown })?.machine === 'string' ? String((status as { machine: string }).machine).slice(0, 80) : 'default';
+  dbWork(db => {
+    db.exec('CREATE TABLE IF NOT EXISTS connector_machine_status(machine TEXT PRIMARY KEY, payload TEXT NOT NULL, reported_at INTEGER NOT NULL)');
+    db.prepare('INSERT INTO connector_machine_status(machine,payload,reported_at) VALUES(?,?,?) ON CONFLICT(machine) DO UPDATE SET payload=excluded.payload, reported_at=excluded.reported_at')
+      .run(machine, JSON.stringify(status), now);
+  });
 }
+type Report = { profiles?: Record<string, unknown>[]; worker?: { running?: boolean; configured?: boolean; renderer?: boolean; busy?: boolean; lastError?: string | null; handled?: number; failed?: number } } & Record<string, unknown>;
+// Every machine that reported within the freshness window, merged into one view: online when any machine is, busy
+// when any machine renders, and every machine's Flow windows listed (each labelled with its machine).
 export function readConnectorStatus(now = Date.now()) {
-  const row = dbWork(db => db.prepare('SELECT payload, reported_at FROM connector_status WHERE id=1').get()) as { payload: string; reported_at: number } | undefined;
-  if (!row) return undefined;
-  return { status: JSON.parse(row.payload) as Record<string, unknown>, reportedAt: row.reported_at, fresh: now - row.reported_at <= CONNECTOR_REPORT_FRESH_MS };
+  const rows = dbWork(db => {
+    db.exec('CREATE TABLE IF NOT EXISTS connector_machine_status(machine TEXT PRIMARY KEY, payload TEXT NOT NULL, reported_at INTEGER NOT NULL)');
+    return db.prepare('SELECT machine, payload, reported_at FROM connector_machine_status ORDER BY reported_at DESC').all() as { machine: string; payload: string; reported_at: number }[];
+  });
+  if (!rows.length) return undefined;
+  const fresh = rows.filter(row => now - row.reported_at <= CONNECTOR_REPORT_FRESH_MS);
+  const latest = rows[0].reported_at;
+  if (!fresh.length) return { status: JSON.parse(rows[0].payload) as Record<string, unknown>, reportedAt: latest, fresh: false };
+  const reports = fresh.map(row => ({ machine: row.machine, report: JSON.parse(row.payload) as Report }));
+  const workers = reports.map(item => item.report.worker).filter(Boolean) as NonNullable<Report['worker']>[];
+  // A machine that can render (has a renderer and Flow windows) speaks for the worker state first.
+  const able = reports.find(item => item.report.worker?.renderer && (item.report.profiles?.length ?? 0) > 0)?.report.worker;
+  const status = {
+    ok: true, online: true,
+    machines: reports.map(item => ({ machine: item.machine, profiles: item.report.profiles?.length ?? 0, renderer: !!item.report.worker?.renderer, busy: !!item.report.worker?.busy })),
+    profiles: reports.flatMap(item => (item.report.profiles ?? []).map(profile => ({ ...profile, id: reports.length > 1 ? `${item.machine}/${String(profile.id)}` : profile.id }))),
+    worker: workers.length ? {
+      running: workers.some(w => w.running), configured: workers.some(w => w.configured), renderer: workers.some(w => w.renderer),
+      busy: workers.some(w => w.busy), lastError: (able ?? workers[0]).lastError ?? null,
+      handled: workers.reduce((sum, w) => sum + (w.handled ?? 0), 0), failed: workers.reduce((sum, w) => sum + (w.failed ?? 0), 0),
+    } : undefined,
+  };
+  return { status: status as Record<string, unknown>, reportedAt: latest, fresh: true };
 }

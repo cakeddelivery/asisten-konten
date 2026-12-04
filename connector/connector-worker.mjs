@@ -84,6 +84,7 @@ export function createWorker(options = {}) {
     let claimedId = null;
     try {
       await report();
+      if (config.canClaim && !config.canClaim()) { state.lastError = "not_ready_to_render"; return { outcome: "not_ready", error: undefined, id: undefined }; }
       const job = await call("/api/connector/jobs", { action: "claim" });
       if (!job || job.code === "no_job") {
         // No video waiting: draw a character picture for the Karakter page, if one was asked for (0 Flow credits).
