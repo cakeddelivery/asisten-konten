@@ -23,6 +23,14 @@ const save = () => saveProfiles(file, profiles);
 const send = (res, status, data) => { res.writeHead(status, {"content-type":"application/json","cache-control":"no-store"}); res.end(JSON.stringify(data)); };
 const read = req => new Promise((resolve, reject) => { const chunks=[]; req.on("data", c => chunks.push(c)); req.on("end", () => { try { resolve(JSON.parse(Buffer.concat(chunks).toString() || "{}")); } catch { reject(Error("invalid_json")); } }); });
 const chrome = () => chromePath();
+// Where the Flow window sits. On the owner's PC: small, in the bottom-right corner of the main screen. On a server
+// desktop (VNC) the screen is smaller, so a window at x=1300 would lie outside it: Chrome then marks the tab hidden and
+// Flow stops responding. There it opens at the top-left. ASKO_CHROME_WINDOW="x,y,width,height" overrides both.
+function windowArgs() {
+  const custom = /^(\d+),(\d+),(\d+),(\d+)$/.exec(process.env.ASKO_CHROME_WINDOW ?? "");
+  const [x, y, w, h] = custom ? custom.slice(1) : process.platform === "win32" ? ["1300", "60", "600", "900"] : ["0", "0", "1280", "860"];
+  return ["--window-position=" + x + "," + y, "--window-size=" + w + "," + h];
+}
 // A profile may point at an existing Chrome profile directory (e.g. the Flow pilot sessions), so no new sign-in is needed.
 function profileDir(p) { return p.profileDir ? p.profileDir : join(root,"chrome-profiles",p.id); }
 async function open(profile) {
@@ -42,7 +50,7 @@ async function open(profile) {
   // outside every monitor, and Flow then ignores every click and key and never renders its asset list, so the pilot
   // waits for a list that cannot appear (seen 2026-11-27: every render ended in "waiting for Asset list"). The
   // window is kept small in the bottom-right corner of the main screen instead: on screen, out of the way.
-  const child=spawn(exe,["--user-data-dir="+dir,"--remote-debugging-port="+profile.cdpPort,"--no-first-run","--no-default-browser-check","--window-position=1300,60","--window-size=600,900","https://flow.google.com/?hl=en"],{detached:true,stdio:"ignore",windowsHide:true});
+  const child=spawn(exe,["--user-data-dir="+dir,"--remote-debugging-port="+profile.cdpPort,"--no-first-run","--no-default-browser-check",...windowArgs(),"https://flow.google.com/?hl=en"],{detached:true,stdio:"ignore",windowsHide:true});
   child.unref(); return true;
 }
 // The accounts of a window: [{ authUser, account, credits, refresh, refreshKind }]. A profile saved before windows
