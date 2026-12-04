@@ -3,10 +3,16 @@ import {directPostCreator} from '@/lib/tiktok-direct-post';
 import {directDraftVideo,directJobVideo,enqueueDirectJob,listDirectJobs} from '@/lib/tiktok-direct-queue';
 import {videoThumbnail} from '@/lib/video-thumb';
 import {maxTikTokVideoBytes} from '@/lib/tiktok-video';
+import {browserAccount,browserUsername,isBrowserAccount} from '@/lib/browser-tiktok';
+import {activeTikTokAccountId} from '@/lib/tiktok';
+
+// The active account when it is signed in to a connector's Chrome window: a video scheduled here is posted by the
+// connector through TikTok Studio, privately ("Only you"), which makes it the quickest end-to-end test of posting.
+function browserTarget(){const id=activeTikTokAccountId();return isBrowserAccount(id)&&browserAccount(id)?id:undefined;}
 
 function reply(data:unknown,status=200){return Response.json(data,{status,headers:privateHeaders});}
 function gate(request:Request){
-  if(accessMode()!=='private'||process.env.TIKTOK_SCHEDULE_WORKER!=='true')return denied(503);
+  if(accessMode()!=='private'||(process.env.TIKTOK_SCHEDULE_WORKER!=='true'&&!browserTarget()))return denied(503);
   if(!authorizedHeaders(request.headers))return denied(401);
 }
 export async function GET(request:Request){
@@ -43,6 +49,8 @@ export async function GET(request:Request){
     }catch{return reply({},503);}
   }
   const jobs=listDirectJobs();
+  const browser=browserTarget();
+  if(browser)return reply({jobs,username:browserUsername(browser),allowPrivate:true,maxDuration:600,browser:true});
   try{
     const creator=await directPostCreator();
     return reply({jobs,username:creator.username,allowPrivate:creator.allowPrivate,maxDuration:creator.maxDuration});
@@ -58,6 +66,19 @@ export async function POST(request:Request){
      !Number.isFinite(duration)||duration<=0||h.get('x-asko-consent')!=='SELF_ONLY'||!request.body||
      h.get('content-type')!=='video/mp4'||!/^([a-f0-9-]{36})?$/i.test(draftId))return reply({code:'invalid_schedule'},400);
   try{
+    const browser=browserTarget();
+    if(browser){
+      if(browserUsername(browser)!==h.get('x-asko-creator')||duration>600)return reply({code:'creator_unavailable'},409);
+      const caption=decodeURIComponent(h.get('x-asko-caption')??'');
+      if(!caption.trim()||caption.length>2200)return reply({code:'invalid_caption'},400);
+      const chunks:Uint8Array[]=[];const reader=request.body.getReader();let size=0;
+      for(;;){const {value,done}=await reader.read();if(done)break;size+=value.length;if(size>maxTikTokVideoBytes){await reader.cancel();return reply({code:'too_large'},413);}chunks.push(value);}
+      const video=Buffer.concat(chunks,size);
+      if(video.length<12||video.toString('ascii',4,8)!=='ftyp')return reply({code:'invalid_video'},415);
+      // No draft: posted privately (lib/production-scheduler browserPostPlan).
+      enqueueDirectJob(id,browser,caption,due,duration,video,undefined,browser);
+      return reply({id},202);
+    }
     const creator=await directPostCreator();
     if(!creator.username||creator.username!==h.get('x-asko-creator')||!creator.allowPrivate||duration>creator.maxDuration)
       return reply({code:'creator_unavailable'},409);

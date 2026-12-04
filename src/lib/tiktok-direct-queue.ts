@@ -16,6 +16,8 @@ function dbWork<T>(work:(db:DatabaseSync)=>T){
     const columns=new Set((db.prepare('PRAGMA table_info(direct_job)').all() as {name:string}[]).map(item=>item.name));
     if(!columns.has('draft_id'))db.exec('ALTER TABLE direct_job ADD COLUMN draft_id TEXT');
     if(!columns.has('open_id'))db.exec('ALTER TABLE direct_job ADD COLUMN open_id TEXT');
+    if(!columns.has('posted_at'))db.exec('ALTER TABLE direct_job ADD COLUMN posted_at INTEGER');
+    if(!columns.has('attempts'))db.exec('ALTER TABLE direct_job ADD COLUMN attempts INTEGER DEFAULT 0');
     return work(db);
   } finally { db.close(); }
 }
@@ -31,7 +33,7 @@ function unseal(bytes:Uint8Array){
   return Buffer.concat([d.update(bytes.subarray(28)),d.final()]);
 }
 export function listDirectJobs(){
-  return dbWork(db=>db.prepare(`SELECT j.id,j.due,j.state,j.publish_id,j.media IS NOT NULL AS has_media,
+  return dbWork(db=>db.prepare(`SELECT j.id,j.due,j.state,j.publish_id,j.media IS NOT NULL AS has_media,j.account,j.draft_id,
     e.code AS error_code,e.log_id FROM direct_job j LEFT JOIN direct_job_error e ON e.id=j.id ORDER BY j.due DESC LIMIT 50`).all());
 }
 export function directJobVideo(id:string){
@@ -57,7 +59,7 @@ export function moveDirectJobSchedule(id:string,due:number){
 }
 export async function runDirectWorker(){
   const queued=dbWork(db=>db.prepare(`UPDATE direct_job SET state='sending' WHERE id=(SELECT id FROM direct_job
-    WHERE state='scheduled' AND due<=? ORDER BY due LIMIT 1) RETURNING *`).get(Date.now()) as Job|undefined);
+    WHERE state='scheduled' AND due<=? AND account NOT LIKE 'browser:%' ORDER BY due LIMIT 1) RETURNING *`).get(Date.now()) as Job|undefined);
   const job=queued&&process.env.TIKTOK_SANDBOX==='true'?{...queued,due:Date.now()+30_000}:queued;
   if(job&&job!==queued)dbWork(db=>db.prepare("UPDATE direct_job SET due=?,state='scheduled' WHERE id=?").run(job.due,job.id));
   if(job){
@@ -94,7 +96,7 @@ export async function runDirectWorker(){
     }
   }
   const pending=dbWork(db=>db.prepare(`UPDATE direct_job SET next_check=? WHERE id=(SELECT id FROM direct_job
-    WHERE state IN ('processing','review','sending') AND publish_id IS NOT NULL AND next_check<=? ORDER BY next_check LIMIT 1) RETURNING *`)
+    WHERE state IN ('processing','review','sending') AND publish_id IS NOT NULL AND account NOT LIKE 'browser:%' AND next_check<=? ORDER BY next_check LIMIT 1) RETURNING *`)
     .get(Date.now()+30_000,Date.now()) as Job|undefined);
   if(!pending)return;
   // A shoppable video: its result comes from TikTok Shop.
@@ -125,4 +127,67 @@ export async function runDirectWorker(){
       )`);
     });
   }
+}
+
+// ---- Posting through a connector's Chrome window (accounts in lib/browser-tiktok) ----
+// A video for a browser account waits here until its time; the connector serving that account claims it, downloads
+// the video, posts it in TikTok Studio and reports back. Nothing is posted twice by itself: a claim that is never
+// reported (connector restarted halfway) ends as "review", because TikTok may already have published it.
+export const BROWSER_POST_LEASE_MS = 25 * 60_000;
+// Spacing between two posts of one account, and the most posts a day, so the account never posts like a machine.
+export const BROWSER_POST_GAP_MS = 15 * 60_000;
+export const browserPostDailyMax = () => { const value = Number(process.env.ASIKO_BROWSER_POST_DAILY_MAX); return Number.isInteger(value) && value > 0 ? value : 12; };
+// Failures before "Post" was pressed (page not ready, upload stuck) are tried again this many times, 20 minutes apart.
+export const BROWSER_POST_ATTEMPTS = 3;
+type BrowserJob = { id: string; account: string; due: number; duration: number; draft_id: string | null; media: Uint8Array; attempts: number };
+export function claimBrowserPost(accounts: string[], now = Date.now()) {
+  const wanted = [...new Set(accounts.filter(id => id.startsWith('browser:')))].slice(0, 20);
+  return dbWork(db => {
+    const lost = db.prepare(`UPDATE direct_job SET state='review' WHERE state='posting' AND next_check<=? AND account LIKE 'browser:%' RETURNING id`).all(now) as { id: string }[];
+    for (const { id } of lost) db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'browser_post_interrupted', null);
+    if (!wanted.length) return undefined;
+    const ready = wanted.filter(account => {
+      const recent = db.prepare(`SELECT COUNT(*) AS n, MAX(posted_at) AS last FROM direct_job WHERE account=? AND posted_at>?`).get(account, now - 86_400_000) as { n: number; last: number | null };
+      const busy = db.prepare(`SELECT 1 FROM direct_job WHERE account=? AND state='posting'`).get(account);
+      return !busy && recent.n < browserPostDailyMax() && (!recent.last || now - recent.last >= BROWSER_POST_GAP_MS);
+    });
+    if (!ready.length) return undefined;
+    const marks = ready.map(() => '?').join(',');
+    const job = db.prepare(`UPDATE direct_job SET state='posting', next_check=?, attempts=COALESCE(attempts,0)+1 WHERE id=(SELECT id FROM direct_job
+      WHERE state='scheduled' AND due<=? AND account IN (${marks}) ORDER BY due LIMIT 1) RETURNING id,account,due,duration,draft_id,media,attempts`)
+      .get(now + BROWSER_POST_LEASE_MS, now, ...ready) as BrowserJob | undefined;
+    if (!job) return undefined;
+    const payload = JSON.parse(unseal(job.media).toString('utf8')) as { caption: string; video: string };
+    return { id: job.id, account: job.account, due: job.due, duration: job.duration, draftId: job.draft_id, caption: payload.caption, attempt: job.attempts, bytes: Math.floor(payload.video.length * 3 / 4) };
+  });
+}
+// The video of a post the connector is working on (only while it holds the claim).
+export function browserPostVideo(id: string) {
+  const row = dbWork(db => db.prepare(`SELECT media FROM direct_job WHERE id=? AND state='posting' AND account LIKE 'browser:%'`).get(id)) as { media: Uint8Array | null } | undefined;
+  if (!row?.media) return undefined;
+  return Buffer.from((JSON.parse(unseal(row.media).toString('utf8')) as { video: string }).video, 'base64');
+}
+export function finishBrowserPost(id: string, result: { ok: true; url?: string } | { ok: false; code: string; retry?: boolean }, now = Date.now()) {
+  return dbWork(db => {
+    const job = db.prepare(`SELECT attempts FROM direct_job WHERE id=? AND state='posting' AND account LIKE 'browser:%'`).get(id) as { attempts: number | null } | undefined;
+    if (!job) return false;
+    if (result.ok) {
+      db.prepare(`UPDATE direct_job SET state='PUBLISH_COMPLETE', posted_at=?, publish_id=? WHERE id=?`).run(now, result.url ?? 'browser', id);
+      db.prepare('DELETE FROM direct_job_error WHERE id=?').run(id);
+      // Only the newest finished videos are kept, as for the API worker.
+      db.exec(`UPDATE direct_job SET media=NULL WHERE id IN (SELECT id FROM direct_job WHERE state IN ('PUBLISH_COMPLETE','FAILED') AND media IS NOT NULL
+        ORDER BY due DESC, id DESC LIMIT -1 OFFSET 5)`);
+      return true;
+    }
+    db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, result.code, null);
+    if (result.retry && (job.attempts ?? 1) < BROWSER_POST_ATTEMPTS) db.prepare(`UPDATE direct_job SET state='scheduled', due=?, next_check=0 WHERE id=?`).run(now + 20 * 60_000, id);
+    else db.prepare(`UPDATE direct_job SET state='review' WHERE id=?`).run(id);
+    return true;
+  });
+}
+// "Coba lagi" for a browser post that stopped: it is posted again at the next poll. Only for posts that are known not
+// to be on TikTok, so the owner checks the account first when the post was interrupted after "Post" (review).
+export function retryBrowserPost(draftId: string, now = Date.now()) {
+  return dbWork(db => db.prepare(`UPDATE direct_job SET state='scheduled', due=?, attempts=0, next_check=0 WHERE id=(SELECT id FROM direct_job
+    WHERE draft_id=? AND state='review' AND account LIKE 'browser:%' AND media IS NOT NULL ORDER BY due DESC LIMIT 1)`).run(now, draftId).changes === 1);
 }

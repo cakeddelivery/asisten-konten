@@ -1,0 +1,97 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { CHECK_CAPTCHA, CHECK_LOGIN, CHECK_RATE_LIMIT, PICK_PRODUCT, PostError, READ_CAPTION, SELECTORS, captionTokens, runPost } from '../connector/tiktok-poster.mjs';
+
+type Spec = { xpath?: string; css?: string; text?: string };
+const names = new Map<unknown, string>(Object.entries(SELECTORS).map(([name, specs]) => [specs, name]));
+
+// A TikTok Studio upload page as the posting steps see it: what is on screen, what was typed, what was clicked.
+function studio(options: { absent?: string[]; processedAfter?: number; loginPage?: boolean; mentionBox?: boolean; productRows?: number } = {}) {
+  let clock = 0;
+  let typed = '';
+  let caption = '';
+  let selected = false;
+  let polls = 0;
+  let last = '';
+  const clicks: string[] = [];
+  const keys: string[] = [];
+  const files: string[] = [];
+  const rect = (text = '') => ({ x: 400, y: 300, w: 120, h: 36, text, disabled: false });
+  const page = {
+    rand: () => 0.5,
+    now: () => clock,
+    sleep: async (ms: number) => { clock += ms; },
+    async find(specs: Spec[]) {
+      const name = names.get(specs) ?? (specs.some(spec => spec.xpath?.includes("@role='option'")) ? 'privacy_option' : 'unknown');
+      if (options.absent?.includes(name)) return null;
+      if (name === 'processed' && polls++ < (options.processedAfter ?? 0)) return null;
+      if (name === 'mentionBox' && !options.mentionBox) return null;
+      if (['posted', 'discardDraft', 'contentChecksCancel', 'joyrideSkip', 'gotIt', 'splitWindowNotNow', 'cookieBanner', 'postNow'].includes(name)) return null;
+      last = name;
+      return rect(name === 'visibility' ? 'Everyone' : '');
+    },
+    async evaluate(expression: string) {
+      if (expression === CHECK_LOGIN) return !!options.loginPage;
+      if (expression === CHECK_CAPTCHA || expression === CHECK_RATE_LIMIT) return false;
+      if (expression === READ_CAPTION) { caption = typed; return typed; }
+      if (expression.startsWith(PICK_PRODUCT)) { last = 'product_row'; return (options.productRows ?? 1) ? { rows: 1, x: 300, y: 200, w: 16, h: 16 } : { rows: 0 }; }
+      return null;
+    },
+    async clickAt() { clicks.push(last); },
+    async press(key: string) { keys.push(key); if (key === 'Backspace' && selected) { typed = ''; selected = false; } if (key === 'Enter') typed += '\n'; },
+    async selectAll() { selected = true; },
+    async typeChar(ch: string) { typed += ch; },
+    async setFile(_specs: Spec[], path: string) { files.push(path); return true; },
+    async screenshot() { return Buffer.alloc(0); },
+    url: async () => clock > 0 ? 'https://www.tiktok.com/tiktokstudio/content' : 'https://www.tiktok.com/tiktokstudio/upload',
+  };
+  return { page, clicks, keys, files, caption: () => caption };
+}
+
+const CAPTION = 'Mukena adem dipakai.\n\nKamu suka warna apa? Tulis di komentar ya.\n\n#mukena #mukenarayon';
+
+test('the caption is split into words, whitespace and hashtags as a person types it', () => {
+  assert.deepEqual(captionTokens('Adem.\n\n#mukena #rayon'), [{ word: 'Adem.', tag: false }, { space: '\n\n' }, { word: '#mukena', tag: true }, { space: ' ' }, { word: '#rayon', tag: true }]);
+});
+
+test('a full post: upload, wait for processing, type the caption, keep "Everyone", tag the product, press Post', async () => {
+  const run = studio({ processedAfter: 3 });
+  await runPost(run.page, { videoPath: '/tmp/v.mp4', caption: CAPTION, privacy: 'public', product: { id: '1729384756', name: 'Mukena Safwah' } });
+  assert.deepEqual(run.files, ['/tmp/v.mp4']);
+  // Typed key by key, line breaks as Enter; the hashtag's closing space is not doubled.
+  assert.equal(run.caption().replace(/\s+$/, ''), CAPTION);
+  // The order of the clicks follows the page: caption, privacy (already Everyone), product dialog, Post last.
+  const order = ['caption', 'visibility', 'addLink', 'productSearch', 'product_row', 'next', 'add', 'post'];
+  const seen = order.map(name => run.clicks.lastIndexOf(name));
+  assert.ok(seen.every(index => index >= 0), 'every step clicked: ' + run.clicks.join(','));
+  assert.deepEqual([...seen].sort((a, b) => a - b), seen);
+  assert.equal(run.clicks.at(-1), 'post');
+});
+
+test('no "Add link" on the page: nothing is posted, and it is not tried again by itself', async () => {
+  const run = studio({ absent: ['addLink'] });
+  await assert.rejects(runPost(run.page, { videoPath: '/tmp/v.mp4', caption: 'Halo', product: { name: 'Mukena' } }),
+    (error: unknown) => error instanceof PostError && error.code === 'product_link_unavailable' && !error.retry);
+  assert.ok(!run.clicks.includes('post'));
+});
+
+test('a video TikTok never finishes processing fails before Post, so it may be tried again', async () => {
+  const run = studio({ absent: ['processed'] });
+  await assert.rejects(runPost(run.page, { videoPath: '/tmp/v.mp4', caption: 'Halo' }),
+    (error: unknown) => error instanceof PostError && error.code === 'ui_changed_processing' && error.retry);
+  assert.ok(!run.clicks.includes('post'));
+});
+
+test('a signed-out window is reported as such', async () => {
+  const run = studio({ loginPage: true });
+  await assert.rejects(runPost(run.page, { videoPath: '/tmp/v.mp4', caption: 'Halo' }),
+    (error: unknown) => error instanceof PostError && error.code === 'tiktok_login_required');
+  assert.deepEqual(run.files, []);
+});
+
+test('without a product nothing is tagged, and "Only you" is chosen when asked', async () => {
+  const run = studio();
+  await runPost(run.page, { videoPath: '/tmp/v.mp4', caption: 'Tes privat', privacy: 'private' });
+  assert.ok(!run.clicks.includes('addLink'));
+  assert.ok(run.clicks.indexOf('privacy_option') > run.clicks.indexOf('visibility'));
+});

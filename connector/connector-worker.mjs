@@ -11,10 +11,16 @@ let rendering = 0;
 export const enterRender = () => { rendering++; };
 export const exitRender = () => { rendering = Math.max(0, rendering - 1); };
 export const isRendering = () => rendering > 0;
+// While a video is being posted in TikTok Studio the Chrome window is in use too: no render, no account check.
+let posting = 0;
+export const isPosting = () => posting > 0;
+// Other uses of the window's TikTok tab (reading which account is signed in) hold it the same way.
+export const enterPost = () => { posting++; };
+export const exitPost = () => { posting = Math.max(0, posting - 1); };
 
 export function createWorker(options = {}) {
   const config = { ...workerDefaults, ...options };
-  const state = { running: false, busy: false, lastError: null, handled: 0, failed: 0, stopAt: null };
+  const state = { running: false, busy: false, lastError: null, handled: 0, failed: 0, posted: 0, stopAt: null };
   // `limit` stops the worker by itself once that many videos were delivered (e.g. 1 for a test that must not
   // spend more credits than one video). 0 or absent means no limit.
   const limitFrom = value => (Number.isInteger(Number(value)) && Number(value) > 0 ? state.handled + Number(value) : null);
@@ -77,6 +83,35 @@ export function createWorker(options = {}) {
     } finally { exitRender(); }
   }
 
+  // Posts one finished video whose time has come, for a TikTok account signed in to one of this machine's Chrome
+  // windows (config.postAccounts lists their usernames, config.postVideo does the posting in TikTok Studio).
+  // Posting comes before rendering: a post has a time, a render can wait a few minutes.
+  async function postNext() {
+    if (!config.postAccounts || !config.postVideo) return undefined;
+    const usernames = config.postAccounts();
+    if (!usernames.length) return undefined;
+    const job = await call("/api/connector/jobs", { action: "claim_post", usernames }).catch(() => undefined);
+    if (!job?.id) return undefined;
+    posting++;
+    try {
+      const response = await fetch(base() + "/api/connector/post-video?id=" + encodeURIComponent(job.id), {
+        headers: { authorization: basic() }, signal: AbortSignal.timeout(180_000), redirect: "error" });
+      if (!response.ok) throw Object.assign(new Error("video_unavailable"), { retry: true });
+      const bytes = Buffer.from(await response.arrayBuffer());
+      const result = await config.postVideo(job, bytes);
+      await call("/api/connector/jobs", { action: "finish_post", id: job.id, ok: true, ...(result?.url ? { url: result.url } : {}) }).catch(() => {});
+      state.posted++;
+      state.lastError = null;
+      return { outcome: "posted", id: job.id };
+    } catch (error) {
+      const raw = String(error?.code ?? error?.message ?? "");
+      const code = /^[a-z0-9_]{1,60}$/.test(raw) ? raw : "browser_post_failed";
+      await call("/api/connector/jobs", { action: "finish_post", id: job.id, ok: false, code, retry: !!error?.retry }).catch(() => {});
+      state.lastError = "posting: " + code;
+      return { outcome: "post_failed", id: job.id, error: code };
+    } finally { posting--; }
+  }
+
   // Runs one claim-to-deliver cycle. Returns a short outcome so callers and tests can assert on it.
   async function tick() {
     if (state.busy) return { outcome: "busy" };
@@ -84,6 +119,8 @@ export function createWorker(options = {}) {
     let claimedId = null;
     try {
       await report();
+      const posted = await postNext();
+      if (posted) return posted;
       if (config.canClaim && !config.canClaim()) { state.lastError = "not_ready_to_render"; return { outcome: "not_ready", error: undefined, id: undefined }; }
       const job = await call("/api/connector/jobs", { action: "claim" });
       if (!job || job.code === "no_job") {

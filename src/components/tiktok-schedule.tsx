@@ -2,8 +2,8 @@
 import {useEffect,useState,type FormEvent} from 'react';
 
 const endpoint='/api/integrations/tiktok/schedule';
-type Status={username?:string;allowPrivate:boolean;maxDuration?:number;jobs:{id:string;due:number;state:string;publish_id?:string;has_media?:number;error_code?:string;log_id?:string}[]};
-const labels:Record<string,string>={scheduled:'Terjadwal',sending:'Mengirim',processing:'Diproses TikTok',review:'Perlu diperiksa',PUBLISH_COMPLETE:'Terbit privat',FAILED:'Gagal di TikTok'};
+type Status={username?:string;allowPrivate:boolean;maxDuration?:number;browser?:boolean;jobs:{id:string;due:number;state:string;account?:string;publish_id?:string;has_media?:number;error_code?:string;log_id?:string}[]};
+const labels:Record<string,string>={scheduled:'Terjadwal',sending:'Mengirim',posting:'Diposting lewat Chrome',processing:'Diproses TikTok',review:'Perlu diperiksa',PUBLISH_COMPLETE:'Terbit privat',FAILED:'Gagal di TikTok'};
 export function TikTokSchedule(){
   const [info,setInfo]=useState<Status>();
   const [file,setFile]=useState<File>();
@@ -49,7 +49,7 @@ export function TikTokSchedule(){
   if(!info)return null;
   return <section className="work-card"><h3>Posting TikTok</h3>
     {info.allowPrivate&&info.username?<form className="form-grid" onSubmit={submit} onChange={()=>setConsent(false)}>
-      <p className="full">Akun @{info.username} · posting privat (Sandbox)</p>
+      <p className="full">Akun @{info.username} · {info.browser?'posting privat (Hanya saya) lewat Chrome connector: cara cepat mengetes posting':'posting privat (Sandbox)'}</p>
       <label>MP4 final<input type="file" accept="video/mp4" required disabled={busy} onChange={e=>{setFile(e.target.files?.[0]);setDuration(0);}}/></label>
       <label>Waktu tayang WIB<input name="when" type="datetime-local" required disabled={busy}/></label>
       {preview?.file===file&&preview&&<video className="full" controls src={preview.url} style={{maxHeight:300}}
@@ -63,7 +63,7 @@ export function TikTokSchedule(){
     </form>:<p>Posting privat belum tersedia untuk akun ini.</p>}
     {notice&&<p role="status">{notice}</p>}
     {info.jobs.length>0&&<details><summary>Riwayat · {info.jobs.length}</summary><ul>{info.jobs.map(item=><li key={item.id}>
-      <p>{new Date(item.due).toLocaleString('id-ID',{timeZone:'Asia/Jakarta'})} WIB · {labels[item.state]??item.state}</p>
+      <p>{new Date(item.due).toLocaleString('id-ID',{timeZone:'Asia/Jakarta'})} WIB · {item.state==='PUBLISH_COMPLETE'&&item.account?.startsWith('browser:')?'Terbit lewat Chrome':labels[item.state]??item.state}</p>
       {item.error_code && <p><code>{item.error_code}</code>{item.log_id && <> · Log <code>{item.log_id}</code></>}</p>}
       {item.has_media ? <video controls playsInline preload="metadata" aria-label="Pratinjau video terjadwal"
         style={{width:'100%',maxWidth:260,maxHeight:300,objectFit:'contain'}} src={endpoint+'?preview='+encodeURIComponent(item.id)}/>

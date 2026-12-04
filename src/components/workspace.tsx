@@ -112,7 +112,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
   flowConnectHref?: string;
   tiktok: keyof typeof tiktokLabels;
   tiktokAccount?: {displayName?: string; username?: string; canUpload: boolean; openId?: string}; tiktokAccountId?: string;
-  tiktokAccounts?: {openId: string; username?: string; displayName?: string; status: string; active: boolean; canPublish: boolean}[];
+  tiktokAccounts?: {openId: string; username?: string; displayName?: string; status: string; active: boolean; canPublish: boolean; browser?: boolean}[];
   tiktokSetup?: {configured:boolean;missing:string[];redirectIssue?:string;expectedRedirect?:string;callbackPath?:string};
   tiktokResult?: string;
 }) {
@@ -671,8 +671,9 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           {(ops || !privateMode) && <section className="work-card" aria-labelledby="tiktok-accounts-heading">
             <h2 id="tiktok-accounts-heading">Akun TikTok</h2>
             <p className="compact-help">Akun TikTok untuk profil <b>{demo.profile.name}</b>. Brief profil ini diproduksi dan diposting ke akun yang dipilih di sini; setiap akun punya jam posting sendiri.</p>
-            {ops && (tiktokAccounts?.length ?? 0) > 0 && <label className="account-switcher">Akun aktif<select value={tiktokAccounts?.find(item=>item.active)?.openId??''} disabled={switchingAccount} onChange={event=>void switchTikTok(event.target.value)}>{tiktokAccounts!.map(item=><option key={item.openId} value={item.openId}>@{item.username ?? item.displayName ?? 'akun'}{item.status === 'expired' ? ' · kedaluwarsa' : ''}</option>)}</select></label>}
-            {ops && tiktokAccount && <p className="compact-help">Aktif: <strong>@{tiktokAccount.username ?? 'tanpa username'}</strong>{tiktokAccount.displayName && <> · {tiktokAccount.displayName}</>}</p>}
+            {ops && (tiktokAccounts?.length ?? 0) > 0 && <label className="account-switcher">Akun aktif<select value={tiktokAccounts?.find(item=>item.active)?.openId??''} disabled={switchingAccount} onChange={event=>void switchTikTok(event.target.value)}>{tiktokAccounts!.map(item=><option key={item.openId} value={item.openId}>@{item.username ?? item.displayName ?? 'akun'}{item.browser ? ' · Chrome VPS' : ''}{item.status === 'expired' ? (item.browser ? ' · tidak terlihat 24 jam' : ' · kedaluwarsa') : ''}</option>)}</select></label>}
+            {ops && tiktokAccount && <p className="compact-help">Aktif: <strong>@{tiktokAccount.username ?? 'tanpa username'}</strong>{tiktokAccount.displayName && <> · {tiktokAccount.displayName}</>}{tiktokAccountId?.startsWith('browser:') && <> · diposting lewat Chrome connector (TikTok Studio)</>}</p>}
+            {ops && <p className="compact-help">Akun yang sudah login TikTok di jendela Chrome connector (mis. Chrome di VPS) muncul di sini sendiri dengan tanda <b>Chrome VPS</b>, paling lambat beberapa menit setelah connector menyala. Video untuk akun itu diunggah connector lewat TikTok Studio di jendela tersebut, dengan jeda seperti orang, tanpa API TikTok.</p>}
             {ops && <p><button className={tiktok === 'connected' ? 'btn btn-outline' : 'btn btn-dark'} type="button" disabled={connectingTikTok || disconnectingTikTok || uploadingTikTok || switchingAccount} onClick={startTikTokConnection}>
               {connectingTikTok ? 'Memeriksa koneksi TikTok…' : tiktok === 'disconnected' ? 'Sambungkan TikTok' : 'Tambah / ganti akun'}</button>{' '}
               {hasTikTok && <button className="btn btn-outline" type="button" disabled={connectingTikTok || disconnectingTikTok || uploadingTikTok || switchingAccount} onClick={disconnectTikTok}>
@@ -702,13 +703,13 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           {ops && tiktokAccountId && <section className="work-card" aria-labelledby="account-production-heading">
             <h2 id="account-production-heading">Produksi profil · {demo.profile.name}</h2>
             <p className="compact-help">Khusus profil ini{tiktokAccount?.username ? ` (@${tiktokAccount.username})` : ''}: setiap profil punya jumlah posting, durasi, resolusi, dan jam sendiri sesuai personanya. Durasi dan resolusi berlaku untuk semua konten profil ini yang belum dirender, kecuali konten yang diatur sendiri di Jadwal.</p>
-            <TikTokProductionProfile accountId={tiktokAccountId} shopCreators={shopCreators}
+            <TikTokProductionProfile accountId={tiktokAccountId} shopCreators={shopCreators} browser={tiktokAccountId.startsWith('browser:')}
               current={demo.productionProfiles?.find(item => item.accountId === tiktokAccountId)}
               save={profile => save({...demo, productionProfiles: [...(demo.productionProfiles ?? []).filter(item => item.accountId !== profile.accountId), profile],
                 // Videos of this profile that follow its settings (not changed one by one) and are not rendered yet take the new values.
                 drafts: demo.drafts.map(item => {
                   const state = queueOf.get(item.id)?.state;
-                  const follows = !item.qualityOverride && (!item.tiktokAccountId || item.tiktokAccountId === profile.accountId) && state !== 'rendering' && state !== 'ready';
+                  const follows = !item.qualityOverride && (!item.tiktokAccountId || item.tiktokAccountId === profile.accountId) && !['rendering','ready','posting','posted','post_failed'].includes(state ?? '');
                   return follows ? {...item, brief: {...item.brief, duration: profile.duration, resolution: profile.resolution}} : item;
                 })})}/>
           </section>}
@@ -773,7 +774,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
         </form>
       </Modal>}
       {calendarDraft&&<Modal title={calendarDraft.brief.title} onClose={()=>setCalendarDraft(undefined)} wide><div className="result"><VideoThumb draftId={calendarDraft.id} title={calendarDraft.brief.title} productId={calendarDraft.product?.id} duration={calendarDraft.brief.duration+' dtk'}/><div className="draft-preview"><strong>Jadwal posting</strong><p>{calendarDraft.scheduledAt&&wib.format(new Date(calendarDraft.scheduledAt))} WIB</p><p className="caption-preview">{calendarDraft.caption}</p><p>Video dibuat dan diposting privat otomatis.</p>
-        {(()=>{const queued=queueOf.get(calendarDraft.id);const locked=queued?.state==='rendering'||queued?.state==='ready';return <form className="draft-quality" onSubmit={async event=>{event.preventDefault();const form=new FormData(event.currentTarget);const duration=String(form.get('duration'));const resolution=form.get('resolution')==='360p'?'360p':'720p';const next={...calendarDraft,brief:{...calendarDraft.brief,duration,resolution},qualityOverride:true} as Draft;if(demo&&await save({...demo,drafts:demo.drafts.map(item=>item.id===next.id?next:item)})){setCalendarDraft(next);setNotice('Durasi dan resolusi diperbarui. Video dibuat dengan pengaturan ini.');}}}>
+        {(()=>{const queued=queueOf.get(calendarDraft.id);const locked=['rendering','ready','posting','posted','post_failed'].includes(queued?.state??'');return <form className="draft-quality" onSubmit={async event=>{event.preventDefault();const form=new FormData(event.currentTarget);const duration=String(form.get('duration'));const resolution=form.get('resolution')==='360p'?'360p':'720p';const next={...calendarDraft,brief:{...calendarDraft.brief,duration,resolution},qualityOverride:true} as Draft;if(demo&&await save({...demo,drafts:demo.drafts.map(item=>item.id===next.id?next:item)})){setCalendarDraft(next);setNotice('Durasi dan resolusi diperbarui. Video dibuat dengan pengaturan ini.');}}}>
           <strong>Kualitas video</strong>
           <div className="form-grid"><label>Durasi<select name="duration" defaultValue={calendarDraft.brief.duration} disabled={locked}>{flowClipDurations.map(seconds=><option key={seconds} value={seconds}>{seconds} detik</option>)}</select></label>
           <label>Resolusi<select name="resolution" defaultValue={calendarDraft.brief.resolution ?? '720p'} disabled={locked}><option value="720p">720p</option><option value="360p">360p (±⅓ kredit)</option></select></label></div>
