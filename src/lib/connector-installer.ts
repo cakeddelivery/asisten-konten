@@ -115,11 +115,13 @@ set -euo pipefail
 SERVER='${origin}'
 TOKEN='${token}'
 DISPLAY_NUM=':99'
+CHROME_ARGS=''
 PROFILES=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --display) DISPLAY_NUM="$2"; shift 2 ;;
     --chrome-profile) PROFILES+=("$2"); shift 2 ;;
+    --chrome-args) CHROME_ARGS="$2"; shift 2 ;;
     *) echo "Opsi tidak dikenal: $1"; exit 1 ;;
   esac
 done
@@ -214,6 +216,7 @@ Environment=HOME=$HOME
 Environment=DISPLAY=$DISPLAY_NUM
 Environment=ASKO_CHROME_PATH=$CHROME
 Environment=ASKO_OPEN_PROFILES_ON_START=1
+Environment="ASKO_CHROME_ARGS=$CHROME_ARGS"
 ExecStart=$NODE $APP/connector.mjs
 Restart=always
 RestartSec=15
