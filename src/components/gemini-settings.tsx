@@ -129,7 +129,7 @@ export function GeminiSettings() {
       <p className="compact-help">Key berakhiran <b>…{gemini.hint}</b> · tersambung {new Date(gemini.connectedAt).toLocaleDateString('id-ID', { dateStyle: 'medium' })}. Key tidak pernah ditampilkan lagi.</p>
       {gemini.mode === 'browser' && <div className="work-notice">
         <p>Google menolak lokasi server Asiko, jadi Gemini sekarang hanya bekerja dari browser Anda: saat Anda membuat brief di dashboard. <b>Autopilot</b> berjalan di server tanpa browser, jadi selama ini ia memakai penulis cadangan.</p>
-        <p className="compact-help">Agar server bisa memakai Gemini: pasang relay Gemini gratis di Cloudflare (panduan <code>docs/gemini-relay.md</code>), isi alamatnya di server sebagai <code>ASIKO_GEMINI_BASE</code>, lalu tekan tombol ini. Asiko juga mencoba sendiri setiap 6 jam.</p>
+        <p className="compact-help">Agar server bisa memakai Gemini: biarkan connector di VPS atau PC Anda (di Indonesia) menyala. Connector versi terbaru meneruskan permintaan Gemini dari server, lalu tekan tombol ini. Asiko juga mencoba sendiri setiap 10 menit selama connector menyala. Cara lain: relay Cloudflare (<code>docs/gemini-relay.md</code>).</p>
         <button type="button" className="btn btn-outline btn-small" disabled={busy} onClick={serverCheck}>{busy ? 'Memeriksa…' : 'Coba lagi dari server'}</button>
       </div>}
       <form className="form-grid align-start" onSubmit={saveModels}>

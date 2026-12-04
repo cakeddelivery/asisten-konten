@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { aiCaption, aiCopywriterConfigured, aiVideoDirection, type Writer } from './ai-copywriter';
 import { contentCaption } from './content-caption';
 import { listConnectorJobs } from './connector-jobs';
+import { relayAvailable } from './gemini-relay';
 import { nextProduct } from './catalog';
 import { personaCTAs } from './domain';
 import { ADMIN_SPACE, browserMode, geminiConnected, geminiText, tryServerMode } from './gemini';
@@ -122,7 +123,8 @@ export function autopilotBrief(slot: AutopilotSlot): Brief {
 const SERVER_RETRY_MS = 6 * 3600_000;
 let lastServerTry = 0;
 async function ownerWriter(now = Date.now()): Promise<Writer | undefined> {
-  if (geminiConnected(ADMIN_SPACE) && browserMode(ADMIN_SPACE) && now - lastServerTry >= SERVER_RETRY_MS) {
+  // A connector that carries Gemini calls (gemini-relay.ts) makes the server likely to work: tried every 10 minutes then.
+  if (geminiConnected(ADMIN_SPACE) && browserMode(ADMIN_SPACE) && now - lastServerTry >= (relayAvailable() ? 10 * 60_000 : SERVER_RETRY_MS)) {
     lastServerTry = now;
     await tryServerMode(ADMIN_SPACE).catch(() => undefined);
   }

@@ -1,7 +1,8 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { withDb, type Account } from './accounts';
-import { GeminiError, defaultModels, generateImage, generateText, listModels as listKeyModels, validKeyShape, validModelId, type GeminiModel } from './gemini-core';
+import { GeminiError, defaultModels, generateImage, generateText, listModels as listKeyModels, validKeyShape, validModelId, type GeminiModel, type GeminiRoute } from './gemini-core';
+import { relayAvailable, relayFetch } from './gemini-relay';
 
 // Gemini with each account's OWN API key (from Google AI Studio). Asiko never pays for or shares a key: the
 // limits and any bill follow the Google account the key belongs to. Keys are stored encrypted.
@@ -10,7 +11,9 @@ import { GeminiError, defaultModels, generateImage, generateText, listModels as 
 export { GeminiError, geminiMessages, defaultModels, parseJsonLoose, validKeyShape } from './gemini-core';
 export type { GeminiModel, GeminiErrorCode } from './gemini-core';
 
-const base = () => process.env.ASIKO_GEMINI_BASE || undefined;
+// A relay address set on the server wins; else a connector machine that offers to carry Gemini calls (the VPS or PC
+// in Indonesia, whose location Google accepts); else Google directly.
+const base = (): GeminiRoute | undefined => process.env.ASIKO_GEMINI_BASE || (relayAvailable() ? { fetch: relayFetch } : undefined);
 export const listModels = (key: string) => listKeyModels(key, base());
 
 // Super admins (and the owner sign-in) share one space: the production side. Everyone else has their own.
