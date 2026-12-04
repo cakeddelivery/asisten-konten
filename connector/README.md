@@ -99,3 +99,18 @@ Akun TikTok yang sudah login di jendela Chrome connector (mis. `vps-1` di VPS) d
 - `tools/inspect-panel.mjs` + `tools/panel-page.js` diagnostik: `node tools/inspect-panel.mjs <cdpPort> --raw` mencetak teks panel akun apa adanya (hentikan connector dulu, karena keduanya memakai panel yang sama).
 
 Butuh Node.js 22 atau lebih baru. Set `ASKO_CONNECTOR_PORT`, `ASKO_CONNECTOR_HOME`, `ASKO_CHROME_PATH` untuk mengubah default.
+## Layar connector (lihat dan pakai jendela Chrome dari dashboard)
+
+Di popup status (chip di kanan atas dashboard) ada tombol **Lihat progres render** / **Lihat layar / tambah akun Flow**.
+Tombol itu membuka `/dashboard/layar`: gambar langsung jendela Chrome connector (sekitar 1 gambar per detik), tanpa VNC
+atau tunnel SSH. Connector hanya menghubungi server Asiko (`/api/connector/screen`), jadi tidak ada port yang dibuka.
+
+- **Melihat** selalu boleh, juga saat merender atau memposting (klik dan ketik ditolak selama itu).
+- **Mengendalikan**: klik gambar, ketik langsung (di HP lewat kolom "Ketik di sini"). Selama itu connector tidak
+  mengambil render atau posting baru, dan pemeriksaan akun Flow tidak menyentuh tab. Tekan **Selesai** (atau tunggu
+  3 menit tanpa aktivitas / tutup halaman) agar connector bekerja lagi; tab Flow otomatis dibawa ke depan.
+- **Tambah akun Google (Flow)** membuka halaman "tambah akun" Google yang kembali ke Flow. Setelah login, tekan
+  **Pindai akun Flow**.
+- Hanya halaman yang sudah ditentukan yang bisa dibuka dari dashboard (Flow, tambah akun Google, TikTok Studio); alamat
+  bebas tidak diteruskan. Gambar dan ketikan tidak disimpan di server.
+- `ASKO_SCREEN=0` mematikan fitur ini di connector.

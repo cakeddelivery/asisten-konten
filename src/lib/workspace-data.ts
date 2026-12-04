@@ -34,7 +34,7 @@ const product = z.strictObject({
   knowledge: required(1500), target: z.string().max(500), shopId: z.string().max(40),
   weight: z.number().int().min(0).max(100), profileId: profileId.optional(),
 }).refine(item => safeTarget(item.target,item.persona) &&
-  (!isShop(item.persona) || ((!!item.target || !!item.shopId) && /^\d*$/.test(item.shopId))));
+  (!isShop(item.persona) || /^\d*$/.test(item.shopId)));
 const brief = z.strictObject({
   title: required(100), persona, goal: required(200), audience: required(200), tone: required(100),
   duration: z.enum(['10','15','20','25','30']),

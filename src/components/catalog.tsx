@@ -1,6 +1,6 @@
 'use client';
 import { useState, type FormEvent } from 'react';
-import { isShop, shopHost, type Product } from '@/lib/catalog';
+import { isShop, shopHost, shopIdFrom, type Product } from '@/lib/catalog';
 import { ProductPhotos } from './product-photos';
 
 export function Catalog({label,persona,category,products,save,generate,admin=false,privateMode=true}: {
@@ -19,7 +19,9 @@ export function Catalog({label,persona,category,products,save,generate,admin=fal
     const form=event.currentTarget;
     const data=new FormData(form);
     const field=(name:string)=>String(data.get(name)??'').trim();
-    const name=field('name'),knowledge=field('knowledge'),target=field('target'),shopId=field('shopId'),weight=Number(field('weight'));
+    const name=field('name'),knowledge=field('knowledge'),target=field('target'),weight=Number(field('weight'));
+    // The ID may be pasted as a product link; a product link in the URL field gives it too.
+    const typedId=field('shopId'),shopId=shopIdFrom(typedId)||(typedId?'':shopIdFrom(target));
     try {
       if(!name || !knowledge || !Number.isInteger(weight) || weight<0 || weight>100) throw Error('Isi nama, pengetahuan produk, dan bobot 0–100.');
       if(target) {
@@ -27,7 +29,7 @@ export function Catalog({label,persona,category,products,save,generate,admin=fal
         if(url.protocol!=='https:' || url.username || url.password) throw Error('Gunakan URL HTTPS.');
         if(shop && !shopHost(url.hostname)) throw Error('Gunakan URL produk TikTok Shop atau Tokopedia.');
       }
-      if(shop && ((!target&&!shopId) || (shopId && !/^\d+$/.test(shopId)))) throw Error('Isi ID produk TikTok Shop berupa angka atau URL produk.');
+      if(shop && typedId && !shopId) throw Error('ID produk tidak ditemukan di link itu. Link Tokopedia/vt.tokopedia.com tidak memuat ID: kosongkan saja (produk dicari dengan namanya di etalase), atau salin ID dari Seller Center → Produk → Kelola produk.');
     } catch(cause) {
       return setError(cause instanceof Error ? cause.message : 'Periksa kembali data katalog.');
     }
@@ -45,7 +47,7 @@ export function Catalog({label,persona,category,products,save,generate,admin=fal
       <div className="full form-intro"><h2>{editing?'Edit produk':'Tambah produk'}</h2><p>Isi nama dan jelaskan produk atau layanan. Asiko memakai informasi ini untuk caption dan video.</p></div>
       <label>Nama produk<input name="name" defaultValue={editing?.name} maxLength={100} required placeholder="Contoh: Sewa Playbox PS3"/></label>
       <label className="full">Deskripsi produk<textarea name="knowledge" defaultValue={editing?.knowledge} maxLength={1500} required placeholder="Apa yang didapat, manfaat, lokasi, dan cara pesan?"/></label>
-      <details className="full"><summary>Pengaturan lanjutan</summary><div className="form-grid"><label>Prioritas rotasi<input name="weight" type="number" min={0} max={100} defaultValue={editing?.weight??1} required/><span className="compact-help">0 = jeda produk ini.</span></label>{shop&&<label>ID TikTok Shop<input name="shopId" inputMode="numeric" defaultValue={editing?.shopId} maxLength={40}/></label>}<label>{shop?'URL produk TikTok Shop':'URL tujuan CTA'}<input name="target" type="url" defaultValue={editing?.target} maxLength={500}/></label></div></details>
+      <details className="full"><summary>Pengaturan lanjutan</summary><div className="form-grid"><label>Prioritas rotasi<input name="weight" type="number" min={0} max={100} defaultValue={editing?.weight??1} required/><span className="compact-help">0 = jeda produk ini.</span></label>{shop&&<label>ID produk TikTok Shop (boleh kosong)<input name="shopId" defaultValue={editing?.shopId} maxLength={300} placeholder="1729… atau tempel link produk"/><span className="compact-help">Kosong: saat posting, produk dicari dengan namanya di etalase. ID ada di Seller Center → Produk → Kelola produk, atau di link shop.tiktok.com/…/product/1729….</span></label>}<label>{shop?'URL produk TikTok Shop':'URL tujuan CTA'}<input name="target" type="url" defaultValue={editing?.target} maxLength={500}/></label></div></details>
       {error&&<p className="full work-notice" role="status">{error}</p>}
       {saved&&<p className="full work-notice" role="status">{saved}</p>}
       {editing&&privateMode&&<ProductPhotos productId={editing.id} productName={editing.name}/>}

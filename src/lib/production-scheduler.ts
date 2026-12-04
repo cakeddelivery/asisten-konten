@@ -7,6 +7,7 @@ import { nextRecommendedSlot } from './domain';
 import type { z } from 'zod';
 import { workspaceSchema, type productionProfile } from './workspace-data';
 import { tiktokAccountIds } from './tiktok';
+import { shopIdFrom } from './catalog';
 
 type Profile = z.infer<typeof productionProfile>;
 
@@ -200,7 +201,9 @@ export function browserPostPlan(draftId: string | null | undefined) {
   const data = readWorkspace();
   const draft = draftId ? data?.drafts.find(item => item.id === draftId) : undefined;
   const profile = (data?.productionProfiles ?? []).find(item => item.accountId === draft?.tiktokAccountId);
-  const product = profile?.shopAnchor && draft?.product ? { id: /^\d{5,30}$/.test(draft.product.shopId.trim()) ? draft.product.shopId.trim() : undefined, name: draft.product.name } : undefined;
+  // The ID is taken from the product's link when it was not typed in.
+  const productId = draft?.product ? shopIdFrom(draft.product.shopId) || shopIdFrom(draft.product.target ?? '') : '';
+  const product = profile?.shopAnchor && draft?.product ? { id: productId || undefined, name: draft.product.name } : undefined;
   // A video scheduled by hand without a draft (Pengaturan lanjutan) is a test: only the owner sees it.
   return { privacy: !draft ? 'private' as const : profile?.browserPrivacy ?? 'public', product, title: draft?.brief.title };
 }
