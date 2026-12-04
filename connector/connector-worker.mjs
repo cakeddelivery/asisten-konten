@@ -207,7 +207,7 @@ export function createWorker(options = {}) {
     if (password !== undefined) settings.password = password;
     if (render) rendering = render;
   }
-  return { start, stop, tick, configure, state };
+  return { start, stop, tick, configure, state, report };
 }
 
 // Reads server URL and password from the connector's own settings file, so they never appear on a command line.

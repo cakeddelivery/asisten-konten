@@ -1,7 +1,7 @@
 'use client';
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
-import { Download, Power, X } from 'lucide-react';
+import { Download, Monitor, Power, X } from 'lucide-react';
 
 export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued'; reason: string | null; retry?: boolean };
 export type FlowStatus = {
@@ -12,7 +12,7 @@ export type FlowStatus = {
   profiles?: { id: string; status: string; credits: number | null; account?: string | null; accounts?: FlowAccount[] }[];
   queue?: QueueItem[];
   lastReportAt?: number | null;
-  machines?: { machine: string; profiles: number; renderer: boolean; busy: boolean }[];
+  machines?: { machine: string; profiles: number; renderer: boolean; busy: boolean; screen?: boolean }[];
   autopilot?: { lastRun: number | null; created: number; lastCreatedAt: number | null; problems: Record<string, string> };
 };
 const autopilotProblems: Record<string, string> = {
@@ -201,6 +201,11 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
 
       {(status?.machines?.length ?? 0) > 1 && <div className="pc-pop-list"><b>Mesin connector</b>
         {status!.machines!.map(item => <p key={item.machine}><span>{item.machine}</span><small data-tone={item.renderer && item.profiles ? (item.busy ? 'busy' : 'ok') : 'bad'}>{item.busy ? 'merender' : item.renderer && item.profiles ? 'siap merender' : 'belum bisa merender'} · {item.profiles} jendela Flow</small></p>)}
+      </div>}
+      {/* The connector's Chrome window, live: a render's progress, and signing in to another Flow account there. */}
+      {(status?.machines ?? []).some(item => item.screen) && <div className="pc-pop-screens">
+        {status!.machines!.filter(item => item.screen).map(item => <Link key={item.machine} href={'/dashboard/layar?machine=' + encodeURIComponent(item.machine)} className="btn btn-outline btn-small" onClick={() => setOpen(false)}>
+          <Monitor size={15}/> {item.busy ? 'Lihat progres render' : 'Lihat layar / tambah akun Flow'}{(status?.machines?.length ?? 0) > 1 ? ' · ' + item.machine : ''}</Link>)}
       </div>}
       {status?.autopilot?.lastRun && <div className="pc-pop-list"><b>Autopilot</b>
         <p><span>{status.autopilot.lastCreatedAt ? 'Terakhir menulis konten ' + new Date(status.autopilot.lastCreatedAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', dateStyle: 'short', timeStyle: 'short' }) + ' WIB' : 'Belum ada konten baru yang perlu ditulis'}</span><small>{status.autopilot.created} konten sejak server menyala</small></p>

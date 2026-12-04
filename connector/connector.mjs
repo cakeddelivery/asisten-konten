@@ -11,6 +11,7 @@ import { createRenderer, readRenderSettings } from "./flow-renderer.mjs";
 import { enterPost, exitPost, isPosting, isRendering } from "./connector-worker.mjs";
 import { postToTikTok, readTikTokAccount } from "./tiktok-poster.mjs";
 import { rm, writeFile } from "node:fs/promises";
+import { createScreen, isControlling } from "./remote-screen.mjs";
 // Several Google accounts live in ONE Chrome window (the user signs in to each of them once); this module moves
 // the window from account to account, so a few windows can serve many accounts.
 import { authUserOf, closeGateTabs, discoverAccounts, flowTabs, readActiveAccount, signInPending, switchAccount } from "./flow-accounts.mjs";
@@ -177,7 +178,9 @@ let cycle = null, lastCycle = 0;
 function refresh() {
   // Never open the account panel while a render is in progress (it shares the Flow tab with the pilot), nor while
   // a video is being posted in the same window.
-  if (isRendering() || isPosting()) return null;
+  // Nor while the owner works in the window from the dashboard ("Layar connector"): the account panel would cover
+  // the page they are signing in on.
+  if (isRendering() || isPosting() || isControlling()) return null;
   if (cycle) return cycle;
   if (Date.now() - lastCycle < REFRESH_MS) return null;
   cycle = (async () => {
@@ -186,6 +189,17 @@ function refresh() {
   return cycle;
 }
 function kick() { refresh(); return profiles; }
+// "Pindai akun Flow" pressed in the dashboard's screen page, right after signing in to another Google account there:
+// runs even while the owner holds the window, but never during a render or a post.
+async function scanNow() {
+  if (isRendering() || isPosting()) throw Error("Sedang merender atau memposting");
+  if (cycle) await cycle.catch(() => {});
+  lastScan = Date.now();
+  for (const p of profiles) p.accounts = [];
+  cycle = (async () => { try { for (const p of profiles) await inspect(p); save(); } finally { cycle = null; lastCycle = Date.now(); } })();
+  await cycle;
+  await worker.report();
+}
 
 // The Google accounts signed in to each Flow window are found by themselves: once shortly after the connector starts
 // (that is, when the PC is switched on) and again every 6 hours, never while a video is rendering. A new account
@@ -193,7 +207,7 @@ function kick() { refresh(); return profiles; }
 const RESCAN_MS = Number(process.env.ASKO_CONNECTOR_RESCAN_MS || 6 * 3600_000);
 let lastScan = 0;
 async function rescan() {
-  if (isRendering() || isPosting() || cycle) return false;
+  if (isRendering() || isPosting() || isControlling() || cycle) return false;
   lastScan = Date.now();
   lastCycle = 0;
   for (const p of profiles) p.accounts = [];
@@ -209,9 +223,9 @@ setTimeout(function scanLoop() {
 // Read shortly after start and every 6 hours, never during a render or a post. profiles.json may name the account
 // by hand (`tiktokUsername`) when it cannot be read; ASKO_TIKTOK_USERNAME does the same for the first window.
 const TIKTOK_CHECK_MS = 6 * 3600_000;
-async function checkTikTok() {
+async function checkTikTok(force = false) {
   for (const [index, p] of profiles.entries()) {
-    if (typeof p.cdpPort !== "number" || p.status === "DISCONNECTED" || isRendering() || isPosting()) continue;
+    if (typeof p.cdpPort !== "number" || p.status === "DISCONNECTED" || isRendering() || isPosting() || (isControlling() && !force)) continue;
     const manual = p.tiktokUsername || (index === 0 ? process.env.ASKO_TIKTOK_USERNAME : undefined);
     // Holds the window like a post does, so no render starts while a TikTok tab is in front of Flow's.
     enterPost();
@@ -271,8 +285,10 @@ function statusPayload() {
       accounts: Array.isArray(p.accounts) ? p.accounts.map(a => ({ ...a, refreshAt: refreshAtOf(a.refresh, a.refreshKind) })) : p.accounts })),
     // TikTok accounts signed in to this machine's windows: Asiko posts to them here (only the public username).
     tiktok: tiktokWindows().map(p => ({ profileId: p.id, username: p.tiktok.username, displayName: p.tiktok.displayName })),
+    // This connector can show its window in the dashboard ("Layar connector").
+    screen: true,
     worker: { running: worker.state.running, configured: !!startupWorkerSettings.server, renderer: !!renderer.settings.pilot,
-      busy: isRendering(), posting: isPosting(), lastError: worker.state.lastError, handled: worker.state.handled, failed: worker.state.failed, posted: worker.state.posted } };
+      busy: isRendering(), posting: isPosting(), controlling: isControlling(), lastError: worker.state.lastError, handled: worker.state.handled, failed: worker.state.failed, posted: worker.state.posted } };
 }
 // Renders on the chosen account; when that account's Flow page is not ready (checked before any credit is spent),
 // the account rests for 30 minutes and the next account that can pay is tried.
@@ -314,9 +330,10 @@ async function drawCharacter(prompt) {
 }
 // A machine that cannot render yet (no Flow pilot configured, or no Flow window) only reports its state: it does not
 // take jobs, so a second machine being set up never takes work away from the one that can do it.
-const canClaim = () => !!renderer.settings.pilot && profiles.length > 0 && !isPosting();
+// Nor while the owner works in the window from the dashboard.
+const canClaim = () => !!renderer.settings.pilot && profiles.length > 0 && !isPosting() && !isControlling();
 const worker = createWorker({ drawCharacter, canClaim, pickProfile: credits => takeAccount(credits), limit: Number(process.env.ASKO_WORKER_LIMIT || 0), report: () => statusPayload(),
-  postAccounts: () => tiktokWindows().map(p => p.tiktok.username), postVideo });
+  postAccounts: () => isControlling() ? [] : tiktokWindows().map(p => p.tiktok.username), postVideo });
 // Production keeps the character and visual direction in the prompt. The Flow media picker for character assets is
 // optional and currently unreliable in some projects; omitting it prevents a picker timeout from blocking an entire
 // scheduled video. Admin/pilot can still render with explicit reference assets when needed.
@@ -329,6 +346,21 @@ if (startupWorkerSettings.server && startupWorkerSettings.password) {
   worker.configure(startupWorkerSettings.server, startupWorkerSettings.password, async (job, profile) => renderJob(job, profile));
   worker.start(startupWorkerSettings.server, startupWorkerSettings.password);
 }
+// "Layar connector": the dashboard can watch this machine's Chrome window (a render's progress) and, when nothing
+// renders, use it (sign in to another Flow account). Uses the same server and key as the worker.
+const screenSettings = { ...startupWorkerSettings };
+const screen = createScreen({
+  server: () => screenSettings.server,
+  auth: () => screenSettings.password.startsWith("asikoc_") ? "Bearer " + screenSettings.password : "Basic " + Buffer.from("owner:" + screenSettings.password).toString("base64"),
+  machine: () => process.env.ASKO_MACHINE_NAME || hostname(),
+  windows: () => profiles.filter(p => typeof p.cdpPort === "number" && p.status !== "DISCONNECTED").map(p => ({ id: p.id, port: p.cdpPort })),
+  busy: () => isPosting() ? "post" : isRendering() ? "render" : null,
+  commands: { scan: () => scanNow(), tiktok: () => checkTikTok(true) },
+  // The owner is done: Flow's tab goes back in front, since Flow ignores clicks in a hidden tab.
+  onRelease: async () => { for (const p of profiles) if (typeof p.cdpPort === "number") await activateFlow(p.cdpPort); },
+  log: line => console.log(line),
+});
+if (process.env.ASKO_SCREEN !== "0") screen.start();
 
 const server=http.createServer(async(req,res)=>{const url=new URL(req.url,"http://127.0.0.1:"+port); try {
   // Worker control: status always available; start needs the server URL and owner password.
@@ -338,6 +370,7 @@ const server=http.createServer(async(req,res)=>{const url=new URL(req.url,"http:
       if(x.action==="start"){
         // The renderer returns the video's clips in order; the worker uploads them for the server to assemble.
         worker.configure(x.server??settings.server,x.password??settings.password,async(job,profile)=>renderJob(job,profile));
+        Object.assign(screenSettings,{server:x.server??settings.server,password:x.password??settings.password});
         const ok=worker.start(x.server??settings.server,x.password??settings.password,x.limit);
         return ok?send(res,202,{running:true,renderer:!!renderer.settings.pilot}):send(res,409,{code:"worker_not_started"});
         }
