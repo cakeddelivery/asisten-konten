@@ -74,6 +74,8 @@ function session(tab) {
       close() { ws.close(); },
     });
     ws.onerror = () => reject(Error('cdp_unreachable'));
+    // A tab that never answers (frozen, or Chrome busy) must not hold the whole inspection cycle forever.
+    setTimeout(() => { if (ws.readyState !== WebSocket.OPEN) { try { ws.close(); } catch {} reject(Error('cdp_unreachable')); } }, 10000);
   });
 }
 
@@ -87,16 +89,36 @@ async function onTab(tab, run) {
 // and the page is often in Indonesian, where it reads "Detail akun": both are accepted.
 const FIND_ACCOUNT_BUTTON = `[...document.querySelectorAll('[role=button],button,[aria-label]')].find(e => /^(Account details|Detail akun)$/.test((e.getAttribute('aria-label') ?? '').trim()))`;
 
+// Newer Flow pages (seen 2026-12-04 on a VPS profile) have no "Account details" panel at all: the account is shown
+// by Google's own bar, an avatar link labelled "Google Account: Name (email)" (Indonesian: "Akun Google: ..."),
+// sometimes followed by ", Important account alert". Clicking it opens Google's account popup, which says
+// nothing about Flow credits, so it is only read, never clicked.
+const FIND_GOOGLE_AVATAR = `[...document.querySelectorAll('a[aria-label],[role=button][aria-label]')].find(e => /^(Google Account|Akun Google):/.test((e.getAttribute('aria-label') ?? '').trim()))`;
+
 // The balance link reads "50 Google Flow credits" in English and "50 kredit Google Flow" in Indonesian.
 const CREDIT_LINK = `[...document.querySelectorAll('a')].find(e => /Google Flow credits|kredit.*Flow|Flow.*kredit/i.test(e.innerText))`;
 
 // Reads the account panel of the page it runs on: who is signed in and how many credits are left. Opens the
 // panel, reads it, closes it. Returns a JSON string.
-const READ_PANEL = `(async () => {
+export const READ_PANEL = `(async () => {
   const wait = ms => new Promise(r => setTimeout(r, ms));
   const name = e => (e.getAttribute('aria-label') ?? '').trim();
   const btn = ${FIND_ACCOUNT_BUTTON};
-  if (!btn) return JSON.stringify({ state: 'NO_ACCOUNT_BUTTON', href: location.href });
+  if (!btn) {
+    // Newer layout: the account is read from Google's avatar; the balance only when the page itself shows it
+    // (inside a project, for instance). Unknown credits are left null: the pilot still checks the balance
+    // before every render and refuses one the account cannot pay for.
+    const avatar = ${FIND_GOOGLE_AVATAR};
+    const account = avatar ? (name(avatar).match(/[\\w.+-]+@[\\w-]+\\.[\\w.]+/) ?? [])[0] ?? null : null;
+    if (!account) return JSON.stringify({ state: 'NO_ACCOUNT_BUTTON', href: location.href });
+    const page = (document.body?.innerText ?? '').replace(/\\s+/g, ' ');
+    const shown = page.match(/(\\d[\\d.,]*)\\s*(?:Google Flow\\s*)?credits\\b/i) ?? page.match(/(\\d[\\d.,]*)\\s*kredit\\b/i);
+    const n = shown ? Number(shown[1].replace(/[^0-9]/g, '')) : NaN;
+    const daily = page.match(/Credits refresh daily at (\\d{1,2}:\\d{2}\\s?(?:AM|PM))/i);
+    const dated = page.match(/Resets ([A-Z][a-z]{2} \\d{1,2} at \\d{1,2}:\\d{2}\\s?(?:AM|PM))/i);
+    return JSON.stringify({ state: 'READY', layout: 'google-bar', credits: Number.isNaN(n) ? null : n,
+      refresh: daily?.[1] ?? dated?.[1] ?? null, refreshKind: daily ? 'daily' : dated ? 'date' : null, account, href: location.href });
+  }
   btn.click();
   let link = null;
   for (let i = 0; i < 16 && !link; i++) { await wait(300); link = ${CREDIT_LINK}; }
@@ -154,7 +176,7 @@ async function gotoAccount(port, tab, authUser) {
     // itself, and an account stuck there can never render.
     if (isGate(current)) return { state: 'AGE_RESTRICTED', href: current.url };
     if (!isFlow(current)) return { state: 'NEEDS_LOGIN', href: current.url };
-    const { result } = await onTab(current, cdp => cdp.call('Runtime.evaluate', { expression: `JSON.stringify({ ready: document.readyState, button: !!(${FIND_ACCOUNT_BUTTON}) })`, returnByValue: true })).catch(() => ({ result: { value: '{}' } }));
+    const { result } = await onTab(current, cdp => cdp.call('Runtime.evaluate', { expression: `JSON.stringify({ ready: document.readyState, button: !!(${FIND_ACCOUNT_BUTTON}) || !!(${FIND_GOOGLE_AVATAR}) })`, returnByValue: true })).catch(() => ({ result: { value: '{}' } }));
     const page = JSON.parse(result?.value ?? '{}');
     if (page.ready !== 'complete' || !page.button) continue;
     state = await readOn(current, READ_PANEL).catch(() => state);
@@ -236,10 +258,18 @@ export async function discoverAccounts(port, { limit = 30 } = {}) {
   const home = first.tab.url;
   const found = [];
   const seen = new Set();
+  let misses = 0;
   for (let authUser = 0; authUser < limit; authUser++) {
     const state = await gotoAccount(port, first.tab, authUser);
     // A page that would not load is a miss, not the end: it is not proof that later numbers are taken either.
-    if (!state || state.state === 'NEEDS_LOGIN') continue;
+    // But when even the window's own account (/u/0/) cannot be read, no other number will be: every number that is
+    // not signed in shows that same account. Going on would take ~20 s per number for all 30 numbers, and the
+    // window would look stuck all that time. Three misses in a row end the scan for the same reason.
+    if (!state || state.state === 'NEEDS_LOGIN' || state.state === 'NO_ACCOUNT_BUTTON') {
+      if (authUser === 0 || ++misses >= 3) break;
+      continue;
+    }
+    misses = 0;
     // The account of the page just opened, read from its panel, must agree with the number in its address.
     if (seen.has(state.account)) break;
     seen.add(state.account);
