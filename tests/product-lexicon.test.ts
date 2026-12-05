@@ -149,7 +149,8 @@ test('the viral word list is kept on the server, a word can be switched off, and
   const now = Date.parse('2026-12-05T10:00:00Z');
   assert.deepEqual(activeTrends(now), []);
   assert.equal(saveTrends([], [], now), false, 'an empty answer keeps the old list');
-  saveTrends([{ word: 'Spill', meaning: 'bagikan', example: '' }, { word: 'Healing', meaning: 'santai', example: '' }], [{ title: 'Sumber', url: 'https://example.com' }], now);
+  saveTrends([{ word: 'Spill', meaning: 'bagikan', example: '' }, { word: 'Healing', meaning: 'santai', example: '' }], [{ title: 'Sumber', url: 'https://example.com' }, { title: 'x', url: 'javascript:alert(1)' }], now);
+  assert.deepEqual(readTrends().sources.map(item => item.url), ['https://example.com'], 'only https sources');
   setTrendDisabled('Healing', true);
   assert.deepEqual(activeTrends(now).map(item => item.word), ['Spill']);
   assert.deepEqual(readTrends().disabled, ['healing']);

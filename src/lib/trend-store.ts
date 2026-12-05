@@ -25,7 +25,10 @@ function write(value: Stored) { db(d => d.prepare('INSERT OR REPLACE INTO trend_
 export function saveTrends(words: TrendWord[], sources: Stored['sources'], now = Date.now()) {
   if (!words.length) return false;
   const current = readTrends();
-  write({ words, sources: sources.slice(0, 8), refreshedAt: now, disabled: current.disabled.filter(word => words.some(item => item.word.toLowerCase() === word)) });
+  // Only https links are kept: the list is shown as clickable sources in the dashboard.
+  const safe = sources.filter(item => { try { return new URL(item.url).protocol === 'https:'; } catch { return false; } })
+    .map(item => ({ title: String(item.title ?? '').slice(0, 200), url: item.url.slice(0, 500) }));
+  write({ words, sources: safe.slice(0, 8), refreshedAt: now, disabled: current.disabled.filter(word => words.some(item => item.word.toLowerCase() === word)) });
   return true;
 }
 export function setTrendDisabled(word: string, disabled: boolean) {
