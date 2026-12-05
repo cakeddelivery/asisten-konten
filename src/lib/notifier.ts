@@ -1,0 +1,50 @@
+import { productionQueue, type QueueItem } from './production-scheduler';
+import { readConnectorStatus } from './connector-jobs';
+import { forgetNotified, lastNotified, markNotified, notifyPush } from './push-notifications';
+
+// WHAT THE OWNER IS TOLD BY PUSH (phone / PC), checked every minute by the server:
+// - a video held by its visual check: at once, then a reminder every 6 hours until it is approved;
+// - a post that stopped, or a render that failed after credits were spent: once;
+// - a video due within 2 hours while no connector has reported for 10 minutes (PC off): at most every 3 hours.
+// A notice is never repeated by a check that runs again; once its cause is gone it is forgotten, so the same problem
+// coming back later is told again.
+export const HELD_REMINDER_MS = 6 * 3600_000;
+const OFFLINE_REMINDER_MS = 3 * 3600_000;
+const OFFLINE_AFTER_MS = 10 * 60_000;
+
+export type Notice = { key: string; title: string; body: string; url: string; every?: number };
+const short = (text: string | undefined) => (text ?? 'Video').replace(/\s+/g, ' ').trim().slice(0, 60) || 'Video';
+
+export function noticesFor(queue: QueueItem[], connector: { reportedAt: number } | undefined, now = Date.now()): Notice[] {
+  const notices: Notice[] = [];
+  for (const item of queue) {
+    if (item.state === 'post_failed' && item.reason === 'qc_failed') notices.push({ key: `held:${item.draftId}`, every: HELD_REMINDER_MS,
+      title: 'Video ditahan: tonton dulu', body: `${short(item.title)}: ${item.detail ?? 'karakter tidak konsisten'}. Buka Asiko lalu tekan Setujui & posting.`, url: '/dashboard?pc=1' });
+    else if (item.state === 'post_failed') notices.push({ key: `post:${item.draftId}:${item.reason}`,
+      title: 'Posting TikTok berhenti', body: `${short(item.title)} belum tayang. Cek di Asiko.`, url: '/dashboard?pc=1' });
+    else if (item.state === 'failed' && item.retry) notices.push({ key: `render:${item.draftId}`,
+      title: 'Render video gagal', body: `${short(item.title)} gagal dibuat. Tekan Coba lagi di Asiko bila ingin merender ulang.`, url: '/dashboard?pc=1' });
+  }
+  const soon = queue.some(item => (item.state === 'queued' || item.state === 'not_queued' && item.reason === 'waiting_scheduler')
+    && Date.parse(item.scheduledAt) - now < 2 * 3600_000 && Date.parse(item.scheduledAt) > now);
+  if (soon && connector && now - connector.reportedAt > OFFLINE_AFTER_MS) notices.push({ key: 'pc-offline', every: OFFLINE_REMINDER_MS,
+    title: 'PC connector mati', body: 'Ada video yang jadwalnya kurang dari 2 jam lagi. Nyalakan PC dan Asiko Connector.', url: '/dashboard?pc=1' });
+  return notices;
+}
+
+// Sends what is due. Returns the notices sent (for tests and the log).
+export async function runNotifier(now = Date.now(), send = notifyPush) {
+  const notices = noticesFor(productionQueue(now), readConnectorStatus(now), now);
+  const sent: Notice[] = [];
+  for (const notice of notices) {
+    const last = lastNotified(notice.key);
+    if (last && (!notice.every || now - last.sent_at < notice.every)) continue;
+    const result = await send(notice.title, notice.body, notice.key, notice.url);
+    // Without push keys or a subscribed device nothing is recorded, so the notice goes out once a device subscribes.
+    if (!result.configured || !result.sent) continue;
+    markNotified(notice.key, now);
+    sent.push(notice);
+  }
+  forgetNotified(notices.map(notice => notice.key));
+  return sent;
+}

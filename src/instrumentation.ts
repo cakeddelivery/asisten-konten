@@ -21,6 +21,14 @@ export async function register() {
     finally { working = false; }
   }, 5000);
   timer.unref();
+  // Push notices to the owner's devices (held video, stopped post, PC off before a video is due): once a minute.
+  const { runNotifier } = await import('./lib/notifier');
+  let notifying = false;
+  setInterval(async () => {
+    if (notifying) return;
+    notifying = true;
+    try { await runNotifier(); } catch { console.error('AsKO could not send notifications'); } finally { notifying = false; }
+  }, 60_000).unref();
   // Autopilot writes new drafts (two AI calls each), so it runs every 10 minutes rather than every few seconds.
   const { runAutopilot } = await import('./lib/autopilot');
   let writing = false;

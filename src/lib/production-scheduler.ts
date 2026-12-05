@@ -2,7 +2,6 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { ensureScheduledConnectorJob, listConnectorJobs } from './connector-jobs';
-import { notifyPush } from './push-notifications';
 import { nextRecommendedSlot } from './domain';
 import type { z } from 'zod';
 import { workspaceSchema, type productionProfile } from './workspace-data';
@@ -13,13 +12,6 @@ type Profile = z.infer<typeof productionProfile>;
 
 export { recommendedTimes } from './domain';
 
-export async function enqueueDailyProduction(profile: Profile, draftIds: string[], flowProfileIds: string[]) {
-  if (!profile.enabled) return {created: 0, skipped: true};
-  const ids = draftIds.slice(0, profile.videosPerDay);
-  const jobs = ids.map((id, index) => ensureScheduledConnectorJob(id, Number(profile.duration), profile.resolution, flowProfileIds, Date.now() + index));
-  if (!jobs.length) await notifyPush('Asiko membutuhkan konten', 'Buat atau aktifkan draft agar antrean produksi harian dapat berjalan.', 'production-empty');
-  return {created: jobs.length, skipped: false, jobs};
-}
 
 // Reads the stored workspace (one encrypted row) without going through the browser.
 function readWorkspace(): z.infer<typeof workspaceSchema> | undefined {
@@ -97,6 +89,17 @@ export function autoEnqueueScheduledDrafts(now = Date.now()) {
 export type QueueState = 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued';
 // The posting state of each draft's newest finished video (table of lib/tiktok-direct-queue), read directly so this
 // module does not import the queue (which imports this one).
+// Drafts whose finished video is held by its visual check (Review kuliner): they stay on the list until the owner
+// approves them, however long ago their time was.
+function heldDraftIds() {
+  const path = process.env.ASKO_DB_PATH;
+  if (!path || !isAbsolute(path)) return new Set<string>();
+  const db = new DatabaseSync(path);
+  try {
+    return new Set((db.prepare(`SELECT j.draft_id FROM direct_job j JOIN direct_job_error e ON e.id=j.id WHERE j.state='review' AND e.code='qc_failed'
+      AND j.draft_id IS NOT NULL`).all() as { draft_id: string }[]).map(row => row.draft_id));
+  } catch { return new Set<string>(); } finally { db.close(); }
+}
 function postStates(draftIds: string[]) {
   const states = new Map<string, { state: string; error: string | null; detail: string | null }>();
   const path = process.env.ASKO_DB_PATH;
@@ -110,20 +113,21 @@ function postStates(draftIds: string[]) {
   return states;
 }
 // `detail`: what the quality check found in a video it held (reason qc_failed), e.g. "Shot 3: jaket jadi biru".
-export type QueueItem = { draftId: string; scheduledAt: string; state: QueueState; reason: string | null; retry?: boolean; detail?: string };
+export type QueueItem = { draftId: string; scheduledAt: string; state: QueueState; reason: string | null; retry?: boolean; detail?: string; title?: string };
 export function productionQueue(now = Date.now()): QueueItem[] {
   const data = readWorkspace();
   if (!data) return [];
   const jobs = listConnectorJobs(500);
   const profiles = data.productionProfiles ?? [];
   const connected = tiktokAccountIds();
-  const upcoming = data.drafts.filter(draft => draft.scheduledAt && Date.parse(draft.scheduledAt) > now - 24 * 3600_000)
+  const held = heldDraftIds();
+  const upcoming = data.drafts.filter(draft => draft.scheduledAt && (Date.parse(draft.scheduledAt) > now - 24 * 3600_000 || held.has(draft.id)))
     .sort((a, b) => Date.parse(a.scheduledAt!) - Date.parse(b.scheduledAt!)).slice(0, 30);
   const posts = postStates(upcoming.map(draft => draft.id));
   return upcoming.map(draft => {
       const own = jobs.filter(job => job.draftId === draft.id);
       const live = own.find(job => job.state !== 'failed');
-      const base = { draftId: draft.id, scheduledAt: draft.scheduledAt! };
+      const base = { draftId: draft.id, scheduledAt: draft.scheduledAt!, title: draft.brief.title };
       const post = posts.get(draft.id);
       if (live?.state === 'done' && post) {
         if (post.state === 'PUBLISH_COMPLETE') return { ...base, state: 'posted', reason: null } as QueueItem;
