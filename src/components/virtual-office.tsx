@@ -50,7 +50,7 @@ export function VirtualOffice({ status }: { status?: OfficeStatus }) {
   const blocked = crew.filter(item => item.state === 'error').length;
   return <section className="work-card office-card" aria-labelledby="office-heading">
     <div className="section-title-row">
-      <div><h2 id="office-heading">Virtual Office</h2><p>Enam divisi tim AI Asiko, dari ide sampai posting. Ketuk karyawan untuk melihat tugasnya.</p></div>
+      <div><h2 id="office-heading">Virtual Office</h2><p>Gedung ASIKO: enam divisi di ruangannya masing-masing, dari ide sampai posting. Ketuk karyawan untuk melihat tugasnya.</p></div>
       <div className="btn-row">
         <span className="pill pill-ok">{working} bekerja</span>
         {blocked > 0 && <span className="pill pill-bad">{blocked} terhambat</span>}
@@ -58,7 +58,7 @@ export function VirtualOffice({ status }: { status?: OfficeStatus }) {
     </div>
     {mode !== 'list' && <div className="office-stage" data-mode={mode}>
       <div className="office-view" ref={host}/>
-      {mode === 'loading' && <p className="office-loading" role="status">Menyiapkan kantor 3D…</p>}
+      {mode === 'loading' && <p className="office-loading" role="status">Menyiapkan gedung ASIKO…</p>}
       {mode === '3d' && <div className="office-tools" aria-label="Kamera kantor">
         <button type="button" className="icon-btn" aria-label="Putar ke kiri" onClick={() => handle.current?.turn(-1)}><RotateCcw size={17}/></button>
         <button type="button" className="icon-btn" aria-label="Putar ke kanan" onClick={() => handle.current?.turn(1)}><RotateCw size={17}/></button>

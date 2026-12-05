@@ -1207,11 +1207,11 @@ button.status-chip{cursor:pointer;color:inherit;font-family:inherit}
 @media (prefers-reduced-motion:reduce){.urgent-alerts,.urgent-icon{animation:none!important}}
 
 /* Virtual Office (components/virtual-office.tsx + office-scene.ts) */
-.office-stage{position:relative;height:520px;margin-top:14px;border-radius:16px;overflow:hidden;border:1px solid var(--line);background:linear-gradient(180deg,#1c2233,#11151f)}
+.office-stage{position:relative;height:540px;margin-top:14px;border-radius:16px;overflow:hidden;border:1px solid var(--line);background:linear-gradient(180deg,#CFE4F2,#B9CFDF)}
 .office-view,.office-canvas{width:100%;height:100%;display:block}
 .office-canvas{touch-action:pan-y;cursor:grab;outline:none}
 .office-canvas:active{cursor:grabbing}
-.office-loading{position:absolute;inset:0;display:grid;place-items:center;margin:0;color:#cbd3e6;font-size:14px}
+.office-loading{position:absolute;inset:0;display:grid;place-items:center;margin:0;color:#33506A;font-size:14px;font-weight:600}
 .office-tools{position:absolute;top:10px;right:10px;display:flex;gap:6px}
 .office-tools .icon-btn{width:36px;height:36px;border-radius:10px;background:rgba(17,21,31,.72);border-color:rgba(255,255,255,.16);color:#fff;backdrop-filter:blur(6px)}
 .office-tools .icon-btn:hover{background:rgba(17,21,31,.92)}
@@ -1245,7 +1245,7 @@ button.status-chip{cursor:pointer;color:inherit;font-family:inherit}
 .ai-worker[data-state="error"] .ai-worker-avatar{box-shadow:0 0 0 2px var(--bad)}
 @media (max-width:1000px){.office-roster{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:640px){
-  .office-stage{height:380px;border-radius:12px}
+  .office-stage{height:430px;border-radius:12px}
   .office-roster{grid-template-columns:1fr}
   .office-detail{grid-template-columns:40px minmax(0,1fr)}
   .office-detail>.text-link{grid-column:1/-1;justify-self:end}
