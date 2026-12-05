@@ -4,11 +4,12 @@ import { VirtualOffice } from './virtual-office';
 import type { OfficeStatus } from '@/lib/virtual-office';
 import { renderLocalVideo } from '@/lib/local-video';
 import { VideoThumb, type ThumbTone } from './video-thumb';
+import { RetryButton, failName } from './pc-status';
 
 type Asset = { id: string; kind: 'product' | 'background' | 'video'; target: string; file: File; approved?: boolean };
 type Draft = { id: string; brief: {title: string; goal: string; cta: string; duration?:string; resolution?:'360p'|'720p'}; caption: string; scheduledAt?: string; product?: {id: string} };
 type Product = { id: string; name: string };
-type FlowStatus = { profiles: {id:string;status:string;accounts?:{credits:number;account:string}[]}[]; worker: {running:boolean;configured:boolean;renderer:boolean;busy:boolean;lastError:string|null}; code?:string };
+type FlowStatus = { profiles: {id:string;status:string;accounts?:{credits:number|null;account:string}[]}[]; worker: {running:boolean;configured:boolean;renderer:boolean;busy:boolean;lastError:string|null}; code?:string };
 type ProductionJob = { id: string; draftId: string; state: string; error: string | null; creditsEstimated?: number | null; creditsCharged?: number | null;
   billing?: { account?: string; projectUrl?: string; charged?: number | null; estimated?: number } | null };
 // Only Flow's own pages are linked from a render's record.
@@ -165,16 +166,20 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
 
   const flowReady = !!flowStatus?.worker?.running && !!flowStatus.worker.renderer;
   const scheduled = drafts.filter(draft => draft.scheduledAt);
-  const credits = flowStatus?.profiles?.reduce((sum, profile) => sum + (profile.accounts?.filter(account => account.credits > 0).length ?? 0), 0) ?? 0;
+  // Accounts the connector sees, those with credit, and those whose balance it has not read yet (not the same as 0).
+  const accounts = flowStatus?.profiles?.flatMap(profile => profile.accounts ?? []) ?? [];
+  const withCredit = accounts.filter(account => typeof account.credits === 'number' && account.credits > 0).length;
+  const unread = accounts.filter(account => typeof account.credits !== 'number').length;
+  const accountLine = !accounts.length ? 'Belum ada akun Flow terdeteksi' : `${accounts.length} akun Flow · ${withCredit} punya kredit` + (unread ? ` · ${unread} kreditnya belum terbaca` : '');
 
   if (review && privateMode) return <>
     <section className="work-card">
       <h2>Produksi otomatis</h2>
       <p role="status" aria-live="polite">{flowStatus === undefined ? 'Memeriksa Flow…' : flowReady ? 'Flow siap · produksi berjalan otomatis' : 'Flow offline · nyalakan PC dan Asiko Connector'}</p>
       {tiktokReady === false && <p role="note">TikTok belum siap untuk posting otomatis.</p>}
-      {flowStatus?.worker?.lastError && <p role="alert"><code>{flowStatus.worker.lastError}</code></p>}
+      {flowStatus?.worker?.lastError && <p role="alert" className="compact-help">Kendala terakhir: {failName(flowStatus.worker.lastError)}</p>}
       {queueMessage && <p role="status">{queueMessage}</p>}
-      <p className="compact-help">{credits} akun Flow punya kredit · video dirender saat PC menyala.</p>
+      <p className="compact-help">{accountLine} · {flowReady ? 'video dirender otomatis sekarang' : 'video dirender begitu PC menyala lagi'}.</p>
     </section>
     <VirtualOffice status={flowStatus as OfficeStatus | undefined}/>
     <section className="work-card">
@@ -194,7 +199,8 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
             <p className="compact-help">Tayang {wib.format(new Date(draft.scheduledAt!))} WIB</p>
             <p className="result-caption">{draft.caption}</p>
             {job?.billing?.account && <p className="compact-help">Kredit Flow dari <b>{job.billing.account}</b>{Number.isFinite(job.creditsCharged ?? job.billing.charged) ? ` · ${job.creditsCharged ?? job.billing.charged} kredit` : ''}{flowLink(job.billing.projectUrl) && <> · <a className="text-link" href={flowLink(job.billing.projectUrl)} target="_blank" rel="noopener noreferrer">Buka di Flow</a></>}</p>}
-            {job?.error && <p role="alert"><code>{job.error}</code></p>}
+            {job?.error && <p role="alert" className="compact-help">{state === 'failed' ? 'Gagal: ' : 'Catatan: '}{failName(job.error)}</p>}
+            {state === 'failed' && <p><RetryButton id={draft.id} title={draft.brief.title}/></p>}
             {state === 'done' && !videoUrls[draft.id] && <p><button type="button" className="btn btn-outline btn-small" onClick={() => void previewVideo(draft.id)}>Putar video</button></p>}
           </div>
         </article>;

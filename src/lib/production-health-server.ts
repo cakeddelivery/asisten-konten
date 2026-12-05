@@ -18,14 +18,16 @@ export function creditsOf(status: Status | undefined) {
 
 // The production health of the owner's workspace, from the server's own records. `live`: a connector status read
 // just now (the connector runs on this machine); otherwise the latest report of a connector elsewhere is used.
-export function serverBlockers(now = Date.now(), options: { live?: Status; queue?: QueueItem[] } = {}): Blocker[] {
+// `profile`: the dashboard of one business profile sees that profile's videos only (the PC, Flow and the scheduler
+// are shared by all profiles, so those blockers stay); the owner's phone is told about every profile.
+export function serverBlockers(now = Date.now(), options: { live?: Status; queue?: QueueItem[]; profile?: string } = {}): Blocker[] {
   let queue = options.queue;
-  if (!queue) { try { queue = productionQueue(now); } catch { queue = []; } }
+  if (!queue) { try { queue = productionQueue(now, options.profile); } catch { queue = []; } }
   let reported: ReturnType<typeof readConnectorStatus>;
   try { reported = readConnectorStatus(now); } catch { reported = undefined; }
   const status = options.live ?? (reported?.fresh ? reported.status as Status : undefined);
   let facts: ReturnType<typeof workspaceFacts>;
-  try { facts = workspaceFacts(now); } catch { facts = undefined; }
+  try { facts = workspaceFacts(now, options.profile); } catch { facts = undefined; }
   const creators = new Set(facts?.shopCreators ?? []);
   return productionBlockers({
     now, queue,

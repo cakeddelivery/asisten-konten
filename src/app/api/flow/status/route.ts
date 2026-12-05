@@ -1,4 +1,5 @@
-import { accessMode, authorizedHeaders, denied, privateHeaders } from '@/lib/private-access';
+import { accessMode, authorizedHeaders, currentAccount, denied, privateHeaders } from '@/lib/private-access';
+import { openProfileOf } from '@/lib/workspace-store';
 import { readConnectorStatus } from '@/lib/connector-jobs';
 import { productionQueue, schedulerState } from '@/lib/production-scheduler';
 import { autopilotState } from '@/lib/autopilot';
@@ -13,21 +14,24 @@ export async function GET(request: Request) {
     queueResumesOnStartup: true,
   };
   // Where every upcoming video stands (queued, rendering, ready, or why it is not queued).
+  // Only the videos of the business profile open in this dashboard: another profile's errors are not shown here.
+  let profile: string | undefined;
+  try { const account = currentAccount(request.headers); profile = account ? openProfileOf(account) : undefined; } catch { profile = undefined; }
   let queue: ReturnType<typeof productionQueue> = [];
-  try { queue = productionQueue(); } catch { /* the status chip still works without it */ }
+  try { queue = productionQueue(Date.now(), profile); } catch { /* the status chip still works without it */ }
   const scheduler = { lastRun: schedulerState.lastRun, error: schedulerState.error };
   const autopilot = { ...autopilotState };
   const base = process.env.ASKO_FLOW_HOST_URL ?? 'http://127.0.0.1:8789';
   try {
     const response = await fetch(base + '/status', {cache:'no-store', signal:AbortSignal.timeout(5000)});
     const data = await response.json();
-    const health = safeHealth({ live: data, queue });
+    const health = safeHealth({ live: data, queue, profile });
     return Response.json({...data, production, queue, scheduler, autopilot, health}, {status:response.status, headers:privateHeaders});
   } catch { /* No connector on this machine: use what the connector last reported (it may run on the owner's PC). */ }
   let reported: ReturnType<typeof readConnectorStatus>;
   try { reported = readConnectorStatus(); } catch { reported = undefined; }
   // What stops production right now (PC off before a due video, no Flow credit, a stopped post...).
-  const health = safeHealth({ queue });
+  const health = safeHealth({ queue, profile });
   if (reported?.fresh) {
     return Response.json({...reported.status, production, queue, scheduler, autopilot, health, reportedAt: reported.reportedAt, via: 'report'}, {headers:privateHeaders});
   }

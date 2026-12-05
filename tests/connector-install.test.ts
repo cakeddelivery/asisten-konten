@@ -111,6 +111,8 @@ test('the dashboard can tell why an upcoming video has not been made', async t =
   assert.deepEqual(productionQueue().map(item => [item.state, item.reason]), [['not_queued', 'waiting_scheduler']]);
   autoEnqueueScheduledDrafts();
   assert.deepEqual(productionQueue().map(item => item.state), ['queued'], 'once queued it waits for the PC');
+  assert.deepEqual(productionQueue(Date.now(), 'main').map(item => item.profileId), ['main'], 'the open profile sees its own video');
+  assert.deepEqual(productionQueue(Date.now(), 'diana'), [], "another profile's videos are not shown");
 
   const { GET: status } = await import('../src/app/api/flow/status/route');
   t.mock.method(globalThis, 'fetch', (async () => { throw new TypeError('fetch failed'); }) as unknown as typeof fetch);

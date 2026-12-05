@@ -16,7 +16,7 @@ import { createGeminiRelay } from "./gemini-relay.mjs";
 // Several Google accounts live in ONE Chrome window (the user signs in to each of them once); this module moves
 // the window from account to account, so a few windows can serve many accounts.
 import { authUserOf, closeGateTabs, discoverAccounts, flowTabs, readActiveAccount, signInPending, switchAccount } from "./flow-accounts.mjs";
-import { connectorHome, chromePath } from "./platform.mjs";
+import { connectorHome, chromePath, stopChrome } from "./platform.mjs";
 
 const port = Number(process.env.ASKO_CONNECTOR_PORT || 8787);
 const root = connectorHome();
@@ -131,6 +131,16 @@ async function takeAccount(credits) {
   return found ? { ...found.profile, account: found.account, credits: found.credits, authUser: found.authUser } : undefined;
 }
 
+// Flow's newer pages do not show the balance to the panel reader ("kredit belum terbaca" for every account), so it
+// is asked of the pilot instead: at most once every 20 minutes per account, never during a render or a post.
+const pilotReads = new Map();
+const PILOT_READ_MS = 20 * 60_000;
+async function pilotBalance(profile) {
+  try {
+    if (!renderer.settings.pilot || isRendering() || isPosting()) return undefined;
+    return await Promise.race([renderer.balance(profile), new Promise(resolve => setTimeout(resolve, 45_000))]);
+  } catch { return undefined; }
+}
 async function inspect(profile) {
   try {
     const port = profile.cdpPort;
@@ -149,12 +159,17 @@ async function inspect(profile) {
     // address in turn, which takes a while, so it is not repeated every cycle. Afterwards only the active
     // account's balance is refreshed, which is quick and leaves the window where it is.
     if (!Array.isArray(profile.accounts) || !profile.accounts.length) {
-      profile.accounts = await discoverAccounts(port);
+      profile.accounts = await discoverAccounts(port, { balance: () => pilotBalance(profile) });
       if (!profile.accounts.length) { profile.status = "NO_ACCOUNT_BUTTON"; return; }
       profile.account = profile.accounts[0].account;
     }
     const active = await readActiveAccount(port);
     const s = active ?? {};
+    if (s.account && !Number.isFinite(s.credits) && (pilotReads.get(profile.id + "|" + s.account) ?? 0) < Date.now() - PILOT_READ_MS) {
+      pilotReads.set(profile.id + "|" + s.account, Date.now());
+      const credits = await pilotBalance(profile);
+      if (Number.isFinite(credits)) s.credits = credits;
+    }
     profile.lastUrl = s.href ?? null;
     profile.status = s.state ?? "UNKNOWN";
     profile.credits = s.credits ?? null;
@@ -293,6 +308,22 @@ function statusPayload() {
 }
 // Renders on the chosen account; when that account's Flow page is not ready (checked before any credit is spent),
 // the account rests for 30 minutes and the next account that can pay is tried.
+// A Flow window whose Chrome no longer answers on its debugging port (seen 2026-12-05: "connectOverCDP: Timeout
+// 30000ms … retrieving websocket") is started again, at most once every 10 minutes per window. Nothing was generated
+// yet, so nothing was paid; the server queues the video again by itself (flow_unreachable).
+const restarted = new Map();
+const answers = port => fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(3000) }).then(r => r.ok, () => false);
+async function reviveWindow(profile) {
+  const owner = profiles.find(p => p.id === profile.id);
+  if (!owner || (restarted.get(owner.id) ?? 0) > Date.now() - 10 * 60_000) return false;
+  restarted.set(owner.id, Date.now());
+  console.log(`Chrome jendela Flow ${owner.id} tidak menjawab; dinyalakan ulang.`);
+  await stopChrome(profileDir(owner)).catch(() => false);
+  await new Promise(resolve => setTimeout(resolve, 2000));
+  await open(owner).catch(error => console.log("Chrome gagal dinyalakan ulang: " + error.message));
+  rescan().catch(() => {});
+  return true;
+}
 async function renderJob(job, profile) {
   let current = profile;
   for (let tries = 0; ; tries++) {
@@ -301,11 +332,27 @@ async function renderJob(job, profile) {
       // Which Flow account paid, and the Flow project the clips are in, so the dashboard can link straight to them.
       const projectUrl = await flowTabs(current.cdpPort).then(tabs => tabs[0]?.tab?.url ?? null).catch(() => null);
       if (result && !Array.isArray(result)) result.billing = { ...(result.billing ?? {}), account: current.account ?? null, projectUrl };
+      // The balance Flow showed after the render is the account's newest figure.
+      const after = result && !Array.isArray(result) ? result.billing?.balanceAfter : undefined;
+      if (Number.isFinite(after)) {
+        const owner = profiles.find(p => p.id === current.id);
+        const known = (owner?.accounts ?? []).find(a => a.authUser === current.authUser);
+        if (known) known.credits = after;
+        if (owner && owner.account === current.account) owner.credits = after;
+        save();
+      }
       // A retake of a rejected shot (Review kuliner) goes to the same account and Flow project.
       if (result && !Array.isArray(result)) Object.defineProperty(result, "renderedOn", { value: current, enumerable: false });
       return result;
     }
     catch (error) {
+      if (error?.message === "flow_unreachable") {
+        // Busy for a moment: one more try on the same window. Not answering at all: restart its Chrome, and leave
+        // the video to the server's next round (the accounts of a restarted window are read again first).
+        if (tries === 0 && await answers(current.cdpPort)) { await new Promise(resolve => setTimeout(resolve, 5000)); continue; }
+        await reviveWindow(current);
+        throw error;
+      }
       if (error?.message !== "flow_not_ready" || tries >= 3) throw error;
       resting.set(restKey(current, current), Date.now() + 30 * 60_000);
       const owner = profiles.find(p => p.id === current.id);

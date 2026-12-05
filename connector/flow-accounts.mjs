@@ -252,7 +252,9 @@ export async function openFirstProject(port, authUser) {
 // /u/0/), so a repeat, not a miss, is what says the list is finished. That also takes the repeats out of the result.
 // Each account appears once, under its lowest number. The tab that was used is put back on the address it had.
 // Returns [{ authUser, account, credits, refresh, refreshKind }].
-export async function discoverAccounts(port, { limit = 30 } = {}) {
+// `balance`: reads the balance of the account the window shows now another way (the pilot), for pages that do
+// not show it to the panel reader.
+export async function discoverAccounts(port, { limit = 30, balance } = {}) {
   const first = (await flowTabs(port))[0];
   if (!first) return [];
   const home = first.tab.url;
@@ -273,6 +275,10 @@ export async function discoverAccounts(port, { limit = 30 } = {}) {
     // The account of the page just opened, read from its panel, must agree with the number in its address.
     if (seen.has(state.account)) break;
     seen.add(state.account);
+    if (!Number.isFinite(state.credits) && balance) {
+      const credits = await balance().catch(() => undefined);
+      if (Number.isFinite(credits)) state.credits = credits;
+    }
     found.push({ authUser, ...state });
   }
   await onTab(first.tab, cdp => cdp.call('Page.navigate', { url: home })).catch(() => {});

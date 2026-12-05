@@ -9,7 +9,7 @@ import {
   CLAIM_MS, claimConnectorJob, completeConnectorJob, createConnectorJob, failConnectorJob,
   getConnectorJob, heartbeatConnectorJob, listConnectorJobs, recordBilling, reviveInterruptedJob,
 } from '../src/lib/connector-jobs';
-import { spentFailures } from '../src/lib/production-scheduler';
+import { failCode, spentFailures } from '../src/lib/production-scheduler';
 
 function freshDb(t: { after: (fn: () => void) => void }) {
   const dir = mkdtempSync(join(tmpdir(), 'asko-connector-'));
@@ -169,7 +169,12 @@ test('a render that failed before Flow generated anything is retried by itself, 
     failed('c', 'flow_result_mismatch'),
     failed('d', 'flow_unreachable', 20),
     failed('e', 'render_interrupted'),
+    failed('f', '{ "error": "browserType.connectOverCDP: Timeout 30000ms exceeded.\\nCall log:\\n  - <ws preparing> retrieving websocket url from http://127.0.0.1:9333" }'),
   ]), ['c', 'd', 'e']);
+  assert.equal(failCode('{ "error": "browserType.connectOverCDP: Timeout 30000ms exceeded." }'), 'flow_unreachable');
+  assert.equal(failCode('{ "error": "flow_result_mismatch" }'), 'flow_result_mismatch');
+  assert.equal(failCode('{ "error": "kotak \\"prompt\\" tidak ada\\nlagi" }'), 'kotak "prompt" tidak ada lagi');
+  assert.equal(failCode('render_interrupted'), 'render_interrupted');
 });
 
 test('listConnectorJobs returns newest first', t => {

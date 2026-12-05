@@ -1,3 +1,4 @@
+import { failCode } from './fail-code';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -41,7 +42,8 @@ export const BEFORE_SPEND = new Set(['no_profile', 'flow_not_ready', 'insufficie
 // A connector from before flow_unreachable reported the pilot's raw error. Each render starts its own pilot, which
 // attaches to Chrome on its first call (the balance check, before anything is generated), so an attach timeout
 // means nothing was spent either.
-export const spentNothing = (code: string | null | undefined) => BEFORE_SPEND.has(code ?? '') || /^browserType\.connectOverCDP/.test(code ?? '');
+export { failCode };
+export const spentNothing = (code: string | null | undefined) => BEFORE_SPEND.has(failCode(code));
 type JobLite = { draftId: string; state: string; error: string | null; creditsCharged?: number | null; createdAt: number };
 // Drafts whose latest job failed after credits were (or may have been) spent.
 export function spentFailures(jobs: JobLite[]) {
@@ -119,21 +121,23 @@ function postStates(draftIds: string[]) {
   return states;
 }
 // `detail`: what the quality check found in a video it held (reason qc_failed), e.g. "Shot 3: jaket jadi biru".
-export type QueueItem = { draftId: string; scheduledAt: string; state: QueueState; reason: string | null; retry?: boolean; detail?: string; title?: string };
-export function productionQueue(now = Date.now()): QueueItem[] {
+// `profileId`: the business profile the video belongs to; the dashboard only shows the open profile's videos.
+export type QueueItem = { draftId: string; scheduledAt: string; state: QueueState; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string };
+// `profile`: only that business profile's videos (the dashboard); all of them otherwise (push, scheduler).
+export function productionQueue(now = Date.now(), profile?: string): QueueItem[] {
   const data = readWorkspace();
   if (!data) return [];
   const jobs = listConnectorJobs(500);
   const profiles = data.productionProfiles ?? [];
   const connected = tiktokAccountIds();
   const held = heldDraftIds();
-  const upcoming = data.drafts.filter(draft => draft.scheduledAt && (Date.parse(draft.scheduledAt) > now - 24 * 3600_000 || held.has(draft.id)))
+  const upcoming = data.drafts.filter(draft => (!profile || (draft.profileId ?? 'main') === profile) && draft.scheduledAt && (Date.parse(draft.scheduledAt) > now - 24 * 3600_000 || held.has(draft.id)))
     .sort((a, b) => Date.parse(a.scheduledAt!) - Date.parse(b.scheduledAt!)).slice(0, 30);
   const posts = postStates(upcoming.map(draft => draft.id));
   return upcoming.map(draft => {
       const own = jobs.filter(job => job.draftId === draft.id);
       const live = own.find(job => job.state !== 'failed');
-      const base = { draftId: draft.id, scheduledAt: draft.scheduledAt!, title: draft.brief.title };
+      const base = { draftId: draft.id, scheduledAt: draft.scheduledAt!, title: draft.brief.title, profileId: draft.profileId ?? 'main' };
       const post = posts.get(draft.id);
       if (live?.state === 'done' && post) {
         if (post.state === 'PUBLISH_COMPLETE') return { ...base, state: 'posted', reason: null } as QueueItem;
@@ -142,7 +146,7 @@ export function productionQueue(now = Date.now()): QueueItem[] {
         if (post.error) return { ...base, state: 'ready', reason: post.error } as QueueItem;
       }
       if (live) return { ...base, state: live.state === 'done' ? 'ready' : live.state === 'queued' ? 'queued' : 'rendering', reason: null } as QueueItem;
-      if (own[0]) return { ...base, state: 'failed', reason: own[0].error ?? 'failed', retry: spentFailures(own).length > 0 } as QueueItem;
+      if (own[0]) return { ...base, state: 'failed', reason: own[0].error ? failCode(own[0].error) : 'failed', retry: spentFailures(own).length > 0 } as QueueItem;
       const profile = draft.tiktokAccountId ? profiles.find(item => item.accountId === draft.tiktokAccountId) : profiles.find(item => item.enabled);
       // A draft made for a TikTok account that is no longer connected (reconnected with another app, removed)
       // never matches the current account's production settings.
@@ -155,13 +159,13 @@ export function productionQueue(now = Date.now()): QueueItem[] {
 // Facts about the stored workspace for the production health check (lib/production-health): how many drafts it
 // holds, which TikTok Shop creators post its yellow-cart videos, and the videos of the next two days whose product
 // has no TikTok Shop ID (their cart may not be attached).
-export function workspaceFacts(now = Date.now()) {
+export function workspaceFacts(now = Date.now(), profileId?: string) {
   const data = readWorkspace();
   if (!data) return undefined;
   const profiles = data.productionProfiles ?? [];
   const shopCreators = [...new Set(profiles.filter(item => item.enabled && item.shopAnchor && item.shopCreatorId).map(item => item.shopCreatorId!))];
   const soon = data.drafts.filter(draft => {
-    if (!draft.scheduledAt) return false;
+    if (!draft.scheduledAt || profileId && (draft.profileId ?? 'main') !== profileId) return false;
     const at = Date.parse(draft.scheduledAt);
     if (at <= now || at > now + 48 * 3600_000) return false;
     const profile = profiles.find(item => item.accountId === draft.tiktokAccountId);

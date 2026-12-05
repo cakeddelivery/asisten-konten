@@ -4,8 +4,9 @@ import { useEffect, useRef, useState } from 'react';
 import { Bell, BellOff, Download, Monitor, Power, X } from 'lucide-react';
 import { disablePush, enablePush, pushState, sendTestPush, standalone, type PushState } from '@/lib/push-client';
 import type { Blocker } from '@/lib/production-health';
+import { failCode } from '@/lib/fail-code';
 
-export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued'; reason: string | null; retry?: boolean; detail?: string; title?: string };
+export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued'; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string };
 export type FlowStatus = {
   code?: string; online?: boolean;
   production?: { requiresPcOn: boolean; message: string };
@@ -37,6 +38,11 @@ const failNames: Record<string, string> = {
   delivery_pending: 'video sudah jadi tapi server belum bisa menerimanya; connector menyimpan klipnya dan mengirim ulang sendiri',
   delivery_expired: 'video jadi tapi server tidak bisa dihubungi selama 3 hari; klip asli ada di folder output Flow',
 };
+// A failure as the owner reads it: known codes by name, a raw tool error (JSON from the pilot) unwrapped.
+export function failName(reason: string | null | undefined) {
+  const code = failCode(reason);
+  return failNames[code] ?? (code || 'render gagal');
+}
 // Why a post through the connector's Chrome window (TikTok Studio) stopped.
 const postNames: Record<string, string> = {
   tiktok_login_required: 'TikTok minta login ulang di jendela Chrome connector', captcha: 'TikTok menampilkan captcha; selesaikan lewat VNC',
@@ -128,9 +134,9 @@ const waitingFor: Record<string, string> = { no_profile: 'Menunggu kredit Flow',
   flow_unreachable: 'Menunggu Chrome Flow menjawab (dicoba lagi otomatis)' };
 export function queueLabel(item: QueueItem | undefined, pc: PcState, refill = '') {
   if (!item) return undefined;
-  if (item.state === 'failed' && !item.retry && waitingFor[item.reason ?? '']) {
-    const credits = item.reason !== 'flow_not_ready';
-    return { tone: 'warn', text: waitingFor[item.reason!] + (credits && refill ? ` · terisi ulang ${refill}` : '') };
+  if (item.state === 'failed' && !item.retry && waitingFor[failCode(item.reason)]) {
+    const credits = failCode(item.reason) !== 'flow_not_ready';
+    return { tone: 'warn', text: waitingFor[failCode(item.reason)] + (credits && refill ? ` · terisi ulang ${refill}` : '') };
   }
   if (item.state === 'posted') return { tone: 'ok', text: 'Sudah diposting' };
   if (item.state === 'posting') return { tone: 'busy', text: 'Sedang diposting' };
@@ -143,7 +149,7 @@ export function queueLabel(item: QueueItem | undefined, pc: PcState, refill = ''
   const renderFrom = Date.parse(item.scheduledAt) - 12 * 3_600_000;
   if (item.state === 'queued' && renderFrom > Date.now()) return { tone: 'ok', text: 'Dirender mulai ' + new Date(renderFrom).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) + ' WIB' };
   if (item.state === 'queued') return pc === 'off' ? { tone: 'bad', text: 'Menunggu PC' } : pc === 'warn' ? { tone: 'warn', text: 'Menunggu Flow siap' } : { tone: 'warn', text: 'Antre render' };
-  if (item.state === 'failed') return { tone: 'bad', text: 'Gagal: ' + (failNames[item.reason ?? ''] ?? item.reason ?? 'render gagal') + (item.retry ? ' · menunggu “Coba lagi”' : '') };
+  if (item.state === 'failed') return { tone: 'bad', text: 'Gagal: ' + failName(item.reason) + (item.retry ? ' · menunggu “Coba lagi”' : '') };
   return { tone: 'warn', text: 'Belum diproduksi: ' + (waitNames[item.reason ?? ''] ?? 'menunggu') };
 }
 
@@ -206,7 +212,7 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
       <button type="button" className="account-close" aria-label="Tutup" onClick={() => setOpen(false)}><X size={18}/></button>
       <p className="pc-pop-title" data-state={state}><i/>{heading}</p>
       <p className="compact-help">{text}</p>
-      {worker?.lastError && state !== 'off' && <p className="compact-help pc-pop-error">Kendala terakhir: {worker.lastError.startsWith('posting: ') ? 'posting TikTok: ' + postName(worker.lastError.slice(9)) : failNames[worker.lastError] ?? worker.lastError}</p>}
+      {worker?.lastError && state !== 'off' && <p className="compact-help pc-pop-error">Kendala terakhir: {worker.lastError.startsWith('posting: ') ? 'posting TikTok: ' + postName(worker.lastError.slice(9)) : failName(worker.lastError)}</p>}
 
       {(state === 'off' || state === 'warn') && <>
         <a className="btn btn-primary pc-pop-start" href="asiko-connector://start" onClick={start}><Power size={16}/> Nyalakan connector</a>

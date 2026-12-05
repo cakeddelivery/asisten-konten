@@ -172,3 +172,12 @@ test('Chrome not answering before anything is generated is flow_unreachable (not
   const notReady = fakePilot(t, { flow_status: { flow: { signedIn: false } } });
   await assert.rejects(createRenderer({ output: notReady.dir, connect: notReady.connect }).render(job, profile), { message: 'flow_not_ready' }, 'known codes stay as they are');
 });
+
+test('the balance is read through the pilot without generating anything (newer Flow pages hide it)', async t => {
+  const pilot = fakePilot(t, { flow_status: { flow: { signedIn: true, inProject: false, credits_remaining: 180 } } });
+  assert.equal(await createRenderer({ output: pilot.dir, connect: pilot.connect }).balance(profile), 180);
+  assert.deepEqual(pilot.calls.map(c => c.name), ['flow_status']);
+  assert.equal(pilot.closed, 1);
+  const unknown = fakePilot(t, { flow_status: new Error('connectOverCDP: Timeout') });
+  assert.equal(await createRenderer({ output: unknown.dir, connect: unknown.connect }).balance(profile), undefined);
+});
