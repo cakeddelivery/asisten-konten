@@ -6,7 +6,7 @@ export function AuthShell({ children }: { children: React.ReactNode }) {
     <aside className="auth-brand">
       <Logo/>
       <div><h2>Satu brief. Video jadi. Tayang tepat waktu.</h2><p>Asiko menulis caption, merender video di PC Anda lewat Google Flow, lalu memposting ke TikTok sesuai jadwal.</p></div>
-      <ul className="auth-points"><li><Check size={18}/> Video 10–30 detik, 360p atau 720p</li><li><Check size={18}/> Biaya kredit Flow terlihat sebelum render</li><li><Check size={18}/> Posting privat otomatis sesuai jadwal</li></ul>
+      <ul className="auth-points"><li><Check size={18}/> Video 10–30 detik, 360p atau 720p</li><li><Check size={18}/> Biaya kredit Flow terlihat sebelum render</li><li><Check size={18}/> Posting otomatis sesuai jadwal</li></ul>
       <span className="auth-mark" style={{ ['--logo-leg' as string]: '#fff' }}><Monogram size={420}/></span>
     </aside>
     <main className="auth-main">

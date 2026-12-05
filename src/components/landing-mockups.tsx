@@ -1,4 +1,4 @@
-import { BadgePercent, CalendarDays, Clapperboard, FileText, House, Images, LayoutGrid, Moon, Network, Package, Play, Plus, Settings, Wallet } from 'lucide-react';
+import { BadgePercent, CalendarDays, Clapperboard, FileText, House, Images, LayoutGrid, Moon, Package, Play, Plus, Settings, Wallet } from 'lucide-react';
 import { LogoMark, Monogram } from './brand';
 
 // Decorative device mockups for the landing page. They are drawn from the same styles and menu as the real
@@ -32,7 +32,7 @@ export function MockThumb({ clip, index = 0, hook = true, status = true }: { cli
 
 const side: [string, typeof House, string?][] = [
   ['Beranda', House], ['Buat briefing', Plus, 'cta'], ['Produksi', Clapperboard, 'on'], ['Draft & caption', FileText], ['Jadwal', CalendarDays], ['Produk', Package],
-  ['Affiliate', BadgePercent], ['Paket & tagihan', Wallet], ['Pustaka visual', Images], ['Virtual office', Network], ['Akun & koneksi', Settings],
+  ['Affiliate', BadgePercent], ['Paket & tagihan', Wallet], ['Background konten', Images], ['Akun & koneksi', Settings],
 ];
 
 export function BrowserMock() {
@@ -79,7 +79,7 @@ export function PhoneMock({ screen = 'production', theme, toast, className }: { 
         <div className="mock-ptitle" style={{ padding: '0 0 8px' }}>Jadwal</div>
         {clips.slice(2, 8).map((clip, index) => <div key={clip.title} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '7px 0', borderBottom: '1px solid var(--line)' }}>
           <span style={{ width: 30, flex: 'none' }}><MockThumb clip={clip} index={index} hook={false} status={false}/></span>
-          <span style={{ flex: 1, minWidth: 0 }}><b style={{ display: 'block', fontSize: 9.5, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{clip.product}</b><small style={{ fontSize: 8, color: 'var(--muted)' }}>15 detik · 720p · privat</small></span>
+          <span style={{ flex: 1, minWidth: 0 }}><b style={{ display: 'block', fontSize: 9.5, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{clip.product}</b><small style={{ fontSize: 8, color: 'var(--muted)' }}>15 detik · 720p</small></span>
           <span style={{ textAlign: 'right', whiteSpace: 'nowrap' }}><b style={{ display: 'block', font: '800 11px/1 var(--font-brand)' }}>{['19.00', '12.00', '19.00', '20.30', '19.00', '12.00'][index]}</b><small style={{ fontSize: 7.5, color: 'var(--muted)' }}>{['Sen', 'Sel', 'Sel', 'Rab', 'Kam', 'Jum'][index]}</small></span>
         </div>)}
       </div>}

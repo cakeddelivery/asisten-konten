@@ -4,13 +4,12 @@ import { isShop, shopHost, shopIdFrom, type Product } from '@/lib/catalog';
 import { ProductPhotos } from './product-photos';
 import { isKuliner, parsePrice, rupiah, type Food } from '@/lib/food';
 
-export function Catalog({label,persona,category,products,save,generate,admin=false,privateMode=true}: {
-  label:string;persona:string;category:string;products:Product[];admin?:boolean;privateMode?:boolean;
-  save:(product:Product)=>Promise<boolean>;generate:(trendingId?:string)=>void;
+export function Catalog({label,persona,category,products,save,privateMode=true}: {
+  label:string;persona:string;category:string;products:Product[];privateMode?:boolean;
+  save:(product:Product)=>Promise<boolean>;
 }) {
   const [editing,setEditing]=useState<Product>();
   const [showEditor,setShowEditor]=useState(false);
-  const [trend,setTrend]=useState('');
   const [error,setError]=useState('');
   const [saved,setSaved]=useState('');
   const shop=isShop(persona);
@@ -87,6 +86,5 @@ export function Catalog({label,persona,category,products,save,generate,admin=fal
       {products.length===0&&<p>Belum ada entri untuk persona ini.</p>}
       <ul className="draft-list">{products.map(item=><li key={item.id}><button onClick={()=>{setEditing(item);setShowEditor(true);setError('');setSaved('');scrollTo({top:0,behavior:'smooth'})}}><span><strong>{item.name}{item.food&&<> · {rupiah(item.food.price)}</>}</strong><small>{item.food?`${item.food.outlet}, ${item.food.location} · `:''}{item.knowledge}</small></span><span>{total?new Intl.NumberFormat('id-ID',{style:'percent',maximumFractionDigits:1}).format(item.weight/total):'0%'} · Edit</span></button></li>)}</ul>
     </section>
-    {admin&&<details className="work-card"><summary>Simulasi otomasi (admin)</summary><div className="form-grid"><p className="full compact-help">Fitur simulasi untuk pengujian, bukan jalur produksi utama.</p><label>Produk tren<select value={trend} onChange={event=>setTrend(event.target.value)}><option value="">Rotasi produk</option>{products.filter(item=>item.weight>0).map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label><button disabled={!total} className="btn btn-outline" onClick={()=>generate(trend||undefined)}>Jalankan simulasi</button></div></details>}
   </>;
 }

@@ -22,6 +22,7 @@ const week = [['Sen', 46, true], ['Sel', 72, true], ['Rab', 30, false], ['Kam', 
 export default function Home() {
   return <div className="lp">
     <LandingMotion/>
+    <span className="lp-progress" aria-hidden="true"/>
     <header className="lp-nav">
       <div className="container lp-nav-inner">
         <Logo/>
@@ -37,6 +38,7 @@ export default function Home() {
 
     <main>
       <section className="lp-hero container">
+        <span className="lp-aurora" aria-hidden="true"><i/><i/><i/></span>
         <span className="lp-badge reveal"><b>Baru</b><span>Asisten konten TikTok untuk seller &amp; affiliate</span></span>
         <h1 className="reveal" style={{ ['--d' as string]: 1 }}>Satu brief. <span className="mark">Video jadi.<svg viewBox="0 0 300 20" preserveAspectRatio="none" aria-hidden="true"><path pathLength={1} d="M6 13 Q150 3 294 11"/></svg></span> Tayang tepat waktu.</h1>
         <p className="lp-lead reveal" style={{ ['--d' as string]: 2 }}>Asiko menulis caption, merender video di PC Anda lewat Google Flow, lalu memposting ke TikTok sesuai jadwal. Anda cukup memilih produk dan menulis brief.</p>
@@ -50,7 +52,7 @@ export default function Home() {
           <span className="lp-stage-glow" aria-hidden="true"/>
           <BrowserMock/>
           <PhoneMock screen="production" toast/>
-          <div className="lp-float lp-float-a" aria-hidden="true"><span className="stat-icon"><BadgeCheck size={18}/></span><div>Video sudah tayang<small>@tokoanda · 19.00 WIB · privat</small></div></div>
+          <div className="lp-float lp-float-a" aria-hidden="true"><span className="stat-icon"><BadgeCheck size={18}/></span><div>Video sudah tayang<small>@tokoanda · 19.00 WIB · keranjang kuning</small></div></div>
           <div className="lp-float lp-float-b" aria-hidden="true"><span className="stat-icon"><Gauge size={18}/></span><div>Estimasi 30 kredit Flow<small>10 detik · 720p · sebelum render</small></div></div>
         </div>
       </section>

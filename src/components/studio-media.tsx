@@ -171,7 +171,7 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
     <section className="work-card">
       <h2>Produksi otomatis</h2>
       <p role="status" aria-live="polite">{flowStatus === undefined ? 'Memeriksa Flow…' : flowReady ? 'Flow siap · produksi berjalan otomatis' : 'Flow offline · nyalakan PC dan Asiko Connector'}</p>
-      {tiktokReady === false && <p role="note">TikTok belum siap untuk posting privat.</p>}
+      {tiktokReady === false && <p role="note">TikTok belum siap untuk posting otomatis.</p>}
       {flowStatus?.worker?.lastError && <p role="alert"><code>{flowStatus.worker.lastError}</code></p>}
       {queueMessage && <p role="status">{queueMessage}</p>}
       <p className="compact-help">{credits} akun Flow punya kredit · video dirender saat PC menyala.</p>
@@ -191,7 +191,7 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
           <div className="result-body">
             <h3>{draft.brief.title}</h3>
             <div className="btn-row"><span className={'pill '+(state==='done'?'pill-ok':state==='failed'?'pill-bad':state?'pill-warn':'')}>{job ? jobLabels[job.state] ?? job.state : 'Menunggu antrean'}</span><span className="pill pill-plain">{draft.brief.duration} detik · {draft.brief.resolution ?? '720p'}</span></div>
-            <p className="compact-help">Tayang {wib.format(new Date(draft.scheduledAt!))} WIB · privat</p>
+            <p className="compact-help">Tayang {wib.format(new Date(draft.scheduledAt!))} WIB</p>
             <p className="result-caption">{draft.caption}</p>
             {job?.billing?.account && <p className="compact-help">Kredit Flow dari <b>{job.billing.account}</b>{Number.isFinite(job.creditsCharged ?? job.billing.charged) ? ` · ${job.creditsCharged ?? job.billing.charged} kredit` : ''}{flowLink(job.billing.projectUrl) && <> · <a className="text-link" href={flowLink(job.billing.projectUrl)} target="_blank" rel="noopener noreferrer">Buka di Flow</a></>}</p>}
             {job?.error && <p role="alert"><code>{job.error}</code></p>}
@@ -200,17 +200,6 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
         </article>;
       })}
     </section>
-    <details className="work-card">
-      <summary>Unggah video manual</summary>
-      <p>Unggah hasil render Flow atau MP4 lain ke draft untuk ditinjau.</p>
-      <form className="form-grid" onSubmit={upload}>
-        <label>Draft<select name="target" required defaultValue=""><option value="">Pilih draft</option>{drafts.map(draft => <option key={draft.id} value={draft.id}>{draft.brief.title}</option>)}</select></label>
-        <label>File video<input type="file" name="file" required accept={videoTypes.join(',')}/></label>
-        <button className="btn btn-dark" disabled={!assets || busy || rendering || !drafts.length}>Simpan video ke draft</button>
-      </form>
-      {notice && <p role="status">{notice}</p>}
-      {visible?.map(asset => <article className="work-card" key={asset.id}><Preview asset={asset}/></article>)}
-    </details>
   </>;
 
   if (review) return <>

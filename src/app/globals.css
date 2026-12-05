@@ -339,7 +339,7 @@ button.thumb:hover .thumb-play{transform:scale(1.08)}
 
 /* Hub (Lainnya) */
 .hub{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px}
-.hub-link{display:flex;align-items:center;gap:14px;padding:16px;border-radius:var(--radius);background:var(--surface);border:1px solid var(--line);box-shadow:var(--shadow);min-width:0;animation:rise-in .45s var(--ease) both;animation-delay:calc(var(--i,0) * 40ms);transition:transform .25s var(--ease),border-color .25s var(--ease)}
+.hub-link{display:flex;align-items:center;gap:14px;padding:16px;border-radius:var(--radius);background:var(--surface);border:1px solid var(--line);box-shadow:var(--shadow);min-width:0;animation:rise-in .45s var(--ease) backwards;animation-delay:calc(var(--i,0) * 40ms);transition:transform .25s var(--ease),border-color .25s var(--ease)}
 .hub-link:hover{transform:translateY(-2px);border-color:var(--line-strong)}
 .hub-link .stat-icon{background:var(--accent-soft);color:var(--accent-text)}
 .hub-link strong{display:block;font-size:15px;white-space:nowrap}
@@ -1119,3 +1119,71 @@ button.status-chip{cursor:pointer;color:inherit;font-family:inherit}
 .trend-chip.is-off{opacity:.45;text-decoration:line-through}
 .trend-sources{margin-top:8px;overflow-wrap:anywhere}
 #trend-heading svg{vertical-align:-3px;margin-right:4px}
+
+/* ---------- Motion: dashboard (member & admin) ---------- */
+/* Cards rise in one after another when a page opens. "backwards" only holds the start frame during the delay,
+   so hover lifts still work afterwards. */
+.page>:not(.page-head,dialog){animation:rise-in .5s var(--ease) backwards}
+.page>:not(dialog):nth-child(3){animation-delay:50ms}.page>:not(dialog):nth-child(4){animation-delay:100ms}.page>:not(dialog):nth-child(5){animation-delay:150ms}
+.page>:not(dialog):nth-child(6){animation-delay:200ms}.page>:not(dialog):nth-child(7){animation-delay:250ms}.page>:not(dialog):nth-child(n+8){animation-delay:300ms}
+.work-stats>.stat,.steps>.step,.ai-team-grid>.ai-worker,.hscroll>.vcard{animation:rise-in .5s var(--ease) backwards}
+.work-stats>:nth-child(2),.steps>:nth-child(2),.ai-team-grid>:nth-child(2),.hscroll>:nth-child(2){animation-delay:80ms}
+.work-stats>:nth-child(3),.steps>:nth-child(3),.ai-team-grid>:nth-child(3),.hscroll>:nth-child(3){animation-delay:160ms}
+.ai-team-grid>:nth-child(4),.hscroll>:nth-child(4){animation-delay:240ms}
+.ai-team-grid>:nth-child(n+5),.hscroll>:nth-child(n+5){animation-delay:300ms}
+.stat,.step,.ai-worker,.aff-tile{transition:transform .25s var(--ease),box-shadow .25s var(--ease),border-color .25s var(--ease)}
+.stat-icon{transition:transform .3s var(--ease)}
+.side-link svg{transition:transform .25s var(--ease)}
+@media (hover:hover){
+  .stat:hover,.step:hover{transform:translateY(-3px);box-shadow:0 14px 32px -12px rgba(24,26,31,.22)}
+  .stat:hover .stat-icon{transform:rotate(-6deg) scale(1.06)}
+  .ai-worker:hover,.aff-tile:hover{transform:translateY(-2px);border-color:var(--line-strong)}
+  .side-link:hover svg{transform:translateX(2px) scale(1.06)}
+  .btn-primary:hover{transform:translateY(-1px);box-shadow:0 10px 22px -10px rgba(255,90,0,.75)}
+}
+.welcome::after{animation:glow-drift 9s ease-in-out infinite alternate}
+.welcome-art svg{animation:bob 7s ease-in-out infinite}
+@keyframes glow-drift{to{transform:translate(-70px,50px) scale(1.18)}}
+/* Loading placeholders while the workspace is fetched */
+.skeleton-page{display:grid;gap:14px}
+.skel-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.skel{display:block;height:92px;border-radius:var(--radius);background:linear-gradient(90deg,var(--surface-2) 25%,var(--surface) 50%,var(--surface-2) 75%);background-size:200% 100%;animation:shimmer 1.4s linear infinite}
+.skel-hero{height:170px;border-radius:20px}
+.skel-card{height:210px}
+@keyframes shimmer{from{background-position:100% 0}to{background-position:-100% 0}}
+.work-card>.integration-row:first-child{padding-top:0}
+
+/* ---------- Motion: landing page ---------- */
+.lp-progress{position:fixed;top:0;left:0;right:0;height:3px;z-index:60;pointer-events:none;background:linear-gradient(90deg,var(--orange),#FFB020);transform:scaleX(0);transform-origin:0 50%}
+.lp-aurora{position:absolute;left:50%;top:-150px;width:100vw;height:780px;transform:translateX(-50%);overflow:hidden;pointer-events:none;z-index:-1;
+  -webkit-mask-image:linear-gradient(#000 50%,transparent);mask-image:linear-gradient(#000 50%,transparent)}
+.lp-aurora i{position:absolute;border-radius:50%;filter:blur(80px);opacity:.5}
+.lp-aurora i:nth-child(1){width:520px;height:520px;left:6%;top:90px;background:color-mix(in srgb,var(--orange) 42%,transparent);animation:aurora-a 18s ease-in-out infinite alternate}
+.lp-aurora i:nth-child(2){width:440px;height:440px;right:4%;top:30px;background:color-mix(in srgb,#FFB020 36%,transparent);animation:aurora-b 22s ease-in-out infinite alternate}
+.lp-aurora i:nth-child(3){width:380px;height:380px;left:40%;top:300px;background:color-mix(in srgb,#FF3D6E 20%,transparent);animation:aurora-a 26s -8s ease-in-out infinite alternate-reverse}
+@keyframes aurora-a{to{transform:translate(130px,70px) scale(1.15)}}
+@keyframes aurora-b{to{transform:translate(-150px,90px) scale(.88)}}
+/* Hero CTA: a soft light passes over the button now and then */
+.lp-cta .btn-primary{position:relative;overflow:hidden}
+.lp-cta .btn-primary::after{content:"";position:absolute;top:0;bottom:0;left:-60%;width:40%;background:linear-gradient(100deg,transparent,rgba(255,255,255,.5),transparent);transform:skewX(-20deg);animation:shine 5s 1.6s ease-in-out infinite;pointer-events:none}
+@keyframes shine{0%,72%{left:-60%}100%{left:130%}}
+/* Feature cards tilt toward the pointer with a light that follows it (set up by landing-motion.tsx) */
+.lp .tilt{position:relative}
+.lp .tilt::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;opacity:0;transition:opacity .3s var(--ease);
+  background:radial-gradient(420px circle at var(--mx,50%) var(--my,50%),color-mix(in srgb,var(--orange) 14%,transparent),transparent 45%)}
+.lp .tilt[data-hover]::after{opacity:1}
+.js .lp .reveal.is-visible.tilt{transform:perspective(900px) rotateX(var(--rx,0deg)) rotateY(var(--ry,0deg))}
+.js .lp .reveal.is-visible.tilt[data-touched]{transition:transform .45s var(--ease),box-shadow .35s var(--ease),opacity .8s var(--ease);transition-delay:0s}
+.js .lp .reveal.is-visible.tilt[data-hover]{transform:perspective(900px) rotateX(var(--rx,0deg)) rotateY(var(--ry,0deg)) translateY(-4px);box-shadow:var(--shadow-lg);transition-duration:.15s,.35s,.8s}
+@media (max-width:760px){
+  .lp-aurora{top:-110px;height:620px}
+  .lp-aurora i{filter:blur(60px);opacity:.42}
+  .lp-aurora i:nth-child(1){width:300px;height:300px;left:-70px;top:70px}
+  .lp-aurora i:nth-child(2){width:260px;height:260px;right:-60px;top:20px}
+  .lp-aurora i:nth-child(3){width:240px;height:240px;left:30%;top:260px}
+  .skel-row{gap:10px}
+}
+@media (prefers-reduced-motion:reduce){
+  .lp-aurora i,.welcome::after,.welcome-art svg,.lp-cta .btn-primary::after,.skel{animation:none!important}
+  .page>:not(dialog),.work-stats>.stat,.steps>.step,.ai-team-grid>.ai-worker,.hscroll>.vcard{animation:none!important}
+}
