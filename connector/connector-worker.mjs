@@ -112,6 +112,43 @@ export function createWorker(options = {}) {
     } finally { posting--; }
   }
 
+  // VISUAL CHECK of a culinary review (Review kuliner): the server judges stills of every shot against the character
+  // (lib/food-qc); up to four rejected shots are rendered once more, in the same Flow project, and checked again.
+  // Never stops a delivery: when the check is not possible the video goes on unchecked, and a video whose shots still
+  // fail is delivered with the result, so the server holds it for the owner instead of posting it.
+  async function qualityPass(job, profile, rendered, clips) {
+    const check = async items => {
+      const form = new FormData();
+      for (const item of items) { form.append("clip", new Blob([item.bytes], { type: "video/mp4" }), "clip.mp4"); form.append("index", String(item.index)); }
+      const response = await fetch(base() + "/api/connector/qc", { method: "POST", headers: { authorization: basic(), "x-asko-job": job.id }, body: form,
+        signal: AbortSignal.timeout(180_000), redirect: "error" });
+      const result = await response.json().catch(() => undefined);
+      return response.ok && result?.checked === true && Array.isArray(result.shots) ? result : undefined;
+    };
+    const failedOf = result => result.shots.filter(shot => shot?.ok === false && Number.isInteger(shot.index))
+      .map(shot => ({ index: shot.index, problems: Array.isArray(shot.problems) ? shot.problems.map(String).slice(0, 3) : [] }));
+    const first = await check(clips.map((clip, index) => ({ index, bytes: clip.bytes }))).catch(() => undefined);
+    if (!first) return { qc: { checked: false, failed: [], retaken: [] } };
+    let failed = failedOf(first);
+    const retaken = [];
+    let billing;
+    if (failed.length && failed.length <= 4 && config.retake) {
+      try {
+        const again = await config.retake(job, rendered.renderedOn ?? profile, failed);
+        billing = again?.billing;
+        const fresh = (again?.clips ?? []).filter(clip => Number.isInteger(clip.index) && clips[clip.index] && clip.bytes?.length);
+        for (const clip of fresh) { clips[clip.index] = { ...clips[clip.index], bytes: clip.bytes }; retaken.push(clip.index); }
+        if (fresh.length) {
+          const second = await check(fresh.map(clip => ({ index: clip.index, bytes: clip.bytes }))).catch(() => undefined);
+          const passed = new Set(second ? second.shots.filter(shot => shot?.ok !== false).map(shot => shot.index) : []);
+          const failedAgain = new Map(second ? failedOf(second).map(shot => [shot.index, shot]) : []);
+          failed = failed.filter(shot => !passed.has(shot.index)).map(shot => failedAgain.get(shot.index) ?? shot);
+        }
+      } catch (error) { state.lastError = "retake: " + String(error?.message ?? "failed").slice(0, 60); }
+    }
+    return { qc: { checked: true, failed, retaken }, billing };
+  }
+
   // Runs one claim-to-deliver cycle. Returns a short outcome so callers and tests can assert on it.
   async function tick() {
     if (state.busy) return { outcome: "busy" };
@@ -150,14 +187,20 @@ export function createWorker(options = {}) {
         const clips = Array.isArray(rendered) ? rendered : rendered?.clips;
         // A video is made of at most 4 clips (3 joins), a culinary review of 9 (one per shot).
         if (!Array.isArray(clips) || clips.length < 1 || clips.length > 9) throw Object.assign(new Error("invalid_clips"), { fail: true });
+        // Only a culinary review is checked (its nine shots must show the same creator); other videos go straight on.
+        const quality = !Array.isArray(rendered) && rendered?.plan === "Review kuliner" ? await qualityPass(job, profile, rendered, clips) : undefined;
         const form = new FormData();
         for (const clip of clips) {
           form.append("clip", new Blob([clip.bytes], { type: "video/mp4" }), "clip.mp4");
           form.append("duration", String(clip.duration));
         }
         // The real credit charge, as Flow reported it, travels with the clips so the server can bill from it.
-        const billing = Array.isArray(rendered) ? undefined : rendered?.billing;
-        if (billing) form.append("billing", JSON.stringify(billing));
+        const first = Array.isArray(rendered) ? undefined : rendered?.billing;
+        // Credits a retake spent are added to the same bill, so the record matches what left the Flow account.
+        const billing = first && quality?.billing ? { ...first, charged: (first.charged ?? 0) + (quality.billing.charged ?? 0),
+          scenes: [...(first.scenes ?? []), ...(quality.billing.scenes ?? [])], retakes: quality.billing.charged ?? 0 } : first;
+        if (billing) form.append("billing", JSON.stringify(quality ? { ...billing, qc: quality.qc } : billing));
+        if (quality) form.append("qc", JSON.stringify(quality.qc));
         const response = await fetch(base() + "/api/connector/deliver", {
           method: "POST", headers: { authorization: basic(), "x-asko-job": job.id }, body: form,
           signal: AbortSignal.timeout(300_000), redirect: "error",

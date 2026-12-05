@@ -9,7 +9,7 @@
 //  - the price IS said (unlike the yellow-cart personas): it is the outlet's real price, typed by the owner;
 //  - the creator speaks in the dialect of their profile (e.g. medhok Jawa Timuran), honest, never over the top;
 //  - the server adds the hook text, subtitles, the CTA banner, transitions and a soft backsound afterwards.
-import { flowCredits, speechSeconds } from "./flow-prompt.mjs";
+import { criticalRules, flowCredits, speechSeconds } from "./flow-prompt.mjs";
 
 export const FOOD_PLAN = "Review kuliner";
 
@@ -170,7 +170,7 @@ export function buildFoodReview(brief, options = {}) {
       realism,
       `Sound: ${member.possessive} own voice and the real sounds of the stall, no music, no narrator.`,
       `${c.subjectCap} finishes the sentence before the clip ends, and is silent for the last half second.`,
-      "Do not change the face, clothes colours or accessories; no cartoon style; no overacting.",
+      criticalRules(look, "No overacting; the reaction to the food is honest and natural."),
     ].join(" ").replace(/\s+/g, " ").trim(),
   }));
   const duration = scenes.reduce((sum, scene) => sum + scene.duration, 0);

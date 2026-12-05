@@ -60,7 +60,8 @@ export function createRenderer(options = {}) {
     return JSON.parse(response.content[0].text);
   }
 
-  async function render(job, profile) {
+  // The scenes of a job, as render and retake both need them (the same plan, so a retaken shot matches its slot).
+  function planFor(job) {
     if (!job?.brief) throw fail("brief_missing");
     const duration = Number(job.duration);
     // A culinary review (Review kuliner) has its own fixed nine shots, each as long as its sentence.
@@ -83,6 +84,60 @@ export function createRenderer(options = {}) {
     const sceneCredits = scene => flowCredits(scene.duration, resolution);
     const needed = scenes.reduce((sum, scene) => sum + sceneCredits(scene), 0);
     if (scenes.length > (food ? maxFoodClips : maxClipsPerVideo)) throw fail("too_many_scenes");
+    return { food, resolution, planned, scenes, sceneCredits, needed };
+  }
+
+  const sceneJob = (scene, resolution, prompt, maxCredits) => ({
+    type: "video", model: scene.model, aspect_ratio: scene.aspect_ratio, resolution,
+    duration: scene.duration, variants: 1, max_credits: maxCredits, retries: 0,
+    ...(includeReferences && scene.reference_images ? { reference_images: scene.reference_images } : {}),
+    technique: scene.technique, on_screen_text: false, prompt,
+  });
+
+  // RETAKE of shots a visual check rejected (Review kuliner): only those shots, once, in the same Flow project, with
+  // the reason added to their prompt. Returns the new clips by shot index; a shot that fails again is left out (the
+  // caller keeps the first take). Every credit Flow charged is in `billing`.
+  async function retake(job, profile, shots) {
+    const { resolution, scenes, sceneCredits } = planFor(job);
+    const wanted = (Array.isArray(shots) ? shots : []).filter(shot => Number.isInteger(shot?.index) && scenes[shot.index]).slice(0, 4);
+    if (!wanted.length) return { clips: [], billing: { scenes: [], estimated: 0, charged: 0 } };
+    const needed = wanted.reduce((sum, shot) => sum + sceneCredits(scenes[shot.index]), 0);
+    const client = await connect(settings, profile);
+    try {
+      const { flow } = await callTool(client, "flow_status");
+      if (!flow?.signedIn || !flow?.inProject) throw fail("flow_not_ready");
+      if (!Number.isFinite(flow.credits_remaining) || flow.credits_remaining < needed) throw fail("insufficient_credits");
+      const reason = shot => (Array.isArray(shot.problems) && shot.problems.length ? shot.problems.join("; ") : "the presenter did not match the reference").slice(0, 200);
+      const queued = await callTool(client, "flow_generate", { project: "AsKO-" + job.id.slice(0, 8), scenes: wanted.map(shot => {
+        const scene = scenes[shot.index];
+        return sceneJob(scene, resolution, scene.prompt + " RETAKE: the previous take was rejected because: " + reason(shot)
+          + ". Fix exactly that and keep everything else as described.", sceneCredits(scene));
+      }) });
+      const ids = (queued?.jobs ?? []).map(item => item.id).filter(Boolean);
+      if (ids.length !== wanted.length) throw fail("flow_queue_failed");
+      let state;
+      for (let attempt = 0; attempt < settings.attempts; attempt++) {
+        state = await callTool(client, "flow_wait", { job_ids: ids, timeout_seconds: settings.waitSeconds });
+        if (state?.finished) break;
+      }
+      const byId = new Map((Array.isArray(state?.jobs) ? state.jobs : []).filter(item => item?.id).map(item => [item.id, item]));
+      const clips = [];
+      const billing = [];
+      for (const [n, shot] of wanted.entries()) {
+        const item = byId.get(ids[n]);
+        const scene = scenes[shot.index];
+        billing.push({ scene: shot.index + 1, seconds: scene.duration, estimated: sceneCredits(scene),
+          charged: Number.isFinite(item?.credits) ? item.credits : null, retake: true, status: item?.status ?? "missing" });
+        const file = item?.status === "done" ? (item.files ?? []).find(name => /\.(mp4|mov)$/i.test(name)) : undefined;
+        const bytes = file ? new Uint8Array(await readFile(file).catch(() => Buffer.alloc(0))) : undefined;
+        if (bytes?.length) clips.push({ index: shot.index, bytes, duration: scene.duration, file });
+      }
+      return { clips, billing: { scenes: billing, estimated: needed, charged: billing.reduce((sum, item) => sum + (item.charged ?? 0), 0) } };
+    } finally { await client.close().catch(() => {}); }
+  }
+
+  async function render(job, profile) {
+    const { food, resolution, planned, scenes, sceneCredits, needed } = planFor(job);
     const client = await connect(settings, profile);
     try {
       // Read the balance first: a job must not start if the account cannot pay for the whole video.
@@ -227,7 +282,7 @@ export function createRenderer(options = {}) {
   }
 
   function configure(values) { Object.assign(settings, values); }
-  return { render, renderImage, configure, settings };
+  return { render, retake, renderImage, configure, settings };
 }
 
 export async function readRenderSettings(file) {

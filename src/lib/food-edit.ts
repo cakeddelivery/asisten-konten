@@ -103,7 +103,7 @@ export async function assembleFoodReview(clips: Buffer[], edit: FoodEdit, insert
     };
     const pictures: Partial<Record<'outlet' | 'product', string>> = {};
     for (const kind of ['outlet', 'product'] as const) {
-      if (inserts[kind]?.length) { pictures[kind] = `insert-${kind}`; await writeFile(join(dir, pictures[kind]!), inserts[kind]!); }
+      if (inserts[kind]?.length) { pictures[kind] = `insert-${kind}`; await writeFile(join(/*turbopackIgnore: true*/ dir, pictures[kind]!), inserts[kind]!); }
     }
     const encode = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-threads', '2', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-ac', '2', '-ar', '48000'];
     const frame = `scale=${W}:${H}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30`;

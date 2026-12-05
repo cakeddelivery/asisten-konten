@@ -3,6 +3,7 @@ import { connectorAuthorized } from '@/lib/connector-token';
 import { maxTikTokVideoBytes } from '@/lib/tiktok-video';
 import { DeliveryError, deliverConnectorJob } from '@/lib/connector-deliver';
 import { recordBilling } from '@/lib/connector-jobs';
+import { parseQcSummary } from '@/lib/food-qc';
 
 // Called by the local Flow connector once a job's clips are rendered. The connector sends only the clips:
 // caption, schedule and duration come from the stored draft, never from the request body.
@@ -47,7 +48,10 @@ export async function POST(request: Request) {
       const billing = typeof billingText === 'string' && billingText.length < 20_000 ? JSON.parse(billingText) : undefined;
       if (billing && typeof billing === 'object' && !Array.isArray(billing)) recordBilling(jobId, billing);
     } catch { /* kept going on purpose: the clips matter more than the billing note */ }
-    const result = await deliverConnectorJob(jobId, bytes.map((buffer, index) => ({ bytes: Buffer.from(buffer), duration: durations[index] })));
+    // The visual check's outcome (culinary review only): shots that still failed after a retake hold the video.
+    let qc;
+    try { const text = form.get('qc'); qc = typeof text === 'string' && text.length < 20_000 ? parseQcSummary(JSON.parse(text)) : undefined; } catch { qc = undefined; }
+    const result = await deliverConnectorJob(jobId, bytes.map((buffer, index) => ({ bytes: Buffer.from(buffer), duration: durations[index] })), qc);
     return reply(result, 202);
   } catch (error) {
     if (error instanceof DeliveryError) return reply({ code: error.message }, error.status);

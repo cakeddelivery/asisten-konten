@@ -6,7 +6,7 @@ import { flowClipDurations } from '@/lib/domain';
 import { autoEnqueueScheduledDrafts } from '@/lib/production-scheduler';
 import { ensureScheduledConnectorJob } from '@/lib/connector-jobs';
 import { productionConfigForDraft } from '@/lib/connector-deliver';
-import { retryBrowserPost } from '@/lib/tiktok-direct-queue';
+import { approveHeldPost, retryBrowserPost } from '@/lib/tiktok-direct-queue';
 
 function gate(request: Request) {
   if (accessMode() !== 'private') return denied(503);
@@ -24,6 +24,11 @@ export async function POST(request: Request) {
   if (!context) return Response.json({code: 'draft_not_found'}, {status: 404, headers: privateHeaders});
   if (!context.draft.scheduledAt) return Response.json({code: 'draft_schedule_required'}, {status: 409, headers: privateHeaders});
   // "Coba posting lagi": a finished video whose post through the connector's Chrome stopped is posted again now.
+  // "Setujui & posting": a culinary review held by its quality check is posted after the owner watched it.
+  if (body?.approvePost === true) {
+    try { return approveHeldPost(draftId) ? Response.json({ ok: true }, {headers: privateHeaders}) : Response.json({code: 'post_not_held'}, {status: 409, headers: privateHeaders}); }
+    catch { return Response.json({code: 'production_schedule_unavailable'}, {status: 503, headers: privateHeaders}); }
+  }
   if (body?.retryPost === true) {
     try { return retryBrowserPost(draftId) ? Response.json({ ok: true }, {headers: privateHeaders}) : Response.json({code: 'post_not_retryable'}, {status: 409, headers: privateHeaders}); }
     catch { return Response.json({code: 'production_schedule_unavailable'}, {status: 503, headers: privateHeaders}); }

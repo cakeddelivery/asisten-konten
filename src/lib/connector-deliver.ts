@@ -11,12 +11,13 @@ import { enqueueDirectJob } from './tiktok-direct-queue';
 import { moveLateDraft } from './production-scheduler';
 import { workspaceSchema } from './workspace-data';
 import { nextRecommendedSlot } from './domain';
-import { activeCharacter } from './characters';
+import { activeCharacter, characterImage } from './characters';
+import { checkFoodClips, qcNote, type QcAsk, type QcResult, type QcSummary } from './food-qc';
 import { profileForDraft } from './profiles';
 import { activeBackground, mediaImage, productPhotos } from './media';
 import { foodPlan } from './food-plan';
 import { assembleFoodReview, type FoodInserts } from './food-edit';
-import { ADMIN_SPACE } from './gemini';
+import { ADMIN_SPACE, GeminiError, geminiConnected, geminiText } from './gemini';
 import { isBrowserAccount } from './browser-tiktok';
 import { activeTikTokAccountId } from './tiktok';
 
@@ -144,7 +145,32 @@ function foodInserts(draft: NonNullable<ReturnType<typeof readDraft>>): FoodInse
 
 // Assembles the clips with the persona's edit style and queues the post for the draft's own schedule.
 // Returns when the job is safely stored; the TikTok worker publishes it at the scheduled time.
-export async function deliverConnectorJob(jobId: string, clips: Clip[]) {
+// QC of a culinary review's shots (see lib/food-qc), asked by the connector before it delivers, so it can render a
+// rejected shot again while the Flow project is still open. Shots replaced by the owner's photos are not judged.
+// Without Gemini, or when Gemini fails, nothing is checked and the video goes on as before.
+export async function qualityCheckJob(jobId: string, clips: { index: number; bytes: Buffer }[], ask?: QcAsk): Promise<QcResult> {
+  const job = getConnectorJob(jobId);
+  if (!job) throw new DeliveryError('not_found', 404);
+  if (job.state !== 'claimed' && job.state !== 'running') throw new DeliveryError('job_not_claimed', 409);
+  const draft = readDraft(job.draftId);
+  if (!draft) throw new DeliveryError('draft_not_found', 404);
+  const brief = briefForDraft(job.draftId);
+  const food = foodPlan(brief, resolutionForDraft(job.draftId) === '360p' ? '360p' : '720p');
+  if (!food) return { checked: false, reason: 'not_food_review' };
+  const write: QcAsk | undefined = ask ?? (geminiConnected(ADMIN_SPACE)
+    ? async request => (await geminiText(ADMIN_SPACE, { ...request, json: true, temperature: 0 })).text : undefined);
+  if (!write) return { checked: false, reason: 'gemini_not_connected' };
+  const inserts = foodInserts(draft);
+  const skip = food.edit.shots.flatMap((shot, index) => shot.insert && inserts[shot.insert] ? [index] : []);
+  const character = (() => { try { return activeCharacter(ADMIN_SPACE, draft.profileId ?? 'main'); } catch { return undefined; } })();
+  const photo = character ? (() => { try { return characterImage(ADMIN_SPACE, character.id); } catch { return undefined; } })() : undefined;
+  try {
+    return await checkFoodClips({ look: brief?.characterLook ?? '', reference: photo ? { mimeType: photo.mime, data: photo.bytes } : undefined,
+      shots: food.edit.shots, clips, skip }, write);
+  } catch (error) { return { checked: false, reason: error instanceof GeminiError ? error.code : 'qc_unavailable' }; }
+}
+
+export async function deliverConnectorJob(jobId: string, clips: Clip[], qc?: QcSummary) {
   const job = getConnectorJob(jobId);
   if (!job) throw new DeliveryError('not_found', 404);
   if (job.state !== 'claimed' && job.state !== 'running') throw new DeliveryError('job_not_claimed', 409);
@@ -171,21 +197,24 @@ export async function deliverConnectorJob(jobId: string, clips: Clip[]) {
   // Ready long after its time: posted at the profile's next posting time instead of right now.
   const moved = moveLateDraft(job.draftId);
   const due = Date.parse(moved ?? draft.scheduledAt);
+  // A culinary review whose shots still failed QC after the connector's retake is held for the owner: it is stored
+  // with the reason and posted only when the owner says so ("Setujui & posting" in the PC status).
+  const held = food && qc?.checked && qc.failed.length ? qcNote(qc) : undefined;
   const caption = cleanCaption(draft.caption);
   if (!caption.trim() || caption.length > 2200) throw new DeliveryError('invalid_caption', 422);
   const id = randomUUID();
   // An account signed in to a connector's Chrome window: the connector posts it there through TikTok Studio at `due`.
   const target = draft.tiktokAccountId ?? activeTikTokAccountId();
   if (isBrowserAccount(target)) {
-    if (!enqueueDirectJob(id, target, caption, due, duration, Buffer.from(video), job.draftId, target)) throw new DeliveryError('schedule_conflict', 409);
+    if (!enqueueDirectJob(id, target, caption, due, duration, Buffer.from(video), job.draftId, target, held)) throw new DeliveryError('schedule_conflict', 409);
     completeConnectorJob(jobId);
-    return { id, due, duration };
+    return { id, due, duration, held: !!held };
   }
   const creator = await directPostCreator(draft.tiktokAccountId).catch(() => undefined);
   if (!creator) throw new DeliveryError('creator_unavailable', 409);
   if (!creator.allowPrivate || duration > creator.maxDuration) throw new DeliveryError('creator_options_changed', 409);
-  const stored = enqueueDirectJob(id, creator.account.accountId, caption, due, duration, Buffer.from(video),job.draftId,draft.tiktokAccountId);
+  const stored = enqueueDirectJob(id, creator.account.accountId, caption, due, duration, Buffer.from(video),job.draftId,draft.tiktokAccountId, held);
   if (!stored) throw new DeliveryError('schedule_conflict', 409);
   completeConnectorJob(jobId);
-  return { id, due, duration };
+  return { id, due, duration, held: !!held };
 }

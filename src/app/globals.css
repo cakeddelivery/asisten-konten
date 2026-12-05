@@ -1034,6 +1034,8 @@ button.status-chip{cursor:pointer;color:inherit;font-family:inherit}
 .pc-install{display:grid;gap:8px;padding:12px;border-radius:16px;background:var(--surface);border:1px solid var(--line)}
 .pc-install .btn{justify-content:center}
 .pc-install ol{margin:0;padding-left:18px;display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.pc-held{display:grid;gap:6px;padding:10px 12px;border-radius:14px;background:var(--surface);border:1px solid var(--line)}
+.pc-held .compact-help{margin:0}
 .pc-pop-list{display:grid;gap:6px;padding-top:8px;border-top:1px solid var(--line);font-size:13px}
 .pc-pop-list p{display:flex;justify-content:space-between;gap:10px;margin:0;min-width:0}
 .pc-pop-list p span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
