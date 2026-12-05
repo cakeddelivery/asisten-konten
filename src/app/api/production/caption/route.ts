@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { accountRequest, reply } from '@/lib/account-request';
 import { aiCaption, aiCopywriterConfigured, aiVideoDirection, type Writer } from '@/lib/ai-copywriter';
 import { contentCaption } from '@/lib/content-caption';
+import { activeTrends } from '@/lib/trend-store';
 import { GeminiError, browserMode, geminiConnected, geminiMessages, geminiText, spaceOf } from '@/lib/gemini';
 
 const input = z.object({
@@ -42,9 +43,11 @@ export async function POST(request: Request) {
     };
   } else if (account.role === 'super_admin' && aiCopywriterConfigured()) write = undefined; // the default writer
   else write = async () => undefined;
-  const [ai, direction] = await Promise.all([aiCaption(brief, brief.product, write), aiVideoDirection(brief, brief.product, write)]);
+  // This month's viral words (optional, at most one per text) for writers that run here; the browser asks for them itself.
+  const trends = activeTrends();
+  const [ai, direction] = await Promise.all([aiCaption(brief, brief.product, write, { trends }), aiVideoDirection(brief, brief.product, write, { trends })]);
   const fallback = contentCaption({ ...brief, duration: '10', restrictions: brief.restrictions ?? '', cadence: '-' } as Parameters<typeof contentCaption>[0],
-    brief.product ? { id: '00000000-0000-4000-8000-000000000000', persona: 'SELLER', name: brief.product.name, knowledge: brief.product.knowledge,
+    brief.product ? { id: '00000000-0000-4000-8000-000000000000', persona: brief.persona, name: brief.product.name, knowledge: brief.product.knowledge,
       category: brief.product.category ?? '', target: '', shopId: '', weight: 0 } : undefined);
   return reply({ caption: ai ?? fallback, direction, source: ai ? source : 'template',
     ...(inBrowser ? { code: 'browser' } : problem ? { code: problem.code, message: geminiMessages[problem.code] } : {}) });

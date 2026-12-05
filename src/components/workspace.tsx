@@ -21,6 +21,7 @@ import { AdminUsers } from './admin-users';
 import { AdminReports } from './admin-reports';
 import { BrandingKit } from './branding-kit';
 import { GeminiSettings } from './gemini-settings';
+import { TrendWords } from './trend-words';
 import { captionInBrowser, geminiErrorMessage } from '@/lib/gemini-browser';
 import { AccountMenu } from './account-menu';
 import { TikTokShopSettings } from './tiktok-shop-settings';
@@ -671,6 +672,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
         </>}
         {settingsTab==='gemini'&&<>
           {privateMode && <GeminiSettings/>}
+          {superAdmin && <TrendWords/>}
         </>}
         {settingsTab==='tiktok'&&<>
           {!ops && privateMode && <section className="work-card"><h2>TikTok & produksi otomatis</h2><p>Koneksi akun TikTok, render video lewat Google Flow, dan posting otomatis untuk akun Anda diaktifkan oleh admin Asiko. Hubungi admin lewat WhatsApp yang terdaftar untuk mengaktifkannya.</p></section>}

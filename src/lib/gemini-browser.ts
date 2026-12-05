@@ -4,6 +4,7 @@ import { aiCaption, aiVideoDirection, type AiDirection, type Writer } from './ai
 import { ideasPrompt, ideasSystem, parseIdeas, type IdeaInput } from './ai-ideas';
 import { cleanLook, lookPrompt, portraitPrompt, settingPrompt, type Gender } from './ai-prompts';
 import { teamPortraitPrompt } from './ai-team';
+import { parseTrendWords, trendPrompt, trendSystem, type TrendWord } from './trend-words';
 import { GeminiError, geminiMessages, generateImage, generateText, listModels } from './gemini-core';
 
 type Settings = { key: string; textModel: string; imageModel: string };
@@ -39,8 +40,30 @@ export async function captionInBrowser(brief: Parameters<typeof aiCaption>[0], p
   const s = await settings();
   let problem: unknown;
   const write = writer(s, error => { problem = error; });
-  const [caption, direction] = await Promise.all([aiCaption(brief, product, write), aiVideoDirection(brief, product, write)]);
+  const trends = await activeTrendWords();
+  const [caption, direction] = await Promise.all([aiCaption(brief, product, write, { trends }), aiVideoDirection(brief, product, write, { trends })]);
   return { caption, direction: direction as AiDirection | undefined, problem };
+}
+
+// This month's viral words as the server keeps them (empty when there are none or the server cannot be reached).
+async function activeTrendWords(): Promise<TrendWord[]> {
+  try {
+    const value = await fetch('/api/ai/trends', { cache: 'no-store' }).then(r => r.json()) as { words?: TrendWord[]; active?: string[] };
+    const active = new Set((value.active ?? []).map(word => word.toLowerCase()));
+    return (value.words ?? []).filter(item => active.has(item.word.toLowerCase()));
+  } catch { return []; }
+}
+
+// Kosakata viral: the owner's browser searches Google with Gemini (when the server's location is refused) and the
+// server keeps the list for every writer, Autopilot included.
+export async function trendsInBrowser() {
+  const s = await settings();
+  const answer = await generateText(s.key, s.textModel, { search: true, temperature: 0.4, system: trendSystem, prompt: trendPrompt() });
+  const words = parseTrendWords(answer.text);
+  if (!words.length) throw new GeminiError('unavailable', 'no_words');
+  const saved = await fetch('/api/ai/trends', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ words, sources: answer.sources.slice(0, 8) }) });
+  if (!saved.ok) throw new GeminiError('unavailable', 'save_failed');
+  return words.length;
 }
 
 // Raka: ideas with Google Search.

@@ -20,6 +20,7 @@ import { assembleFoodReview, type FoodInserts } from './food-edit';
 import { ADMIN_SPACE, GeminiError, geminiConnected, geminiText } from './gemini';
 import { isBrowserAccount } from './browser-tiktok';
 import { activeTikTokAccountId } from './tiktok';
+import { productKind } from '../../connector/product-lexicon.mjs';
 
 export class DeliveryError extends Error {
   readonly status: number;
@@ -107,6 +108,11 @@ export function briefForDraft(draftId: string) {
     return draft ? { title: draft.brief.title, goal: draft.brief.goal, audience: draft.brief.audience,
       tone: draft.brief.tone, persona: draft.brief.persona, restrictions: draft.brief.restrictions, cta: draft.brief.cta,
       ...castFor(profile), product: draft.product ? {name:draft.product.name,knowledge:draft.product.knowledge,category:draft.product.category} : undefined,
+      // What KIND of product (drink, food, fashion, service…) decides its words and actions; the draft id keeps the
+      // template choices stable for this video and different from the next one (connector/product-lexicon.mjs).
+      category: draft.product?.category || profile?.category, seed: draftId,
+      kind: productKind({ persona: draft.brief.persona, category: draft.product?.category || profile?.category,
+        name: draft.product?.name ?? draft.brief.title, knowledge: draft.product?.knowledge }),
       // Review kuliner: the outlet's price, name and place, and the creator's dialect (connector/food-review.mjs).
       ...(draft.brief.persona === 'UMKM_OFFLINE' && draft.product?.food ? { food: draft.product.food, dialect: profile?.dialect } : {}),
       direction: draft.direction } : undefined;

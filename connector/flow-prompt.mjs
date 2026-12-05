@@ -14,6 +14,8 @@
 // every spoken line is Indonesian and in quotes. This module does NOT write the no-subtitles rule or the character
 // lock: the pilot appends both to every scene.
 
+import { beatAction, beatLine, ctaLineFor, hookLine, misfit, productKind, wornSlot } from "./product-lexicon.mjs";
+
 export const indonesianRule = 'Everyone speaks INDONESIAN (Bahasa Indonesia), with a natural Indonesian accent.';
 
 // Credits per second for Omni 1.2 Flash at 720p, as the pilot's playbook quotes it: 3/s up to 10 s, then 6/s.
@@ -65,7 +67,8 @@ const hookActions = {
 // its two most telling words at most ("Kopi Susu Aren" -> "Kopi Aren") and the sentence around it stays minimal.
 const shortName = product => {
   const parts = product.split(/\s+/);
-  return parts.length > 2 ? parts.slice(0, 1).concat(parts.slice(-1)).join(' ') : product;
+  // Indonesian puts the head first ("Es Dawet Ayu" -> "Es Dawet", "Nasi Goreng Kampung" -> "Nasi Goreng").
+  return parts.length > 2 ? parts.slice(0, 2).join(' ') : product;
 };
 const hookLines = {
   AFFILIATOR: name => `Tunggu! ${shortName(name)} beda.`,
@@ -73,10 +76,13 @@ const hookLines = {
   SERVICE: () => 'Bantu kamu, sekarang.',
   UMKM_OFFLINE: name => `${shortName(name)}? Baru buka!`,
 };
-function hook(persona, title, member) {
+// The kind of product (lib: product-lexicon) may bring its own hook: a drink is set down with ice rattling, not
+// slammed; a food stall is never called "baru buka" when it is not new.
+function hook(persona, title, member, kind, seed) {
   const product = title || 'produknya';
-  const action = (hookActions[persona] ?? hookActions.SELLER)(member, product);
-  const line = (hookLines[persona] ?? hookLines.SELLER)(product);
+  const own = beatAction(kind, 'hook', { subjectCap: '', possessive: member.possessive }, product);
+  const action = own && persona !== 'SERVICE' ? own : (hookActions[persona] ?? hookActions.SELLER)(member, product);
+  const line = hookLine(kind, persona, shortName(product), seed) ?? (hookLines[persona] ?? hookLines.SELLER)(product);
   return { action, line };
 }
 
@@ -120,7 +126,7 @@ const beatLibrary = {
 const englishInLine = line => /\b(the|and|with|this|that|please|click|check|below|here|your|says|speak)\b/i.test(line);
 const clean = value => String(value ?? '').replace(/\s+/g, ' ').trim();
 const unquote = value => value.replace(/["“”]/g, '');
-const ctaLine = cta => (cta === 'WhatsApp' ? 'Chat WhatsApp di bawah.'
+export const ctaLine = cta => (cta === 'WhatsApp' ? 'Chat WhatsApp di bawah.'
   : cta === 'Website' ? 'Info lengkap di website ya.'
   : cta === 'Lokasi outlet' ? 'Lokasi di bawah, mampir!'
   : cta === 'Reservasi' ? 'Reservasi lewat link bawah.'
@@ -275,13 +281,28 @@ export function colourLocks(look) {
 }
 // The rules a model must not bend, written as one strong block of their own: a soft rule inside a sentence is the
 // first thing a video model drops (e.g. "the boyfriend never appears" still let his shoulder fill the frame).
-export function criticalRules(look, extra = "") {
+// `wears`: the part of the outfit a worn fashion product replaces (then only that part may differ from the reference).
+export function criticalRules(look, extra = "", wears = "") {
   return ["CRITICAL, NON-NEGOTIABLE for the whole clip:",
-    "the presenter is the same person as the reference, with the same face, hair or hijab, clothes and accessories as described, nothing added or removed;",
+    "the presenter's FACE is identical to the reference (highest priority);",
+    wears ? `the presenter wears the product being sold as ${wears}, and keeps every other part of the reference outfit, nothing else added or removed;`
+      : "the presenter has the same hair or hijab, clothes and accessories as the reference and description, nothing added or removed;",
     colourLocks(look),
     "no invented readable text: no captions, no words on signs or packaging that are not described (a logo or print that is part of the described clothes stays as it is);",
     "no cartoon, CGI or plastic skin look; hands have five fingers.",
     extra].filter(Boolean).join(" ");
+}
+
+// WHO is filmed. The FACE comes from the reference with the highest accuracy; the clothes are the reference's, the
+// same in every clip, except a worn fashion product, which the presenter wears instead of that part of the outfit.
+function who(member, look, worn, product, productLook) {
+  const face = `The face must match the reference exactly: the same face shape, eyes, eyebrows, nose, lips, skin tone and age; this matters more than anything else in the shot.`;
+  if (!look && !worn) return `Who: the same ${member.person} as the reference image, the only person on screen. ${face} ${indonesianRule}`;
+  if (!worn) return `Who: one Indonesian ${member.woman}, exactly as described: ${look} ${face} The clothes are exactly those of the reference and the description, identical in every clip. The only person on screen. ${indonesianRule}`;
+  return [`Who: one Indonesian ${member.woman}, the same person as the reference${look ? ' (' + look.replace(/[.\s]*$/, '') + ')' : ''}.`, face,
+    `WARDROBE: in this video ${member.subject} WEARS ${product}, the product being sold, as ${worn.replaces}${productLook ? '; it looks like this: ' + productLook.replace(/[.\s]*$/, '') : ''}.`,
+    `Everything else (${worn.slot === 'hijab' ? 'the rest of the outfit' : 'the hijab or hair, and the rest of the outfit'}) stays as in the reference.`,
+    `The worn product is identical in every clip. The only person on screen. ${indonesianRule}`].join(' ');
 }
 
 // The rule that keeps speech whole, added to every clip.
@@ -312,9 +333,23 @@ export function buildScenes(brief, options = {}) {
   const restrictions = unquote(clean(brief.restrictions)).slice(0, 300);
   const mood = moods.find(([pattern]) => pattern.test(brief.tone ?? ''))?.[1] ?? 'natural and grounded';
   const pace = paceFor(brief, product);
-  const h = hook(persona, product, member);
-  const cta = ctaLine(brief.cta);
-  const beats = plan.beats.map(name => beatLibrary[name](c, product, h, cta));
+  // WHAT IS SOLD decides the words: a drink is "seger" and drunk, food is "enak" and eaten, a service is "rapi"
+  // (connector/product-lexicon.mjs). The server sends the kind; an older server's brief is read here.
+  const kind = typeof brief.kind === 'string' && brief.kind ? brief.kind : productKind({ persona: brief.persona,
+    category: brief.category ?? brief.product?.category, name: brief.product?.name ?? brief.title, knowledge: brief.product?.knowledge });
+  const seed = String(brief.seed ?? product);
+  const h = hook(persona, product, member, kind, seed);
+  const cta = ctaLineFor(kind, brief.cta, seed) ?? ctaLine(brief.cta);
+  const beats = plan.beats.map(name => {
+    const beat = beatLibrary[name](c, product, h, cta);
+    if (name === 'hook' || name === 'cta') return beat;
+    const line = beatLine(kind, name, product, seed);
+    const text = beatAction(kind, name, c, product);
+    // A line for this kind never takes longer to say than the beat's original line, so every plan still fits.
+    return { ...beat, ...(text ? { text } : {}), ...(line && speechSeconds(line) <= speechSeconds(beat.line) ? { line } : {}) };
+  });
+  // FASHION THAT IS WORN: the presenter wears the product being sold, in place of that part of the reference outfit.
+  const worn = wornSlot(kind, brief.product?.name ?? product, brief.product?.knowledge);
   // Creative direction from the AI copywriter (optional): the Indonesian lines it wrote replace the generic
   // ones, beat by beat, so the film talks about THIS product. The timeline, cuts and speech windows stay ours.
   const direction = brief.direction && typeof brief.direction === 'object' ? brief.direction : null;
@@ -330,8 +365,9 @@ export function buildScenes(brief, options = {}) {
   const directed = beats.map(beat => {
     if (beat.sayFirst) return beat; // the hook line is tuned to the product name and stays as written
     const line = aiLine();
-    // Only a line that fits in the beat's own speech window is used, so the tested timeline never breaks.
-    return line && !englishInLine(line) && speechSeconds(line) <= speechSeconds(beat.line) ? { ...beat, line } : beat;
+    // Only a line that fits in the beat's own speech window is used, so the tested timeline never breaks; a line
+    // with a word that does not fit the product (a drink called "bagus") is not used either.
+    return line && !englishInLine(line) && !misfit(line, kind) && speechSeconds(line) <= speechSeconds(beat.line) ? { ...beat, line } : beat;
   });
   // Where the clips are cut follows from the script: every beat gets the time its line needs.
   const clips = planVideo(directed, duration);
@@ -348,9 +384,8 @@ export function buildScenes(brief, options = {}) {
       prompt: [
         `Scene ${clipIndex + 1} of ${clips.length}. One continuous shot.`,
         'SECOND-BY-SECOND TIMELINE, in exactly this order:', timeline(clip.durations, clipBeats, c),
-        look ? `Who: one Indonesian ${member.woman}, exactly as described: ${look} The same person, face and clothes in every clip, the only person on screen. ${indonesianRule}`
-          : `Who: the same ${member.person} as the reference image, the only person on screen. ${indonesianRule}`,
-        criticalRules(look),
+        who(member, look, worn, product, aiProduct || clean(brief.product?.knowledge).slice(0, 240)),
+        criticalRules(worn ? '' : look, '', worn ? worn.replaces : ''),
         `Voice: ${member.subject === 'she' ? 'a woman' : 'a man'} speaking Indonesian, ${pace}.`,
         `Location: ${setting || settingsByPersona[persona] + '.'} Mood: ${mood}.`, realism,
         `Sound: ${member.possessive} real voice and the real sound of the action (the slap, the click, the pour), no music, no narrator.`,
