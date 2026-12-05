@@ -46,7 +46,11 @@ export async function register() {
   setInterval(autopilot, 10 * 60_000).unref();
   // A full copy of the database once a day (lib/db-backup), checked every hour; the first a few minutes after start.
   const { backupDatabase } = await import('./lib/db-backup');
-  const backup = () => { try { backupDatabase(); } catch { console.error('AsKO could not back up the database'); } };
+  // The journal says where each copy went, or why it could not be made (no space, folder not writable…).
+  const backup = () => {
+    try { const file = backupDatabase(); if (file) console.log('AsKO database backup written: ' + file); }
+    catch (error) { console.error('AsKO could not back up the database: ' + (error instanceof Error ? error.message : String(error))); }
+  };
   setTimeout(backup, 5 * 60_000).unref();
   setInterval(backup, 3600_000).unref();
 }

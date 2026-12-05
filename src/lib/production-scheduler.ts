@@ -40,7 +40,7 @@ function readWorkspace(): z.infer<typeof workspaceSchema> | undefined {
 // Failure codes raised before Flow is asked to generate anything, so no credit was spent.
 export const BEFORE_SPEND = new Set(['no_profile', 'flow_not_ready', 'insufficient_credits', 'pilot_not_configured', 'profile_port_missing',
   'brief_missing', 'invalid_duration', 'too_many_scenes', 'render_not_configured', 'draft_not_scheduled', 'server_not_configured', 'stale_claim',
-  'flow_unreachable']);
+  'flow_unreachable', 'flow_ui_changed']);
 // A connector from before flow_unreachable reported the pilot's raw error. Each render starts its own pilot, which
 // attaches to Chrome on its first call (the balance check, before anything is generated), so an attach timeout
 // means nothing was spent either.
@@ -52,6 +52,22 @@ export function spentFailures(jobs: JobLite[]) {
   const latest = new Map<string, JobLite>();
   for (const job of jobs) { const seen = latest.get(job.draftId); if (!seen || job.createdAt > seen.createdAt) latest.set(job.draftId, job); }
   return [...latest.values()].filter(job => job.state === 'failed' && (Number(job.creditsCharged ?? 0) > 0 || !spentNothing(job.error))).map(job => job.draftId);
+}
+
+// A failure that spent nothing is tried again by itself, but not every 5 seconds: after the second failure in a row
+// the wait doubles (30 s, 1 min, 2 min, … at most 15 min), so a fault that keeps coming back (Flow changed its page,
+// a window stays signed out) does not hammer Flow. flow_ui_changed waits from the first failure, since an immediate
+// retry would meet the same page.
+const RETRY_CAP_MS = 15 * 60_000;
+export function retryAt(jobs: (JobLite & { finishedAt?: number | null })[], draftId: string) {
+  const own = jobs.filter(job => job.draftId === draftId).sort((a, b) => b.createdAt - a.createdAt);
+  let failures = 0;
+  while (failures < own.length && own[failures].state === 'failed') failures++;
+  if (!failures) return 0;
+  const last = own[0];
+  const slow = failCode(last.error) === 'flow_ui_changed';
+  const wait = slow ? 2 * 60_000 * 2 ** (failures - 1) : failures >= 2 ? 30_000 * 2 ** (failures - 2) : 0;
+  return wait ? (last.finishedAt ?? last.createdAt) + Math.min(RETRY_CAP_MS, wait) : 0;
 }
 
 // The scheduler's last pass, so the dashboard can tell "nothing to do" from "it is not running". Kept on globalThis:
@@ -81,6 +97,7 @@ export function autoEnqueueScheduledDrafts(now = Date.now()) {
     if (!profile) continue;
     if (!draft.scheduledAt) continue;
     if (queued.has(draft.id)) continue;
+    if (retryAt(jobs, draft.id) > now) continue;
     // A post whose time has passed without a video is moved to the next recommended slot, so a render that was
     // late (PC off, Flow not ready) is made for the next slot instead of never being made at all.
     if (Date.parse(draft.scheduledAt) <= now) {

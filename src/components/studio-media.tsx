@@ -173,7 +173,7 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
       <h2>Produksi otomatis</h2>
       <p role="status" aria-live="polite">{flowStatus === undefined ? 'Memeriksa Flow…' : flowReady ? 'Flow siap · produksi berjalan otomatis' : 'Flow offline · nyalakan PC dan Asiko Connector'}</p>
       {flowStatus?.posting && <p role="note" className="compact-help" data-tone={flowStatus.posting.ready ? 'ok' : 'warn'}>{flowStatus.posting.ready ? '✓ ' : '⚠ '}{flowStatus.posting.text}</p>}
-      {flowStatus?.worker?.lastError && <p role="alert" className="compact-help">Kendala terakhir: {failName(flowStatus.worker.lastError)}</p>}
+      {flowStatus?.worker?.lastError && !flowReady && <p role="alert" className="compact-help">Kendala terakhir: {failName(flowStatus.worker.lastError)}</p>}
       {queueMessage && <p role="status">{queueMessage}</p>}
       <p className="compact-help">{accountLine} · {flowReady ? 'video dirender otomatis sekarang' : 'video dirender begitu PC menyala lagi'}.</p>
     </section>
@@ -196,7 +196,7 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
             <p className="result-caption">{draft.caption}</p>
             {job?.billing?.account && <p className="compact-help">Kredit Flow dari <b>{job.billing.account}</b>{Number.isFinite(job.creditsCharged ?? job.billing.charged) ? ` · ${job.creditsCharged ?? job.billing.charged} kredit` : ''}{flowLink(job.billing.projectUrl) && <> · <a className="text-link" href={flowLink(job.billing.projectUrl)} target="_blank" rel="noopener noreferrer">Buka di Flow</a></>}</p>}
             {job?.error && <p role="alert" className="compact-help">{state === 'failed' ? 'Gagal: ' : 'Catatan: '}{failName(job.error)}</p>}
-            {state === 'failed' && <p><RetryButton id={draft.id} title={draft.brief.title}/></p>}
+            {state === 'failed' && <p><RetryButton id={draft.id} title={draft.brief.title} strong/></p>}
             {state === 'done' && !videoUrls[draft.id] && <p><button type="button" className="btn btn-outline btn-small" onClick={() => void previewVideo(draft.id)}>Putar video</button></p>}
           </div>
         </article>;

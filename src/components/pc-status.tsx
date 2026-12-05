@@ -1,10 +1,10 @@
 'use client';
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
-import { Bell, BellOff, Download, Monitor, Power, X } from 'lucide-react';
+import { Bell, BellOff, Download, Monitor, Power, RotateCcw, X } from 'lucide-react';
 import { disablePush, enablePush, pushState, sendTestPush, standalone, type PushState } from '@/lib/push-client';
 import type { Blocker } from '@/lib/production-health';
-import { failCode } from '@/lib/fail-code';
+import { failCode, failName } from '@/lib/fail-code';
 
 export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued'; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string };
 export type FlowStatus = {
@@ -27,22 +27,7 @@ const autopilotProblems: Record<string, string> = {
 export type FlowAccount = { authUser?: number; account?: string; credits?: number | null; problem?: string; gate?: string; refresh?: string | null; refreshKind?: string | null; refreshAt?: string | null };
 export type PcState = 'wait' | 'off' | 'warn' | 'busy' | 'ok';
 
-const failNames: Record<string, string> = {
-  no_profile: 'tidak ada akun Flow yang siap dengan kredit cukup', flow_not_ready: 'Flow belum siap (login atau proyek)',
-  insufficient_credits: 'kredit Flow kurang', flow_policy_refused: 'Flow menolak isi video', flow_render_timeout: 'render terlalu lama',
-  creator_unavailable: 'TikTok belum mengizinkan posting', invalid_caption: 'caption kosong atau terlalu panjang',
-  pilot_not_configured: 'renderer Flow belum diatur di PC', draft_not_scheduled: 'jadwalnya dihapus',
-  render_interrupted: 'render terputus (PC mati atau connector dinyalakan ulang saat merender)',
-  not_ready_to_render: 'connector belum bisa merender (pilot Flow atau jendela Flow belum diatur)',
-  flow_unreachable: 'Chrome Flow tidak menjawab sebelum render dimulai (kredit belum terpakai, dicoba lagi otomatis)',
-  delivery_pending: 'video sudah jadi tapi server belum bisa menerimanya; connector menyimpan klipnya dan mengirim ulang sendiri',
-  delivery_expired: 'video jadi tapi server tidak bisa dihubungi selama 3 hari; klip asli ada di folder output Flow',
-};
-// A failure as the owner reads it: known codes by name, a raw tool error (JSON from the pilot) unwrapped.
-export function failName(reason: string | null | undefined) {
-  const code = failCode(reason);
-  return failNames[code] ?? (code || 'render gagal');
-}
+export { failName };
 // Why a post through the connector's Chrome window (TikTok Studio) stopped.
 const postNames: Record<string, string> = {
   tiktok_login_required: 'TikTok minta login ulang di jendela Chrome connector', captcha: 'TikTok menampilkan captcha; selesaikan lewat VNC',
@@ -131,11 +116,12 @@ export function nextRefill(status: FlowStatus | undefined, now = new Date()) {
 
 // Failures before Flow spent anything are retried by themselves: shown as waiting, not as an error.
 const waitingFor: Record<string, string> = { no_profile: 'Menunggu kredit Flow', insufficient_credits: 'Menunggu kredit Flow', flow_not_ready: 'Menunggu Flow siap (login/proyek)',
-  flow_unreachable: 'Menunggu Chrome Flow menjawab (dicoba lagi otomatis)' };
+  flow_unreachable: 'Menunggu Chrome Flow menjawab (dicoba lagi otomatis)',
+  flow_ui_changed: 'Tertunda: tampilan Google Flow berubah (kredit tidak terpakai, dicoba lagi otomatis tiap beberapa menit)' };
 export function queueLabel(item: QueueItem | undefined, pc: PcState, refill = '') {
   if (!item) return undefined;
   if (item.state === 'failed' && !item.retry && waitingFor[failCode(item.reason)]) {
-    const credits = failCode(item.reason) !== 'flow_not_ready';
+    const credits = ['no_profile', 'insufficient_credits'].includes(failCode(item.reason));
     return { tone: 'warn', text: waitingFor[failCode(item.reason)] + (credits && refill ? ` · terisi ulang ${refill}` : '') };
   }
   if (item.state === 'posted') return { tone: 'ok', text: 'Sudah diposting' };
@@ -149,7 +135,7 @@ export function queueLabel(item: QueueItem | undefined, pc: PcState, refill = ''
   const renderFrom = Date.parse(item.scheduledAt) - 12 * 3_600_000;
   if (item.state === 'queued' && renderFrom > Date.now()) return { tone: 'ok', text: 'Dirender mulai ' + new Date(renderFrom).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) + ' WIB' };
   if (item.state === 'queued') return pc === 'off' ? { tone: 'bad', text: 'Menunggu connector menyala' } : pc === 'warn' ? { tone: 'warn', text: 'Menunggu Flow siap' } : { tone: 'warn', text: 'Antre render' };
-  if (item.state === 'failed') return { tone: 'bad', text: 'Gagal: ' + failName(item.reason) + (item.retry ? ' · menunggu “Coba lagi”' : '') };
+  if (item.state === 'failed') return { tone: 'bad', text: 'Gagal: ' + failName(item.reason) + (item.retry ? ' · tekan “Coba lagi”' : '') };
   return { tone: 'warn', text: 'Belum diproduksi: ' + (waitNames[item.reason ?? ''] ?? 'menunggu') };
 }
 
@@ -225,7 +211,8 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
       <button type="button" className="account-close" aria-label="Tutup" onClick={() => setOpen(false)}><X size={18}/></button>
       <p className="pc-pop-title" data-state={state}><i/>{heading}</p>
       <p className="compact-help">{text}</p>
-      {worker?.lastError && state !== 'off' && <p className="compact-help pc-pop-error">Kendala terakhir: {worker.lastError.startsWith('posting: ') ? 'posting TikTok: ' + postName(worker.lastError.slice(9)) : failName(worker.lastError)}</p>}
+      {/* While everything is ready a past problem is not shown here: a failed video carries its own reason and button below. */}
+      {worker?.lastError && state === 'warn' && <p className="compact-help pc-pop-error">Kendala terakhir: {worker.lastError.startsWith('posting: ') ? 'posting TikTok: ' + postName(worker.lastError.slice(9)) : failName(worker.lastError)}</p>}
 
       {(state === 'off' || state === 'warn') && <>
         <ConnectorStart className="btn btn-primary pc-pop-start" onStart={start}/>
@@ -258,7 +245,6 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
         {flowAccountsOf(status).map(item => <p key={item.window + item.account}><span>{item.account}</span><small data-tone={item.note ? 'bad' : undefined}>{item.window.includes('/') ? item.window.split('/')[0] + ' · ' : ''}{item.note || (item.credits !== null ? item.credits + ' kredit' : 'kredit belum terbaca')}{item.reset ? ' · ' + item.reset : ''}{item.active ? ' · aktif' : ''}</small></p>)}
       </div>}
       {waiting.some(fixable) && <FixButton ids={waiting.filter(fixable).map(item => item.draftId)}/>}
-      {waiting.filter(item => item.retry).slice(0, 3).map(item => <RetryButton key={item.draftId} id={item.draftId} title={titles[item.draftId] ?? item.title ?? 'video'}/>)}
       {heldCount > 0 && <p className="pc-pop-title pc-held-title" data-state="warn"><i/>{heldCount} video menunggu persetujuan Anda</p>}
       {stopped.filter(item => item.reason === 'qc_failed').slice(0, 3).map(item => <div key={'held-' + item.draftId} className="pc-held">
         <a className="text-link" href={'/api/integrations/tiktok/schedule?preview=' + encodeURIComponent(item.draftId)} target="_blank" rel="noreferrer">Tonton video: {titles[item.draftId] ?? item.title ?? 'video'}</a>
@@ -267,7 +253,9 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
       </div>)}
       {stopped.filter(item => item.reason !== 'qc_failed').slice(0, 3).map(item => <RetryButton key={'post-' + item.draftId} id={item.draftId} title={titles[item.draftId] ?? item.title ?? 'video'} post/>)}
       {waiting.length > 0 && <div className="pc-pop-list"><b>Video berikutnya</b>
-        {waiting.slice(0, 4).map(item => { const label = queueLabel(item, state, nextRefill(status))!; return <p key={item.draftId}><span>{titles[item.draftId] ?? item.title ?? 'Video'}</span><small data-tone={label.tone}>{new Date(item.scheduledAt).toLocaleString('id-ID', { weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false })} · {label.text}</small></p>; })}
+        {/* A failed video always shows, with its "Coba lagi" button right under it, even when it is not among the next four. */}
+        {[...waiting.slice(0, 4), ...waiting.slice(4).filter(item => item.retry)].map(item => { const label = queueLabel(item, state, nextRefill(status))!; const title = titles[item.draftId] ?? item.title ?? 'Video'; return <div key={item.draftId} className="pc-pop-item" data-failed={item.retry || undefined}><p><span>{title}</span><small data-tone={label.tone}>{new Date(item.scheduledAt).toLocaleString('id-ID', { weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false })} · {label.text}</small></p>
+          {item.retry && <RetryButton id={item.draftId} title={title} strong/>}</div>; })}
       </div>}
       {/* Installing on another PC or a VPS is possible in every state, also while this connector is busy. */}
       {state !== 'off' && state !== 'warn' && <details className="pc-more"><summary>Pasang connector di PC lain atau VPS</summary>
@@ -332,7 +320,7 @@ export function FixButton({ ids }: { ids: string[] }) {
 // `post`: the video is made, only its post stopped; posting it again costs no credits, but it may already be on
 // TikTok when the post stopped after "Post" was pressed, so the owner checks the account first.
 // `approve`: a culinary review held by its visual check (karakter berubah) is posted once the owner watched it.
-export function RetryButton({ id, title, post = false, approve = false }: { id: string; title: string; post?: boolean; approve?: boolean }) {
+export function RetryButton({ id, title, post = false, approve = false, strong = false }: { id: string; title: string; post?: boolean; approve?: boolean; strong?: boolean }) {
   const [state, setState] = useState<'idle' | 'busy' | 'done' | 'error'>('idle');
   async function retry() {
     if (!confirm(approve ? `Posting "${title}"? Pastikan videonya sudah Anda tonton dan layak tayang.` : post ? `Posting ulang "${title}" sekarang? Pastikan video ini belum muncul di akun TikTok, supaya tidak tayang dua kali.` : `Render ulang "${title}"? Ini memakai kredit Flow lagi.`)) return;
@@ -340,8 +328,10 @@ export function RetryButton({ id, title, post = false, approve = false }: { id: 
     const response = await fetch('/api/production/schedule', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(approve ? { draftId: id, approvePost: true } : post ? { draftId: id, retryPost: true } : { draftId: id, retry: true }) }).catch(() => undefined);
     setState(response?.ok ? 'done' : 'error');
   }
-  return <button type="button" className="btn btn-outline btn-small" disabled={state === 'busy' || state === 'done'} onClick={retry}>
-    {state === 'done' ? (post || approve ? 'Diposting sebentar lagi' : 'Masuk antrean lagi') : state === 'busy' ? 'Memproses…' : state === 'error' ? 'Gagal, coba lagi' : approve ? 'Setujui & posting' : `${post ? 'Coba posting lagi' : 'Coba lagi'}: ${title}`}</button>;
+  // `strong`: shown right under the failed video, so the button says only what it does, in the primary colour.
+  return <button type="button" className={`btn ${strong ? 'btn-primary' : 'btn-outline'} btn-small retry-btn`} disabled={state === 'busy' || state === 'done'} onClick={retry}>
+    {state !== 'done' && state !== 'busy' && <RotateCcw size={15}/>}
+    {state === 'done' ? (post || approve ? 'Diposting sebentar lagi' : 'Masuk antrean lagi') : state === 'busy' ? 'Memproses…' : state === 'error' ? 'Gagal, coba lagi' : approve ? 'Setujui & posting' : strong ? (post ? 'Coba posting lagi' : 'Coba lagi') : `${post ? 'Coba posting lagi' : 'Coba lagi'}: ${title}`}</button>;
 }
 
 // "Pasang di VPS (Linux)": one command for the VPS terminal, so production runs while the PC is off.

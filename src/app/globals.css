@@ -1036,6 +1036,10 @@ button.status-chip{cursor:pointer;color:inherit;font-family:inherit}
 .pc-pop-list small{flex:none;max-width:60%;text-align:right;color:var(--muted)}
 .pc-pop-list small[data-tone="bad"],.vcard-state[data-tone="bad"]{color:var(--bad)}
 .pc-pop-list small[data-tone="ok"],.vcard-state[data-tone="ok"]{color:var(--ok)}
+.pc-pop-item{display:grid;gap:6px}
+.pc-pop-item[data-failed]{padding:8px;border-radius:10px;background:color-mix(in srgb,var(--bad) 8%,transparent)}
+.pc-pop-item .retry-btn{justify-self:start}
+.retry-btn{display:inline-flex;align-items:center;gap:6px}
 .vcard-state{display:block;font-size:12px;font-weight:700;color:var(--warn);white-space:normal}
 .vcard-state[data-tone="busy"]{color:var(--orange)}
 .compact-status .btn{justify-self:start}
