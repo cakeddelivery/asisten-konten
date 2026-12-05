@@ -114,7 +114,7 @@ export function pcStateOf(status: FlowStatus | undefined): PcState {
   if (status.profiles && !status.profiles.some(item => item.status === 'READY')) return 'warn';
   return 'ok';
 }
-const chipText: Record<PcState, string> = { wait: 'Memeriksa PC…', off: 'PC offline', warn: 'Flow belum siap', busy: 'Merender video', ok: 'PC siap' };
+const chipText: Record<PcState, string> = { wait: 'Memeriksa PC…', off: 'Connector mati', warn: 'Flow belum siap', busy: 'Merender video', ok: 'PC siap' };
 
 // A short label for one upcoming video: made, being made, waiting for the PC, or why it is not queued.
 // The soonest moment any Flow account refills, as "07:52 WIB" (today) or "besok 07:52 WIB", in the viewer's zone.
@@ -148,9 +148,22 @@ export function queueLabel(item: QueueItem | undefined, pc: PcState, refill = ''
   // Rendering starts 12 hours before the post (server: RENDER_AHEAD_MS); until then the video simply waits its turn.
   const renderFrom = Date.parse(item.scheduledAt) - 12 * 3_600_000;
   if (item.state === 'queued' && renderFrom > Date.now()) return { tone: 'ok', text: 'Dirender mulai ' + new Date(renderFrom).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) + ' WIB' };
-  if (item.state === 'queued') return pc === 'off' ? { tone: 'bad', text: 'Menunggu PC' } : pc === 'warn' ? { tone: 'warn', text: 'Menunggu Flow siap' } : { tone: 'warn', text: 'Antre render' };
+  if (item.state === 'queued') return pc === 'off' ? { tone: 'bad', text: 'Menunggu connector menyala' } : pc === 'warn' ? { tone: 'warn', text: 'Menunggu Flow siap' } : { tone: 'warn', text: 'Antre render' };
   if (item.state === 'failed') return { tone: 'bad', text: 'Gagal: ' + failName(item.reason) + (item.retry ? ' · menunggu “Coba lagi”' : '') };
   return { tone: 'warn', text: 'Belum diproduksi: ' + (waitNames[item.reason ?? ''] ?? 'menunggu') };
+}
+
+// "Nyalakan connector" starts the connector on THIS Windows PC (an asiko-connector:// link set up by the installer).
+// From a phone or another computer that link does nothing, so the owner is told what to switch on instead.
+export function useWindowsPc() {
+  const [windows, setWindows] = useState(false);
+  useEffect(() => setWindows(/Windows/i.test(navigator.userAgent) && !/Mobile|Android|iPhone/i.test(navigator.userAgent)), []);
+  return windows;
+}
+export function ConnectorStart({ onStart, className = 'btn btn-primary btn-small' }: { onStart?: () => void; className?: string }) {
+  const windows = useWindowsPc();
+  if (!windows) return <p className="compact-help">Nyalakan komputer yang terpasang Asiko Connector (PC Windows atau VPS). Bila PC menyala tapi connector belum jalan, buka Asiko di PC itu lalu tekan <b>Nyalakan connector</b>. Dari HP connector tidak bisa dinyalakan.</p>;
+  return <a className={className} href="asiko-connector://start" onClick={onStart}><Power size={16}/> Nyalakan connector</a>;
 }
 
 // Briefs that will never be produced as they are, but can be moved onto the profile's TikTok account with one click.
@@ -195,11 +208,11 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
   // Videos held by the visual check wait for the owner: the chip says so until they are watched and approved.
   const heldCount = stopped.filter(item => item.reason === 'qc_failed').length;
   const worker = status?.worker;
-  const heading = state === 'off' ? 'Connector di PC belum menyala'
+  const heading = state === 'off' ? 'Connector belum menyala'
     : state === 'warn' ? (worker && !worker.configured ? 'Connector belum tersambung ke Asiko' : worker && !worker.renderer ? 'Renderer Flow belum diatur' : 'Google Flow belum siap')
     : state === 'busy' ? (worker?.posting ? 'Connector sedang memposting ke TikTok' : 'Connector sedang membuat video') : state === 'ok' ? 'PC dan Google Flow siap' : 'Memeriksa PC…';
-  const text = state === 'off' ? 'Video hanya dibuat saat PC dan Asiko Connector menyala. Klik tombol di bawah untuk menyalakannya.'
-    : state === 'warn' ? (worker && !worker.configured ? 'Pasang ulang connector di PC ini agar tersambung ke akun Asiko Anda.' : 'Buka jendela Chrome Flow di PC, login Google, lalu buka satu proyek Flow.')
+  const text = state === 'off' ? 'Video hanya dibuat dan diposting selama Asiko Connector menyala (di PC Windows atau VPS).'
+    : state === 'warn' ? (worker && !worker.configured ? 'Pasang ulang connector di PC ini agar tersambung ke akun Asiko Anda.' : 'Tekan “Lihat layar”, login Google di jendela Flow, lalu buka satu proyek Flow.')
     : state === 'busy' ? (worker?.posting ? 'Video diunggah lewat TikTok Studio di jendela Chrome connector. Jangan klik apa pun di jendela itu sampai selesai.' : 'Biarkan PC menyala dan jangan klik apa pun di jendela Flow sampai selesai.')
     : 'Video terjadwal dibuat otomatis begitu masuk antrean, lalu diposting pada jamnya.';
   const start = () => { setStarted(true); onStart(); };
@@ -215,9 +228,9 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
       {worker?.lastError && state !== 'off' && <p className="compact-help pc-pop-error">Kendala terakhir: {worker.lastError.startsWith('posting: ') ? 'posting TikTok: ' + postName(worker.lastError.slice(9)) : failName(worker.lastError)}</p>}
 
       {(state === 'off' || state === 'warn') && <>
-        <a className="btn btn-primary pc-pop-start" href="asiko-connector://start" onClick={start}><Power size={16}/> Nyalakan connector</a>
+        <ConnectorStart className="btn btn-primary pc-pop-start" onStart={start}/>
         {started && <p className="compact-help">Bila browser bertanya “Buka Asiko Connector?”, pilih <b>Buka</b>. Status berubah dalam ±30 detik. Tidak terjadi apa-apa? Connector belum terpasang di PC ini: pasang dulu di bawah.</p>}
-        <button type="button" className="text-link pc-pop-more" onClick={() => setInstall(value => !value)}>{install ? 'Tutup cara pasang' : 'Belum pernah memasang di PC ini?'}</button>
+        <button type="button" className="text-link pc-pop-more" onClick={() => setInstall(value => !value)}>{install ? 'Tutup cara pasang' : 'Belum pernah memasang connector?'}</button>
         {install && <div className="pc-install">
           <WindowsInstall label="Unduh pemasang (sekali saja)"/>
           <ol>
@@ -235,7 +248,7 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
       {/* The connector's Chrome window, live: a render's progress, and signing in to another Flow account there. */}
       {(status?.machines ?? []).some(item => item.screen) && <div className="pc-pop-screens">
         {status!.machines!.filter(item => item.screen).map(item => <Link key={item.machine} href={'/dashboard/layar?machine=' + encodeURIComponent(item.machine)} className="btn btn-outline btn-small" onClick={() => setOpen(false)}>
-          <Monitor size={15}/> {item.busy ? 'Lihat progres render' : 'Lihat layar / tambah akun Flow'}{(status?.machines?.length ?? 0) > 1 ? ' · ' + item.machine : ''}</Link>)}
+          <Monitor size={15}/> {item.busy ? 'Lihat progres render' : 'Lihat layar (login Flow / TikTok)'}{(status?.machines?.length ?? 0) > 1 ? ' · ' + item.machine : ''}</Link>)}
       </div>}
       {status?.autopilot?.lastRun && <div className="pc-pop-list"><b>Autopilot</b>
         <p><span>{status.autopilot.lastCreatedAt ? 'Terakhir menulis konten ' + new Date(status.autopilot.lastCreatedAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', dateStyle: 'short', timeStyle: 'short' }) + ' WIB' : 'Belum ada konten baru yang perlu ditulis'}</span><small>{status.autopilot.created} konten sejak server menyala</small></p>

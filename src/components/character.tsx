@@ -173,7 +173,7 @@ export function CharacterPage({ plan, voice, characterName, production, ops, sav
             <div className="full"><button className="btn btn-primary" type="submit" disabled={busy}>{mode === 'flow' ? <><Sparkles size={16}/> {busy ? 'Mengirim…' : 'Buat lewat Google Flow'}</> : mode === 'generate' ? <><Sparkles size={16}/> {busy ? 'Gemini sedang menggambar…' : 'Buat karakter'}</> : busy ? 'Menyimpan…' : 'Simpan karakter'}</button></div>
           </form>}
         {!!listing?.flowJobs?.length && <ul className="flow-account-list">{listing.flowJobs.map(job => <li key={job.id}><span>{job.name}<small>{new Date(job.createdAt).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit' })} WIB · Google Flow</small></span>
-          <b>{job.state === 'done' ? 'Selesai' : job.state === 'failed' ? 'Gagal: ' + (job.error ? failName(job.error) : 'coba lagi') : job.state === 'claimed' ? 'Sedang digambar…' : 'Menunggu PC'}</b></li>)}</ul>}
+          <b>{job.state === 'done' ? 'Selesai' : job.state === 'failed' ? 'Gagal: ' + (job.error ? failName(job.error) : 'coba lagi') : job.state === 'claimed' ? 'Sedang digambar…' : 'Menunggu connector'}</b></li>)}</ul>}
       </section>
       {ops && <details className="work-card"><summary>Lanjutan · karakter yang sudah ada di Google Flow</summary>
         <p className="compact-help">Dipakai hanya bila belum ada karakter aktif di atas. Tulis namanya persis seperti di proyek Flow.</p>

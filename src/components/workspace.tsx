@@ -3,7 +3,7 @@ import { refreshPush } from '@/lib/push-client';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowUpRight, BadgePercent, BarChart3, CalendarDays, ChevronLeft, ChevronRight, Clapperboard, Copy, FileText, House, Images, LayoutGrid, LogOut, Megaphone, Network, Package, Plus, Power, Settings, Sparkles, UserRound, UsersRound, Wallet, type LucideIcon } from 'lucide-react';
+import { ArrowUpRight, BadgePercent, BarChart3, CalendarDays, ChevronLeft, ChevronRight, Clapperboard, Copy, FileText, House, Images, LayoutGrid, LogOut, Megaphone, Network, Package, Plus, Settings, Sparkles, UserRound, UsersRound, Wallet, type LucideIcon } from 'lucide-react';
 import { id } from '@/locales/id';
 import { DIALECTS, isKuliner } from '@/lib/food';
 import { foodPlan } from '@/lib/food-plan';
@@ -24,7 +24,7 @@ import { TrendWords } from './trend-words';
 import { captionInBrowser, geminiErrorMessage } from '@/lib/gemini-browser';
 import { AccountMenu } from './account-menu';
 import { TikTokShopSettings } from './tiktok-shop-settings';
-import { FixButton, PcStatus, RetryButton, fixable, flowAccountsOf, nextRefill, pcStateOf, queueLabel, type FlowStatus } from './pc-status';
+import { ConnectorStart, FixButton, PcStatus, RetryButton, fixable, flowAccountsOf, nextRefill, pcStateOf, queueLabel, type FlowStatus } from './pc-status';
 import { BackgroundLibrary } from './background-library';
 import { moveBrowserPhotos } from '@/lib/media-client';
 import { ProfilesManager } from './profiles-manager';
@@ -92,7 +92,8 @@ const wib = new Intl.DateTimeFormat('id-ID', {dateStyle:'medium', timeStyle:'sho
 const key = 'asko-workspace-demo-v1';
 
 const tiktokLabels = {
-  unconfigured: 'Perlu konfigurasi Login Kit TikTok',
+  // Posting goes through the TikTok account signed in to the connector's Chrome window; the developer app is optional.
+  unconfigured: 'Belum terhubung',
   disconnected: 'Belum terhubung',
   connected: 'Terhubung',
   expired: 'Koneksi kedaluwarsa',
@@ -528,6 +529,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
   const steps = [
     { title: 'Lengkapi produk', text: 'Caption dan video dibuat dari deskripsi produk. Tanpa produk, hasilnya generik.', href: '/dashboard/catalog', action: 'Tambah produk', done: hasProducts },
     { title: 'Tulis briefing', text: 'Cukup isi topik, manfaat, dan untuk siapa. Sisanya otomatis.', href: '/dashboard/brief', action: 'Buat briefing', done: (demo?.drafts.length ?? 0) > 0 },
+    ...(ops ? [{ title: 'Sambungkan TikTok', text: 'Login TikTok sekali di layar connector. Video diposting lewat jendela itu, tanpa aplikasi tambahan.', href: '/dashboard/settings#tiktok', action: 'Sambungkan TikTok', done: hasTikTok }] : []),
     { title: 'Lihat hasil', text: 'Asiko menulis caption, merender, mengedit, lalu memposting sesuai jadwal.', href: '/dashboard/review', action: 'Buka CCTV Office', done: scheduled.length > 0 },
   ];
   const nextStep = steps.findIndex(step => !step.done);
@@ -571,7 +573,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
       <div className="page" key={section}>
       <header className="page-head"><div><h1>{title}</h1><p>{sectionHints[section] ?? (privateMode?'Ruang kerja privat Asiko':'Ruang kerja lokal Asiko')}</p></div>{section==='content'&&<div className="btn-row">{addButton}</div>}</header>
       {ops && <UrgentAlerts blockers={flowStatus?.health} showWarnings={section==='overview'||section==='review'} onStart={startConnector}/>}
-      {ops && pcOffline && (section==='overview'||section==='review') && !flowStatus?.health?.some(item=>item.key==='pc-offline') && <section className="work-card compact-status" role="status" aria-live="polite"><span className="pill pill-bad">PC atau Connector offline</span><p className="compact-help">{flowStatus?.production?.message ?? 'Produksi perlu PC dan Asiko Connector menyala. Antrean dilanjutkan setelah PC aktif.'}</p><a className="btn btn-primary btn-small" href="asiko-connector://start" onClick={startConnector}><Power size={16}/> Nyalakan connector</a></section>}
+      {ops && pcOffline && (section==='overview'||section==='review') && !flowStatus?.health?.some(item=>item.key==='pc-offline') && <section className="work-card compact-status" role="status" aria-live="polite"><span className="pill pill-bad">PC atau Connector offline</span><p className="compact-help">{flowStatus?.production?.message ?? 'Produksi perlu PC dan Asiko Connector menyala. Antrean dilanjutkan setelah PC aktif.'}</p><ConnectorStart onStart={startConnector}/></section>}
       {busy&&<p role="status" className="compact-help">Menyimpan…</p>}
       {loadError ? <p role="alert" className="work-notice">{notice || 'Ruang kerja gagal dimuat. Coba muat ulang halaman.'}</p> : !demo ? <div className="skeleton-page" role="status" aria-label="Memuat ruang kerja"><span className="skel skel-hero"/><div className="skel-row"><span className="skel"/><span className="skel"/><span className="skel"/></div><span className="skel skel-card"/></div> : <>
         {notice&&<p role="status" className="work-notice">{notice}</p>}
@@ -582,8 +584,8 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
             <div>
               <span className="eyebrow" style={{color:'#FF7A33'}}>{upcoming[0]?'Berikutnya tayang':'Halo, '+demo.profile.name}</span>
               <h2>{upcoming[0]?upcoming[0].brief.title:'Siap bikin video berikutnya?'}</h2>
-              <p>{upcoming[0]?`${wib.format(new Date(upcoming[0].scheduledAt!))} WIB · ${upcoming[0].brief.duration} detik · diposting otomatis.`:'Tulis satu brief. Asiko menulis caption, merender video di PC Anda, lalu memposting sesuai jadwal.'}</p>
-              <div className="btn-row"><Link href="/dashboard/review" className="btn btn-outline">Buka CCTV Office</Link></div>
+              <p>{upcoming[0]?`${wib.format(new Date(upcoming[0].scheduledAt!))} WIB · ${upcoming[0].brief.duration} detik · diposting otomatis.`:'Tulis satu brief. Asiko menulis caption, membuat videonya di Google Flow, lalu memposting ke TikTok sesuai jadwal.'}</p>
+              <div className="btn-row">{upcoming[0]?<Link href="/dashboard/review" className="btn btn-outline">Buka CCTV Office</Link>:<Link href="/dashboard/brief" className="btn btn-outline">Buat briefing</Link>}</div>
             </div>
             <div className="welcome-art" style={{['--logo-leg' as string]:'#fff'}}><Monogram size={150}/></div>
           </section>
@@ -671,22 +673,21 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
             <p className="compact-help">Akun TikTok untuk profil <b>{demo.profile.name}</b>. Brief profil ini diproduksi dan diposting ke akun yang dipilih di sini; setiap akun punya jam posting sendiri.</p>
             {ops && (tiktokAccounts?.length ?? 0) > 0 && <label className="account-switcher">Akun aktif<select value={tiktokAccounts?.find(item=>item.active)?.openId??''} disabled={switchingAccount} onChange={event=>void switchTikTok(event.target.value)}>{tiktokAccounts!.map(item=><option key={item.openId} value={item.openId}>@{item.username ?? item.displayName ?? 'akun'}{item.browser ? ' · Chrome VPS' : ''}{item.status === 'expired' ? (item.browser ? ' · tidak terlihat 24 jam' : ' · kedaluwarsa') : ''}</option>)}</select></label>}
             {ops && tiktokAccount && <p className="compact-help">Aktif: <strong>@{tiktokAccount.username ?? 'tanpa username'}</strong>{tiktokAccount.displayName && <> · {tiktokAccount.displayName}</>}{tiktokAccountId?.startsWith('browser:') && <> · diposting lewat Chrome connector (TikTok Studio)</>}</p>}
-            {ops && <p className="compact-help">Akun yang sudah login TikTok di jendela Chrome connector (mis. Chrome di VPS) muncul di sini sendiri dengan tanda <b>Chrome VPS</b>, paling lambat beberapa menit setelah connector menyala. Video untuk akun itu diunggah connector lewat TikTok Studio di jendela tersebut, dengan jeda seperti orang, tanpa API TikTok.</p>}
-            {ops && <p><button className={tiktok === 'connected' ? 'btn btn-outline' : 'btn btn-dark'} type="button" disabled={connectingTikTok || disconnectingTikTok || switchingAccount} onClick={startTikTokConnection}>
-              {connectingTikTok ? 'Memeriksa koneksi TikTok…' : tiktok === 'disconnected' ? 'Sambungkan TikTok' : 'Tambah / ganti akun'}</button>{' '}
+            {ops && <p className="compact-help">Video diposting otomatis lewat TikTok Studio di jendela Chrome connector (PC atau VPS), dengan jeda seperti orang. Tidak perlu aplikasi TikTok Developer. Akun yang sudah login di jendela itu muncul di sini sendiri dengan tanda <b>Chrome VPS</b>.</p>}
+            {ops && <p><Link className={hasTikTok ? 'btn btn-outline' : 'btn btn-dark'} href="/dashboard/layar?for=tiktok">{hasTikTok ? 'Tambah akun TikTok lewat layar connector' : 'Login TikTok lewat layar connector'}</Link>{' '}
               {hasTikTok && <button className="btn btn-outline" type="button" disabled={connectingTikTok || disconnectingTikTok || switchingAccount} onClick={disconnectTikTok}>
                 {disconnectingTikTok ? 'Memutuskan sambungan…' : 'Lepas akun ini'}</button>}</p>}
-            {ops && tiktok==='unconfigured' && <details className="work-notice"><summary>Perlu langkah pengelola</summary>
-              <p>TikTok Web memerlukan HTTPS dan URI yang terdaftar di Developer Portal.</p>
-              {tiktokSetup?.expectedRedirect&&<p>Callback: <code>{tiktokSetup.expectedRedirect}</code></p>}
-              {tiktokSetup?.missing?.length ? <p>Belum diisi: <code>{tiktokSetup.missing.join(', ')}</code></p>:null}
-              <p><a className="text-link" href="https://developers.tiktok.com/" target="_blank" rel="noreferrer">TikTok Developer ↗</a> · <a className="text-link" href="https://developers.tiktok.com/doc/login-kit-web" target="_blank" rel="noreferrer">Panduan Login Kit ↗</a></p>
+            {ops && <p className="compact-help">Login dilakukan langsung di halaman Asiko (tidak membuka tab atau aplikasi lain). Kata sandi Anda tidak disimpan Asiko; sesi login tetap di Chrome connector milik Anda.</p>}
+            {ops && tiktok !== 'unconfigured' && <details><summary className="compact-help">Cara lain: aplikasi TikTok Developer (tidak wajib)</summary>
+              <p className="compact-help">Hanya untuk pengelola yang memakai aplikasi TikTok Developer. Posting lewat jendela connector tidak membutuhkannya.</p>
+              <p><button className="btn btn-outline btn-small" type="button" disabled={connectingTikTok || disconnectingTikTok || switchingAccount} onClick={startTikTokConnection}>
+                {connectingTikTok ? 'Memeriksa koneksi TikTok…' : 'Sambungkan lewat aplikasi TikTok'}</button></p>
             </details>}
             {ops && tiktok === 'connected' && !tiktokAccount?.canUpload && <p>Sambungkan ulang TikTok untuk memberi izin profil dan unggah video.</p>}
             {tiktokConnectError && <p role="alert">{tiktokConnectMessage || 'TikTok gagal dibuka. Muat ulang halaman dan coba lagi.'}</p>}
             {ops && tiktokResult === 'cancelled' && <p role="status">Izin TikTok dibatalkan.</p>}
             {ops && tiktokResult === 'invalid' && <p role="status">Sesi TikTok tidak valid atau kedaluwarsa. Mulai lagi dari tombol sambungkan.</p>}
-            {ops && tiktokResult === 'failed' && <p role="status">Koneksi TikTok gagal. Periksa pengaturan Login Kit dan coba lagi.</p>}
+            {ops && tiktokResult === 'failed' && <p role="status">Koneksi lewat aplikasi TikTok gagal. Pakai cara utama: login TikTok lewat layar connector.</p>}
             {disconnectError && <p role="alert">Sambungan TikTok gagal diputuskan. Coba lagi.</p>}
           </section>}
         </>}
@@ -714,7 +715,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           {ops && privateMode && <section className="work-card"><div className="integration-row">
             <div className="integration-label"><strong>PC &amp; connector</strong>
               <span className="integration-status">{({wait:'Memeriksa…',off:'Offline: nyalakan PC dan connector',warn:'Menyala, Flow belum siap',busy:'Sedang merender video',ok:'Siap'} as Record<string,string>)[pcState]}</span></div>
-          </div><p className="compact-help">Pool akun Flow dipakai bersama semua akun TikTok. Produksi memerlukan PC dan Asiko Connector menyala.</p></section>}</>}
+          </div><p className="compact-help">Akun Flow dipakai bersama oleh semua profil. Video hanya dibuat selama connector (PC atau VPS) menyala.</p></section>}</>}
         </>}
         {settingsTab==='profil'&&privateMode&&<ProfilesManager tiktokNames={Object.fromEntries((tiktokAccounts ?? []).map(item => [item.openId, '@' + (item.username ?? item.displayName ?? 'tiktok')]))}/>}
         {settingsTab==='profil'&&<section className="work-card" aria-labelledby="profile-heading"><h2 id="profile-heading">Profil bisnis · {demo.profile.name}</h2>

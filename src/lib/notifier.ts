@@ -32,7 +32,7 @@ export function noticesFor(queue: QueueItem[], connector: { reportedAt: number }
   const soon = queue.some(item => (item.state === 'queued' || item.state === 'not_queued' && item.reason === 'waiting_scheduler')
     && Date.parse(item.scheduledAt) - now < 2 * 3600_000 && Date.parse(item.scheduledAt) > now);
   if (soon && connector && now - connector.reportedAt > OFFLINE_AFTER_MS) notices.push({ key: 'pc-offline', every: OFFLINE_REMINDER_MS,
-    title: 'PC connector mati', body: 'Ada video yang jadwalnya kurang dari 2 jam lagi. Nyalakan PC dan Asiko Connector.', url: '/dashboard?pc=1' });
+    title: 'Connector mati', body: 'Ada video yang jadwalnya kurang dari 2 jam lagi. Nyalakan Asiko Connector (PC atau VPS).', url: '/dashboard?pc=1' });
   return notices;
 }
 

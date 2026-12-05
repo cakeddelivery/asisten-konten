@@ -9,7 +9,7 @@ import { RetryButton, failName } from './pc-status';
 type Asset = { id: string; kind: 'product' | 'background' | 'video'; target: string; file: File; approved?: boolean };
 type Draft = { id: string; brief: {title: string; goal: string; cta: string; duration?:string; resolution?:'360p'|'720p'}; caption: string; scheduledAt?: string; product?: {id: string} };
 type Product = { id: string; name: string };
-type FlowStatus = { profiles: {id:string;status:string;accounts?:{credits:number|null;account:string}[]}[]; worker: {running:boolean;configured:boolean;renderer:boolean;busy:boolean;lastError:string|null}; code?:string };
+type FlowStatus = { posting?: { ready: boolean; text: string }; profiles: {id:string;status:string;accounts?:{credits:number|null;account:string}[]}[]; worker: {running:boolean;configured:boolean;renderer:boolean;busy:boolean;lastError:string|null}; code?:string };
 type ProductionJob = { id: string; draftId: string; state: string; error: string | null; creditsEstimated?: number | null; creditsCharged?: number | null;
   billing?: { account?: string; projectUrl?: string; charged?: number | null; estimated?: number } | null };
 // Only Flow's own pages are linked from a render's record.
@@ -64,7 +64,6 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
   const [rendering, setRendering] = useState(false);
   const [flowStatus, setFlowStatus] = useState<FlowStatus>();
   const [jobs, setJobs] = useState<ProductionJob[]>([]);
-  const [tiktokReady, setTikTokReady] = useState<boolean>();
   const [queueMessage, setQueueMessage] = useState('');
   const [videoUrls, setVideoUrls] = useState<Record<string,string>>({});
 
@@ -82,14 +81,11 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
     let active = true;
     const refresh = async () => {
       try {
-        const [flow, jobList, tiktok] = await Promise.all([
-          fetch('/api/flow/status', {cache:'no-store'}), fetch('/api/connector/jobs', {cache:'no-store'}),
-          fetch('/api/integrations/tiktok/schedule', {cache:'no-store'})]);
+        const [flow, jobList] = await Promise.all([fetch('/api/flow/status', {cache:'no-store'}), fetch('/api/connector/jobs', {cache:'no-store'})]);
         if (!active) return;
         // An offline PC answers 503 with the queue and what blocks production: the office shows that too.
         if (flow.ok || flow.status === 503) setFlowStatus(await flow.json().catch(() => undefined));
         if (jobList.ok) setJobs(await jobList.json());
-        setTikTokReady(tiktok.ok ? Boolean((await tiktok.json()).allowPrivate) : false);
       } catch { if (active) setFlowStatus(undefined); }
     };
     void refresh();
@@ -176,7 +172,7 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
     <section className="work-card">
       <h2>Produksi otomatis</h2>
       <p role="status" aria-live="polite">{flowStatus === undefined ? 'Memeriksa Flow…' : flowReady ? 'Flow siap · produksi berjalan otomatis' : 'Flow offline · nyalakan PC dan Asiko Connector'}</p>
-      {tiktokReady === false && <p role="note">TikTok belum siap untuk posting otomatis.</p>}
+      {flowStatus?.posting && <p role="note" className="compact-help" data-tone={flowStatus.posting.ready ? 'ok' : 'warn'}>{flowStatus.posting.ready ? '✓ ' : '⚠ '}{flowStatus.posting.text}</p>}
       {flowStatus?.worker?.lastError && <p role="alert" className="compact-help">Kendala terakhir: {failName(flowStatus.worker.lastError)}</p>}
       {queueMessage && <p role="status">{queueMessage}</p>}
       <p className="compact-help">{accountLine} · {flowReady ? 'video dirender otomatis sekarang' : 'video dirender begitu PC menyala lagi'}.</p>

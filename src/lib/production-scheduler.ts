@@ -6,7 +6,9 @@ import { ensureScheduledConnectorJob, listConnectorJobs } from './connector-jobs
 import { nextRecommendedSlot } from './domain';
 import type { z } from 'zod';
 import { workspaceSchema, type productionProfile } from './workspace-data';
-import { tiktokAccountIds } from './tiktok';
+import { activeTikTokAccountId, tiktokAccountIds } from './tiktok';
+import { browserAccount, browserUsername, isBrowserAccount } from './browser-tiktok';
+import { activeProfileId, profilesOf } from './profiles';
 import { shopIdFrom } from './catalog';
 import { productShopId } from './shop-link';
 
@@ -249,4 +251,32 @@ export async function browserPostPlan(draftId: string | null | undefined, fetche
   const product = profile?.shopAnchor && draft?.product ? { id: productId || undefined, name: draft.product.name } : undefined;
   // A video scheduled by hand without a draft (Pengaturan lanjutan) is a test: only the owner sees it.
   return { privacy: !draft ? 'private' as const : profile?.browserPrivacy ?? 'public', product, title: draft?.brief.title };
+}
+
+// WHERE THE OPEN PROFILE'S VIDEOS ARE POSTED, as the dashboard tells the owner. Posting goes through the TikTok
+// account signed in to a connector's Chrome window (TikTok Studio); TikTok's developer API is not needed for it.
+// A window account is "ready" while a connector reports it signed in (every report names the signed-in windows).
+export type PostingStatus = { ready: boolean; via: 'window' | 'api' | 'none'; username?: string; text: string };
+export const WINDOW_FRESH_MS = 30 * 60_000;
+export function postingStatus(profileId?: string, now = Date.now()): PostingStatus | undefined {
+  const data = readWorkspace();
+  if (!data) return undefined;
+  const id = profileId ?? activeProfileId(data);
+  const profile = profilesOf(data).find(item => item.id === id);
+  const latest = data.drafts.filter(draft => (draft.profileId ?? 'main') === id && draft.tiktokAccountId).sort((a, b) => Date.parse(b.scheduledAt ?? '') - Date.parse(a.scheduledAt ?? ''))[0];
+  const accountId = profile?.tiktokAccountId ?? latest?.tiktokAccountId ?? activeTikTokAccountId();
+  if (!accountId) return { ready: false, via: 'none', text: 'Belum ada akun TikTok. Buka “Lihat layar”, login TikTok di jendela Chrome connector, lalu tunggu sebentar sampai akunnya terdeteksi.' };
+  if (isBrowserAccount(accountId)) {
+    const username = browserUsername(accountId);
+    const seen = browserAccount(accountId);
+    if (!seen) return { ready: false, via: 'window', username, text: `TikTok @${username} belum terlihat login di jendela Chrome connector. Buka “Lihat layar” lalu login TikTok.` };
+    if (now - seen.seenAt > WINDOW_FRESH_MS) {
+      const hours = Math.round((now - seen.seenAt) / 3_600_000);
+      return { ready: false, via: 'window', username, text: `TikTok @${username} terakhir terlihat di jendela Chrome connector ${hours < 1 ? 'kurang dari 1 jam' : hours + ' jam'} lalu. Pastikan connector menyala dan TikTok masih login (cek lewat “Lihat layar”).` };
+    }
+    return { ready: true, via: 'window', username, text: `TikTok @${username} siap: video diposting otomatis lewat jendela Chrome connector.` };
+  }
+  return tiktokAccountIds().includes(accountId)
+    ? { ready: true, via: 'api', text: 'TikTok tersambung: video diposting otomatis pada jadwalnya.' }
+    : { ready: false, via: 'api', text: 'Akun TikTok profil ini sudah tidak tersambung. Login TikTok di jendela Chrome connector lewat “Lihat layar”.' };
 }
