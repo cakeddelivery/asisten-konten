@@ -84,7 +84,16 @@ export async function runDirectWorker(){
       const payload=JSON.parse(unseal(job.media).toString('utf8'));
       const video=Buffer.from(payload.video,'base64');
       // Yellow cart: the profile posts this video through TikTok Shop with its product anchor (published publicly).
-      const shop=job.draft_id?shoppablePlan(job.draft_id,listShopConnections().map(item=>item.openId)):undefined;
+      const shop=job.draft_id?await shoppablePlan(job.draft_id,listShopConnections().map(item=>item.openId)):undefined;
+      // The profile posts with the yellow cart but it cannot be attached: held for the owner (with a notice), never
+      // posted without its cart. "Coba posting lagi" after fixing the product (or the TikTok Shop link) posts it.
+      if(shop&&'hold' in shop){
+        dbWork(db=>{
+          db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(job.id,shop.hold,null);
+          db.prepare("UPDATE direct_job SET state='review' WHERE id=?").run(job.id);
+        });
+        return;
+      }
       if(shop){
         const posted=await postShoppableVideo(shop.creator,{video,caption:payload.caption,productId:shop.productId,productName:shop.productName});
         dbWork(db=>db.prepare("UPDATE direct_job SET publish_id=?, state='processing' WHERE id=?").run(`tts:${shop.creator}:${posted.videoId}`,job.id));
@@ -204,7 +213,16 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string }
 }
 // "Coba lagi" for a browser post that stopped: it is posted again at the next poll. Only for posts that are known not
 // to be on TikTok, so the owner checks the account first when the post was interrupted after "Post" (review).
+// A video held because its yellow cart could not be attached was never sent anywhere, so it may be retried too
+// (through the TikTok Shop API), once the owner fixed the product or the TikTok Shop connection.
 export function retryBrowserPost(draftId: string, now = Date.now()) {
-  return dbWork(db => db.prepare(`UPDATE direct_job SET state='scheduled', due=?, attempts=0, next_check=0 WHERE id=(SELECT id FROM direct_job
-    WHERE draft_id=? AND state='review' AND account LIKE 'browser:%' AND media IS NOT NULL ORDER BY due DESC LIMIT 1)`).run(now, draftId).changes === 1);
+  return dbWork(db => {
+    const row = db.prepare(`SELECT j.id, e.code FROM direct_job j LEFT JOIN direct_job_error e ON e.id=j.id WHERE j.draft_id=? AND j.state='review'
+      AND j.media IS NOT NULL AND (j.account LIKE 'browser:%' OR e.code IN ('cart_unavailable','shop_creator_disconnected')) ORDER BY j.due DESC LIMIT 1`)
+      .get(draftId) as { id: string; code: string | null } | undefined;
+    if (!row) return false;
+    db.prepare(`UPDATE direct_job SET state='scheduled', due=?, attempts=0, next_check=0 WHERE id=?`).run(now, row.id);
+    if (row.code === 'cart_unavailable' || row.code === 'shop_creator_disconnected') db.prepare('DELETE FROM direct_job_error WHERE id=?').run(row.id);
+    return true;
+  });
 }

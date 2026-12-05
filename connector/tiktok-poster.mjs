@@ -258,12 +258,16 @@ export async function setPrivacy(page, privacy) {
   await pause(page, 600, 1000);
 }
 
-// Picks the product in the "Add link → Products" dialog: by TikTok Shop product ID, else by name, else the only result.
-export const PICK_PRODUCT = `((id, name) => {
+// Picks the product in the "Add link → Products" dialog: by TikTok Shop product ID, else by name (the whole name, or
+// every word of it). A name search's only result that does not match is never picked: a wrong product in the yellow
+// cart is worse than a post held for the owner (product_not_found). A search by the product ID itself (`byId`) finds
+// exactly that product, so its only result is taken even when the row does not print the ID.
+export const PICK_PRODUCT = `((id, name, byId) => {
   const norm = t => String(t || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+  const words = norm(name).split(/[^\\p{L}\\p{N}]+/u).filter(w => w.length >= 3);
+  const named = text => !!name && (text.includes(norm(name)) || (words.length >= 2 && words.every(w => text.includes(w))));
   const rows = [...document.querySelectorAll('tr, [role=row]')].filter(r => r.querySelector('input[type=radio]'));
-  const row = (id && rows.find(r => norm(r.innerText).includes(norm(id)))) || (name && rows.find(r => norm(r.innerText).includes(norm(name))))
-    || (rows.length === 1 ? rows[0] : null);
+  const row = (id && rows.find(r => norm(r.innerText).includes(norm(id)))) || rows.find(r => named(norm(r.innerText))) || (byId && rows.length === 1 ? rows[0] : null);
   if (!row) return { rows: rows.length };
   const radio = row.querySelector('input[type=radio]');
   const shown = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
@@ -290,7 +294,7 @@ export async function attachProduct(page, product) {
     for (const ch of String(query).slice(0, 80)) { await page.typeChar(ch); await page.sleep(humanDelay(30, 90, page.rand)); }
     await page.press("Enter");
     await page.sleep(3000);
-    const hit = await page.evaluate(`${PICK_PRODUCT}(${JSON.stringify(product.id ?? "")}, ${JSON.stringify(query === product.id ? "" : String(product.name ?? ""))})`).catch(() => null);
+    const hit = await page.evaluate(`${PICK_PRODUCT}(${JSON.stringify(product.id ?? "")}, ${JSON.stringify(query === product.id ? "" : String(product.name ?? ""))}, ${query === product.id})`).catch(() => null);
     if (hit?.x) { await clickFound(page, hit); picked = hit; break; }
   }
   if (!picked) throw new PostError("product_not_found", { step: "product_pick" });

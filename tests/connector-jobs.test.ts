@@ -7,8 +7,9 @@ import test from 'node:test';
 import { GET, POST } from '../src/app/api/connector/jobs/route';
 import {
   CLAIM_MS, claimConnectorJob, completeConnectorJob, createConnectorJob, failConnectorJob,
-  getConnectorJob, heartbeatConnectorJob, listConnectorJobs, recordBilling,
+  getConnectorJob, heartbeatConnectorJob, listConnectorJobs, recordBilling, reviveInterruptedJob,
 } from '../src/lib/connector-jobs';
+import { spentFailures } from '../src/lib/production-scheduler';
 
 function freshDb(t: { after: (fn: () => void) => void }) {
   const dir = mkdtempSync(join(tmpdir(), 'asko-connector-'));
@@ -138,6 +139,37 @@ test('a stale claim is recovered, but a render that died while running is not re
   const after = getConnectorJob(job.id);
   assert.deepEqual([after?.state, after?.error], ['failed', 'render_interrupted'], 'it waits for "Coba lagi" instead');
   assert.equal(heartbeatConnectorJob(job.id), false, 'a failed job rejects heartbeats');
+});
+
+test('an interrupted job is taken back when its paid clips arrive late, unless it was rendered again meanwhile', t => {
+  freshDb(t);
+  const draft = '11111111-1111-4111-8111-111111111111';
+  const job = createConnectorJob(draft, 4, '720p', ['sesi-a']);
+  const t0 = 1_000_000;
+  claimConnectorJob(t0); heartbeatConnectorJob(job.id, t0);
+  claimConnectorJob(t0 + CLAIM_MS + 1);
+  assert.equal(getConnectorJob(job.id)?.error, 'render_interrupted');
+  assert.equal(reviveInterruptedJob(job.id, t0 + CLAIM_MS + 2), true, 'the connector still had the clips');
+  assert.deepEqual([getConnectorJob(job.id)?.state, getConnectorJob(job.id)?.error], ['running', null]);
+  assert.equal(reviveInterruptedJob(job.id), false, 'only an interrupted job');
+
+  const other = createConnectorJob('22222222-2222-4222-8222-222222222222', 4, '720p', ['sesi-a']);
+  claimConnectorJob(t0); heartbeatConnectorJob(other.id, t0);
+  claimConnectorJob(t0 + CLAIM_MS + 1);
+  createConnectorJob('22222222-2222-4222-8222-222222222222', 4, '720p', ['sesi-a']);
+  assert.equal(reviveInterruptedJob(other.id), false, 'the owner pressed "Coba lagi": the late clips are refused');
+});
+
+test('a render that failed before Flow generated anything is retried by itself, a paid one waits for the owner', () => {
+  const at = 1;
+  const failed = (draftId: string, error: string, creditsCharged = 0) => ({ draftId, state: 'failed', error, creditsCharged, createdAt: at });
+  assert.deepEqual(spentFailures([
+    failed('a', 'flow_unreachable'),
+    failed('b', 'browserType.connectOverCDP: Timeout 30000ms exceeded. Call log: - <ws preparing> retrieving websocket url'),
+    failed('c', 'flow_result_mismatch'),
+    failed('d', 'flow_unreachable', 20),
+    failed('e', 'render_interrupted'),
+  ]), ['c', 'd', 'e']);
 });
 
 test('listConnectorJobs returns newest first', t => {

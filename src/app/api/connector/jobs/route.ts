@@ -94,7 +94,7 @@ export async function POST(request: Request) {
     if (a.action === 'claim_post') {
       const post = claimBrowserPost(a.usernames.filter(validUsername).map(browserAccountId));
       if (!post) return Response.json({ code: 'no_job' }, { headers: privateHeaders });
-      const plan = browserPostPlan(post.draftId);
+      const plan = await browserPostPlan(post.draftId);
       return Response.json({ ...post, username: post.account.slice('browser:'.length), privacy: plan.privacy, product: plan.product, title: plan.title }, { headers: privateHeaders });
     }
     if (a.action === 'finish_post') {

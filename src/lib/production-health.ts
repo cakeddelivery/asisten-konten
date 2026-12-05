@@ -91,7 +91,16 @@ export function productionBlockers(input: HealthInput): Blocker[] {
   const failedRenders = queue.filter(item => item.state === 'failed' && item.retry);
   if (failedRenders.length) add({ key: 'render-failed', level: 'urgent', push: false, title: `${failedRenders.length} render gagal`,
     body: `${list(failedRenders.map(item => item.title))} gagal dibuat setelah kredit terpakai. Tekan Coba lagi bila ingin merender ulang.`, href: '/dashboard?pc=1', action: 'Lihat video' });
-  const stopped = queue.filter(item => item.state === 'post_failed' && item.reason !== 'qc_failed');
+  // A yellow-cart video whose cart cannot be attached is held, never posted without it: the owner fixes the product.
+  const CART = new Set(['cart_unavailable', 'shop_creator_disconnected']);
+  const noCart = queue.filter(item => item.state === 'post_failed' && CART.has(item.reason ?? ''));
+  if (noCart.length) add({ key: 'cart-held', level: 'urgent', push: false, title: `${noCart.length} video ditahan: keranjang kuning tidak bisa dipasang`,
+    body: noCart.some(item => item.reason === 'shop_creator_disconnected')
+      ? `${list(noCart.map(item => item.title))} belum diposting karena akun TikTok Shop profilnya tidak tersambung. Sambungkan ulang, lalu tekan Coba posting lagi.`
+      : `${list(noCart.map(item => item.title))} belum diposting karena ID produk TikTok Shop tidak ditemukan. Isi ID produk (angka 17…) di menu Produk, lalu tekan Coba posting lagi.`,
+    href: noCart.some(item => item.reason === 'shop_creator_disconnected') ? '/dashboard/settings#tiktok-shop' : '/dashboard/catalog',
+    action: noCart.some(item => item.reason === 'shop_creator_disconnected') ? 'Sambungkan TikTok Shop' : 'Buka Produk' });
+  const stopped = queue.filter(item => item.state === 'post_failed' && item.reason !== 'qc_failed' && !CART.has(item.reason ?? ''));
   if (stopped.length) add({ key: 'post-stopped', level: 'urgent', push: false, title: `${stopped.length} posting TikTok berhenti`,
     body: `${list(stopped.map(item => item.title))} belum tayang. Buka Asiko untuk melihat sebabnya lalu coba posting lagi.`, href: '/dashboard?pc=1', action: 'Lihat video' });
   const held = queue.filter(item => item.state === 'post_failed' && item.reason === 'qc_failed');

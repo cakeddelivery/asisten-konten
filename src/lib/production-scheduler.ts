@@ -7,6 +7,7 @@ import type { z } from 'zod';
 import { workspaceSchema, type productionProfile } from './workspace-data';
 import { tiktokAccountIds } from './tiktok';
 import { shopIdFrom } from './catalog';
+import { productShopId } from './shop-link';
 
 type Profile = z.infer<typeof productionProfile>;
 
@@ -35,13 +36,18 @@ function readWorkspace(): z.infer<typeof workspaceSchema> | undefined {
 // live job is left alone.
 // Failure codes raised before Flow is asked to generate anything, so no credit was spent.
 export const BEFORE_SPEND = new Set(['no_profile', 'flow_not_ready', 'insufficient_credits', 'pilot_not_configured', 'profile_port_missing',
-  'brief_missing', 'invalid_duration', 'too_many_scenes', 'render_not_configured', 'draft_not_scheduled', 'server_not_configured', 'stale_claim']);
+  'brief_missing', 'invalid_duration', 'too_many_scenes', 'render_not_configured', 'draft_not_scheduled', 'server_not_configured', 'stale_claim',
+  'flow_unreachable']);
+// A connector from before flow_unreachable reported the pilot's raw error. Each render starts its own pilot, which
+// attaches to Chrome on its first call (the balance check, before anything is generated), so an attach timeout
+// means nothing was spent either.
+export const spentNothing = (code: string | null | undefined) => BEFORE_SPEND.has(code ?? '') || /^browserType\.connectOverCDP/.test(code ?? '');
 type JobLite = { draftId: string; state: string; error: string | null; creditsCharged?: number | null; createdAt: number };
 // Drafts whose latest job failed after credits were (or may have been) spent.
 export function spentFailures(jobs: JobLite[]) {
   const latest = new Map<string, JobLite>();
   for (const job of jobs) { const seen = latest.get(job.draftId); if (!seen || job.createdAt > seen.createdAt) latest.set(job.draftId, job); }
-  return [...latest.values()].filter(job => job.state === 'failed' && (Number(job.creditsCharged ?? 0) > 0 || !BEFORE_SPEND.has(job.error ?? ''))).map(job => job.draftId);
+  return [...latest.values()].filter(job => job.state === 'failed' && (Number(job.creditsCharged ?? 0) > 0 || !spentNothing(job.error))).map(job => job.draftId);
 }
 
 // The scheduler's last pass, so the dashboard can tell "nothing to do" from "it is not running". Kept on globalThis:
@@ -165,15 +171,20 @@ export function workspaceFacts(now = Date.now()) {
 }
 
 // What the posting worker needs to know about a draft: whether its profile posts it with a TikTok Shop product
-// anchor, and with which creator and product. Undefined means an ordinary (private) post.
-export function shoppablePlan(draftId: string, connected: string[]) {
+// anchor, and with which creator and product. Undefined means an ordinary (private) post. `hold` means the profile
+// posts with the yellow cart but the cart cannot be attached (no product ID, the creator is not connected): the
+// video is held for the owner instead of going out without its cart.
+export type ShopPlan = { creator: string; productId: string; productName: string } | { hold: 'cart_unavailable' | 'shop_creator_disconnected' };
+export async function shoppablePlan(draftId: string, connected: string[], fetcher?: typeof fetch): Promise<ShopPlan | undefined> {
   const data = readWorkspace();
   const draft = data?.drafts.find(item => item.id === draftId);
-  if (!data || !draft) return undefined;
+  if (!data || !draft?.product) return undefined;
   const profile = (data.productionProfiles ?? []).find(item => item.accountId === draft.tiktokAccountId);
-  const productId = draft.product?.shopId?.trim() ?? '';
-  if (!profile?.shopAnchor || !profile.shopCreatorId || !connected.includes(profile.shopCreatorId) || !/^\d{5,30}$/.test(productId)) return undefined;
-  return { creator: profile.shopCreatorId, productId, productName: draft.product!.name };
+  if (!profile?.shopAnchor) return undefined;
+  if (!profile.shopCreatorId || !connected.includes(profile.shopCreatorId)) return { hold: 'shop_creator_disconnected' };
+  const productId = await productShopId(draft.product, fetcher);
+  if (!productId) return { hold: 'cart_unavailable' };
+  return { creator: profile.shopCreatorId, productId, productName: draft.product.name };
 }
 
 // A video that finished rendering long after its posting time (PC was off, credits ran out) is not posted at
@@ -220,12 +231,12 @@ function rescheduleDraft(draftId: string, scheduledAt: string) {
 // What the connector needs to post a draft's video in TikTok Studio: who may watch it, and the product to tag with
 // the yellow cart when the account's production profile asks for it (searched in the account's showcase by its
 // TikTok Shop ID, else by name).
-export function browserPostPlan(draftId: string | null | undefined) {
+export async function browserPostPlan(draftId: string | null | undefined, fetcher?: typeof fetch) {
   const data = readWorkspace();
   const draft = draftId ? data?.drafts.find(item => item.id === draftId) : undefined;
   const profile = (data?.productionProfiles ?? []).find(item => item.accountId === draft?.tiktokAccountId);
-  // The ID is taken from the product's link when it was not typed in.
-  const productId = draft?.product ? shopIdFrom(draft.product.shopId) || shopIdFrom(draft.product.target ?? '') : '';
+  // The ID is taken from the product's link (or the page its share link opens) when it was not typed in.
+  const productId = profile?.shopAnchor && draft?.product ? await productShopId(draft.product, fetcher) : '';
   const product = profile?.shopAnchor && draft?.product ? { id: productId || undefined, name: draft.product.name } : undefined;
   // A video scheduled by hand without a draft (Pengaturan lanjutan) is a test: only the owner sees it.
   return { privacy: !draft ? 'private' as const : profile?.browserPrivacy ?? 'public', product, title: draft?.brief.title };

@@ -33,6 +33,9 @@ const failNames: Record<string, string> = {
   pilot_not_configured: 'renderer Flow belum diatur di PC', draft_not_scheduled: 'jadwalnya dihapus',
   render_interrupted: 'render terputus (PC mati atau connector dinyalakan ulang saat merender)',
   not_ready_to_render: 'connector belum bisa merender (pilot Flow atau jendela Flow belum diatur)',
+  flow_unreachable: 'Chrome Flow tidak menjawab sebelum render dimulai (kredit belum terpakai, dicoba lagi otomatis)',
+  delivery_pending: 'video sudah jadi tapi server belum bisa menerimanya; connector menyimpan klipnya dan mengirim ulang sendiri',
+  delivery_expired: 'video jadi tapi server tidak bisa dihubungi selama 3 hari; klip asli ada di folder output Flow',
 };
 // Why a post through the connector's Chrome window (TikTok Studio) stopped.
 const postNames: Record<string, string> = {
@@ -42,6 +45,8 @@ const postNames: Record<string, string> = {
   publication_uncertain: 'Post sudah ditekan tapi konfirmasi tidak terbaca; periksa akun dulu', browser_post_interrupted: 'posting terputus (connector dinyalakan ulang); periksa akun dulu',
   caption_not_set: 'caption tidak masuk', post_button_disabled: 'tombol Post tidak aktif', video_unavailable: 'video tidak bisa diunduh dari server',
   qc_failed: 'ditahan cek visual (karakter tidak konsisten); tonton dulu',
+  cart_unavailable: 'ditahan: ID produk TikTok Shop tidak ditemukan, keranjang kuning tidak bisa dipasang. Isi ID di Produk lalu coba posting lagi',
+  shop_creator_disconnected: 'ditahan: akun TikTok Shop profil ini tidak tersambung, keranjang kuning tidak bisa dipasang',
   tiktok_window_missing: 'jendela Chrome akun ini tidak menyala', chrome_unreachable: 'Chrome connector tidak menjawab', cdp_unreachable: 'Chrome connector tidak menjawab',
 };
 const postName = (code: string | null) => !code ? 'gagal' : postNames[code] ?? (code.startsWith('ui_changed_') ? 'halaman TikTok berubah (' + code.slice(11) + ')' : code);
@@ -118,7 +123,8 @@ export function nextRefill(status: FlowStatus | undefined, now = new Date()) {
 }
 
 // Failures before Flow spent anything are retried by themselves: shown as waiting, not as an error.
-const waitingFor: Record<string, string> = { no_profile: 'Menunggu kredit Flow', insufficient_credits: 'Menunggu kredit Flow', flow_not_ready: 'Menunggu Flow siap (login/proyek)' };
+const waitingFor: Record<string, string> = { no_profile: 'Menunggu kredit Flow', insufficient_credits: 'Menunggu kredit Flow', flow_not_ready: 'Menunggu Flow siap (login/proyek)',
+  flow_unreachable: 'Menunggu Chrome Flow menjawab (dicoba lagi otomatis)' };
 export function queueLabel(item: QueueItem | undefined, pc: PcState, refill = '') {
   if (!item) return undefined;
   if (item.state === 'failed' && !item.retry && waitingFor[item.reason ?? '']) {
@@ -206,7 +212,7 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
         {started && <p className="compact-help">Bila browser bertanya “Buka Asiko Connector?”, pilih <b>Buka</b>. Status berubah dalam ±30 detik. Tidak terjadi apa-apa? Connector belum terpasang di PC ini: pasang dulu di bawah.</p>}
         <button type="button" className="text-link pc-pop-more" onClick={() => setInstall(value => !value)}>{install ? 'Tutup cara pasang' : 'Belum pernah memasang di PC ini?'}</button>
         {install && <div className="pc-install">
-          <a className="btn btn-outline" href="/api/connector/installer" download><Download size={16}/> Unduh pemasang (sekali saja)</a>
+          <WindowsInstall label="Unduh pemasang (sekali saja)"/>
           <ol>
             <li>Buka file <b>Pasang-Asiko-Connector.cmd</b> yang terunduh. Bila Chrome bertanya, pilih <b>Simpan</b>.</li>
             <li>Bila muncul “Windows melindungi PC Anda”, klik <b>Info selengkapnya</b> → <b>Tetap jalankan</b>.</li>
@@ -245,7 +251,7 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
       </div>}
       {/* Installing on another PC or a VPS is possible in every state, also while this connector is busy. */}
       {state !== 'off' && state !== 'warn' && <details className="pc-more"><summary>Pasang connector di PC lain atau VPS</summary>
-        <a className="btn btn-outline" href="/api/connector/installer" download><Download size={16}/> Unduh pemasang Windows</a>
+        <WindowsInstall label="Unduh pemasang Windows"/>
         <VpsInstall/>
       </details>}
       <PushSetup/>
@@ -319,6 +325,14 @@ export function RetryButton({ id, title, post = false, approve = false }: { id: 
 }
 
 // "Pasang di VPS (Linux)": one command for the VPS terminal, so production runs while the PC is off.
+// The Windows installer carries a new connector token, so it is made only by pressing this button (a POST from the
+// dashboard), never by opening a link. The browser saves the .cmd file and stays on the page.
+function WindowsInstall({ label }: { label: string }) {
+  return <form method="post" action="/api/connector/installer?file=windows" className="pc-install-form">
+    <button type="submit" className="btn btn-outline"><Download size={16}/> {label}</button>
+  </form>;
+}
+
 export function VpsInstall() {
   const [command, setCommand] = useState('');
   const [state, setState] = useState<'idle' | 'busy' | 'copied' | 'error'>('idle');

@@ -6,7 +6,11 @@ import { authorizedHeaders } from './private-access';
 // A connector on someone's PC signs in with its own token, made when the installer is downloaded from the dashboard,
 // so the owner's password never has to be typed or stored on the PC. Only a hash of the token is kept here.
 export const CONNECTOR_TOKEN_PREFIX = 'asikoc_';
-const KEEP = 5;
+// A token a connector signs in with stays valid while that machine keeps using it; making new installers never
+// cancels it. Installers not run yet: only the newest few stay valid, for a week.
+const UNUSED_KEEP = 5;
+const UNUSED_MS = 7 * 24 * 3600_000;
+const IDLE_MS = 90 * 24 * 3600_000;
 const hash = (token: string) => createHash('sha256').update(token).digest('hex');
 function table(db: DatabaseSync) {
   db.exec('CREATE TABLE IF NOT EXISTS connector_token(hash TEXT PRIMARY KEY, created_at INTEGER NOT NULL, used_at INTEGER)');
@@ -17,8 +21,9 @@ export function mintConnectorToken(now = Date.now()) {
   withDb(db => {
     table(db);
     db.prepare('INSERT INTO connector_token(hash, created_at) VALUES(?, ?)').run(hash(token), now);
-    // Only the newest few installers stay valid, so old downloads stop working by themselves.
-    db.prepare('DELETE FROM connector_token WHERE hash NOT IN (SELECT hash FROM connector_token ORDER BY created_at DESC LIMIT ?)').run(KEEP);
+    // Old downloads that were never run stop working by themselves, and so does a machine silent for 90 days.
+    db.prepare(`DELETE FROM connector_token WHERE (used_at IS NOT NULL AND used_at < ?) OR (used_at IS NULL AND (created_at < ?
+      OR hash NOT IN (SELECT hash FROM connector_token WHERE used_at IS NULL ORDER BY created_at DESC LIMIT ?)))`).run(now - IDLE_MS, now - UNUSED_MS, UNUSED_KEEP);
   });
   return token;
 }

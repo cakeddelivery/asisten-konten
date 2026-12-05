@@ -149,3 +149,61 @@ test('an idle poll reports the connector as not rendering (the dashboard said "M
   const status = readConnectorStatus()?.status as { worker: { busy: boolean } };
   assert.equal(status.worker.busy, false);
 });
+
+test('a paid video the server cannot take is kept on disk and sent again, also after a connector restart', async t => {
+  const { origin, password } = server(t);
+  const pendingDir = mkdtempSync(join(tmpdir(), 'asko-pending-'));
+  t.after(() => rmSync(pendingDir, { recursive: true, force: true }));
+  const jobId = createConnectorJob('88888888-8888-4888-8888-888888888888', 8, '720p', ['sesi-a']).id;
+  // The server cannot be reached while the clips are sent.
+  let down = true;
+  const delivered: string[] = [];
+  const real = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', (async (input: string, init?: RequestInit) => {
+    if (String(input).endsWith('/api/connector/deliver')) {
+      if (down) throw new TypeError('fetch failed');
+      delivered.push(new Headers(init?.headers).get('x-asko-job') ?? '');
+      return Response.json({ id: 'post-1' }, { status: 202 });
+    }
+    return real(input, init);
+  }) as unknown as typeof fetch);
+  let renders = 0;
+  const render = async () => { renders++; return { clips: [{ bytes: new Uint8Array([1, 2, 3]), duration: 4 }], billing: { charged: 20, scenes: [] } }; };
+  const worker = createWorker({ pendingDir, pickProfile: () => ({ id: 'sesi-a', credits: 50 }) });
+  worker.configure(origin, password, render);
+  const first = await worker.tick();
+  assert.equal(first.outcome, 'delivery_pending');
+  assert.equal(getConnectorJob(jobId)?.state, 'running', 'the job is not failed, so it is never rendered (and paid) twice');
+  assert.equal(worker.state.lastError, 'delivery_pending');
+  assert.equal((await worker.tick()).outcome, 'delivery_pending', 'no new render while a paid video waits');
+  assert.equal(renders, 1);
+
+  // The connector restarts while the server is still down; the job's claim expires meanwhile.
+  const restarted = createWorker({ pendingDir, pickProfile: () => ({ id: 'sesi-a', credits: 50 }) });
+  restarted.configure(origin, password, render);
+  down = false;
+  const second = await restarted.tick();
+  assert.equal(second.outcome, 'delivered', 'the clips read back from disk are delivered');
+  assert.equal(second.id, jobId);
+  assert.deepEqual(delivered, [jobId]);
+  assert.equal(renders, 1, 'rendered once');
+  assert.equal(restarted.pending.size, 0);
+  assert.equal((await restarted.tick()).outcome, 'idle', 'nothing left to send');
+});
+
+test('a final refusal of a waiting video fails its job and forgets the clips', async t => {
+  const { origin, password } = server(t);
+  const jobId = createConnectorJob('88888888-8888-4888-8888-888888888888', 8, '720p', ['sesi-a']).id;
+  const real = globalThis.fetch;
+  let status = 503;
+  t.mock.method(globalThis, 'fetch', (async (input: string, init?: RequestInit) => String(input).endsWith('/api/connector/deliver')
+    ? Response.json({ code: status === 503 ? 'workspace_unavailable' : 'draft_not_found' }, { status }) : real(input, init)) as unknown as typeof fetch);
+  const worker = createWorker({ pickProfile: () => ({ id: 'sesi-a', credits: 50 }) });
+  worker.configure(origin, password, async () => [{ bytes: new Uint8Array([1]), duration: 4 }]);
+  assert.equal((await worker.tick()).outcome, 'delivery_pending', 'a server error is worth another try');
+  status = 404;
+  for (const entry of worker.pending.values()) entry.nextAt = 0;
+  assert.equal((await worker.tick()).outcome, 'idle');
+  assert.equal(worker.pending.size, 0);
+  assert.deepEqual([getConnectorJob(jobId)?.state, getConnectorJob(jobId)?.error], ['failed', 'draft_not_found']);
+});

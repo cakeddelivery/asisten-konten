@@ -55,6 +55,16 @@ test('stopped, stuck, late and never-made videos are told, urgent first', () => 
   assert.equal(list.find(item => item.key === 'not-queued:tiktok_disconnected')!.href, '/dashboard/settings#tiktok');
 });
 
+test('a video held because its yellow cart cannot be attached is urgent, and not counted as a stopped post', () => {
+  const list = productionBlockers(base({ queue: [
+    { draftId: 'c', scheduledAt: at(-1), state: 'post_failed', reason: 'cart_unavailable', title: 'Mukena' },
+  ] }));
+  assert.deepEqual(list.map(item => item.key), ['cart-held']);
+  assert.equal(list[0].level, 'urgent');
+  assert.equal(list[0].href, '/dashboard/catalog');
+  assert.match(list[0].body, /Mukena.*ID produk/);
+});
+
 test('Autopilot, quota and the yellow cart', () => {
   assert.deepEqual(keys(base({ autopilotProblems: { acc: 'quota_full' }, drafts: { count: 400, cap: 400 } })), ['autopilot:quota_full'], 'one alarm for a full quota');
   assert.deepEqual(keys(base({ drafts: { count: 395, cap: 400 } })), ['drafts-full']);

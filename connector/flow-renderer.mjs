@@ -60,6 +60,26 @@ export function createRenderer(options = {}) {
     return JSON.parse(response.content[0].text);
   }
 
+  // Attaches to the profile's Chrome and reads Flow's state, before anything is generated. Whatever goes wrong here
+  // (the pilot cannot attach over CDP, Chrome does not answer, the MCP server crashes) has cost no credits: it is
+  // reported as flow_unreachable, which the server retries by itself, instead of a raw error the server must treat
+  // as a render that may have been paid for.
+  const knownBeforeSpend = new Set(["flow_not_ready", "insufficient_credits", "pilot_not_configured", "profile_port_missing"]);
+  async function openFlow(profile, needed) {
+    let client;
+    try {
+      client = await connect(settings, profile);
+      const { flow } = await callTool(client, "flow_status");
+      if (!flow?.signedIn || !flow?.inProject) throw fail("flow_not_ready");
+      if (needed !== undefined && (!Number.isFinite(flow.credits_remaining) || flow.credits_remaining < needed)) throw fail("insufficient_credits");
+      return { client, flow };
+    } catch (error) {
+      await client?.close().catch(() => {});
+      if (error?.fail && knownBeforeSpend.has(error.message)) throw error;
+      throw fail("flow_unreachable", { detail: String(error?.message ?? error).slice(0, 200) });
+    }
+  }
+
   // The scenes of a job, as render and retake both need them (the same plan, so a retaken shot matches its slot).
   function planFor(job) {
     if (!job?.brief) throw fail("brief_missing");
@@ -102,11 +122,8 @@ export function createRenderer(options = {}) {
     const wanted = (Array.isArray(shots) ? shots : []).filter(shot => Number.isInteger(shot?.index) && scenes[shot.index]).slice(0, 4);
     if (!wanted.length) return { clips: [], billing: { scenes: [], estimated: 0, charged: 0 } };
     const needed = wanted.reduce((sum, shot) => sum + sceneCredits(scenes[shot.index]), 0);
-    const client = await connect(settings, profile);
+    const { client } = await openFlow(profile, needed);
     try {
-      const { flow } = await callTool(client, "flow_status");
-      if (!flow?.signedIn || !flow?.inProject) throw fail("flow_not_ready");
-      if (!Number.isFinite(flow.credits_remaining) || flow.credits_remaining < needed) throw fail("insufficient_credits");
       const reason = shot => (Array.isArray(shot.problems) && shot.problems.length ? shot.problems.join("; ") : "the presenter did not match the reference").slice(0, 200);
       const queued = await callTool(client, "flow_generate", { project: "AsKO-" + job.id.slice(0, 8), scenes: wanted.map(shot => {
         const scene = scenes[shot.index];
@@ -138,12 +155,9 @@ export function createRenderer(options = {}) {
 
   async function render(job, profile) {
     const { food, resolution, planned, scenes, sceneCredits, needed } = planFor(job);
-    const client = await connect(settings, profile);
+    // Read the balance first: a job must not start if the account cannot pay for the whole video.
+    const { client, flow } = await openFlow(profile, needed);
     try {
-      // Read the balance first: a job must not start if the account cannot pay for the whole video.
-      const { flow } = await callTool(client, "flow_status");
-      if (!flow?.signedIn || !flow?.inProject) throw fail("flow_not_ready");
-      if (!Number.isFinite(flow.credits_remaining) || flow.credits_remaining < needed) throw fail("insufficient_credits");
 
       const project = "AsKO-" + job.id.slice(0, 8);
       // One call for the whole video: the pilot runs the scenes one at a time, each capped by its own quote.
@@ -255,10 +269,8 @@ export function createRenderer(options = {}) {
   // makes the pilot skip the picture (nothing spent) should Flow ever quote a price for it.
   async function renderImage(prompt, profile) {
     if (typeof prompt !== "string" || prompt.trim().length < 10) throw fail("prompt_missing");
-    const client = await connect(settings, profile);
+    const { client } = await openFlow(profile);
     try {
-      const { flow } = await callTool(client, "flow_status");
-      if (!flow?.signedIn || !flow?.inProject) throw fail("flow_not_ready");
       const queued = await callTool(client, "flow_generate", { project: "AsKO-karakter", scenes: [{
         type: "image", aspect_ratio: "3:4", variants: 1, max_credits: 0, retries: 0, prompt: prompt.slice(0, 1500) }] });
       const ids = (queued?.jobs ?? []).map(item => item.id).filter(Boolean);
