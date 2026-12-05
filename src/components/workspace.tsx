@@ -1,4 +1,5 @@
 'use client';
+import { refreshPush } from '@/lib/push-client';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
@@ -262,15 +263,11 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
   }, [privateMode]);
   useEffect(() => {
     if (!ops || !flowStatus?.code || flowStatus.code !== 'flow_host_unavailable') return;
-    if (typeof Notification !== 'undefined' && Notification.permission === 'default') void Notification.requestPermission();
     if (typeof Notification !== 'undefined' && Notification.permission === 'granted') new Notification('Asiko menunggu PC', {body:'Nyalakan PC dan Asiko Connector agar antrean produksi video dilanjutkan.'});
   }, [ops, flowStatus?.code]);
-  useEffect(() => {
-    if (!ops || !('serviceWorker' in navigator)) return;
-    let cancelled=false;
-    void (async()=>{try{const registration=await navigator.serviceWorker.register('/asko-sw.js'); const r=await fetch('/api/notifications/push'); const v=await r.json(); if(cancelled||!v.publicKey||!('PushManager' in window))return; const permission=Notification.permission==='granted'? 'granted' : await Notification.requestPermission(); if(permission!=='granted')return; let sub=await registration.pushManager.getSubscription(); if(!sub)sub=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:v.publicKey}); await fetch('/api/notifications/push',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(sub)});}catch{ /* Push remains optional; browser status still works. */ }})();
-    return ()=>{cancelled=true;};
-  }, [ops]);
+  // Push notifications: the permission is asked from the "Aktifkan notifikasi" button (PC status); here an existing
+  // permission is only kept working.
+  useEffect(() => { if (ops) void refreshPush(); }, [ops]);
   useEffect(() => {
     if (!ops) return;
     let cancelled = false;

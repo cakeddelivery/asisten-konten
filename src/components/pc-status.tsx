@@ -1,9 +1,10 @@
 'use client';
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
-import { Download, Monitor, Power, X } from 'lucide-react';
+import { Bell, BellOff, Download, Monitor, Power, X } from 'lucide-react';
+import { disablePush, enablePush, pushState, sendTestPush, standalone, type PushState } from '@/lib/push-client';
 
-export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued'; reason: string | null; retry?: boolean; detail?: string };
+export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued'; reason: string | null; retry?: boolean; detail?: string; title?: string };
 export type FlowStatus = {
   code?: string; online?: boolean;
   production?: { requiresPcOn: boolean; message: string };
@@ -164,9 +165,19 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
     return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', close); };
   }, [open]);
   useEffect(() => { if (state === 'ok' || state === 'busy') setStarted(false); }, [state]);
+  // A notification ("Video ditahan", "Posting berhenti") opens the dashboard with ?pc=1: show this popup right away.
+  useEffect(() => {
+    const url = new URL(location.href);
+    if (url.searchParams.get('pc') !== '1') return;
+    setOpen(true);
+    url.searchParams.delete('pc');
+    history.replaceState(history.state, '', url.pathname + url.search + url.hash);
+  }, []);
 
   const waiting = (status?.queue ?? []).filter(item => item.state !== 'ready' && item.state !== 'posted');
   const stopped = (status?.queue ?? []).filter(item => item.state === 'post_failed');
+  // Videos held by the visual check wait for the owner: the chip says so until they are watched and approved.
+  const heldCount = stopped.filter(item => item.reason === 'qc_failed').length;
   const worker = status?.worker;
   const heading = state === 'off' ? 'Connector di PC belum menyala'
     : state === 'warn' ? (worker && !worker.configured ? 'Connector belum tersambung ke Asiko' : worker && !worker.renderer ? 'Renderer Flow belum diatur' : 'Google Flow belum siap')
@@ -179,7 +190,8 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
 
   return <div className="account-menu pc-menu" ref={box}>
     <button type="button" className="status-chip" data-state={state} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(value => !value)}
-      title={worker?.posting ? 'Memposting ke TikTok' : chipText[state]}><i/><span>{worker?.posting ? 'Memposting ke TikTok' : chipText[state]}</span></button>
+      title={worker?.posting ? 'Memposting ke TikTok' : chipText[state]}><i/><span>{worker?.posting ? 'Memposting ke TikTok' : chipText[state]}</span>
+      {heldCount > 0 && <b className="chip-badge" title={heldCount + ' video menunggu persetujuan'}>{heldCount}</b>}</button>
     {open && <div className="account-pop pc-pop" role="dialog" aria-label="Status PC dan connector">
       <button type="button" className="account-close" aria-label="Tutup" onClick={() => setOpen(false)}><X size={18}/></button>
       <p className="pc-pop-title" data-state={state}><i/>{heading}</p>
@@ -217,23 +229,63 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
         {flowAccountsOf(status).map(item => <p key={item.window + item.account}><span>{item.account}</span><small data-tone={item.note ? 'bad' : undefined}>{item.window.includes('/') ? item.window.split('/')[0] + ' · ' : ''}{item.note || (item.credits !== null ? item.credits + ' kredit' : 'kredit belum terbaca')}{item.reset ? ' · ' + item.reset : ''}{item.active ? ' · aktif' : ''}</small></p>)}
       </div>}
       {waiting.some(fixable) && <FixButton ids={waiting.filter(fixable).map(item => item.draftId)}/>}
-      {waiting.filter(item => item.retry).slice(0, 3).map(item => <RetryButton key={item.draftId} id={item.draftId} title={titles[item.draftId] ?? 'video'}/>)}
+      {waiting.filter(item => item.retry).slice(0, 3).map(item => <RetryButton key={item.draftId} id={item.draftId} title={titles[item.draftId] ?? item.title ?? 'video'}/>)}
+      {heldCount > 0 && <p className="pc-pop-title pc-held-title" data-state="warn"><i/>{heldCount} video menunggu persetujuan Anda</p>}
       {stopped.filter(item => item.reason === 'qc_failed').slice(0, 3).map(item => <div key={'held-' + item.draftId} className="pc-held">
-        <a className="text-link" href={'/api/integrations/tiktok/schedule?preview=' + encodeURIComponent(item.draftId)} target="_blank" rel="noreferrer">Tonton video: {titles[item.draftId] ?? 'video'}</a>
+        <a className="text-link" href={'/api/integrations/tiktok/schedule?preview=' + encodeURIComponent(item.draftId)} target="_blank" rel="noreferrer">Tonton video: {titles[item.draftId] ?? item.title ?? 'video'}</a>
         {item.detail && <p className="compact-help">{item.detail}</p>}
-        <RetryButton id={item.draftId} title={titles[item.draftId] ?? 'video'} approve/>
+        <RetryButton id={item.draftId} title={titles[item.draftId] ?? item.title ?? 'video'} approve/>
       </div>)}
-      {stopped.filter(item => item.reason !== 'qc_failed').slice(0, 3).map(item => <RetryButton key={'post-' + item.draftId} id={item.draftId} title={titles[item.draftId] ?? 'video'} post/>)}
+      {stopped.filter(item => item.reason !== 'qc_failed').slice(0, 3).map(item => <RetryButton key={'post-' + item.draftId} id={item.draftId} title={titles[item.draftId] ?? item.title ?? 'video'} post/>)}
       {waiting.length > 0 && <div className="pc-pop-list"><b>Video berikutnya</b>
-        {waiting.slice(0, 4).map(item => { const label = queueLabel(item, state, nextRefill(status))!; return <p key={item.draftId}><span>{titles[item.draftId] ?? 'Video'}</span><small data-tone={label.tone}>{new Date(item.scheduledAt).toLocaleString('id-ID', { weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false })} · {label.text}</small></p>; })}
+        {waiting.slice(0, 4).map(item => { const label = queueLabel(item, state, nextRefill(status))!; return <p key={item.draftId}><span>{titles[item.draftId] ?? item.title ?? 'Video'}</span><small data-tone={label.tone}>{new Date(item.scheduledAt).toLocaleString('id-ID', { weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false })} · {label.text}</small></p>; })}
       </div>}
       {/* Installing on another PC or a VPS is possible in every state, also while this connector is busy. */}
       {state !== 'off' && state !== 'warn' && <details className="pc-more"><summary>Pasang connector di PC lain atau VPS</summary>
         <a className="btn btn-outline" href="/api/connector/installer" download><Download size={16}/> Unduh pemasang Windows</a>
         <VpsInstall/>
       </details>}
+      <PushSetup/>
       <Link href="/dashboard/review" className="text-link" onClick={() => setOpen(false)}>Buka CCTV Office</Link>
     </div>}
+  </div>;
+}
+
+// Push notifications on this device, and installing Asiko as an app. A held video, a stopped post and a PC that is
+// off before a video is due are sent to every device switched on here.
+let installPrompt: (Event & { prompt: () => Promise<void> }) | undefined;
+if (typeof window !== 'undefined') window.addEventListener('beforeinstallprompt', event => { event.preventDefault(); installPrompt = event as typeof installPrompt; });
+const pushText: Record<PushState, string> = {
+  on: 'Notifikasi aktif di perangkat ini.', off: 'Notifikasi belum aktif di perangkat ini.',
+  denied: 'Notifikasi diblokir browser. Izinkan lewat ikon gembok di samping alamat situs (atau Pengaturan → Notifikasi), lalu muat ulang.',
+  install_first: 'Di iPhone/iPad: ketuk Bagikan → Tambahkan ke Layar Utama, buka Asiko dari ikon itu, lalu aktifkan notifikasi di sana.',
+  unsupported: 'Browser ini tidak mendukung notifikasi push. Pakai Chrome (Android/PC) atau aplikasi Asiko di Layar Utama (iPhone).',
+  no_server: 'Server belum siap mengirim notifikasi. Coba lagi sebentar lagi.',
+};
+export function PushSetup() {
+  const [state, setState] = useState<PushState | 'wait'>('wait');
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState('');
+  const [installable, setInstallable] = useState(false);
+  useEffect(() => {
+    void pushState().then(setState).catch(() => setState('unsupported'));
+    setInstallable(!!installPrompt && !standalone());
+    const ready = () => setInstallable(!standalone());
+    window.addEventListener('beforeinstallprompt', ready);
+    return () => window.removeEventListener('beforeinstallprompt', ready);
+  }, []);
+  const act = (work: () => Promise<PushState | void>) => { setBusy(true); setNote(''); void work().then(next => { if (next) setState(next); })
+    .catch(error => setNote(error instanceof Error && error.message === 'push_service_timeout' ? 'Browser tidak bisa menghubungi layanan notifikasinya. Cek koneksi internet, lalu coba lagi.' : 'Belum berhasil, coba lagi.')).finally(() => setBusy(false)); };
+  if (state === 'wait') return null;
+  return <div className="pc-push"><b>{state === 'on' ? <Bell size={15}/> : <BellOff size={15}/>} Notifikasi HP &amp; PC</b>
+    <p className="compact-help">{pushText[state]}{state === 'on' ? ' Anda dikabari saat video ditahan cek visual (diingatkan tiap 6 jam), posting gagal, atau PC mati menjelang jadwal.' : ''}</p>
+    <div className="pc-push-actions">
+      {(state === 'off' || state === 'no_server') && <button type="button" className="btn btn-primary btn-small" disabled={busy} onClick={() => act(enablePush)}>{busy ? 'Mengaktifkan…' : 'Aktifkan notifikasi'}</button>}
+      {state === 'on' && <button type="button" className="btn btn-outline btn-small" disabled={busy} onClick={() => act(async () => { setNote((await sendTestPush()) ? 'Tes terkirim. Notifikasi muncul dalam beberapa detik.' : 'Tes belum terkirim.'); })}>Kirim tes</button>}
+      {state === 'on' && <button type="button" className="text-link" disabled={busy} onClick={() => act(async () => { await disablePush(); return 'off'; })}>Matikan di perangkat ini</button>}
+      {installable && <button type="button" className="btn btn-outline btn-small" onClick={() => { void installPrompt?.prompt(); installPrompt = undefined; setInstallable(false); }}><Download size={15}/> Pasang aplikasi Asiko</button>}
+    </div>
+    {note && <p className="compact-help">{note}</p>}
   </div>;
 }
 
