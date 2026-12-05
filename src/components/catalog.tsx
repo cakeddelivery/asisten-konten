@@ -25,7 +25,19 @@ export function Catalog({label,persona,category,products,save,privateMode=true}:
     // as the product's URL instead of being refused; without an ID the product is found by its name in the showcase.
     const typedId=field('shopId'),typedLink=/^https:\/\//i.test(typedId)?typedId:'';
     const target=field('target')||(shop&&typedLink&&!shopIdFrom(typedLink)?typedLink:'');
-    const shopId=shopIdFrom(typedId)||shopIdFrom(target);
+    let shopId=shopIdFrom(typedId)||shopIdFrom(target);
+    // A share link (vt.tokopedia.com/t/…) holds no ID: the server opens it and reads the product's ID, and the owner
+    // sees which product was found. Without it the yellow cart falls back to a search by name.
+    let found='';
+    const link=typedLink||target;
+    if(shop&&!shopId&&link&&privateMode) {
+      setError('');setSaved('Membaca ID produk dari tautan…');
+      const answer=await fetch('/api/catalog/shop-id',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({link})})
+        .then(async response=>response.ok?await response.json() as {id:string;title?:string}:undefined).catch(()=>undefined);
+      if(answer?.id){shopId=answer.id;found=`ID produk ${answer.id} ditemukan dari tautan${answer.title?` (“${answer.title}”)`:''}. Pastikan itu produk yang benar.`;}
+      else found='ID produk tidak bisa dibaca dari tautan ini. Tautan tetap tersimpan; saat posting produk dicari dengan namanya. Agar keranjang kuning pasti benar, isi ID dari Seller Center → Produk (angka 17…).';
+      setSaved('');
+    }
     try {
       if(!name || !knowledge || !Number.isInteger(weight) || weight<0 || weight>100) throw Error('Isi nama, pengetahuan produk, dan bobot 0–100.');
       if(target) {
@@ -55,8 +67,10 @@ export function Catalog({label,persona,category,products,save,privateMode=true}:
     const product={id:editing?.id??crypto.randomUUID(),persona,category,name,knowledge,target,shopId,weight,...(food?{food}:{})};
     if(await save(product)) {
       setError('');
-      // A new product stays open so its photos can be added right away.
-      if(!editing&&privateMode){setEditing(product);setSaved('Produk tersimpan. Tambahkan fotonya di bawah.');}
+      // A new product stays open so its photos can be added right away; one whose ID was looked up stays open too,
+      // so the owner reads what was found.
+      if(!editing&&privateMode){setEditing(product);setSaved((found?found+' ':'')+'Produk tersimpan. Tambahkan fotonya di bawah.');}
+      else if(found){setEditing(product);setSaved(found+' Produk tersimpan.');}
       else {form.reset();setEditing(undefined);setShowEditor(false);setSaved('');}
     }
   }
@@ -74,7 +88,7 @@ export function Catalog({label,persona,category,products,save,privateMode=true}:
         <label className="full">Ajakan pesan (diucapkan di akhir dan jadi banner)<input name="order" defaultValue={editing?.food?.order} maxLength={100} placeholder="Pesen lewat Cak Ed Delivery, tak terno sampe omah!"/><span className="compact-help">Banner diambil dari kalimat sebelum koma, misalnya “PESEN LEWAT CAK ED DELIVERY”. Kosong: ajakan mampir ke outlet.</span></label>
       </fieldset>}
       <label className="full">Deskripsi produk<textarea name="knowledge" defaultValue={editing?.knowledge} maxLength={1500} required placeholder="Apa yang didapat, manfaat, lokasi, dan cara pesan?"/></label>
-      <details className="full"><summary>Pengaturan lanjutan</summary><div className="form-grid"><label>Prioritas rotasi<input name="weight" type="number" min={0} max={100} defaultValue={editing?.weight??1} required/><span className="compact-help">0 = jeda produk ini.</span></label>{shop&&<label>ID produk TikTok Shop (boleh kosong)<input name="shopId" defaultValue={editing?.shopId} maxLength={300} placeholder="1729… atau tempel link produk"/><span className="compact-help">Kosong: saat posting, produk dicari dengan namanya di etalase. ID ada di Seller Center → Produk → Kelola produk, atau di link shop.tiktok.com/…/product/1729….</span></label>}<label>{shop?'URL produk TikTok Shop':'URL tujuan CTA'}<input name="target" type="url" defaultValue={editing?.target} maxLength={500}/></label></div></details>
+      <details className="full"><summary>Pengaturan lanjutan</summary><div className="form-grid"><label>Prioritas rotasi<input name="weight" type="number" min={0} max={100} defaultValue={editing?.weight??1} required/><span className="compact-help">0 = jeda produk ini.</span></label>{shop&&<label>ID produk TikTok Shop (boleh kosong)<input name="shopId" defaultValue={editing?.shopId} maxLength={300} placeholder="1729… atau tempel link produk"/><span className="compact-help">Boleh tempel tautan produk (termasuk vt.tokopedia.com/t/…): saat disimpan, Asiko membaca ID-nya dan menampilkannya untuk Anda cek. ID juga ada di Seller Center → Produk → Kelola produk. Kosong: saat posting, produk dicari dengan namanya di etalase.</span></label>}<label>{shop?'URL produk TikTok Shop':'URL tujuan CTA'}<input name="target" type="url" defaultValue={editing?.target} maxLength={500}/></label></div></details>
       {error&&<p className="full work-notice" role="status">{error}</p>}
       {saved&&<p className="full work-notice" role="status">{saved}</p>}
       {editing&&privateMode&&<ProductPhotos productId={editing.id} productName={editing.name}/>}

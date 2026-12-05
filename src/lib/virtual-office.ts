@@ -72,7 +72,7 @@ export function crewOf(status: OfficeStatus | undefined, now = Date.now()): Crew
           : ['idle', 'Antrean prompt kosong', 'Semua video terjadwal sudah punya prompt.'];
         break;
       case 'dewi':
-        work = pcOff ? ['away', 'PC connector mati', 'Render berjalan saat PC dan Asiko Connector menyala. Antrean dilanjutkan otomatis.']
+        work = pcOff ? ['away', 'Connector mati', 'Video dibuat selama Asiko Connector (PC atau VPS) menyala. Antrean dilanjutkan otomatis.']
           : rendering.length ? ['working', 'Merender: ' + short(rendering[0].title), `${rendering.length} video sedang dirender di Google Flow.`]
           : ['idle', 'Menunggu antrean render', 'Flow siap. Video dirender saat jadwalnya dekat.'];
         break;

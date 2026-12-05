@@ -63,17 +63,18 @@ export function FlowPool({ accounts, live, busy, connectHref, save, productionPr
 
   return <section id="flow-pool" className="work-card" aria-labelledby="flow-pool-heading">
     <div className="flow-pool-primary"><div><h2 id="flow-pool-heading">Google Flow</h2><p>{live
-      ? `${numbers.format(live.reduce((sum, item) => sum + (item.credits ?? 0), 0))} kredit · ${live.length} akun terdeteksi otomatis`
+      ? `${live.length} akun terdeteksi otomatis · ${numbers.format(live.reduce((sum, item) => sum + (item.credits ?? 0), 0))} kredit terbaca` + (live.some(item => item.credits === null) ? ` · ${live.filter(item => item.credits === null).length} akun kreditnya belum terbaca` : '')
       : `${numbers.format(total)} kredit tercatat · ${accounts.length} akun`}</p></div>
-      {connectHref
+      {live ? <a className="btn btn-dark" href="/dashboard/layar?for=flow">Tambah akun Flow</a>
+        : connectHref
         ? <a className="btn btn-dark" href={connectHref} target="_blank" rel="noopener noreferrer">Tambah akun Flow</a>
         : <button className="btn btn-outline" type="button" disabled aria-describedby="flow-connect-status">Tambah akun Flow</button>}
     </div>
-    <p id="flow-connect-status" className="compact-help">{connectHref ? 'Akun Flow ditambahkan di halaman connector pada PC yang menjalankan connector (Chrome tempat akun Google login).' : 'Connector lokal belum aktif.'}</p>
+    <p id="flow-connect-status" className="compact-help">{live ? 'Login Google dilakukan langsung di halaman Asiko, bisa dari HP. Kata sandi tidak disimpan Asiko.' : connectHref ? 'Akun Flow ditambahkan di halaman connector pada PC yang menjalankan connector (Chrome tempat akun Google login).' : 'Connector lokal belum aktif.'}</p>
     {live && (live.length
       ? <ul className="flow-account-list">{live.map(item => <li key={item.window + item.account}><span>{item.account}<small>{item.note || (item.active ? 'Aktif di jendela Flow' : 'Siap')}{item.reset ? ' · ' + item.reset : ''} · jendela {item.window}</small></span><b>{item.credits === null ? 'kredit belum terbaca' : numbers.format(item.credits) + ' kredit'}</b></li>)}</ul>
-      : <p className="compact-help">Belum ada akun terdeteksi. Nyalakan PC dan connector; akun Google yang login di jendela Flow connector terdeteksi sendiri saat PC menyala.</p>)}
-    <p className="compact-help" role="status">Produksi berjalan saat PC menyala; antrean dilanjutkan saat PC hidup kembali. Akun dipindai ulang otomatis saat connector menyala dan setiap 6 jam.</p>
+      : <p className="compact-help">Belum ada akun terdeteksi. Pastikan connector menyala (PC atau VPS); akun Google yang login di jendela Flow connector terdeteksi sendiri.</p>)}
+    <p className="compact-help" role="status">Video dibuat selama connector menyala; bila mati, antrean dilanjutkan saat menyala lagi. Akun dipindai ulang otomatis saat connector menyala dan setiap 6 jam; kredit dibaca ulang tiap ±20 menit.</p>
     {tiktokAccountId && saveProductionProfile && <TikTokProductionProfile accountId={tiktokAccountId} current={productionProfiles?.find(item=>item.accountId===tiktokAccountId)} save={saveProductionProfile}/>}
     {!live && accounts.length > 0 && <details className="flow-profile-spec"><summary>Akun Flow · {accounts.length}</summary>
       <ul className="flow-account-list">{accounts.map(account => <li key={account.email}><span>{account.email}<small>{account.status === 'REAUTH_REQUIRED' ? 'Perlu login ulang' : account.status === 'UNAVAILABLE' ? 'Tidak tersedia' : 'Siap'} · diperbarui {new Date(account.updatedAt).toLocaleString('id-ID',{timeZone:'Asia/Jakarta'})} WIB</small></span><b>{numbers.format(account.credits)} kredit</b><button type="button" className="btn btn-small btn-outline" disabled={busy} onClick={async()=>{if(await save(accounts.filter(item=>item.email!==account.email))){setSelected('');setNotice('Akun dihapus dari pool.')}}}>Hapus</button></li>)}</ul>

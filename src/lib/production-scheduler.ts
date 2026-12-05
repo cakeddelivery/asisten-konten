@@ -1,3 +1,4 @@
+import { failCode } from './fail-code';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -5,7 +6,9 @@ import { ensureScheduledConnectorJob, listConnectorJobs } from './connector-jobs
 import { nextRecommendedSlot } from './domain';
 import type { z } from 'zod';
 import { workspaceSchema, type productionProfile } from './workspace-data';
-import { tiktokAccountIds } from './tiktok';
+import { activeTikTokAccountId, tiktokAccountIds } from './tiktok';
+import { browserAccount, browserUsername, isBrowserAccount } from './browser-tiktok';
+import { activeProfileId, profilesOf } from './profiles';
 import { shopIdFrom } from './catalog';
 import { productShopId } from './shop-link';
 
@@ -41,7 +44,8 @@ export const BEFORE_SPEND = new Set(['no_profile', 'flow_not_ready', 'insufficie
 // A connector from before flow_unreachable reported the pilot's raw error. Each render starts its own pilot, which
 // attaches to Chrome on its first call (the balance check, before anything is generated), so an attach timeout
 // means nothing was spent either.
-export const spentNothing = (code: string | null | undefined) => BEFORE_SPEND.has(code ?? '') || /^browserType\.connectOverCDP/.test(code ?? '');
+export { failCode };
+export const spentNothing = (code: string | null | undefined) => BEFORE_SPEND.has(failCode(code));
 type JobLite = { draftId: string; state: string; error: string | null; creditsCharged?: number | null; createdAt: number };
 // Drafts whose latest job failed after credits were (or may have been) spent.
 export function spentFailures(jobs: JobLite[]) {
@@ -119,21 +123,23 @@ function postStates(draftIds: string[]) {
   return states;
 }
 // `detail`: what the quality check found in a video it held (reason qc_failed), e.g. "Shot 3: jaket jadi biru".
-export type QueueItem = { draftId: string; scheduledAt: string; state: QueueState; reason: string | null; retry?: boolean; detail?: string; title?: string };
-export function productionQueue(now = Date.now()): QueueItem[] {
+// `profileId`: the business profile the video belongs to; the dashboard only shows the open profile's videos.
+export type QueueItem = { draftId: string; scheduledAt: string; state: QueueState; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string };
+// `profile`: only that business profile's videos (the dashboard); all of them otherwise (push, scheduler).
+export function productionQueue(now = Date.now(), profile?: string): QueueItem[] {
   const data = readWorkspace();
   if (!data) return [];
   const jobs = listConnectorJobs(500);
   const profiles = data.productionProfiles ?? [];
   const connected = tiktokAccountIds();
   const held = heldDraftIds();
-  const upcoming = data.drafts.filter(draft => draft.scheduledAt && (Date.parse(draft.scheduledAt) > now - 24 * 3600_000 || held.has(draft.id)))
+  const upcoming = data.drafts.filter(draft => (!profile || (draft.profileId ?? 'main') === profile) && draft.scheduledAt && (Date.parse(draft.scheduledAt) > now - 24 * 3600_000 || held.has(draft.id)))
     .sort((a, b) => Date.parse(a.scheduledAt!) - Date.parse(b.scheduledAt!)).slice(0, 30);
   const posts = postStates(upcoming.map(draft => draft.id));
   return upcoming.map(draft => {
       const own = jobs.filter(job => job.draftId === draft.id);
       const live = own.find(job => job.state !== 'failed');
-      const base = { draftId: draft.id, scheduledAt: draft.scheduledAt!, title: draft.brief.title };
+      const base = { draftId: draft.id, scheduledAt: draft.scheduledAt!, title: draft.brief.title, profileId: draft.profileId ?? 'main' };
       const post = posts.get(draft.id);
       if (live?.state === 'done' && post) {
         if (post.state === 'PUBLISH_COMPLETE') return { ...base, state: 'posted', reason: null } as QueueItem;
@@ -142,7 +148,7 @@ export function productionQueue(now = Date.now()): QueueItem[] {
         if (post.error) return { ...base, state: 'ready', reason: post.error } as QueueItem;
       }
       if (live) return { ...base, state: live.state === 'done' ? 'ready' : live.state === 'queued' ? 'queued' : 'rendering', reason: null } as QueueItem;
-      if (own[0]) return { ...base, state: 'failed', reason: own[0].error ?? 'failed', retry: spentFailures(own).length > 0 } as QueueItem;
+      if (own[0]) return { ...base, state: 'failed', reason: own[0].error ? failCode(own[0].error) : 'failed', retry: spentFailures(own).length > 0 } as QueueItem;
       const profile = draft.tiktokAccountId ? profiles.find(item => item.accountId === draft.tiktokAccountId) : profiles.find(item => item.enabled);
       // A draft made for a TikTok account that is no longer connected (reconnected with another app, removed)
       // never matches the current account's production settings.
@@ -155,13 +161,13 @@ export function productionQueue(now = Date.now()): QueueItem[] {
 // Facts about the stored workspace for the production health check (lib/production-health): how many drafts it
 // holds, which TikTok Shop creators post its yellow-cart videos, and the videos of the next two days whose product
 // has no TikTok Shop ID (their cart may not be attached).
-export function workspaceFacts(now = Date.now()) {
+export function workspaceFacts(now = Date.now(), profileId?: string) {
   const data = readWorkspace();
   if (!data) return undefined;
   const profiles = data.productionProfiles ?? [];
   const shopCreators = [...new Set(profiles.filter(item => item.enabled && item.shopAnchor && item.shopCreatorId).map(item => item.shopCreatorId!))];
   const soon = data.drafts.filter(draft => {
-    if (!draft.scheduledAt) return false;
+    if (!draft.scheduledAt || profileId && (draft.profileId ?? 'main') !== profileId) return false;
     const at = Date.parse(draft.scheduledAt);
     if (at <= now || at > now + 48 * 3600_000) return false;
     const profile = profiles.find(item => item.accountId === draft.tiktokAccountId);
@@ -245,4 +251,32 @@ export async function browserPostPlan(draftId: string | null | undefined, fetche
   const product = profile?.shopAnchor && draft?.product ? { id: productId || undefined, name: draft.product.name } : undefined;
   // A video scheduled by hand without a draft (Pengaturan lanjutan) is a test: only the owner sees it.
   return { privacy: !draft ? 'private' as const : profile?.browserPrivacy ?? 'public', product, title: draft?.brief.title };
+}
+
+// WHERE THE OPEN PROFILE'S VIDEOS ARE POSTED, as the dashboard tells the owner. Posting goes through the TikTok
+// account signed in to a connector's Chrome window (TikTok Studio); TikTok's developer API is not needed for it.
+// A window account is "ready" while a connector reports it signed in (every report names the signed-in windows).
+export type PostingStatus = { ready: boolean; via: 'window' | 'api' | 'none'; username?: string; text: string };
+export const WINDOW_FRESH_MS = 30 * 60_000;
+export function postingStatus(profileId?: string, now = Date.now()): PostingStatus | undefined {
+  const data = readWorkspace();
+  if (!data) return undefined;
+  const id = profileId ?? activeProfileId(data);
+  const profile = profilesOf(data).find(item => item.id === id);
+  const latest = data.drafts.filter(draft => (draft.profileId ?? 'main') === id && draft.tiktokAccountId).sort((a, b) => Date.parse(b.scheduledAt ?? '') - Date.parse(a.scheduledAt ?? ''))[0];
+  const accountId = profile?.tiktokAccountId ?? latest?.tiktokAccountId ?? activeTikTokAccountId();
+  if (!accountId) return { ready: false, via: 'none', text: 'Belum ada akun TikTok. Buka “Lihat layar”, login TikTok di jendela Chrome connector, lalu tunggu sebentar sampai akunnya terdeteksi.' };
+  if (isBrowserAccount(accountId)) {
+    const username = browserUsername(accountId);
+    const seen = browserAccount(accountId);
+    if (!seen) return { ready: false, via: 'window', username, text: `TikTok @${username} belum terlihat login di jendela Chrome connector. Buka “Lihat layar” lalu login TikTok.` };
+    if (now - seen.seenAt > WINDOW_FRESH_MS) {
+      const hours = Math.round((now - seen.seenAt) / 3_600_000);
+      return { ready: false, via: 'window', username, text: `TikTok @${username} terakhir terlihat di jendela Chrome connector ${hours < 1 ? 'kurang dari 1 jam' : hours + ' jam'} lalu. Pastikan connector menyala dan TikTok masih login (cek lewat “Lihat layar”).` };
+    }
+    return { ready: true, via: 'window', username, text: `TikTok @${username} siap: video diposting otomatis lewat jendela Chrome connector.` };
+  }
+  return tiktokAccountIds().includes(accountId)
+    ? { ready: true, via: 'api', text: 'TikTok tersambung: video diposting otomatis pada jadwalnya.' }
+    : { ready: false, via: 'api', text: 'Akun TikTok profil ini sudah tidak tersambung. Login TikTok di jendela Chrome connector lewat “Lihat layar”.' };
 }

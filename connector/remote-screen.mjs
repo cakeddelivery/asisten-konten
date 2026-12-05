@@ -13,6 +13,8 @@ export const TARGETS = {
   tiktok_studio: "https://www.tiktok.com/tiktokstudio/upload?lang=id-ID",
   tiktok_login: "https://www.tiktok.com/login?lang=id-ID",
 };
+// Which open tab may be reused for a page: TikTok's pages in a TikTok tab, Google's sign-in in a sign-in tab.
+const SITES = { tiktok_studio: /^https:\/\/(www\.)?tiktok\.com\//, tiktok_login: /^https:\/\/(www\.)?tiktok\.com\//, add_google: /^https:\/\/accounts\.google\.com\// };
 export const KEYS = {
   Enter: { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" },
   Backspace: { key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 },
@@ -136,9 +138,23 @@ export function createScreen({ server, auth, machine, windows, busy, commands = 
       chosen = input.tabId;
       await fetch(`http://127.0.0.1:${port}/json/activate/${input.tabId}`, { signal: AbortSignal.timeout(3000) }).catch(() => {});
     } else if (input.type === "open" && TARGETS[input.target]) {
-      const made = await fetch(`http://127.0.0.1:${port}/json/new?${TARGETS[input.target]}`, { method: "PUT", signal: AbortSignal.timeout(5000) })
-        .then(r => r.json()).catch(() => null);
-      if (made?.id) chosen = made.id;
+      // A tab of the same site is reused (brought to the front and moved to the page), so pressing the button again
+      // never piles up tabs. Flow's own tab is never moved away from Flow: the renderer works in it.
+      const site = SITES[input.target];
+      const pages = await listPages(port).catch(() => []);
+      const same = site ? pages.find(tab => site.test(tab.url ?? "")) : undefined;
+      if (same) {
+        chosen = same.id;
+        await fetch(`http://127.0.0.1:${port}/json/activate/${same.id}`, { signal: AbortSignal.timeout(3000) }).catch(() => {});
+        if (!(input.target === "tiktok_studio" && /tiktokstudio/.test(same.url ?? ""))) {
+          const page = await attach(same).catch(() => null);
+          await page?.call("Page.navigate", { url: TARGETS[input.target] }).catch(() => {});
+        }
+      } else {
+        const made = await fetch(`http://127.0.0.1:${port}/json/new?${TARGETS[input.target]}`, { method: "PUT", signal: AbortSignal.timeout(5000) })
+          .then(r => r.json()).catch(() => null);
+        if (made?.id) chosen = made.id;
+      }
     } else if (input.type === "close") {
       const pages = await listPages(port).catch(() => []);
       // The last tab is never closed: Chrome would quit with it.

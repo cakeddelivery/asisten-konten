@@ -1,7 +1,7 @@
 'use client';
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type WheelEvent } from 'react';
-import { ArrowLeft, Eye, MousePointerClick, RefreshCw, UserPlus, X } from 'lucide-react';
+import { ArrowLeft, Eye, MousePointerClick, RefreshCw, ShieldCheck, UserPlus, X } from 'lucide-react';
 
 type Tab = { id: string; title: string; url: string };
 type Frame = { seq: number; at: number; image: string; width: number; height: number; tabs: Tab[]; tabId: string | null; busy: 'render' | 'post' | null; controlling: boolean; note?: string };
@@ -14,7 +14,8 @@ const host = (url: string) => { try { return new URL(url).hostname.replace(/^www
 
 // "Layar connector": the connector machine's Chrome window, live. Watching is always allowed (a render's progress);
 // clicking and typing only while nothing renders or posts there, and the connector holds new work meanwhile.
-export function RemoteScreen({ initialMachine }: { initialMachine?: string }) {
+// `guide`: opened from Pengaturan to sign in to TikTok or add a Flow account: the steps are shown first.
+export function RemoteScreen({ initialMachine, guide }: { initialMachine?: string; guide?: 'tiktok' | 'flow' }) {
   const [machines, setMachines] = useState<Machine[] | null>(null);
   const [machine, setMachine] = useState(initialMachine ?? '');
   const [frame, setFrame] = useState<Frame>();
@@ -23,6 +24,7 @@ export function RemoteScreen({ initialMachine }: { initialMachine?: string }) {
   const [message, setMessage] = useState('');
   const [typed, setTyped] = useState('');
   const [enterAfter, setEnterAfter] = useState(true);
+  const [secret, setSecret] = useState(false);
   const [held, setHeld] = useState(false);
   const [zoom, setZoom] = useState(false);
   const seq = useRef(0);
@@ -125,12 +127,43 @@ export function RemoteScreen({ initialMachine }: { initialMachine?: string }) {
         {busy || !live ? <Eye size={16}/> : <MousePointerClick size={16}/>} {state}</p>
       {(frame?.note || message) && <p className="compact-help">{frame?.note ?? message}</p>}
 
+      {guide === 'tiktok' && <section className="work-card screen-guide">
+        <h2>Login TikTok di sini</h2>
+        <ol>
+          <li>Tekan <button type="button" className="btn btn-primary btn-small" disabled={!!busy} onClick={() => void send({ type: 'open', target: 'tiktok_login' })}>Buka login TikTok</button> — halamannya tampil di gambar di bawah, tetap di halaman Asiko ini.</li>
+          <li>Ketuk kolom pada gambar, lalu ketik lewat kolom <b>Ketik di sini</b> dan tekan <b>Kirim</b>. Saat mengetik kata sandi, centang <b>Sembunyikan</b>.</li>
+          <li>Bila TikTok meminta kode verifikasi (SMS/email) atau puzzle, selesaikan di gambar yang sama.</li>
+          <li>Setelah masuk, tekan <b>Baca akun TikTok</b>, lalu <b>Selesai</b>. Akun muncul di Pengaturan → TikTok dalam beberapa menit.</li>
+        </ol>
+      </section>}
+      {guide === 'flow' && <section className="work-card screen-guide">
+        <h2>Tambah akun Google Flow di sini</h2>
+        <ol>
+          <li>Tekan <button type="button" className="btn btn-primary btn-small" disabled={!!busy} onClick={() => void send({ type: 'open', target: 'add_google' })}>Buka login Google</button> — halamannya tampil di gambar di bawah, tetap di halaman Asiko ini.</li>
+          <li>Ketuk kolom pada gambar, ketik email lewat kolom <b>Ketik di sini</b>, lalu kata sandi (centang <b>Sembunyikan</b>) dan verifikasi.</li>
+          <li>Setelah kembali ke Flow, tekan <b>Pindai akun Flow</b>, lalu <b>Selesai</b>.</li>
+        </ol>
+      </section>}
+      <section className="screen-safe" aria-label="Keamanan login">
+        <p><ShieldCheck size={16}/> <b>Keamanan login Anda</b></p>
+        <ul>
+          <li>Login terjadi di jendela Chrome connector milik Anda sendiri (PC atau VPS Anda), bukan di komputer orang lain.</li>
+          <li>Ketikan dan gambar layar dikirim lewat koneksi terenkripsi (HTTPS) dan langsung diteruskan; Asiko <b>tidak menyimpan</b> kata sandi, kode verifikasi, maupun gambar layar.</li>
+          <li>Yang dicatat Asiko hanya nama akun (username TikTok / email Flow) supaya tahu akun mana yang siap. Kata sandi dan sesi login tetap di Chrome connector.</li>
+          <li>Hanya admin akun Asiko ini yang bisa membuka layar ini. Saran: aktifkan verifikasi 2 langkah di TikTok dan Google.</li>
+        </ul>
+      </section>
+
       <div className="screen-tools">
-        <button type="button" className="btn btn-primary btn-small" disabled={!!busy} onClick={() => void send({ type: 'open', target: 'add_google' })}><UserPlus size={15}/> Tambah akun Google (Flow)</button>
-        <button type="button" className="btn btn-outline btn-small" disabled={!!busy} onClick={() => void send({ type: 'scan' })}>Pindai akun Flow</button>
-        <button type="button" className="btn btn-outline btn-small" disabled={!!busy} onClick={() => void send({ type: 'open', target: 'flow' })}>Buka Flow</button>
-        <button type="button" className="btn btn-outline btn-small" disabled={!!busy} onClick={() => void send({ type: 'open', target: 'tiktok_studio' })}>Buka TikTok Studio</button>
-        <button type="button" className="btn btn-outline btn-small" disabled={!!busy} onClick={() => void send({ type: 'tiktok' })}>Baca akun TikTok</button>
+        {guide !== 'tiktok' && <>
+          <button type="button" className={'btn btn-small ' + (guide ? 'btn-outline' : 'btn-primary')} disabled={!!busy} onClick={() => void send({ type: 'open', target: 'add_google' })}><UserPlus size={15}/> Tambah akun Google (Flow)</button>
+          <button type="button" className="btn btn-outline btn-small" disabled={!!busy} onClick={() => void send({ type: 'scan' })}>Pindai akun Flow</button>
+          <button type="button" className="btn btn-outline btn-small" disabled={!!busy} onClick={() => void send({ type: 'open', target: 'flow' })}>Buka Flow</button>
+        </>}
+        {guide !== 'flow' && <>
+          <button type="button" className="btn btn-outline btn-small" disabled={!!busy} onClick={() => void send({ type: 'open', target: 'tiktok_studio' })}>Buka TikTok</button>
+          <button type="button" className="btn btn-outline btn-small" disabled={!!busy} onClick={() => void send({ type: 'tiktok' })}>Baca akun TikTok</button>
+        </>}
         <button type="button" className="btn btn-outline btn-small" disabled={!!busy} onClick={() => void send({ type: 'back' })}>Kembali</button>
         <button type="button" className="btn btn-outline btn-small" disabled={!!busy} onClick={() => void send({ type: 'reload' })} aria-label="Muat ulang tab"><RefreshCw size={15}/></button>
         <button type="button" className="btn btn-outline btn-small" disabled={!!busy} onClick={() => void send({ type: 'scroll', x: 0.5, y: 0.5, dy: -500 })} aria-label="Gulir ke atas">↑</button>
@@ -156,24 +189,24 @@ export function RemoteScreen({ initialMachine }: { initialMachine?: string }) {
       </div>
 
       <div className="screen-type">
-        <input value={typed} onChange={event => setTyped(event.target.value)} maxLength={200} placeholder="Ketik di sini lalu Kirim (untuk HP)" disabled={!!busy}
-          autoComplete="off" autoCapitalize="off" spellCheck={false} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); sendTyped(); } }}/>
+        <input type={secret ? 'password' : 'text'} value={typed} onChange={event => setTyped(event.target.value)} maxLength={200} placeholder="Ketik di sini lalu Kirim" disabled={!!busy}
+          autoComplete={secret ? 'new-password' : 'off'} autoCapitalize="off" spellCheck={false} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); sendTyped(); } }}/>
+        <label className="screen-check"><input type="checkbox" checked={secret} onChange={event => setSecret(event.target.checked)}/> Sembunyikan</label>
         <label className="screen-check"><input type="checkbox" checked={enterAfter} onChange={event => setEnterAfter(event.target.checked)}/> lalu Enter</label>
         <button type="button" className="btn btn-dark btn-small" disabled={!!busy} onClick={sendTyped}>Kirim</button>
         {(['Backspace', 'Tab', 'Escape'] as const).map(key => <button key={key} type="button" className="btn btn-outline btn-small" disabled={!!busy} onClick={() => void send({ type: 'key', key })}>{key === 'Escape' ? 'Esc' : key}</button>)}
       </div>
 
-      <details className="work-card screen-help" open={!frame?.controlling && !held}>
+      {!guide && <details className="work-card screen-help" open={!frame?.controlling && !held}>
         <summary>Cara menambah akun Flow di mesin ini</summary>
         <ol>
           <li>Pastikan tidak sedang merender (tulisan di atas tidak menyebut “merender”).</li>
-          <li>Tekan <b>Tambah akun Google (Flow)</b>. Halaman login Google terbuka di tab baru.</li>
+          <li>Tekan <b>Tambah akun Google (Flow)</b>. Halaman login Google tampil di gambar di bawah (tetap di halaman Asiko ini).</li>
           <li>Klik kolom email pada gambar, ketik emailnya (di komputer: ketik langsung; di HP: pakai kolom “Ketik di sini”), lalu lanjut ke kata sandi dan verifikasi.</li>
           <li>Setelah kembali ke Flow, tekan <b>Pindai akun Flow</b>. Akun baru muncul di popup status beserta kreditnya.</li>
           <li>Tekan <b>Selesai</b> agar connector kembali merender dan memposting.</li>
         </ol>
-        <p className="compact-help">Yang Anda ketik hanya lewat server Asiko Anda sendiri ke jendela Chrome ini dan tidak disimpan. Gambar layar juga tidak disimpan.</p>
-      </details>
+              </details>}
     </>}
   </div>;
 }

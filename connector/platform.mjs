@@ -18,3 +18,27 @@ export function chromePath() {
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"];
   return candidates.filter(Boolean).find(path => existsSync(path));
 }
+
+// Stops the connector's own Chrome of one profile (found by its user-data-dir, never any other Chrome), e.g. when it
+// no longer answers on its debugging port. Resolves true when a process was stopped.
+export async function stopChrome(dir) {
+  const { execFile } = await import("node:child_process");
+  const { readlinkSync } = await import("node:fs");
+  if (process.platform === "win32") {
+    const quoted = ("--user-data-dir=" + dir).replace(/'/g, "''");
+    const script = `$n=0; Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${quoted}') -and -not $_.CommandLine.Contains('--type=') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force; $n++ }; $n`;
+    const out = await new Promise(resolve => execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { windowsHide: true, timeout: 20_000 }, (error, stdout) => resolve(error ? "0" : String(stdout))));
+    return Number(String(out).trim()) > 0;
+  }
+  // Linux / macOS: Chrome's lock in the profile folder names the browser process ("host-12345").
+  let pid;
+  try { pid = Number(/-(\d+)$/.exec(readlinkSync(join(dir, "SingletonLock")))?.[1]); } catch { return false; }
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  try { process.kill(pid, "SIGTERM"); } catch { return false; }
+  for (let i = 0; i < 20; i++) {
+    await new Promise(resolve => setTimeout(resolve, 250));
+    try { process.kill(pid, 0); } catch { return true; }
+  }
+  try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
+  return true;
+}

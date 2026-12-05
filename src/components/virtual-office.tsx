@@ -5,7 +5,7 @@ import { AgentAvatar } from './agent-avatar';
 import { crewOf, handoffs, type Crew, type OfficeStatus } from '@/lib/virtual-office';
 import type { OfficeHandle } from './office-scene';
 
-const stateNames: Record<Crew['state'], string> = { working: 'Bekerja', idle: 'Siaga', attention: 'Perlu dicek', error: 'Terhambat', away: 'PC mati' };
+const stateNames: Record<Crew['state'], string> = { working: 'Bekerja', idle: 'Siaga', attention: 'Perlu dicek', error: 'Terhambat', away: 'Connector mati' };
 
 // The CCTV Office's Virtual Office: a 3D room (components/office-scene.ts) where the six AI team members work at the
 // desks of their divisions, live from the production status, and under it the same team as a list (also the

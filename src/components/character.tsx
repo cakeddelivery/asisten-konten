@@ -4,6 +4,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { ArrowUpRight, Check, ImagePlus, Lock, Mic, Sparkles, Trash2, UserRound, Wand2 } from 'lucide-react';
 import { plans, rupiah } from '@/lib/plans';
 import { describeInBrowser, geminiErrorMessage, portraitInBrowser } from '@/lib/gemini-browser';
+import { failName } from './pc-status';
 
 type Character = { id: string; name: string; gender: 'female' | 'male'; look: string; source: 'upload' | 'gemini' | 'flow'; prompt: string; active: boolean; createdAt: number };
 type FlowJob = { id: string; name: string; state: 'queued' | 'claimed' | 'done' | 'failed'; error: string | null; createdAt: number };
@@ -172,7 +173,7 @@ export function CharacterPage({ plan, voice, characterName, production, ops, sav
             <div className="full"><button className="btn btn-primary" type="submit" disabled={busy}>{mode === 'flow' ? <><Sparkles size={16}/> {busy ? 'Mengirim…' : 'Buat lewat Google Flow'}</> : mode === 'generate' ? <><Sparkles size={16}/> {busy ? 'Gemini sedang menggambar…' : 'Buat karakter'}</> : busy ? 'Menyimpan…' : 'Simpan karakter'}</button></div>
           </form>}
         {!!listing?.flowJobs?.length && <ul className="flow-account-list">{listing.flowJobs.map(job => <li key={job.id}><span>{job.name}<small>{new Date(job.createdAt).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit' })} WIB · Google Flow</small></span>
-          <b>{job.state === 'done' ? 'Selesai' : job.state === 'failed' ? 'Gagal: ' + (job.error === 'no_profile' ? 'tidak ada akun Flow yang siap' : job.error === 'flow_not_ready' ? 'Flow belum login / belum ada proyek' : job.error ?? 'coba lagi') : job.state === 'claimed' ? 'Sedang digambar…' : 'Menunggu PC'}</b></li>)}</ul>}
+          <b>{job.state === 'done' ? 'Selesai' : job.state === 'failed' ? 'Gagal: ' + (job.error ? failName(job.error) : 'coba lagi') : job.state === 'claimed' ? 'Sedang digambar…' : 'Menunggu connector'}</b></li>)}</ul>}
       </section>
       {ops && <details className="work-card"><summary>Lanjutan · karakter yang sudah ada di Google Flow</summary>
         <p className="compact-help">Dipakai hanya bila belum ada karakter aktif di atas. Tulis namanya persis seperti di proyek Flow.</p>

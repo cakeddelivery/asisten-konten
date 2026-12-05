@@ -293,8 +293,19 @@ export function createRenderer(options = {}) {
     } finally { await client.close().catch(() => {}); }
   }
 
+  // The balance of the account the window shows now, as the pilot reads it (nothing is generated, nothing spent).
+  // Newer Flow pages have no "Account details" panel, so the connector's own reader often cannot see the balance.
+  // Undefined when it cannot be read.
+  async function balance(profile) {
+    let client;
+    try {
+      client = await connect(settings, profile);
+      const { flow } = await callTool(client, "flow_status");
+      return Number.isFinite(flow?.credits_remaining) ? flow.credits_remaining : undefined;
+    } catch { return undefined; } finally { await client?.close().catch(() => {}); }
+  }
   function configure(values) { Object.assign(settings, values); }
-  return { render, retake, renderImage, configure, settings };
+  return { render, retake, renderImage, balance, configure, settings };
 }
 
 export async function readRenderSettings(file) {

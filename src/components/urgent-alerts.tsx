@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle, ChevronDown, Siren } from 'lucide-react';
 import type { Blocker } from '@/lib/production-health';
+import { ConnectorStart } from './pc-status';
 
 // The red "Perlu tindakan segera" banner: everything that stops production right now (lib/production-health),
 // worked out by the server with each /api/flow/status poll. Urgent items stay until their cause is fixed; items that
@@ -16,7 +17,7 @@ export function UrgentAlerts({ blockers, showWarnings, onStart }: { blockers?: B
     return () => { document.title = document.title.replace(/^\(\d+\) /, ''); };
   }, [urgent.length]);
   if (!urgent.length && !warn.length) return null;
-  const link = (item: Blocker) => <a className={'btn btn-small ' + (item.level === 'urgent' ? 'btn-primary' : 'btn-outline')} href={item.href}
+  const link = (item: Blocker) => item.href.startsWith('asiko-connector:') ? <ConnectorStart onStart={onStart}/> : <a className={'btn btn-small ' + (item.level === 'urgent' ? 'btn-primary' : 'btn-outline')} href={item.href}
     onClick={item.href.startsWith('asiko-connector:') ? onStart : undefined}>{item.action}</a>;
   return <>
     {urgent.length > 0 && <section className="urgent-alerts" role="alert" aria-live="assertive">
