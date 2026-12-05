@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useState, type FormEvent } from 'react';
-import { aiTeam } from '@/lib/ai-team';
-import { AgentAvatar } from './agent-avatar';
+import { VirtualOffice } from './virtual-office';
+import type { OfficeStatus } from '@/lib/virtual-office';
 import { renderLocalVideo } from '@/lib/local-video';
 import { VideoThumb, type ThumbTone } from './video-thumb';
 
@@ -17,7 +17,6 @@ const photoTypes = ['image/jpeg', 'image/png', 'image/webp'];
 const videoTypes = ['video/mp4', 'video/webm'];
 const jobLabels: Record<string,string> = { queued: 'Dalam antrean', claimed: 'Memulai', running: 'Merender di PC', done: 'Video siap', failed: 'Render gagal' };
 const jobTones: Record<string,ThumbTone> = { queued: 'plain', claimed: 'warn', running: 'warn', done: 'ok', failed: 'bad' };
-const aiWorkers = aiTeam.map(member => [member.name, member.role] as const);
 const wib = new Intl.DateTimeFormat('id-ID', {dateStyle:'medium', timeStyle:'short', timeZone:'Asia/Jakarta'});
 
 async function mediaRequest<T>(privateMode: boolean, mode: IDBTransactionMode, run: (store: IDBObjectStore) => IDBRequest<T>) {
@@ -86,7 +85,8 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
           fetch('/api/flow/status', {cache:'no-store'}), fetch('/api/connector/jobs', {cache:'no-store'}),
           fetch('/api/integrations/tiktok/schedule', {cache:'no-store'})]);
         if (!active) return;
-        if (flow.ok) setFlowStatus(await flow.json());
+        // An offline PC answers 503 with the queue and what blocks production: the office shows that too.
+        if (flow.ok || flow.status === 503) setFlowStatus(await flow.json().catch(() => undefined));
         if (jobList.ok) setJobs(await jobList.json());
         setTikTokReady(tiktok.ok ? Boolean((await tiktok.json()).allowPrivate) : false);
       } catch { if (active) setFlowStatus(undefined); }
@@ -176,7 +176,7 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
       {queueMessage && <p role="status">{queueMessage}</p>}
       <p className="compact-help">{credits} akun Flow punya kredit · video dirender saat PC menyala.</p>
     </section>
-    <section className="work-card ai-team-card"><div className="section-title-row"><div><h2>Tim AI Asiko</h2><p>Karyawan AI bekerja berurutan dari brief sampai posting.</p></div><span className={'pill '+(flowReady?'pill-ok':'pill-bad')}>{flowReady?'PC aktif':'PC offline'}</span></div><div className="ai-team-grid">{aiWorkers.map(([name,role],index)=>{const active=index===0||jobs.some(job=>job.state==='running');const done=jobs.some(job=>job.state==='done')&&index<5;return <div className="ai-worker" data-active={active&&!done} key={name}><AgentAvatar name={name}/><div><strong>{name}</strong><small>{role}</small></div><b>{done?'Selesai':active?'Bekerja':'Menunggu'}</b></div>})}</div></section>
+    <VirtualOffice status={flowStatus as OfficeStatus | undefined}/>
     <section className="work-card">
       <h2>Hasil & jadwal</h2>
       {!scheduled.length && <p>Belum ada video terjadwal. <a className="text-link" href="/dashboard/brief">Buat briefing</a> untuk memulai.</p>}
