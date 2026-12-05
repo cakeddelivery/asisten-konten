@@ -572,7 +572,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
       <main className="app-main" id="konten">
       <div className="page" key={section}>
       <header className="page-head"><div><h1>{title}</h1><p>{sectionHints[section] ?? (privateMode?'Ruang kerja privat Asiko':'Ruang kerja lokal Asiko')}</p></div>{section==='content'&&<div className="btn-row">{addButton}</div>}</header>
-      {ops && <UrgentAlerts blockers={flowStatus?.health} showWarnings={section==='overview'||section==='review'} onStart={startConnector}/>}
+      {ops && <UrgentAlerts blockers={section==='overview'?flowStatus?.health?.filter(item=>item.key!=='render-failed'):flowStatus?.health} showWarnings={section==='overview'||section==='review'} onStart={startConnector}/>}
       {ops && pcOffline && (section==='overview'||section==='review') && !flowStatus?.health?.some(item=>item.key==='pc-offline') && <section className="work-card compact-status" role="status" aria-live="polite"><span className="pill pill-bad">PC atau Connector offline</span><p className="compact-help">{flowStatus?.production?.message ?? 'Produksi perlu PC dan Asiko Connector menyala. Antrean dilanjutkan setelah PC aktif.'}</p><ConnectorStart onStart={startConnector}/></section>}
       {busy&&<p role="status" className="compact-help">Menyimpan…</p>}
       {loadError ? <p role="alert" className="work-notice">{notice || 'Ruang kerja gagal dimuat. Coba muat ulang halaman.'}</p> : !demo ? <div className="skeleton-page" role="status" aria-label="Memuat ruang kerja"><span className="skel skel-hero"/><div className="skel-row"><span className="skel"/><span className="skel"/><span className="skel"/></div><span className="skel skel-card"/></div> : <>
@@ -587,7 +587,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
             <div>
               <span className="eyebrow" style={{color:'#FF7A33'}}>{upcoming[0]?'Berikutnya tayang':'Halo, '+demo.profile.name}</span>
               <h2>{upcoming[0]?upcoming[0].brief.title:'Siap bikin video berikutnya?'}</h2>
-              <p>{upcoming[0]?`${wib.format(new Date(upcoming[0].scheduledAt!))} WIB · ${upcoming[0].brief.duration} detik · diposting otomatis.`:'Tulis satu brief. Asiko menulis caption, membuat videonya di Google Flow, lalu memposting ke TikTok sesuai jadwal.'}</p>
+              <p>{upcoming[0]?`${wib.format(new Date(upcoming[0].scheduledAt!))} WIB · ${upcoming[0].brief.duration} detik · ${ops&&queueOf.get(upcoming[0].id)?.state==='failed'&&queueOf.get(upcoming[0].id)?.retry?'videonya gagal dibuat; tekan Coba lagi di atas.':'diposting otomatis.'}`:'Tulis satu brief. Asiko menulis caption, membuat videonya di Google Flow, lalu memposting ke TikTok sesuai jadwal.'}</p>
               <div className="btn-row">{upcoming[0]?<Link href="/dashboard/review" className="btn btn-outline">Buka CCTV Office</Link>:<Link href="/dashboard/brief" className="btn btn-outline">Buat briefing</Link>}</div>
             </div>
             <div className="welcome-art" style={{['--logo-leg' as string]:'#fff'}}><Monogram size={150}/></div>

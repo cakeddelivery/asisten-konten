@@ -1,8 +1,14 @@
 // The code of a failed render as the dashboard shows it. Shared by the server and the browser (no imports).
 // The error may arrive wrapped in the pilot's JSON reply ({ "error": "browserType.connectOverCDP: …" }), so the
 // attach failure is recognised anywhere in the text. Terminal colour codes from the pilot's log are removed.
+const clean = (error: string | null | undefined) => (error ?? '').replace(/\u001b\[[0-9;]*m|\\u001b\[[0-9;]*m/g, '');
+// The original message, for the "Detail teknis" fold, when the dashboard shows it in other words; undefined otherwise.
+export function failDetail(error: string | null | undefined) {
+  const text = clean(error).trim();
+  return text && text !== failCode(error) ? text.slice(0, 400) : undefined;
+}
 export function failCode(error: string | null | undefined) {
-  const text = (error ?? '').replace(/\u001b\[[0-9;]*m|\\u001b\[[0-9;]*m/g, '');
+  const text = clean(error);
   if (/connectOverCDP|<ws preparing>/.test(text)) return 'flow_unreachable';
   const inner = /^\s*\{\s*"error"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(text)?.[1];
   const plain = inner ? inner.replace(/\\n/g, ' ').replace(/\\(.)/g, '$1').trim().slice(0, 300) : text;
