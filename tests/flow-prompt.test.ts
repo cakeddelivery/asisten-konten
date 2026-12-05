@@ -7,6 +7,7 @@ const knownTechniques = ['handheld', 'lateral-track', 'static', 'pull-back-revea
 const brief = { title: 'Kopi Susu Aren', goal: 'Memperkenalkan rasa kopi susu aren yang lembut', audience: 'Pekerja kantoran',
   tone: 'Tenang', persona: 'SELLER', restrictions: 'Jangan tampilkan logo pesaing', cta: 'Keranjang kuning', duration: '10' };
 
+const drinkBrief = brief;
 // Reads the "a-b s:" spans of a prompt's timeline, in order.
 const spans = (prompt: string) => [...prompt.matchAll(/(\d+\.\d)-(\d+\.\d) s:/g)].map(m => [Number(m[1]), Number(m[2])]);
 // Speech windows only: the spans that carry a quoted Indonesian line.
@@ -83,6 +84,8 @@ test('the hook lands in the very first second, in the picture AND in the sound',
 });
 
 test('each length has its own structure: 10 s fast, 15-20 s with a product try-out, 25-30 s full storytelling', () => {
+  // A generic object (the drink in `brief` gets drink actions: see the product-kind tests).
+  const brief = { ...drinkBrief, title: 'Tumbler Stainless', goal: 'Memperkenalkan tumbler yang awet' };
   const ten = buildScenes(brief, { duration: 10 });
   const tenBeats = beats(ten.scenes[0].prompt).length;
   assert.ok(tenBeats <= 4, '10 s stays fast and to the point (' + tenBeats + ' beats)');

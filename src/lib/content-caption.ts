@@ -1,5 +1,6 @@
 import type { Brief } from './domain';
 import type { Product } from './catalog';
+import { captionCta, productKind } from '../../connector/product-lexicon.mjs';
 
 function hashtag(value: string) {
   const parts = value.normalize('NFC').match(/[\p{L}\p{N}]+/gu) ?? [];
@@ -31,11 +32,9 @@ export function contentCaption(brief: Brief, product?: Product) {
   }
   const regional=usefulTerms(audience).filter(word=>/lamongan|surabaya|sidoarjo|gresik|bojonegoro|tuban|jombang|malang|kediri|indonesia|jakarta/i.test(word));
   for(const word of regional.slice(0,1)){const tag=hashtag(word);if(tag)hashtags.set(tag.toLowerCase(),'#'+tag)}
-  const cta = brief.cta === 'Keranjang kuning' ? 'Cek detail dan harga di keranjang kuning, ya.' :
-    brief.cta === 'WhatsApp' ? 'Tanya ketersediaan dan ongkir lewat WhatsApp.' :
-    brief.cta === 'Website' ? 'Cek detail lengkap di website kami.' :
-    brief.cta === 'Reservasi' ? 'Pesan jadwalmu lewat link reservasi.' :
-    brief.cta === 'Lokasi outlet' ? 'Simpan lokasi dan mampir ke outlet kami.' : `Info dan pemesanan: ${brief.cta}.`;
+  // The call to action in the words of this kind of product: a drink is "dipesan", a menu "mampir makan", a service "dijadwalkan".
+  const kind = productKind({ persona: brief.persona, category: product?.category, name, knowledge: product?.knowledge });
+  const cta = captionCta(kind, brief.cta);
   const localizedGoal=shopName&&/free ongkir/i.test(goal)?goal.replace(/free ongkir/ig,'gratis ongkir') : goal;
   const opener=brief.persona==='SERVICE'?`Butuh ${name.toLowerCase()}? ${localizedGoal||'Kami siap bantu.'}`:
     brief.persona==='UMKM_OFFLINE'?`${name}: ${localizedGoal||'Ada pilihan menarik buat kamu'}. Buat ${audience.toLowerCase()}.`:

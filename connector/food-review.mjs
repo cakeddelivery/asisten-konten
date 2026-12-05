@@ -9,6 +9,7 @@
 //  - the price IS said (unlike the yellow-cart personas): it is the outlet's real price, typed by the owner;
 //  - the creator speaks in the dialect of their profile (e.g. medhok Jawa Timuran), honest, never over the top;
 //  - the server adds the hook text, subtitles, the CTA banner, transitions and a soft backsound afterwards.
+import { productKind } from "./product-lexicon.mjs";
 import { criticalRules, flowCredits, speechSeconds } from "./flow-prompt.mjs";
 
 export const FOOD_PLAN = "Review kuliner";
@@ -21,20 +22,20 @@ const netral = {
   s1b: v => v.highlight ? `Ini ${v.outlet}, ${v.highlight}.` : `Ini dia ${v.outlet}.`,
   s1c: v => `Menu andalannya: ${v.name}!`,
   s2a: v => `Lihat nih, ini ${v.name}.`,
-  s2b: () => "Bumbunya meresap, wanginya enak.",
-  s2c: v => `Harganya cuma ${v.priceWords}, sudah satu porsi.`,
-  s3a: () => "Aku coba ya... Enak, nggak lebay.",
+  s2b: v => v.drink ? "Seger, manisnya pas banget." : "Bumbunya meresap, wanginya enak.",
+  s2c: v => `Harganya cuma ${v.priceWords}, sudah satu ${v.drink ? "gelas" : "porsi"}.`,
+  s3a: v => v.drink ? "Aku seruput ya... Seger, nggak lebay." : "Aku coba ya... Enak, nggak lebay.",
   s3b: v => v.order || `Langsung mampir ke ${v.outlet} ya!`,
 };
 const jatim = {
-  hook: v => `Rek, wes tau mangan ${v.short}?`,
+  hook: v => `Rek, wes tau ${v.drink ? "ngombe" : "mangan"} ${v.short}?`,
   s1a: v => `Halo rek! Aku lagi nang ${v.location}.`,
   s1b: v => v.highlight ? `Iki ${v.outlet}, ${v.highlight}.` : `Iki lho ${v.outlet}, rek.`,
   s1c: v => `Menu andalane: ${v.name}!`,
   s2a: v => `Deloken rek, iki ${v.name}.`,
-  s2b: () => "Bumbune medok tenan, ambune uenak.",
-  s2c: v => `Regane mung ${v.priceWords}, wes oleh sak porsi.`,
-  s3a: () => "Tak cobane yo... Uenak, ora lebay.",
+  s2b: v => v.drink ? "Seger tenan, legine pas." : "Bumbune medok tenan, ambune uenak.",
+  s2c: v => `Regane mung ${v.priceWords}, wes oleh sak ${v.drink ? "gelas" : "porsi"}.`,
+  s3a: v => v.drink ? "Tak sruput yo... Seger, ora lebay." : "Tak cobane yo... Uenak, ora lebay.",
   s3b: v => v.order || `Langsung mampir nang ${v.outlet}, rek!`,
 };
 export const dialects = {
@@ -71,7 +72,8 @@ export const rupiah = value => "Rp" + String(Math.floor(Number(value) || 0)).rep
 const clean = value => String(value ?? "").replace(/["“”]/g, "").replace(/\s+/g, " ").trim();
 const firstLower = text => text && /^[A-Z][a-z]/.test(text) ? text[0].toLowerCase() + text.slice(1) : text;
 // The two most telling words of a long name, so the hook can be said in about two seconds.
-const shortName = name => { const parts = name.split(/\s+/); return parts.length > 2 ? [parts[0], parts[parts.length - 1]].join(" ") : name; };
+// Indonesian puts the head first: "Es Dawet Ayu" -> "Es Dawet", "Nasi Goreng Kampung" -> "Nasi Goreng".
+const shortName = name => { const parts = name.split(/\s+/); return parts.length > 2 ? parts.slice(0, 2).join(" ") : name; };
 
 // The product's outlet details as the server stores them (product.food). A review needs a price, an outlet and a
 // location; anything else falls back to the generic planner.
@@ -89,15 +91,15 @@ export const isFoodReview = brief => brief?.persona === "UMKM_OFFLINE" && !!food
 // marks a shot whose picture the server may replace with the owner's real photo (outlet banner, product close-up),
 // slowly zoomed, keeping the clip's voice.
 const SHOTS = [
-  { id: "hook", scene: 0, technique: "handheld", action: (c, p) => `holds a piece of ${p} right up to the lens with a hungry, delighted face, says the line, then takes a big bite and chews happily` },
+  { id: "hook", scene: 0, technique: "handheld", action: (c, p, v) => v.drink ? `holds the glass of ${p} right up to the lens with a thirsty, delighted face, ice rattling, says the line, then takes a long sip through the straw` : `holds a piece of ${p} right up to the lens with a hungry, delighted face, says the line, then takes a big bite and chews happily` },
   { id: "s1a", scene: 1, technique: "handheld", action: (c, p, v) => `stands in front of the food stall ${v.outlet}, under its banner, waves at the lens with a big friendly smile and greets the viewers` },
   { id: "s1b", scene: 1, technique: "lateral-track", insert: "outlet", action: c => `turns and points proudly at the stall behind ${c.object} while the camera glides slowly past the storefront, the cooking and the customers` },
   { id: "s1c", scene: 1, technique: "pull-back-reveal", action: (c, p) => `sits down at a table where ${p} has just been served and points at the dish with an open hand` },
-  { id: "s2a", scene: 2, technique: "handheld", action: (c, p) => `lifts the plate or container of ${p} up toward the lens with both hands so it fills the frame` },
-  { id: "s2b", scene: 2, technique: "static", insert: "product", action: (c, p) => `holds ${p} very close to the lens: its texture, sauce and steam are seen in detail while ${c.possessive} fingertip points at the best part` },
+  { id: "s2a", scene: 2, technique: "handheld", action: (c, p, v) => `lifts the ${v.drink ? "glass or cup" : "plate or container"} of ${p} up toward the lens with both hands so it fills the frame` },
+  { id: "s2b", scene: 2, technique: "static", insert: "product", action: (c, p, v) => v.drink ? `holds ${p} very close to the lens: its colour, ice and condensation are seen in detail while ${c.possessive} fingertip points at the best part` : `holds ${p} very close to the lens: its texture, sauce and steam are seen in detail while ${c.possessive} fingertip points at the best part` },
   { id: "s2c", scene: 2, technique: "handheld", action: (c, p) => `holds ${p} beside ${c.possessive} face and raises ${c.possessive} eyebrows in amused disbelief at how cheap it is` },
-  { id: "s3a", scene: 3, technique: "handheld", action: (c, p) => `takes a real first bite of ${p} on camera, chews, eyes widen, then nods slowly with an honest, satisfied face` },
-  { id: "s3b", scene: 3, technique: "static", action: () => "gives a thumbs up to the lens with the food still in the other hand, smiles warmly and points down at the bottom of the frame" },
+  { id: "s3a", scene: 3, technique: "handheld", action: (c, p, v) => v.drink ? `takes a real first sip of ${p} on camera, eyes widen, then nods slowly with an honest, refreshed face` : `takes a real first bite of ${p} on camera, chews, eyes widen, then nods slowly with an honest, satisfied face` },
+  { id: "s3b", scene: 3, technique: "static", action: (c, p, v) => `gives a thumbs up to the lens with the ${v.drink ? "drink" : "food"} still in the other hand, smiles warmly and points down at the bottom of the frame` },
 ];
 // AI lines fill these shots, in this order. The hook (tuned to the name) and the price line (the real price, said
 // exactly) are always written here.
@@ -120,7 +122,9 @@ export function foodScript(brief, options = {}) {
   const food = foodOf(brief);
   if (!food) return null;
   const name = clean(brief.product?.name ?? brief.title).slice(0, 80) || "menu ini";
-  const values = { ...food, name, short: shortName(name), highlight: firstLower(food.highlight), priceWords: terbilang(food.price) };
+  // A drink (es dawet, kopi) is sipped and "seger"; food is bitten and "enak" (connector/product-lexicon.mjs).
+  const drink = productKind({ persona: "UMKM_OFFLINE", category: "Kuliner", name, knowledge: brief.product?.knowledge }) === "minuman";
+  const values = { ...food, name, short: shortName(name), highlight: firstLower(food.highlight), priceWords: terbilang(food.price), drink };
   const dialect = dialectOf(options.dialect ?? brief.dialect);
   const direction = brief.direction && typeof brief.direction === "object" ? brief.direction : null;
   const aiLines = Array.isArray(direction?.lines) && direction.lines.length >= FOOD_AI_SHOTS.length ? direction.lines.slice(0, FOOD_AI_SHOTS.length) : [];
@@ -133,7 +137,7 @@ export function foodScript(brief, options = {}) {
   });
   const banner = (food.order ? food.order.split(/[,.!?]/)[0] : `Mampir ke ${food.outlet}`).trim().toUpperCase().slice(0, 42);
   return {
-    name, food, dialect, shots,
+    name, food, dialect, shots, drink,
     hookText: [`${name.toUpperCase().slice(0, 40)} - CUMA ${rupiah(food.price)}?!`, ...(food.highlight ? [food.highlight.toUpperCase().slice(0, 60)] : [])],
     banner,
   };
@@ -154,7 +158,7 @@ export function buildFoodReview(brief, options = {}) {
   const look = clean(options.look).slice(0, 500).replace(/[.\s]*$/, "");
   const setting = clean(options.setting).slice(0, 500).replace(/[.\s]*$/, "");
   const product = script.name;
-  const values = script.food;
+  const values = { ...script.food, drink: script.drink };
   const scenes = script.shots.map((shot, index) => ({
     type: "video", model: "Omni 1.2 Flash", aspect_ratio: "9:16", resolution, duration: shot.seconds, variants: 1,
     reference_images: [`asset:${member.name}`], technique: shot.technique, on_screen_text: false,
@@ -163,14 +167,14 @@ export function buildFoodReview(brief, options = {}) {
       "SECOND-BY-SECOND TIMELINE, in exactly this order:",
       `0.0-${shot.seconds.toFixed(1)} s: ${c.subjectCap} ${shot.action(c, product, values)}.${shot.id === "hook" ? " The words come first, on the very first frame." : ""}`,
       `${shot.speechStart.toFixed(1)}-${shot.speechEnd.toFixed(1)} s: ${c.subject} says in Indonesian, "${shot.line}"`,
-      look ? `Who: one ${member.person}, exactly as described: ${look}. The same person, face, clothes and accessories in every shot, the only presenter on screen.`
+      look ? `Who: one ${member.person}, exactly as described: ${look}. The face must match the reference exactly (face shape, eyes, nose, lips, skin tone, age), the highest priority. The same person, face, clothes and accessories in every shot, the only presenter on screen.`
         : `Who: the same ${member.person} as the reference image, the only presenter on screen.`,
       `Voice: ${member.subject === "she" ? "a woman" : "a man"} speaking Indonesian with ${script.dialect.accent}; warm, honest, never over the top.`,
       `Location: ${setting ? setting + "." : `the food stall ${values.outlet} in ${values.location}, afternoon light, customers and cooking in the background.`} Any signboard lettering stays soft and out of focus, never readable invented text.`,
       realism,
       `Sound: ${member.possessive} own voice and the real sounds of the stall, no music, no narrator.`,
       `${c.subjectCap} finishes the sentence before the clip ends, and is silent for the last half second.`,
-      criticalRules(look, "No overacting; the reaction to the food is honest and natural."),
+      criticalRules(look, `No overacting; the reaction to the ${script.drink ? "drink" : "food"} is honest and natural.`),
     ].join(" ").replace(/\s+/g, " ").trim(),
   }));
   const duration = scenes.reduce((sum, scene) => sum + scene.duration, 0);

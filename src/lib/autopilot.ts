@@ -3,7 +3,10 @@ import { isAbsolute } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { aiCaption, aiCopywriterConfigured, aiVideoDirection, chat, type Writer } from './ai-copywriter';
 import { contentCaption } from './content-caption';
+import { misfit, productKind } from '../../connector/product-lexicon.mjs';
+import { activeTrends } from './trend-store';
 import { listConnectorJobs } from './connector-jobs';
+import { heldDraftIds } from './production-scheduler';
 import { relayAvailable } from './gemini-relay';
 import { nextProduct } from './catalog';
 import { personaCTAs } from './domain';
@@ -49,15 +52,40 @@ export const AUTOPILOT_ANGLES: { goal: string; lines: string[] }[] = [
 // The same, for a culinary review: each video of one menu tells the viewer another reason to come and eat.
 const FOOD_GOALS = ['review jujur menu andalan outlet ini', 'kuliner enak dengan harga yang ramah di kantong', 'rasa khas daerah yang jarang ada di tempat lain',
   'menu favorit pelanggan yang bikin balik lagi', 'cocok buat makan bareng keluarga atau teman', 'wajib coba kalau lewat daerah sini'];
-export const angleOf = (slot: Pick<AutopilotSlot, 'angle'>) => AUTOPILOT_ANGLES[(slot.angle ?? 0) % AUTOPILOT_ANGLES.length];
+// A drink is sipped and refreshes; a service is booked and shows its result. Neither is "dipakai sehari-hari".
+const DRINK_GOALS = ['minuman segar yang pas buat cuaca panas', 'rasa yang bikin ketagihan dan pengin pesan lagi', 'teman nongkrong yang harganya ramah di kantong',
+  'minuman favorit pelanggan yang paling sering dipesan', 'racikan khas yang jarang ada di tempat lain', 'wajib coba kalau lagi haus dan lewat sini'];
+const SERVICE_GOALS = ['hasil kerja yang rapi dan bisa dipercaya', 'proses pengerjaan dari awal sampai selesai', 'solusi untuk masalah yang sering dialami pelanggan',
+  'alasan pelanggan datang lagi', 'jawaban untuk pertanyaan yang sering ditanyakan calon pelanggan', 'cara mudah menjadwalkan layanan'];
+// What is sold, from the product's own words, its category and the persona (connector/product-lexicon.mjs).
+export const slotKind = (slot: Pick<AutopilotSlot, 'product'>) =>
+  productKind({ persona: slot.product.persona, category: slot.product.category, name: slot.product.name, knowledge: slot.product.knowledge });
+// The goods angles whose message fits this kind (a health drink is not "dipakai"); the rest are skipped.
+const fittingAngles = (kind: string) => {
+  const list = AUTOPILOT_ANGLES.filter(angle => !misfit(angle.goal, kind));
+  return list.length ? list : AUTOPILOT_ANGLES;
+};
+export function goalOf(slot: Pick<AutopilotSlot, 'angle' | 'product'>) {
+  const kind = slotKind(slot), at = slot.angle ?? 0;
+  if (kind === 'minuman') return DRINK_GOALS[at % DRINK_GOALS.length];
+  if (kind === 'makanan' || slot.product.food) return FOOD_GOALS[at % FOOD_GOALS.length];
+  if (['jasa', 'pendidikan', 'hospitality', 'hiburan'].includes(kind)) return SERVICE_GOALS[at % SERVICE_GOALS.length];
+  const angles = fittingAngles(kind);
+  return angles[at % angles.length].goal;
+}
 // Spoken lines without the AI: as many as the video has beats between its hook and its call to action (the
 // renderer fills beats in order, so one more would replace the call to action).
 const middleBeats: Record<string, number> = { '10': 1, '15': 2, '20': 3, '25': 4, '30': 6 };
 export function templateDirection(slot: AutopilotSlot) {
-  const angle = angleOf(slot);
-  // Lines that name a use ("pakai") fit goods; a service or a food stall keeps the renderer's own lines.
+  // Lines that name a use ("pakai") fit goods only; food, drinks and services keep the renderer's own lines, which
+  // are written for their kind (connector/product-lexicon.mjs). A line that does not fit the kind is left out.
   if (!['SELLER', 'AFFILIATOR'].includes(slot.product.persona)) return undefined;
-  return { lines: angle.lines.slice(0, middleBeats[slot.production.duration] ?? 1),
+  const kind = slotKind(slot);
+  if (['makanan', 'minuman', 'jasa', 'pendidikan', 'hospitality', 'hiburan'].includes(kind)) return undefined;
+  const angles = fittingAngles(kind);
+  const lines = angles[(slot.angle ?? 0) % angles.length].lines.filter(line => !misfit(line, kind));
+  if (!lines.length) return undefined;
+  return { lines: lines.slice(0, middleBeats[slot.production.duration] ?? 1),
     product_notes: slot.product.knowledge.replace(/\s+/g, ' ').trim().slice(0, 300) };
 }
 export type AutopilotProblem = 'no_business_profile' | 'no_products' | 'quota_full';
@@ -114,7 +142,7 @@ export function planAutopilot(data: Data, now = Date.now(), limit = AUTOPILOT_BA
 export function autopilotBrief(slot: AutopilotSlot): Brief {
   const { product, profile, production } = slot;
   return {
-    title: product.name.slice(0, 100), persona: product.persona, goal: (product.food ? FOOD_GOALS[(slot.angle ?? 0) % FOOD_GOALS.length] : angleOf(slot).goal).slice(0, 200),
+    title: product.name.slice(0, 100), persona: product.persona, goal: goalOf(slot).slice(0, 200),
     audience: ('Calon pelanggan ' + profile.name).slice(0, 200), tone: 'Ramah', duration: production.duration, resolution: production.resolution,
     // A culinary review says the outlet's real price; every other video leaves prices to the cart or the shop.
     restrictions: product.food ? 'Gunakan informasi dari katalog. Harga sesuai katalog.' : 'Gunakan informasi dari katalog. Tanpa harga.',
@@ -155,14 +183,17 @@ export function withCommentInvite(caption: string) {
 
 const hashtagsOf = (caption: string) => caption.match(/#[\p{L}\p{N}_]+/gu) ?? [];
 
-export async function writeAutopilotDraft(slot: AutopilotSlot, recentCaptions: string[], write: Writer | undefined, now = Date.now()): Promise<Draft> {
+// `recentLines`: what the account's last videos said (spoken lines, caption openings), so the AI words this one differently.
+export async function writeAutopilotDraft(slot: AutopilotSlot, recentCaptions: string[], write: Writer | undefined, now = Date.now(), recentLines: string[] = []): Promise<Draft> {
   const brief = autopilotBrief(slot);
-  const product = { name: slot.product.name, knowledge: slot.product.knowledge, category: slot.product.category,
+  const product = { name: slot.product.name, knowledge: slot.product.knowledge, category: slot.product.category, kind: slotKind(slot),
     ...(slot.product.persona === 'UMKM_OFFLINE' && slot.product.food ? { food: slot.product.food, dialect: slot.profile.dialect } : {}) };
   const avoidTags = recentCaptions.flatMap(hashtagsOf);
+  const avoidLines = [...recentLines, ...recentCaptions.map(caption => caption.split('\n')[0] ?? '')].map(line => line.trim()).filter(Boolean).slice(0, 20);
+  const trends = (() => { try { return activeTrends(now); } catch { return []; } })();
   const [caption, direction] = await Promise.all([
-    aiCaption(brief, product, write, { avoidTags }).catch(() => undefined),
-    aiVideoDirection(brief, product, write).catch(() => undefined),
+    aiCaption(brief, product, write, { avoidTags, avoidLines, trends }).catch(() => undefined),
+    aiVideoDirection(brief, product, write, { avoidLines, trends }).catch(() => undefined),
   ]);
   return {
     id: randomUUID(), brief, product: slot.product, caption: (caption ?? withCommentInvite(contentCaption(brief as Parameters<typeof contentCaption>[0], slot.product))).slice(0, 1820),
@@ -228,7 +259,7 @@ export function rewriteRepeatedDrafts(data: Data, now = Date.now(), started = ne
     const production = (data.productionProfiles ?? []).find(item => item.accountId === list[0].tiktokAccountId);
     list.forEach((draft, index) => {
       const slot = { angle: index, product: draft.product!, production: production ?? { duration: draft.brief.duration } } as AutopilotSlot;
-      draft.brief = { ...draft.brief, goal: angleOf(slot).goal };
+      draft.brief = { ...draft.brief, goal: goalOf(slot) };
       if (index === 0) return;
       draft.caption = withCommentInvite(contentCaption(draft.brief as Parameters<typeof contentCaption>[0], draft.product)).slice(0, 1820);
       const direction = templateDirection(slot);
@@ -237,6 +268,42 @@ export function rewriteRepeatedDrafts(data: Data, now = Date.now(), started = ne
     });
   }
   return changed;
+}
+
+// Drafts are capped (MAX_DRAFTS, the largest plan). Posted history would fill the list and stop Autopilot for good
+// ("quota_full"), so when fewer than PRUNE_BELOW places are left, the oldest videos whose posting time passed more
+// than a week ago are removed until PRUNE_TO remain. Videos held by the visual check, videos still in the render
+// queue and drafts without a posting time are never removed. Returns how many were removed.
+export const PRUNE_BELOW = 40, PRUNE_TO = 300, PRUNE_AGE_MS = 7 * 86_400_000;
+export function pruneOldDrafts(data: Data, now = Date.now(), keep = new Set<string>()) {
+  if (MAX_DRAFTS - data.drafts.length >= PRUNE_BELOW) return 0;
+  const old = data.drafts.filter(item => item.scheduledAt && Date.parse(item.scheduledAt) < now - PRUNE_AGE_MS && !keep.has(item.id))
+    .sort((a, b) => Date.parse(a.scheduledAt!) - Date.parse(b.scheduledAt!));
+  const remove = new Set(old.slice(0, Math.max(0, data.drafts.length - PRUNE_TO)).map(item => item.id));
+  if (remove.size) data.drafts = data.drafts.filter(item => !remove.has(item.id));
+  return remove.size;
+}
+
+function savePrune(now: number) {
+  const path = process.env.ASKO_DB_PATH;
+  if (!path || !isAbsolute(path) || !process.env.ASKO_STORAGE_KEY) return 0;
+  let keep: Set<string>;
+  try { keep = new Set([...listConnectorJobs(500).filter(job => job.state !== 'done' && job.state !== 'failed').map(job => job.draftId), ...heldDraftIds()]); } catch { return 0; }
+  const db = new DatabaseSync(path);
+  try {
+    db.exec('PRAGMA busy_timeout=3000');
+    db.exec('BEGIN IMMEDIATE');
+    const row = db.prepare('SELECT version, payload FROM workspace WHERE id=1').get() as { version: number; payload: Uint8Array } | undefined;
+    if (!row?.payload) { db.exec('ROLLBACK'); return 0; }
+    const data = readPayload(row.payload);
+    const removed = pruneOldDrafts(data, now, keep);
+    const parsed = removed ? workspaceSchema.safeParse(data) : undefined;
+    if (!parsed?.success) { db.exec('ROLLBACK'); return 0; }
+    db.prepare('UPDATE workspace SET version=version+1, payload=? WHERE id=1 AND version=?').run(writePayload(parsed.data), row.version);
+    db.exec('COMMIT');
+    return removed;
+  } catch { try { db.exec('ROLLBACK'); } catch { /* nothing to roll back */ } return 0; }
+  finally { db.close(); }
 }
 
 function saveRewrites(now: number) {
@@ -262,6 +329,7 @@ function saveRewrites(now: number) {
 }
 
 export async function runAutopilot(now = Date.now(), write?: Writer) {
+  savePrune(now);
   saveRewrites(now);
   const data = readOwnerWorkspace();
   autopilotState.lastRun = now;
@@ -273,8 +341,9 @@ export async function runAutopilot(now = Date.now(), write?: Writer) {
   const drafts: Draft[] = [];
   for (const slot of slots) {
     // Captions of the account's latest videos (and of the ones written in this run) keep the hashtags varied.
-    const recent = [...drafts, ...data.drafts].filter(item => item.tiktokAccountId === slot.accountId).slice(0, 5).map(item => item.caption);
-    drafts.push(await writeAutopilotDraft(slot, recent, writer, now));
+    const mine = [...drafts, ...data.drafts].filter(item => item.tiktokAccountId === slot.accountId).slice(0, 5);
+    const lines = mine.flatMap(item => item.direction?.lines ?? []);
+    drafts.push(await writeAutopilotDraft(slot, mine.map(item => item.caption), writer, now, lines));
   }
   const added = addAutopilotDrafts(drafts);
   if (added) { autopilotState.created += added; autopilotState.lastCreatedAt = now; }

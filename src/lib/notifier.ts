@@ -1,6 +1,7 @@
 import { productionQueue, type QueueItem } from './production-scheduler';
 import { readConnectorStatus } from './connector-jobs';
 import { forgetNotified, lastNotified, markNotified, notifyPush } from './push-notifications';
+import type { Blocker } from './production-health';
 
 // WHAT THE OWNER IS TOLD BY PUSH (phone / PC), checked every minute by the server:
 // - a video held by its visual check: at once, then a reminder every 6 hours until it is approved;
@@ -32,9 +33,21 @@ export function noticesFor(queue: QueueItem[], connector: { reportedAt: number }
   return notices;
 }
 
+// Every other urgent production blocker (lib/production-health) that the notices above do not already cover:
+// told at once and again every 3 hours until it is fixed.
+export const URGENT_REMINDER_MS = 3 * 3600_000;
+export function blockerNotices(blockers: Blocker[]): Notice[] {
+  return blockers.filter(item => item.level === 'urgent' && item.push).map(item => ({ key: 'health:' + item.key, every: URGENT_REMINDER_MS,
+    title: '⚠️ ' + item.title, body: item.body, url: item.href.startsWith('/') ? item.href : '/dashboard?pc=1' }));
+}
+
 // Sends what is due. Returns the notices sent (for tests and the log).
 export async function runNotifier(now = Date.now(), send = notifyPush) {
-  const notices = noticesFor(productionQueue(now), readConnectorStatus(now), now);
+  const queue = productionQueue(now);
+  const { serverBlockers } = await import('./production-health-server');
+  let blockers: Blocker[] = [];
+  try { blockers = serverBlockers(now, { queue }); } catch { /* the queue notices still go out */ }
+  const notices = [...noticesFor(queue, readConnectorStatus(now), now), ...blockerNotices(blockers)];
   const sent: Notice[] = [];
   for (const notice of notices) {
     const last = lastNotified(notice.key);

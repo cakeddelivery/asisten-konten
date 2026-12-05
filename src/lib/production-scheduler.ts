@@ -91,7 +91,7 @@ export type QueueState = 'queued' | 'rendering' | 'ready' | 'posting' | 'posted'
 // module does not import the queue (which imports this one).
 // Drafts whose finished video is held by its visual check (Review kuliner): they stay on the list until the owner
 // approves them, however long ago their time was.
-function heldDraftIds() {
+export function heldDraftIds() {
   const path = process.env.ASKO_DB_PATH;
   if (!path || !isAbsolute(path)) return new Set<string>();
   const db = new DatabaseSync(path);
@@ -144,6 +144,24 @@ export function productionQueue(now = Date.now()): QueueItem[] {
       const reason = gone ? 'tiktok_disconnected' : !draft.tiktokAccountId && !profile ? 'no_tiktok' : !profile ? 'no_production' : !profile.enabled ? 'production_off' : 'waiting_scheduler';
       return { ...base, state: 'not_queued', reason } as QueueItem;
     });
+}
+
+// Facts about the stored workspace for the production health check (lib/production-health): how many drafts it
+// holds, which TikTok Shop creators post its yellow-cart videos, and the videos of the next two days whose product
+// has no TikTok Shop ID (their cart may not be attached).
+export function workspaceFacts(now = Date.now()) {
+  const data = readWorkspace();
+  if (!data) return undefined;
+  const profiles = data.productionProfiles ?? [];
+  const shopCreators = [...new Set(profiles.filter(item => item.enabled && item.shopAnchor && item.shopCreatorId).map(item => item.shopCreatorId!))];
+  const cartGaps = data.drafts.filter(draft => {
+    if (!draft.scheduledAt || !draft.product) return false;
+    const at = Date.parse(draft.scheduledAt);
+    if (at <= now || at > now + 48 * 3600_000) return false;
+    const profile = profiles.find(item => item.accountId === draft.tiktokAccountId);
+    return !!profile?.enabled && !!profile.shopAnchor && !shopIdFrom(draft.product.shopId) && !shopIdFrom(draft.product.target ?? '');
+  }).map(draft => draft.brief.title);
+  return { draftCount: data.drafts.length, shopCreators, cartGaps };
 }
 
 // What the posting worker needs to know about a draft: whether its profile posts it with a TikTok Shop product

@@ -2,6 +2,7 @@ import { accessMode, authorizedHeaders, denied, privateHeaders } from '@/lib/pri
 import { readConnectorStatus } from '@/lib/connector-jobs';
 import { productionQueue, schedulerState } from '@/lib/production-scheduler';
 import { autopilotState } from '@/lib/autopilot';
+import { serverBlockers } from '@/lib/production-health-server';
 
 export async function GET(request: Request) {
   if (accessMode() !== 'private') return denied(503);
@@ -20,13 +21,20 @@ export async function GET(request: Request) {
   try {
     const response = await fetch(base + '/status', {cache:'no-store', signal:AbortSignal.timeout(5000)});
     const data = await response.json();
-    return Response.json({...data, production, queue, scheduler, autopilot}, {status:response.status, headers:privateHeaders});
+    const health = safeHealth({ live: data, queue });
+    return Response.json({...data, production, queue, scheduler, autopilot, health}, {status:response.status, headers:privateHeaders});
   } catch { /* No connector on this machine: use what the connector last reported (it may run on the owner's PC). */ }
   let reported: ReturnType<typeof readConnectorStatus>;
   try { reported = readConnectorStatus(); } catch { reported = undefined; }
+  // What stops production right now (PC off before a due video, no Flow credit, a stopped post...).
+  const health = safeHealth({ queue });
   if (reported?.fresh) {
-    return Response.json({...reported.status, production, queue, scheduler, autopilot, reportedAt: reported.reportedAt, via: 'report'}, {headers:privateHeaders});
+    return Response.json({...reported.status, production, queue, scheduler, autopilot, health, reportedAt: reported.reportedAt, via: 'report'}, {headers:privateHeaders});
   }
   // The body still carries the queue, so the dashboard can say which videos are waiting for the PC.
-  return Response.json({sessions:[], code:'flow_host_unavailable', lastReportAt: reported?.reportedAt ?? null, production, queue, scheduler, autopilot}, {status:503, headers:privateHeaders});
+  return Response.json({sessions:[], code:'flow_host_unavailable', lastReportAt: reported?.reportedAt ?? null, production, queue, scheduler, autopilot, health}, {status:503, headers:privateHeaders});
+}
+
+function safeHealth(options: Parameters<typeof serverBlockers>[1]) {
+  try { return serverBlockers(Date.now(), options); } catch { return []; }
 }

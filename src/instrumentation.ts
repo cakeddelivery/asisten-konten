@@ -29,6 +29,11 @@ export async function register() {
     notifying = true;
     try { await runNotifier(); } catch { console.error('AsKO could not send notifications'); } finally { notifying = false; }
   }, 60_000).unref();
+  // This month's viral words (lib/trend-store): checked every 6 hours, looked up with Google only when a week old.
+  const { refreshTrends } = await import('./lib/trend-store');
+  const trends = () => { refreshTrends().catch(() => console.error('AsKO could not refresh the viral words')); };
+  setTimeout(trends, 2 * 60_000).unref();
+  setInterval(trends, 6 * 3600_000).unref();
   // Autopilot writes new drafts (two AI calls each), so it runs every 10 minutes rather than every few seconds.
   const { runAutopilot } = await import('./lib/autopilot');
   let writing = false;
