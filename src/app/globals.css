@@ -1043,6 +1043,9 @@ button.status-chip{cursor:pointer;color:inherit;font-family:inherit}
 .vcard-state{display:block;font-size:12px;font-weight:700;color:var(--warn);white-space:normal}
 .vcard-state[data-tone="busy"]{color:var(--orange)}
 .compact-status .btn{justify-self:start}
+.failed-videos{display:grid;align-items:stretch;justify-items:stretch}
+.failed-videos .pill{justify-self:start}
+.fail-detail code{display:block;margin-top:4px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}
 .draft-quality{display:grid;gap:8px;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
 .draft-quality .btn{justify-self:start}
 .shop-anchor{display:grid;gap:8px;border:1px solid var(--line);border-radius:14px;padding:12px}
