@@ -36,6 +36,7 @@ import { catalogLabel, jakartaWeek, type Product } from '@/lib/catalog';
 
 import { workspaceSchema, safeTarget, type WorkspaceData } from '@/lib/workspace-data';
 import { CountUp } from './count-up';
+import { UrgentAlerts } from './urgent-alerts';
 
 export type Viewer = { id: string; role: 'super_admin' | 'user'; plan: 'FREE'|'BASIC'|'PRO'|'BUSINESS'; username: string; fullName: string;
   email: string; whatsapp: string; planUntil: number | null; planSource: 'free' | 'paid' | 'gift' };
@@ -546,7 +547,8 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
       <main className="app-main" id="konten">
       <div className="page" key={section}>
       <header className="page-head"><div><h1>{title}</h1><p>{sectionHints[section] ?? (privateMode?'Ruang kerja privat Asiko':'Ruang kerja lokal Asiko')}</p></div>{section==='content'&&<div className="btn-row">{addButton}</div>}</header>
-      {ops && pcOffline && (section==='overview'||section==='review') && <section className="work-card compact-status" role="status" aria-live="polite"><span className="pill pill-bad">PC atau Connector offline</span><p className="compact-help">{flowStatus?.production?.message ?? 'Produksi perlu PC dan Asiko Connector menyala. Antrean dilanjutkan setelah PC aktif.'}</p><a className="btn btn-primary btn-small" href="asiko-connector://start" onClick={startConnector}><Power size={16}/> Nyalakan connector</a></section>}
+      {ops && <UrgentAlerts blockers={flowStatus?.health} showWarnings={section==='overview'||section==='review'} onStart={startConnector}/>}
+      {ops && pcOffline && (section==='overview'||section==='review') && !flowStatus?.health?.some(item=>item.key==='pc-offline') && <section className="work-card compact-status" role="status" aria-live="polite"><span className="pill pill-bad">PC atau Connector offline</span><p className="compact-help">{flowStatus?.production?.message ?? 'Produksi perlu PC dan Asiko Connector menyala. Antrean dilanjutkan setelah PC aktif.'}</p><a className="btn btn-primary btn-small" href="asiko-connector://start" onClick={startConnector}><Power size={16}/> Nyalakan connector</a></section>}
       {busy&&<p role="status" className="compact-help">Menyimpan…</p>}
       {loadError ? <p role="alert" className="work-notice">{notice || 'Ruang kerja gagal dimuat. Coba muat ulang halaman.'}</p> : !demo ? <div className="skeleton-page" role="status" aria-label="Memuat ruang kerja"><span className="skel skel-hero"/><div className="skel-row"><span className="skel"/><span className="skel"/><span className="skel"/></div><span className="skel skel-card"/></div> : <>
         {notice&&<p role="status" className="work-notice">{notice}</p>}

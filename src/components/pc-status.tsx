@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { Bell, BellOff, Download, Monitor, Power, X } from 'lucide-react';
 import { disablePush, enablePush, pushState, sendTestPush, standalone, type PushState } from '@/lib/push-client';
+import type { Blocker } from '@/lib/production-health';
 
 export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued'; reason: string | null; retry?: boolean; detail?: string; title?: string };
 export type FlowStatus = {
@@ -15,6 +16,8 @@ export type FlowStatus = {
   lastReportAt?: number | null;
   machines?: { machine: string; profiles: number; renderer: boolean; busy: boolean; screen?: boolean }[];
   autopilot?: { lastRun: number | null; created: number; lastCreatedAt: number | null; problems: Record<string, string> };
+  // What stops production now (lib/production-health), worked out by the server.
+  health?: Blocker[];
 };
 const autopilotProblems: Record<string, string> = {
   no_products: 'belum ada produk aktif di profil ini (menu Produk)', no_business_profile: 'akun TikTok ini belum terhubung ke profil bisnis',

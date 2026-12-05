@@ -6,6 +6,7 @@ import { contentCaption } from './content-caption';
 import { misfit, productKind } from '../../connector/product-lexicon.mjs';
 import { activeTrends } from './trend-store';
 import { listConnectorJobs } from './connector-jobs';
+import { heldDraftIds } from './production-scheduler';
 import { relayAvailable } from './gemini-relay';
 import { nextProduct } from './catalog';
 import { personaCTAs } from './domain';
@@ -269,6 +270,42 @@ export function rewriteRepeatedDrafts(data: Data, now = Date.now(), started = ne
   return changed;
 }
 
+// Drafts are capped (MAX_DRAFTS, the largest plan). Posted history would fill the list and stop Autopilot for good
+// ("quota_full"), so when fewer than PRUNE_BELOW places are left, the oldest videos whose posting time passed more
+// than a week ago are removed until PRUNE_TO remain. Videos held by the visual check, videos still in the render
+// queue and drafts without a posting time are never removed. Returns how many were removed.
+export const PRUNE_BELOW = 40, PRUNE_TO = 300, PRUNE_AGE_MS = 7 * 86_400_000;
+export function pruneOldDrafts(data: Data, now = Date.now(), keep = new Set<string>()) {
+  if (MAX_DRAFTS - data.drafts.length >= PRUNE_BELOW) return 0;
+  const old = data.drafts.filter(item => item.scheduledAt && Date.parse(item.scheduledAt) < now - PRUNE_AGE_MS && !keep.has(item.id))
+    .sort((a, b) => Date.parse(a.scheduledAt!) - Date.parse(b.scheduledAt!));
+  const remove = new Set(old.slice(0, Math.max(0, data.drafts.length - PRUNE_TO)).map(item => item.id));
+  if (remove.size) data.drafts = data.drafts.filter(item => !remove.has(item.id));
+  return remove.size;
+}
+
+function savePrune(now: number) {
+  const path = process.env.ASKO_DB_PATH;
+  if (!path || !isAbsolute(path) || !process.env.ASKO_STORAGE_KEY) return 0;
+  let keep: Set<string>;
+  try { keep = new Set([...listConnectorJobs(500).filter(job => job.state !== 'done' && job.state !== 'failed').map(job => job.draftId), ...heldDraftIds()]); } catch { return 0; }
+  const db = new DatabaseSync(path);
+  try {
+    db.exec('PRAGMA busy_timeout=3000');
+    db.exec('BEGIN IMMEDIATE');
+    const row = db.prepare('SELECT version, payload FROM workspace WHERE id=1').get() as { version: number; payload: Uint8Array } | undefined;
+    if (!row?.payload) { db.exec('ROLLBACK'); return 0; }
+    const data = readPayload(row.payload);
+    const removed = pruneOldDrafts(data, now, keep);
+    const parsed = removed ? workspaceSchema.safeParse(data) : undefined;
+    if (!parsed?.success) { db.exec('ROLLBACK'); return 0; }
+    db.prepare('UPDATE workspace SET version=version+1, payload=? WHERE id=1 AND version=?').run(writePayload(parsed.data), row.version);
+    db.exec('COMMIT');
+    return removed;
+  } catch { try { db.exec('ROLLBACK'); } catch { /* nothing to roll back */ } return 0; }
+  finally { db.close(); }
+}
+
 function saveRewrites(now: number) {
   const path = process.env.ASKO_DB_PATH;
   if (!path || !isAbsolute(path) || !process.env.ASKO_STORAGE_KEY) return 0;
@@ -292,6 +329,7 @@ function saveRewrites(now: number) {
 }
 
 export async function runAutopilot(now = Date.now(), write?: Writer) {
+  savePrune(now);
   saveRewrites(now);
   const data = readOwnerWorkspace();
   autopilotState.lastRun = now;
