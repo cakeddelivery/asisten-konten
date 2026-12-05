@@ -19,6 +19,8 @@ export const maxClipSeconds: number;
 export const cast: Record<'female' | 'male', CastMember>;
 export function castFor(value: unknown): CastMember;
 export function flowCredits(seconds: number, resolution: '360p' | '720p'): number;
+export function colourLocks(look: string): string;
+export function criticalRules(look: string, extra?: string): string;
 export function speechSeconds(line: string): number;
 export type Beat = { weight?: number; text: string; line?: string; sayFirst?: boolean };
 export function planVideo(beats: Beat[], seconds: number, maxClips?: number): { seconds: number; beats: { beat: Beat; seconds: number }[]; durations: number[] }[] | null;

@@ -212,3 +212,25 @@ test('a malformed billing note never fails a delivery whose video is already pai
   assert.equal(getConnectorJob(jobId)?.creditsCharged, null, 'nothing was recorded from a malformed note');
 });
 
+
+test('the visual check route only judges a culinary review and never blocks another video', async t => {
+  const { dir, origin, auth } = setup(t);
+  const { POST: qc } = await import('../src/app/api/connector/qc/route');
+  const draftId = '45454545-4545-4545-8545-454545454545';
+  assert.equal(await storeDraft(origin, auth, draftId), 200);
+  const ask = (jobId: string, files: File[]) => {
+    const form = new FormData();
+    files.forEach((file, index) => { form.append('clip', file); form.append('index', String(index)); });
+    return qc(new Request(origin + '/api/connector/qc', { method: 'POST', headers: { ...auth, 'x-asko-job': jobId }, body: form }));
+  };
+  const file = clip(dir, 'qc.mp4');
+  assert.equal((await ask('00000000-0000-4000-8000-000000000000', [file])).status, 404, 'an unknown job');
+  const job = createConnectorJob(draftId, 10, '720p', ['sesi-a']);
+  assert.equal((await ask(job.id, [file])).status, 409, 'a job that is not being rendered');
+  claimConnectorJob();
+  const response = await ask(job.id, [file]);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { checked: false, reason: 'not_food_review' }, 'an ordinary video is not judged');
+  const bad = new FormData(); bad.append('clip', file); bad.append('index', '12');
+  assert.equal((await qc(new Request(origin + '/api/connector/qc', { method: 'POST', headers: { ...auth, 'x-asko-job': job.id }, body: bad }))).status, 422);
+});

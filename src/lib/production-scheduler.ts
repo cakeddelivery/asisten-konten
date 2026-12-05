@@ -98,18 +98,19 @@ export type QueueState = 'queued' | 'rendering' | 'ready' | 'posting' | 'posted'
 // The posting state of each draft's newest finished video (table of lib/tiktok-direct-queue), read directly so this
 // module does not import the queue (which imports this one).
 function postStates(draftIds: string[]) {
-  const states = new Map<string, { state: string; error: string | null }>();
+  const states = new Map<string, { state: string; error: string | null; detail: string | null }>();
   const path = process.env.ASKO_DB_PATH;
   if (!draftIds.length || !path || !isAbsolute(path)) return states;
   const db = new DatabaseSync(path);
   try {
-    const rows = db.prepare(`SELECT j.draft_id, j.state, e.code FROM direct_job j LEFT JOIN direct_job_error e ON e.id=j.id
-      WHERE j.draft_id IN (${draftIds.map(() => '?').join(',')}) ORDER BY j.due`).all(...draftIds) as { draft_id: string; state: string; code: string | null }[];
-    for (const row of rows) states.set(row.draft_id, { state: row.state, error: row.code });
+    const rows = db.prepare(`SELECT j.draft_id, j.state, e.code, e.log_id FROM direct_job j LEFT JOIN direct_job_error e ON e.id=j.id
+      WHERE j.draft_id IN (${draftIds.map(() => '?').join(',')}) ORDER BY j.due`).all(...draftIds) as { draft_id: string; state: string; code: string | null; log_id: string | null }[];
+    for (const row of rows) states.set(row.draft_id, { state: row.state, error: row.code, detail: row.code === 'qc_failed' ? row.log_id : null });
   } catch { /* no video posted yet */ } finally { db.close(); }
   return states;
 }
-export type QueueItem = { draftId: string; scheduledAt: string; state: QueueState; reason: string | null; retry?: boolean };
+// `detail`: what the quality check found in a video it held (reason qc_failed), e.g. "Shot 3: jaket jadi biru".
+export type QueueItem = { draftId: string; scheduledAt: string; state: QueueState; reason: string | null; retry?: boolean; detail?: string };
 export function productionQueue(now = Date.now()): QueueItem[] {
   const data = readWorkspace();
   if (!data) return [];
@@ -127,7 +128,7 @@ export function productionQueue(now = Date.now()): QueueItem[] {
       if (live?.state === 'done' && post) {
         if (post.state === 'PUBLISH_COMPLETE') return { ...base, state: 'posted', reason: null } as QueueItem;
         if (post.state === 'posting' || post.state === 'sending' || post.state === 'processing') return { ...base, state: 'posting', reason: null } as QueueItem;
-        if (post.state === 'review' || post.state === 'FAILED') return { ...base, state: 'post_failed', reason: post.error ?? 'publication_uncertain' } as QueueItem;
+        if (post.state === 'review' || post.state === 'FAILED') return { ...base, state: 'post_failed', reason: post.error ?? 'publication_uncertain', ...(post.detail ? { detail: post.detail } : {}) } as QueueItem;
         if (post.error) return { ...base, state: 'ready', reason: post.error } as QueueItem;
       }
       if (live) return { ...base, state: live.state === 'done' ? 'ready' : live.state === 'queued' ? 'queued' : 'rendering', reason: null } as QueueItem;

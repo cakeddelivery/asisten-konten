@@ -8,7 +8,11 @@ const input = z.object({
   title: z.string().trim().min(1).max(100), goal: z.string().trim().min(1).max(200), audience: z.string().trim().min(1).max(200),
   tone: z.string().trim().max(100), persona: z.string().min(1).max(40), cta: z.string().trim().min(1).max(80),
   restrictions: z.string().max(300).optional(),
-  product: z.object({ name: z.string().min(1).max(100), knowledge: z.string().min(1).max(1500), category: z.string().max(80).optional() }).optional(),
+  product: z.object({ name: z.string().min(1).max(100), knowledge: z.string().min(1).max(1500), category: z.string().max(80).optional(),
+    // Review kuliner: the outlet details and the creator's dialect.
+    food: z.object({ price: z.number().int().min(1).max(999_999_999), outlet: z.string().trim().min(1).max(60), location: z.string().trim().min(1).max(60),
+      highlight: z.string().trim().max(80).optional(), order: z.string().trim().max(100).optional() }).optional(),
+    dialect: z.string().max(20).optional() }).optional(),
 });
 
 // Sari (caption + hashtags) and Bima (spoken lines for the video) write for every signed-in account:

@@ -252,6 +252,38 @@ function timeline(durations, beats, c) {
   }).join(' ');
 }
 
+// COLOURS ARE ABSOLUTE. A video model drifts a named colour toward its neighbour (purple becomes blue, a dark grey
+// floor turns blue-violet), so every colour in the character's written look is pinned with what it must NOT become.
+const COLOURS = [
+  [/\b(ungu|purple|violet)\b/i, "purple (never blue, magenta or pink)"],
+  [/\b(oranye|orange|jingga)\b/i, "orange (never red or yellow)"],
+  [/\b(kuning|yellow)\b/i, "yellow (never orange or gold-brown)"],
+  [/\b(merah|red)\b/i, "red (never orange or pink)"],
+  [/\b(biru|blue)\b/i, "blue (never purple or teal)"],
+  [/\b(hijau|green)\b/i, "green (never teal or olive-brown)"],
+  [/\b(hitam|black)\b/i, "black (never dark grey or navy)"],
+  [/\b(putih|white)\b/i, "white (never cream or grey)"],
+  [/\b(abu-abu|abu|grey|gray)\b/i, "grey (never blue-grey)"],
+  [/\b(coklat|cokelat|brown)\b/i, "brown (never orange or black)"],
+  [/\b(pink|merah muda)\b/i, "pink (never red or purple)"],
+  [/\b(krem|cream|beige)\b/i, "cream (never white or yellow)"],
+  [/\b(navy|dongker)\b/i, "navy (never black or purple)"],
+];
+export function colourLocks(look) {
+  const found = COLOURS.filter(([pattern]) => pattern.test(String(look ?? ""))).map(([, text]) => text);
+  return found.length ? `colours are exact and never drift: ${found.join("; ")};` : "";
+}
+// The rules a model must not bend, written as one strong block of their own: a soft rule inside a sentence is the
+// first thing a video model drops (e.g. "the boyfriend never appears" still let his shoulder fill the frame).
+export function criticalRules(look, extra = "") {
+  return ["CRITICAL, NON-NEGOTIABLE for the whole clip:",
+    "the presenter is the same person as the reference, with the same face, hair or hijab, clothes and accessories as described, nothing added or removed;",
+    colourLocks(look),
+    "no invented readable text: no captions, no words on signs or packaging that are not described (a logo or print that is part of the described clothes stays as it is);",
+    "no cartoon, CGI or plastic skin look; hands have five fingers.",
+    extra].filter(Boolean).join(" ");
+}
+
 // The rule that keeps speech whole, added to every clip.
 const speechRule = (c) => `${c.subjectCap} finishes every sentence before the clip ends, says one sentence at a time, never talks over another line, and is silent for the last half second of the clip.`;
 
@@ -318,6 +350,7 @@ export function buildScenes(brief, options = {}) {
         'SECOND-BY-SECOND TIMELINE, in exactly this order:', timeline(clip.durations, clipBeats, c),
         look ? `Who: one Indonesian ${member.woman}, exactly as described: ${look} The same person, face and clothes in every clip, the only person on screen. ${indonesianRule}`
           : `Who: the same ${member.person} as the reference image, the only person on screen. ${indonesianRule}`,
+        criticalRules(look),
         `Voice: ${member.subject === 'she' ? 'a woman' : 'a man'} speaking Indonesian, ${pace}.`,
         `Location: ${setting || settingsByPersona[persona] + '.'} Mood: ${mood}.`, realism,
         `Sound: ${member.possessive} real voice and the real sound of the action (the slap, the click, the pour), no music, no narrator.`,

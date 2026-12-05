@@ -49,10 +49,27 @@ export function directDraftVideo(draftId:string){
   const payload=JSON.parse(unseal(row.media as Uint8Array).toString('utf8'));
   return Buffer.from(payload.video,'base64');
 }
-export function enqueueDirectJob(id:string,account:string,caption:string,due:number,duration:number,video:Buffer,draftId?:string,openId?:string){
+// `held`: a video that failed its quality check (Review kuliner) is stored for review instead of being scheduled; the
+// reason is kept with it (in the error's detail column, log_id) and the owner releases it with approveHeldPost.
+export function enqueueDirectJob(id:string,account:string,caption:string,due:number,duration:number,video:Buffer,draftId?:string,openId?:string,held?:string){
   const payload=seal(Buffer.from(JSON.stringify({caption,video:video.toString('base64')})));
-  return dbWork(db=>db.prepare("INSERT OR IGNORE INTO direct_job(id,account,due,duration,state,media,draft_id,open_id) VALUES(?,?,?,?,'scheduled',?,?,?)")
-    .run(id,account,due,duration,payload,draftId??null,openId??null).changes===1);
+  return dbWork(db=>{
+    const added=db.prepare("INSERT OR IGNORE INTO direct_job(id,account,due,duration,state,media,draft_id,open_id) VALUES(?,?,?,?,?,?,?,?)")
+      .run(id,account,due,duration,held?'review':'scheduled',payload,draftId??null,openId??null).changes===1;
+    if(added&&held)db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id,'qc_failed',held.slice(0,300));
+    return added;
+  });
+}
+// "Setujui & posting" for a video held by its quality check: it is posted at its own time, or now when that has passed.
+export function approveHeldPost(draftId:string,now=Date.now()){
+  return dbWork(db=>{
+    const row=db.prepare(`SELECT j.id,j.due FROM direct_job j JOIN direct_job_error e ON e.id=j.id WHERE j.draft_id=? AND j.state='review' AND e.code='qc_failed'
+      AND j.media IS NOT NULL ORDER BY j.due DESC LIMIT 1`).get(draftId) as {id:string;due:number}|undefined;
+    if(!row)return false;
+    db.prepare("UPDATE direct_job SET state='scheduled',due=?,attempts=0,next_check=0 WHERE id=?").run(Math.max(row.due,now),row.id);
+    db.prepare('DELETE FROM direct_job_error WHERE id=?').run(row.id);
+    return true;
+  });
 }
 export function moveDirectJobSchedule(id:string,due:number){
   return dbWork(db=>db.prepare("UPDATE direct_job SET due=?,state='scheduled',next_check=0 WHERE id=? AND state='scheduled'").run(due,id).changes===1);

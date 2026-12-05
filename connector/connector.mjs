@@ -301,6 +301,8 @@ async function renderJob(job, profile) {
       // Which Flow account paid, and the Flow project the clips are in, so the dashboard can link straight to them.
       const projectUrl = await flowTabs(current.cdpPort).then(tabs => tabs[0]?.tab?.url ?? null).catch(() => null);
       if (result && !Array.isArray(result)) result.billing = { ...(result.billing ?? {}), account: current.account ?? null, projectUrl };
+      // A retake of a rejected shot (Review kuliner) goes to the same account and Flow project.
+      if (result && !Array.isArray(result)) Object.defineProperty(result, "renderedOn", { value: current, enumerable: false });
       return result;
     }
     catch (error) {
@@ -333,7 +335,7 @@ async function drawCharacter(prompt) {
 // take jobs, so a second machine being set up never takes work away from the one that can do it.
 // Nor while the owner works in the window from the dashboard.
 const canClaim = () => !!renderer.settings.pilot && profiles.length > 0 && !isPosting() && !isControlling();
-const worker = createWorker({ drawCharacter, canClaim, pickProfile: credits => takeAccount(credits), limit: Number(process.env.ASKO_WORKER_LIMIT || 0), report: () => statusPayload(),
+const worker = createWorker({ drawCharacter, canClaim, pickProfile: credits => takeAccount(credits), retake: (job, profile, shots) => renderer.retake(job, profile, shots), limit: Number(process.env.ASKO_WORKER_LIMIT || 0), report: () => statusPayload(),
   postAccounts: () => isControlling() ? [] : tiktokWindows().map(p => p.tiktok.username), postVideo });
 // Production keeps the character and visual direction in the prompt. The Flow media picker for character assets is
 // optional and currently unreliable in some projects; omitting it prevents a picker timeout from blocking an entire

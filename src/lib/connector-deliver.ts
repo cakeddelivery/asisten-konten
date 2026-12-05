@@ -11,10 +11,13 @@ import { enqueueDirectJob } from './tiktok-direct-queue';
 import { moveLateDraft } from './production-scheduler';
 import { workspaceSchema } from './workspace-data';
 import { nextRecommendedSlot } from './domain';
-import { activeCharacter } from './characters';
+import { activeCharacter, characterImage } from './characters';
+import { checkFoodClips, qcNote, type QcAsk, type QcResult, type QcSummary } from './food-qc';
 import { profileForDraft } from './profiles';
-import { activeBackground } from './media';
-import { ADMIN_SPACE } from './gemini';
+import { activeBackground, mediaImage, productPhotos } from './media';
+import { foodPlan } from './food-plan';
+import { assembleFoodReview, type FoodInserts } from './food-edit';
+import { ADMIN_SPACE, GeminiError, geminiConnected, geminiText } from './gemini';
 import { isBrowserAccount } from './browser-tiktok';
 import { activeTikTokAccountId } from './tiktok';
 
@@ -104,6 +107,8 @@ export function briefForDraft(draftId: string) {
     return draft ? { title: draft.brief.title, goal: draft.brief.goal, audience: draft.brief.audience,
       tone: draft.brief.tone, persona: draft.brief.persona, restrictions: draft.brief.restrictions, cta: draft.brief.cta,
       ...castFor(profile), product: draft.product ? {name:draft.product.name,knowledge:draft.product.knowledge,category:draft.product.category} : undefined,
+      // Review kuliner: the outlet's price, name and place, and the creator's dialect (connector/food-review.mjs).
+      ...(draft.brief.persona === 'UMKM_OFFLINE' && draft.product?.food ? { food: draft.product.food, dialect: profile?.dialect } : {}),
       direction: draft.direction } : undefined;
   } catch { return undefined; }
 }
@@ -129,39 +134,87 @@ export function resolutionForDraft(draftId: string) {
   return qualityForDraft(draftId)?.resolution;
 }
 
+// The owner's real photos for a culinary review: the product's first photo is the close-up, its second the outlet
+// (banner); without a second one the profile's active content background is used as the outlet.
+function foodInserts(draft: NonNullable<ReturnType<typeof readDraft>>): FoodInserts {
+  const image = (id?: string) => { try { return id ? mediaImage(ADMIN_SPACE, id)?.bytes : undefined; } catch { return undefined; } };
+  const photos = (() => { try { return draft.product ? productPhotos(ADMIN_SPACE, draft.product.id) : []; } catch { return []; } })();
+  const background = (() => { try { return activeBackground(ADMIN_SPACE, draft.profileId ?? 'main'); } catch { return undefined; } })();
+  return { product: image(photos[0]?.id), outlet: image(photos[1]?.id ?? background?.id) };
+}
+
 // Assembles the clips with the persona's edit style and queues the post for the draft's own schedule.
 // Returns when the job is safely stored; the TikTok worker publishes it at the scheduled time.
-export async function deliverConnectorJob(jobId: string, clips: Clip[]) {
+// QC of a culinary review's shots (see lib/food-qc), asked by the connector before it delivers, so it can render a
+// rejected shot again while the Flow project is still open. Shots replaced by the owner's photos are not judged.
+// Without Gemini, or when Gemini fails, nothing is checked and the video goes on as before.
+export async function qualityCheckJob(jobId: string, clips: { index: number; bytes: Buffer }[], ask?: QcAsk): Promise<QcResult> {
   const job = getConnectorJob(jobId);
   if (!job) throw new DeliveryError('not_found', 404);
   if (job.state !== 'claimed' && job.state !== 'running') throw new DeliveryError('job_not_claimed', 409);
-  // A video is made of at most 4 clips (3 joins): the most the prompt planner ever cuts it into.
-  if (clips.length < 1 || clips.length > 4) throw new DeliveryError('invalid_clips', 422);
+  const draft = readDraft(job.draftId);
+  if (!draft) throw new DeliveryError('draft_not_found', 404);
+  const brief = briefForDraft(job.draftId);
+  const food = foodPlan(brief, resolutionForDraft(job.draftId) === '360p' ? '360p' : '720p');
+  if (!food) return { checked: false, reason: 'not_food_review' };
+  const write: QcAsk | undefined = ask ?? (geminiConnected(ADMIN_SPACE)
+    ? async request => (await geminiText(ADMIN_SPACE, { ...request, json: true, temperature: 0 })).text : undefined);
+  if (!write) return { checked: false, reason: 'gemini_not_connected' };
+  const inserts = foodInserts(draft);
+  const skip = food.edit.shots.flatMap((shot, index) => shot.insert && inserts[shot.insert] ? [index] : []);
+  const character = (() => { try { return activeCharacter(ADMIN_SPACE, draft.profileId ?? 'main'); } catch { return undefined; } })();
+  const photo = character ? (() => { try { return characterImage(ADMIN_SPACE, character.id); } catch { return undefined; } })() : undefined;
+  try {
+    return await checkFoodClips({ look: brief?.characterLook ?? '', reference: photo ? { mimeType: photo.mime, data: photo.bytes } : undefined,
+      shots: food.edit.shots, clips, skip }, write);
+  } catch (error) { return { checked: false, reason: error instanceof GeminiError ? error.code : 'qc_unavailable' }; }
+}
+
+export async function deliverConnectorJob(jobId: string, clips: Clip[], qc?: QcSummary) {
+  const job = getConnectorJob(jobId);
+  if (!job) throw new DeliveryError('not_found', 404);
+  if (job.state !== 'claimed' && job.state !== 'running') throw new DeliveryError('job_not_claimed', 409);
+  // A video is made of at most 4 clips (3 joins), a culinary review of 9 (one per shot).
+  if (clips.length < 1 || clips.length > 9) throw new DeliveryError('invalid_clips', 422);
   const draft = readDraft(job.draftId);
   if (!draft) throw new DeliveryError('draft_not_found', 404);
   if (!draft.scheduledAt) throw new DeliveryError('draft_not_scheduled', 409);
 
-  const video = await assembleVideo(clips.map(clip => new Blob([new Uint8Array(clip.bytes)], { type: 'video/mp4' })),
+  const plain = () => assembleVideo(clips.map(clip => new Blob([new Uint8Array(clip.bytes)], { type: 'video/mp4' })),
     editStyle(draft.brief.persona, draft.brief.tone).fade);
-  const duration = clips.reduce((sum, clip) => sum + clip.duration, 0);
+  // Review kuliner: the nine shots get the review's own edit (hook text, subtitles, banner, dissolves, backsound).
+  // A connector that rendered the usual clips (not updated yet) or an edit that fails still gives a plain video.
+  const food = foodPlan(briefForDraft(job.draftId), resolutionForDraft(job.draftId) === '360p' ? '360p' : '720p');
+  let video: Buffer | Uint8Array;
+  let duration = clips.reduce((sum, clip) => sum + clip.duration, 0);
+  if (food && clips.length === food.clips) {
+    try {
+      const edited = await assembleFoodReview(clips.map(clip => clip.bytes), food.edit, foodInserts(draft));
+      video = edited.video;
+      duration = Math.ceil(edited.duration);
+    } catch { video = await plain(); }
+  } else video = await plain();
   // Ready long after its time: posted at the profile's next posting time instead of right now.
   const moved = moveLateDraft(job.draftId);
   const due = Date.parse(moved ?? draft.scheduledAt);
+  // A culinary review whose shots still failed QC after the connector's retake is held for the owner: it is stored
+  // with the reason and posted only when the owner says so ("Setujui & posting" in the PC status).
+  const held = food && qc?.checked && qc.failed.length ? qcNote(qc) : undefined;
   const caption = cleanCaption(draft.caption);
   if (!caption.trim() || caption.length > 2200) throw new DeliveryError('invalid_caption', 422);
   const id = randomUUID();
   // An account signed in to a connector's Chrome window: the connector posts it there through TikTok Studio at `due`.
   const target = draft.tiktokAccountId ?? activeTikTokAccountId();
   if (isBrowserAccount(target)) {
-    if (!enqueueDirectJob(id, target, caption, due, duration, Buffer.from(video), job.draftId, target)) throw new DeliveryError('schedule_conflict', 409);
+    if (!enqueueDirectJob(id, target, caption, due, duration, Buffer.from(video), job.draftId, target, held)) throw new DeliveryError('schedule_conflict', 409);
     completeConnectorJob(jobId);
-    return { id, due, duration };
+    return { id, due, duration, held: !!held };
   }
   const creator = await directPostCreator(draft.tiktokAccountId).catch(() => undefined);
   if (!creator) throw new DeliveryError('creator_unavailable', 409);
   if (!creator.allowPrivate || duration > creator.maxDuration) throw new DeliveryError('creator_options_changed', 409);
-  const stored = enqueueDirectJob(id, creator.account.accountId, caption, due, duration, Buffer.from(video),job.draftId,draft.tiktokAccountId);
+  const stored = enqueueDirectJob(id, creator.account.accountId, caption, due, duration, Buffer.from(video),job.draftId,draft.tiktokAccountId, held);
   if (!stored) throw new DeliveryError('schedule_conflict', 409);
   completeConnectorJob(jobId);
-  return { id, due, duration };
+  return { id, due, duration, held: !!held };
 }
