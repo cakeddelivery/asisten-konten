@@ -6,7 +6,7 @@ import { flowClipDurations } from '@/lib/domain';
 import { autoEnqueueScheduledDrafts } from '@/lib/production-scheduler';
 import { ensureScheduledConnectorJob } from '@/lib/connector-jobs';
 import { productionConfigForDraft } from '@/lib/connector-deliver';
-import { approveHeldPost, retryBrowserPost } from '@/lib/tiktok-direct-queue';
+import { approveHeldPost, retryPost } from '@/lib/tiktok-direct-queue';
 
 function gate(request: Request) {
   if (accessMode() !== 'private') return denied(503);
@@ -30,7 +30,7 @@ export async function POST(request: Request) {
     catch { return Response.json({code: 'production_schedule_unavailable'}, {status: 503, headers: privateHeaders}); }
   }
   if (body?.retryPost === true) {
-    try { return retryBrowserPost(draftId) ? Response.json({ ok: true }, {headers: privateHeaders}) : Response.json({code: 'post_not_retryable'}, {status: 409, headers: privateHeaders}); }
+    try { return retryPost(draftId) ? Response.json({ ok: true }, {headers: privateHeaders}) : Response.json({code: 'post_not_retryable'}, {status: 409, headers: privateHeaders}); }
     catch { return Response.json({code: 'production_schedule_unavailable'}, {status: 503, headers: privateHeaders}); }
   }
   const profile = context.productionProfiles.find(item => item.accountId === (context.draft.tiktokAccountId ?? '') && item.enabled);

@@ -34,6 +34,7 @@ import { editStyle } from '@/lib/edit-style';
 import { cleanCaption, contentCaption } from '@/lib/content-caption';
 import { catalogLabel, jakartaWeek, type Product } from '@/lib/catalog';
 
+import { merge3 } from '@/lib/workspace-merge';
 import { workspaceSchema, safeTarget, type WorkspaceData } from '@/lib/workspace-data';
 import { CountUp } from './count-up';
 import { UrgentAlerts } from './urgent-alerts';
@@ -164,6 +165,8 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
   const [notice, setNotice] = useState('');
   const [filter, setFilter] = useState('all');
   const version = useRef(0);
+  // The stored workspace as this tab last received it: the base of the merge when a save meets a newer version.
+  const base = useRef<Demo | undefined>(undefined);
   const saving = useRef(false);
   const [busy, setBusy] = useState(false);
   const [loadError, setLoadError] = useState(false);
@@ -234,7 +237,8 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
         if (!response.ok) throw Error('Workspace unavailable');
         const snapshot = await response.json();
         version.current = snapshot.version;
-        setDemo(workspaceSchema.parse(snapshot.data));
+        base.current = workspaceSchema.parse(snapshot.data);
+        setDemo(base.current);
       }).catch(() => { if (!controller.signal.aborted) setLoadError(true); });
       return () => controller.abort();
     }
@@ -283,7 +287,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
     void fetch('/api/profiles', { method: 'PATCH', headers: {'content-type':'application/json'}, body: JSON.stringify({link: tiktokAccountId}) }).then(async response => {
       if (!response.ok) return;
       const snapshot = await fetch('/dashboard/workspace-data', {cache:'no-store'}).then(r => r.json());
-      version.current = snapshot.version; setDemo(workspaceSchema.parse(snapshot.data));
+      version.current = snapshot.version; base.current = workspaceSchema.parse(snapshot.data); setDemo(base.current);
     }).catch(() => undefined);
   }, [ops, tiktokAccountId, demo?.activeProfileId]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -298,18 +302,37 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
     setBusy(true);
     try {
       if (privateMode) {
-        const response = await fetch('/dashboard/workspace-data', {
-          method:'PUT', headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({version:version.current,data:valid.data}),
-        });
-        if (response.status === 409) {
-          setNotice('Data berubah di tab lain. Salin perubahan yang belum tersimpan, lalu muat ulang halaman.');
-          return false;
+        // Autopilot and the scheduler change the stored workspace by themselves, so a save often meets a newer
+        // version. This tab's own changes are then put on top of the newest copy (lib/workspace-merge) and sent again.
+        let data: Demo = valid.data;
+        for (let attempt = 0; ; attempt++) {
+          const response = await fetch('/dashboard/workspace-data', {
+            method:'PUT', headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({version:version.current,data}),
+          });
+          if (response.status === 409) {
+            const code = await response.json().catch(() => null) as {code?: string} | null;
+            const latest = code?.code === 'profile_changed' || attempt >= 2 ? undefined
+              : await fetch('/dashboard/workspace-data', {cache:'no-store'}).then(r => r.ok ? r.json() : undefined).catch(() => undefined);
+            const theirs = latest ? workspaceSchema.safeParse(latest.data) : undefined;
+            const merged = theirs?.success && base.current ? workspaceSchema.safeParse(merge3(base.current, data, theirs.data)) : undefined;
+            if (!latest || !theirs?.success || !merged?.success) {
+              setNotice(code?.code === 'profile_changed' ? 'Profil bisnis aktif diganti di tab lain. Muat ulang halaman untuk melanjutkan.'
+                : 'Perubahan Anda bentrok dengan perubahan lain (misalnya jadwal yang sama). Salin perubahan yang belum tersimpan, lalu muat ulang halaman.');
+              return false;
+            }
+            version.current = latest.version;
+            base.current = theirs.data;
+            data = merged.data;
+            continue;
+          }
+          if (!response.ok) throw Error('Write failed');
+          const snapshot = await response.json();
+          version.current = snapshot.version;
+          base.current = snapshot.data;
+          setDemo(snapshot.data);
+          break;
         }
-        if (!response.ok) throw Error('Write failed');
-        const snapshot = await response.json();
-        version.current = snapshot.version;
-        setDemo(snapshot.data);
       } else {
         localStorage.setItem(key, JSON.stringify(valid.data));
         setDemo(valid.data);

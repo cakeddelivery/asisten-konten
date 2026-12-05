@@ -3,6 +3,7 @@ import { productionQueue, schedulerState, workspaceFacts, type QueueItem } from 
 import { readConnectorStatus } from './connector-jobs';
 import { autopilotState } from './autopilot';
 import { listShopConnections } from './tiktok-shop';
+import { latestBackup } from './db-backup';
 import { plans } from './plans';
 
 type Profile = { credits?: number | null; account?: string | null; accounts?: { credits?: number | null }[] };
@@ -36,5 +37,8 @@ export function serverBlockers(now = Date.now(), options: { live?: Status; queue
     drafts: facts ? { count: facts.draftCount, cap: Math.max(...plans.map(plan => plan.videos)) } : undefined,
     shop: listShopConnections().filter(item => creators.has(item.openId)).map(item => ({ username: item.username, refreshUntil: item.refreshUntil })),
     cartGaps: facts?.cartGaps,
+    cartless: facts?.cartless,
+    backupAt: (() => { try { return latestBackup()?.at ?? null; } catch { return undefined; } })(),
+    upSince: Date.now() - process.uptime() * 1000,
   });
 }

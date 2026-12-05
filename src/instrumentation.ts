@@ -44,4 +44,9 @@ export async function register() {
   };
   setTimeout(autopilot, 60_000).unref();
   setInterval(autopilot, 10 * 60_000).unref();
+  // A full copy of the database once a day (lib/db-backup), checked every hour; the first a few minutes after start.
+  const { backupDatabase } = await import('./lib/db-backup');
+  const backup = () => { try { backupDatabase(); } catch { console.error('AsKO could not back up the database'); } };
+  setTimeout(backup, 5 * 60_000).unref();
+  setInterval(backup, 3600_000).unref();
 }

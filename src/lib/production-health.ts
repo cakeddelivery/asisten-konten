@@ -23,6 +23,12 @@ export type HealthInput = {
   shop?: { username: string; refreshUntil: number }[];
   // Videos of the next two days posted with the yellow cart whose product has no TikTok Shop ID.
   cartGaps?: string[];
+  // Yellow-cart videos of the next two days whose brief has no product at all (posted without a cart).
+  cartless?: string[];
+  // When the newest daily database copy was made (lib/db-backup); null when there is none. Undefined: not known.
+  backupAt?: number | null;
+  // How long the server has been running, so a fresh install is not told off for having no copy yet.
+  upSince?: number;
 };
 export type Blocker = { key: string; level: 'urgent' | 'warn'; title: string; body: string; href: string; action: string;
   // False when lib/notifier already pushes this one with its own wording.
@@ -143,7 +149,16 @@ export function productionBlockers(input: HealthInput): Blocker[] {
       href: '/dashboard/settings#tiktok-shop', action: 'Sambungkan ulang' });
   }
   if (input.cartGaps?.length) add({ key: 'cart-gap', level: 'warn', title: 'Keranjang kuning bisa tidak terpasang',
-    body: `${list(input.cartGaps)}: produknya belum punya ID TikTok Shop. Isi ID atau tautan produk di menu Produk.`, href: '/dashboard/catalog', action: 'Buka Produk' });
+    body: `${list(input.cartGaps)}: produknya belum punya ID TikTok Shop. Asiko mencoba membaca ID dari tautannya saat posting; bila tidak ketemu, video ditahan. Isi ID produk (angka 17…) di menu Produk supaya pasti.`, href: '/dashboard/catalog', action: 'Buka Produk' });
+  if (input.cartless?.length) add({ key: 'cart-none', level: 'warn', title: 'Video tanpa produk di akun keranjang kuning',
+    body: `${list(input.cartless)}: briefnya tidak memilih produk, jadi tayang tanpa keranjang kuning. Pilih produknya di Draft bila video ini untuk jualan.`, href: '/dashboard/content', action: 'Buka Draft' });
+
+  // 8. The daily database copy (made by the server itself).
+  if (input.backupAt !== undefined && now - (input.upSince ?? 0) > 2 * HOUR && (input.backupAt === null || now - input.backupAt > 48 * HOUR))
+    add({ key: 'backup-stale', level: 'warn', title: 'Backup database tidak berjalan',
+      body: input.backupAt === null ? 'Belum ada salinan harian database di server. Periksa ruang disk dan folder asko-backup di VPS.'
+        : `Salinan database terakhir dibuat ${Math.round((now - input.backupAt) / (24 * HOUR))} hari lalu. Periksa ruang disk dan folder asko-backup di VPS.`,
+      href: '/dashboard/review', action: 'Lihat CCTV' });
 
   return out.sort((a, b) => (a.level === b.level ? 0 : a.level === 'urgent' ? -1 : 1));
 }

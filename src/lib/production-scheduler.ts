@@ -160,14 +160,19 @@ export function workspaceFacts(now = Date.now()) {
   if (!data) return undefined;
   const profiles = data.productionProfiles ?? [];
   const shopCreators = [...new Set(profiles.filter(item => item.enabled && item.shopAnchor && item.shopCreatorId).map(item => item.shopCreatorId!))];
-  const cartGaps = data.drafts.filter(draft => {
-    if (!draft.scheduledAt || !draft.product) return false;
+  const soon = data.drafts.filter(draft => {
+    if (!draft.scheduledAt) return false;
     const at = Date.parse(draft.scheduledAt);
     if (at <= now || at > now + 48 * 3600_000) return false;
     const profile = profiles.find(item => item.accountId === draft.tiktokAccountId);
-    return !!profile?.enabled && !!profile.shopAnchor && !shopIdFrom(draft.product.shopId) && !shopIdFrom(draft.product.target ?? '');
-  }).map(draft => draft.brief.title);
-  return { draftCount: data.drafts.length, shopCreators, cartGaps };
+    return !!profile?.enabled && !!profile.shopAnchor;
+  });
+  // A product with neither an ID nor a link that holds one (a share link is looked up when it is posted).
+  const cartGaps = soon.filter(draft => draft.product && !shopIdFrom(draft.product.shopId) && !shopIdFrom(draft.product.target ?? ''))
+    .map(draft => draft.brief.title);
+  // A brief written by hand without a product: it is posted without a yellow cart, which may be what the owner wants.
+  const cartless = soon.filter(draft => !draft.product).map(draft => draft.brief.title);
+  return { draftCount: data.drafts.length, shopCreators, cartGaps, cartless };
 }
 
 // What the posting worker needs to know about a draft: whether its profile posts it with a TikTok Shop product
