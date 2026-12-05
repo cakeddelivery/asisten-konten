@@ -1,4 +1,5 @@
 import { parseJsonLoose } from './gemini-core';
+import { DIALECTS, rupiah, type Dialect, type Food } from './food';
 
 // AI copywriter for captions and video prompts. When the provider is unreachable or answers with
 // something unusable, callers fall back to the local templates, so production never stalls on copy.
@@ -8,7 +9,10 @@ const apiKey = () => process.env.ASKO_AI_API_KEY;
 export const aiCopywriterConfigured = () => !!apiKey();
 
 type BriefLike = { title: string; goal: string; audience: string; tone?: string; persona: string; cta: string; restrictions?: string };
-type ProductLike = { name: string; knowledge: string; category?: string };
+// `food` and `dialect`: a culinary review (UMKM offline, Kuliner) names the outlet's real price and is spoken in the
+// creator's dialect.
+type ProductLike = { name: string; knowledge: string; category?: string; food?: Food; dialect?: string };
+const dialectName = (id?: string) => DIALECTS[(id && id in DIALECTS ? id : 'netral') as Dialect];
 
 // A writer answers one system + user message with JSON text, or undefined when it cannot. The default is the
 // server-wide provider above; an account with its own Gemini key passes a Gemini writer instead.
@@ -76,8 +80,14 @@ export async function aiCaption(brief: BriefLike, product?: ProductLike, write: 
       '- Isi 1-2 kalimat manfaat atau detail SPESIFIK dari deskripsi produk, bukan basa-basi.',
       '- Satu kalimat yang mengajak penonton berkomentar (misalnya pertanyaan ringan untuk mereka).',
       '- Ajakan singkat sesuai kolom Ajakan.',
-      '- Tanpa menyebut harga, angka rupiah, atau diskon.',
-      '- 3-6 hashtag spesifik: produk, kategori, manfaat, dan kota bila ada. Tanpa hashtag generik (#fyp, #viral, #foryou, #tiktok).',
+      ...(product?.food ? [
+        '- Ini review kuliner: sebut nama outlet ' + product.food.outlet + ' di ' + product.food.location + ' dan harganya persis ' + rupiah(product.food.price) + ' (jangan angka lain).',
+        ...(product.food.order ? ['- Ajakan pesan: ' + product.food.order] : []),
+        '- 3-6 hashtag spesifik: nama menu, kuliner, dan kota/daerah ' + product.food.location + '. Tanpa hashtag generik (#fyp, #viral, #foryou, #tiktok).',
+      ] : [
+        '- Tanpa menyebut harga, angka rupiah, atau diskon.',
+        '- 3-6 hashtag spesifik: produk, kategori, manfaat, dan kota bila ada. Tanpa hashtag generik (#fyp, #viral, #foryou, #tiktok).',
+      ]),
       ...(avoid.length ? ['- Kombinasi hashtag harus berbeda dari video sebelumnya: pakai paling banyak 2 hashtag dari daftar ini: ' + avoid.join(' ')] : []),
       '- Tanpa klaim yang tidak ada di deskripsi produk.',
       'JSON: {"hook": string, "body": string, "cta": string, "hashtags": string[]}',
@@ -101,6 +111,7 @@ export type AiDirection = { lines: string[]; product_notes: string };
 const NO_PRICE = /\brp\.?\s?\d|\d+\s?(ribu|rb|k|juta|jt)\b|\bharga\b|\bdiskon\b|%/i;
 
 export async function aiVideoDirection(brief: BriefLike, product: ProductLike | undefined, write: Writer = chat) {
+  if (product?.food) return aiFoodDirection(product as ProductLike & { food: Food }, write);
   const answer = await write([
     { role: 'system', content: 'Kamu penulis naskah video TikTok Indonesia. Jawab HANYA dengan JSON objek, tanpa teks lain.' },
     // Kept short on purpose: this provider answers the short form reliably and may return nothing for a long one.
@@ -157,4 +168,32 @@ export async function aiVideoPrompt(brief: BriefLike, product: ProductLike | und
   if (plan.some(clip => !(clip.seconds >= 3 && clip.seconds <= 10) || !clip.action || !clip.dialogue)) return undefined;
   if (plan.reduce((sum, clip) => sum + clip.seconds, 0) !== options.duration) return undefined;
   return plan;
+}
+
+// Review kuliner: the seven spoken lines between the hook and the price line, in order (connector/food-review.mjs
+// FOOD_AI_SHOTS), in the creator's dialect. Positions matter, so a weak line is kept in its place: the planner
+// replaces any line it cannot use (too long, English, a number) with its own template line for that shot.
+async function aiFoodDirection(product: ProductLike & { food: Food }, write: Writer) {
+  const food = product.food;
+  const answer = await write([
+    { role: 'system', content: 'Kamu penulis naskah video review kuliner TikTok Indonesia. Jawab HANYA dengan JSON objek, tanpa teks lain.' },
+    { role: 'user', content: [
+      'Tulis naskah lisan review kuliner tentang ' + product.name + ' di ' + food.outlet + ', ' + food.location + '.',
+      'Produk: ' + product.knowledge.slice(0, 400),
+      food.highlight ? 'Keunikan: ' + food.highlight + '.' : '',
+      'Logat: ' + dialectName(product.dialect) + '. Tulis dalam Bahasa Indonesia santai dengan kata-kata khas logat itu, ramah, jujur, tidak lebay.',
+      '"lines" berisi TEPAT 7 kalimat pendek (maksimal 12 kata), berurutan:',
+      '1) sapaan di depan outlet dan sebut lokasinya; 2) perkenalkan ' + food.outlet + ' dan keunikannya; 3) sebut menu andalan ' + product.name + ';',
+      '4) pamer menu ke kamera; 5) detail rasa, bumbu, atau tekstur dari deskripsi; 6) reaksi jujur setelah gigitan pertama;',
+      '7) ajakan: ' + (food.order || 'mampir ke ' + food.outlet) + '.',
+      'Tanpa bahasa Inggris, tanpa angka atau harga (harga diucapkan di bagian lain), tanpa klaim di luar deskripsi.',
+      '"product_notes" adalah SATU kalimat ringkas FAKTA PRODUK dari deskripsi, maksimal 20 kata.',
+      'Jawab hanya JSON: {"lines": string[], "product_notes": string}',
+    ].filter(Boolean).join('\n') },
+  ], 600);
+  const parsed: {lines?: unknown; product_notes?: unknown} = parseJsonLoose(answer ?? '') ?? {};
+  const lines = Array.isArray(parsed.lines) ? parsed.lines.map(line => str(line).slice(0, 160) || '-').slice(0, 7) : [];
+  const notes = str(parsed.product_notes);
+  const product_notes = (notes.length <= 200 ? notes : '') || product.knowledge.replace(/\s+/g, ' ').trim().slice(0, 300);
+  return lines.length === 7 && product_notes ? { lines, product_notes: product_notes.slice(0, 300) } satisfies AiDirection : undefined;
 }

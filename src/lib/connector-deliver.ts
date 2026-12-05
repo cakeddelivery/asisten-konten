@@ -13,7 +13,9 @@ import { workspaceSchema } from './workspace-data';
 import { nextRecommendedSlot } from './domain';
 import { activeCharacter } from './characters';
 import { profileForDraft } from './profiles';
-import { activeBackground } from './media';
+import { activeBackground, mediaImage, productPhotos } from './media';
+import { foodPlan } from './food-plan';
+import { assembleFoodReview, type FoodInserts } from './food-edit';
 import { ADMIN_SPACE } from './gemini';
 import { isBrowserAccount } from './browser-tiktok';
 import { activeTikTokAccountId } from './tiktok';
@@ -104,6 +106,8 @@ export function briefForDraft(draftId: string) {
     return draft ? { title: draft.brief.title, goal: draft.brief.goal, audience: draft.brief.audience,
       tone: draft.brief.tone, persona: draft.brief.persona, restrictions: draft.brief.restrictions, cta: draft.brief.cta,
       ...castFor(profile), product: draft.product ? {name:draft.product.name,knowledge:draft.product.knowledge,category:draft.product.category} : undefined,
+      // Review kuliner: the outlet's price, name and place, and the creator's dialect (connector/food-review.mjs).
+      ...(draft.brief.persona === 'UMKM_OFFLINE' && draft.product?.food ? { food: draft.product.food, dialect: profile?.dialect } : {}),
       direction: draft.direction } : undefined;
   } catch { return undefined; }
 }
@@ -129,21 +133,41 @@ export function resolutionForDraft(draftId: string) {
   return qualityForDraft(draftId)?.resolution;
 }
 
+// The owner's real photos for a culinary review: the product's first photo is the close-up, its second the outlet
+// (banner); without a second one the profile's active content background is used as the outlet.
+function foodInserts(draft: NonNullable<ReturnType<typeof readDraft>>): FoodInserts {
+  const image = (id?: string) => { try { return id ? mediaImage(ADMIN_SPACE, id)?.bytes : undefined; } catch { return undefined; } };
+  const photos = (() => { try { return draft.product ? productPhotos(ADMIN_SPACE, draft.product.id) : []; } catch { return []; } })();
+  const background = (() => { try { return activeBackground(ADMIN_SPACE, draft.profileId ?? 'main'); } catch { return undefined; } })();
+  return { product: image(photos[0]?.id), outlet: image(photos[1]?.id ?? background?.id) };
+}
+
 // Assembles the clips with the persona's edit style and queues the post for the draft's own schedule.
 // Returns when the job is safely stored; the TikTok worker publishes it at the scheduled time.
 export async function deliverConnectorJob(jobId: string, clips: Clip[]) {
   const job = getConnectorJob(jobId);
   if (!job) throw new DeliveryError('not_found', 404);
   if (job.state !== 'claimed' && job.state !== 'running') throw new DeliveryError('job_not_claimed', 409);
-  // A video is made of at most 4 clips (3 joins): the most the prompt planner ever cuts it into.
-  if (clips.length < 1 || clips.length > 4) throw new DeliveryError('invalid_clips', 422);
+  // A video is made of at most 4 clips (3 joins), a culinary review of 9 (one per shot).
+  if (clips.length < 1 || clips.length > 9) throw new DeliveryError('invalid_clips', 422);
   const draft = readDraft(job.draftId);
   if (!draft) throw new DeliveryError('draft_not_found', 404);
   if (!draft.scheduledAt) throw new DeliveryError('draft_not_scheduled', 409);
 
-  const video = await assembleVideo(clips.map(clip => new Blob([new Uint8Array(clip.bytes)], { type: 'video/mp4' })),
+  const plain = () => assembleVideo(clips.map(clip => new Blob([new Uint8Array(clip.bytes)], { type: 'video/mp4' })),
     editStyle(draft.brief.persona, draft.brief.tone).fade);
-  const duration = clips.reduce((sum, clip) => sum + clip.duration, 0);
+  // Review kuliner: the nine shots get the review's own edit (hook text, subtitles, banner, dissolves, backsound).
+  // A connector that rendered the usual clips (not updated yet) or an edit that fails still gives a plain video.
+  const food = foodPlan(briefForDraft(job.draftId), resolutionForDraft(job.draftId) === '360p' ? '360p' : '720p');
+  let video: Buffer | Uint8Array;
+  let duration = clips.reduce((sum, clip) => sum + clip.duration, 0);
+  if (food && clips.length === food.clips) {
+    try {
+      const edited = await assembleFoodReview(clips.map(clip => clip.bytes), food.edit, foodInserts(draft));
+      video = edited.video;
+      duration = Math.ceil(edited.duration);
+    } catch { video = await plain(); }
+  } else video = await plain();
   // Ready long after its time: posted at the profile's next posting time instead of right now.
   const moved = moveLateDraft(job.draftId);
   const due = Date.parse(moved ?? draft.scheduledAt);

@@ -1,4 +1,5 @@
-export type Product = { id: string; persona: string; category: string; name: string; knowledge: string; target: string; shopId: string; weight: number };
+import type { Food } from './food';
+export type Product = { id: string; persona: string; category: string; name: string; knowledge: string; target: string; shopId: string; weight: number; food?: Food };
 export const isShop = (persona: string) => ['SELLER','AFFILIATOR'].includes(persona);
 // Product links a TikTok Shop seller or affiliate actually has. In Indonesia TikTok Shop runs inside Tokopedia, so the
 // app's "Share" button gives vt.tokopedia.com/t/... (and product pages live on tokopedia.com).

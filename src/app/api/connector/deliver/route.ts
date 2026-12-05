@@ -6,6 +6,7 @@ import { recordBilling } from '@/lib/connector-jobs';
 
 // Called by the local Flow connector once a job's clips are rendered. The connector sends only the clips:
 // caption, schedule and duration come from the stored draft, never from the request body.
+// Up to nine clips (a culinary review); a TikTok-sized video in all is plenty for nine short 720p clips.
 const maxRequestBytes = 3 * maxTikTokVideoBytes + 16_384;
 const reply = (data: unknown, status = 200) => Response.json(data, { status, headers: privateHeaders });
 
@@ -33,7 +34,7 @@ export async function POST(request: Request) {
     }).formData();
     const clips = form.getAll('clip');
     const durations = form.getAll('duration').map(Number);
-    if (clips.length < 1 || clips.length > 4 || clips.length !== durations.length || !durations.every(Number.isFinite) ||
+    if (clips.length < 1 || clips.length > 9 || clips.length !== durations.length || !durations.every(Number.isFinite) ||
         !clips.every((clip): clip is File => clip instanceof File && clip.size > 0 && clip.size <= maxTikTokVideoBytes && clip.type === 'video/mp4')) {
       return reply({ code: 'invalid_clips' }, 422);
     }

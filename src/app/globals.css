@@ -1101,3 +1101,7 @@ button.status-chip{cursor:pointer;color:inherit;font-family:inherit}
   .pc-pop-list p span{flex:1 1 auto;min-width:0}
   .pc-pop-list small{flex:0 1 auto;max-width:100%;margin-left:auto}
 }
+
+/* Review kuliner: outlet details in the product form */
+.food-fields{border:1px solid var(--line);border-radius:14px;padding:14px;margin:0;min-width:0}
+.food-fields legend{font-weight:700;padding:0 6px}

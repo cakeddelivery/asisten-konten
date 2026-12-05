@@ -4,6 +4,8 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowUpRight, BadgePercent, BarChart3, CalendarDays, ChevronLeft, ChevronRight, Clapperboard, Copy, FileText, House, Images, LayoutGrid, LogOut, Megaphone, Network, Package, Plus, Power, Settings, Sparkles, UserRound, UsersRound, Wallet, type LucideIcon } from 'lucide-react';
 import { id } from '@/locales/id';
+import { DIALECTS, isKuliner } from '@/lib/food';
+import { foodPlan } from '@/lib/food-plan';
 import { defaultFlowDuration, flowClipDurations, flowMaxClips, jakartaToUTC, nextRecommendedSlot, personaCTAs, validateBrief, validateSchedule, type Brief, flowCreditEstimate } from '@/lib/domain';
 import { plans } from '@/lib/plans';
 import { Logo, Empty, Modal, Monogram, ThemeToggle } from './ui';
@@ -38,10 +40,10 @@ import { workspaceSchema, safeTarget, type WorkspaceData } from '@/lib/workspace
 export type Viewer = { id: string; role: 'super_admin' | 'user'; plan: 'FREE'|'BASIC'|'PRO'|'BUSINESS'; username: string; fullName: string;
   email: string; whatsapp: string; planUntil: number | null; planSource: 'free' | 'paid' | 'gift' };
 type Draft = { id: string; brief: Brief; caption: string; scheduledAt?: string; tiktokAccountId?: string; direction?: {lines: string[]; product_notes: string}; product?: Product; automatedAt?: number; trend?: boolean; qualityOverride?: boolean };
-type Profile = { name: string; persona: string; category: string; address: string; hours: string; voice?: string; characterName?: string };
+type Profile = { name: string; persona: string; category: string; address: string; hours: string; voice?: string; characterName?: string; dialect?: string };
 type Demo = { profile: Profile; drafts: Draft[]; plan?: 'FREE'|'BASIC'|'PRO'|'BUSINESS'; affiliate?: string; products?: Product[]; flowAccounts?: WorkspaceData['flowAccounts']; production?: WorkspaceData['production']; productionProfiles?: WorkspaceData['productionProfiles']; profiles?: WorkspaceData['profiles']; activeProfileId?: string };
 // voice: who speaks in this account's videos (the character). Stored with the profile, so every draft follows it.
-const initial: Demo = {profile: {name: 'Toko saya', persona: 'SELLER', category: 'Kuliner', address: '', hours: '', voice: 'female'}, drafts: []};
+const initial: Demo = {profile: {name: 'Toko saya', persona: 'SELLER', category: 'Kuliner', address: '', hours: '', voice: 'female', dialect: ''}, drafts: []};
 const labels: Record<string,string> = { AFFILIATOR: 'Affiliator', SELLER: 'Seller', SERVICE: 'Bisnis jasa', UMKM_OFFLINE: 'UMKM offline' };
 type NavItem = { href: string; label: string; short?: string; hint: string; icon: LucideIcon };
 // Every page is in the desktop sidebar. On a phone the five most used sit in the bottom bar and the rest in Lainnya.
@@ -444,17 +446,22 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
 
   // Sari and Bima: caption and spoken lines from the caption route (Gemini with the account's key when connected),
   // or the local template when that is not possible.
+  // Review kuliner: the nine-shot plan of a culinary draft (credits and length shown before it renders).
+  const foodPlanOf = (d: Draft) => d.brief.persona==='UMKM_OFFLINE' && d.product?.food ? foodPlan({ persona: d.brief.persona, title: d.brief.title, product: { name: d.product.name },
+    food: d.product.food, dialect: demo?.profile.dialect, direction: d.direction } as Parameters<typeof foodPlan>[0], d.brief.resolution ?? '720p') : undefined;
+  // Review kuliner: the outlet details and the profile's dialect go to the writers with the product.
+  const foodOf = (product: Product) => product.persona==='UMKM_OFFLINE' && product.food ? { food: product.food, ...(demo?.profile.dialect ? { dialect: demo.profile.dialect } : {}) } : {};
   async function writeCopy(brief: Brief, product?: Product): Promise<{caption:string;direction?:Draft['direction'];note:string}> {
     const fallback = {caption:contentCaption(brief,product),note:''};
     if (!privateMode) return fallback;
     try {
-      const response=await fetch('/api/production/caption',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({title:brief.title,goal:brief.goal,audience:brief.audience,tone:brief.tone,persona:brief.persona,cta:brief.cta,restrictions:brief.restrictions,product:product?{name:product.name,knowledge:product.knowledge.slice(0,1500),category:product.category}:undefined})});
+      const response=await fetch('/api/production/caption',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({title:brief.title,goal:brief.goal,audience:brief.audience,tone:brief.tone,persona:brief.persona,cta:brief.cta,restrictions:brief.restrictions,product:product?{name:product.name,knowledge:product.knowledge.slice(0,1500),category:product.category,...foodOf(product)}:undefined})});
       const result=await response.json();
       if(!response.ok)return fallback;
       // Browser mode (or the server was just refused for its region): write with Gemini from this browser.
       if(result.code==='browser'||result.code==='location'){
         try{
-          const made=await captionInBrowser({title:brief.title,goal:brief.goal,audience:brief.audience,tone:brief.tone,persona:brief.persona,cta:brief.cta,restrictions:brief.restrictions},product?{name:product.name,knowledge:product.knowledge.slice(0,1500),category:product.category}:undefined);
+          const made=await captionInBrowser({title:brief.title,goal:brief.goal,audience:brief.audience,tone:brief.tone,persona:brief.persona,cta:brief.cta,restrictions:brief.restrictions},product?{name:product.name,knowledge:product.knowledge.slice(0,1500),category:product.category,...foodOf(product)}:undefined);
           return {caption:made.caption??fallback.caption,direction:made.direction,note:made.caption?' Caption dan naskah ditulis Gemini.':' Caption memakai template: '+geminiErrorMessage(made.problem)};
         }catch(error){return {...fallback,note:' Caption memakai template: '+geminiErrorMessage(error)};}
       }
@@ -510,10 +517,12 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
     const fields = new FormData(event.currentTarget);
     const profile = Object.fromEntries(Object.keys(initial.profile).map(field=>[field,String(fields.get(field)??'').trim()])) as Profile;
     if (!profile.name || !labels[profile.persona]) return setNotice('Isi nama dan pilih persona profil.');
-    if (profile.persona==='UMKM_OFFLINE' && (!profile.category || !profile.address || !profile.hours)) return setNotice('Profil UMKM membutuhkan kategori, alamat outlet, dan jam buka.');
+    if (profile.persona==='UMKM_OFFLINE' && (!profile.category || (!isKuliner(profile.persona,profile.category) && (!profile.address || !profile.hours)))) return setNotice('Profil UMKM membutuhkan kategori, alamat outlet, dan jam buka.');
     // An older profile has no voice yet: it becomes a woman's. The form always sends one from now on.
     // Voice and character are set in Karakter; the business profile form keeps them as they are.
-    if (await save({...demo,profile:{...profile,voice:demo.profile.voice==='male'?'male':'female',characterName:demo.profile.characterName}})) setNotice('Profil bisnis tersimpan.');
+    // No dialect chosen is relaxed Indonesian: the field is left out rather than stored empty.
+    const { dialect, ...rest } = profile;
+    if (await save({...demo,profile:{...rest,...(dialect && dialect in DIALECTS ? { dialect } : {}),voice:demo.profile.voice==='male'?'male':'female',characterName:demo.profile.characterName}})) setNotice('Profil bisnis tersimpan.');
   }
 
   const hubIds = superAdmin ? [...moreIds, ...adminIds] : moreIds;
@@ -734,6 +743,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
             <label>Kategori UMKM<select name="category" defaultValue={demo.profile.category}><option value="">Pilih kategori</option>{['Kuliner','Fashion','Kecantikan','Kesehatan','Kerajinan','Otomotif','Rumah Tangga','Pendidikan','Hospitality','Retail Lokal','Lainnya'].map(item=><option key={item}>{item}</option>)}</select></label>
             <Field label="Alamat outlet (UMKM)" name="address" defaultValue={demo.profile.address} optional maxLength={200}/>
             <Field label="Jam buka (UMKM)" name="hours" defaultValue={demo.profile.hours} optional maxLength={100}/>
+            <label>Logat di video review kuliner<select name="dialect" defaultValue={demo.profile.dialect ?? ''}><option value="">Indonesia santai</option>{Object.entries(DIALECTS).filter(([id])=>id!=='netral').map(([id,label])=><option key={id} value={id}>{label}</option>)}</select><span className="compact-help">Dipakai untuk UMKM offline · Kuliner: kreator bicara dengan logat ini.</span></label>
             <p className="full">Zona waktu · Asia/Jakarta</p><button type="submit" className="btn btn-dark">Simpan profil</button>
           </form>
         </section>}
@@ -765,7 +775,8 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           <button type="button" className="btn btn-outline"
             onClick={() => void copyDraftText(videoPrompt(draft), 'Prompt video')}>Salin prompt video</button>
           <a className="btn btn-outline" href="https://labs.google/fx/tools/flow" target="_blank" rel="noopener noreferrer">Buka Google Flow</a>
-          <p className="full">Pilih Omni Flash 1.2 di Flow. Video {draft.brief.duration} detik dirender dalam {flowMaxClips} klip paling banyak (3 sambungan), masing-masing 3–10 detik, dengan resolusi {draft.brief.resolution ?? '720p'}; estimasi {flowCreditEstimate(draft.brief.duration, draft.brief.resolution ?? '720p')} kredit Flow. Hook tampil di detik pertama.</p>
+          {(()=>{const food=foodPlanOf(draft);return food?<p className="full">Review kuliner · hook + 8 shot dalam 3 scene, {food.clips} klip Omni Flash 1.2 (satu per shot), sekitar {food.duration} detik sebelum dipangkas; estimasi {food.credits} kredit Flow. Harga diucapkan, logat {DIALECTS[(demo.profile.dialect ?? 'netral') as keyof typeof DIALECTS]}. Teks hook, subtitle, banner ajakan, dan backsound ditambahkan di server.</p>:null;})()}
+          {!foodPlanOf(draft)&&<p className="full">Pilih Omni Flash 1.2 di Flow. Video {draft.brief.duration} detik dirender dalam {flowMaxClips} klip paling banyak (3 sambungan), masing-masing 3–10 detik, dengan resolusi {draft.brief.resolution ?? '720p'}; estimasi {flowCreditEstimate(draft.brief.duration, draft.brief.resolution ?? '720p')} kredit Flow. Hook tampil di detik pertama.</p>}
           {draft.scheduledAt?<p className="full">Terjadwal · {wib.format(new Date(draft.scheduledAt))} WIB</p>:<>
             <p className="full">Pilih jadwal dalam WIB.</p><Field label="Tanggal" name="date" type="date"/><Field label="Jam" name="time" type="time"/><button className="btn btn-dark" type="submit">Simpan jadwal</button>
           </>}

@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 const run = promisify(execFile);
 
 export async function assembleVideo(clips: Blob[], fadeSeconds = 0) {
-  if (clips.length < 1 || clips.length > 3) throw new Error('Expected 1 to 3 clips');
+  if (clips.length < 1 || clips.length > 9) throw new Error('Expected 1 to 9 clips');
   let directory: string | undefined;
   try {
     directory = await mkdtemp(join(tmpdir(), 'asko-assemble-'));

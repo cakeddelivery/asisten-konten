@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { isShop, shopHost } from './catalog';
 import { personaCTAs } from './domain';
 import { plans } from './plans';
+import { dialectIds } from './food';
 
 export function safeTarget(target: string, persona: string) {
   if (!target) return true;
@@ -24,8 +25,12 @@ const profileFields = z.strictObject({
   voice: z.enum(['female','male']).optional(),
   // Karakter (Pro and Business): the Flow character every video refers to by name. Empty uses the default cast.
   characterName: z.string().trim().max(60).optional(),
+  // How the creator speaks in a culinary review (Review kuliner): e.g. medhok Jawa Timuran. Absent is relaxed Indonesian.
+  dialect: z.enum(dialectIds).optional(),
 });
-const outletComplete = (item: { persona: string; category: string; address: string; hours: string }) => item.persona !== 'UMKM_OFFLINE' || !!(item.category.trim() && item.address.trim() && item.hours.trim());
+// A culinary profile may be a food creator reviewing many outlets: each product then carries its own outlet and place.
+const outletComplete = (item: { persona: string; category: string; address: string; hours: string }) => item.persona !== 'UMKM_OFFLINE' ||
+  !!(item.category.trim() && (/kuliner/i.test(item.category) || (item.address.trim() && item.hours.trim())));
 const profile = profileFields.refine(outletComplete);
 // A business profile: its own persona and TikTok account; briefs and products carry its id (see lib/profiles).
 const businessProfile = profileFields.extend({ id: profileId, tiktokAccountId: z.string().min(1).max(200).optional() }).refine(outletComplete);
@@ -33,6 +38,11 @@ const product = z.strictObject({
   id: z.uuid(), persona, category: z.string().max(80), name: required(100),
   knowledge: required(1500), target: z.string().max(500), shopId: z.string().max(40),
   weight: z.number().int().min(0).max(100), profileId: profileId.optional(),
+  // Review kuliner (UMKM offline, Kuliner): the outlet's real price, name and place, said and shown in the video.
+  food: z.strictObject({
+    price: z.number().int().min(1).max(999_999_999), outlet: required(60), location: required(60),
+    highlight: z.string().trim().max(80).optional(), order: z.string().trim().max(100).optional(),
+  }).optional(),
 }).refine(item => safeTarget(item.target,item.persona) &&
   (!isShop(item.persona) || /^\d*$/.test(item.shopId)));
 const brief = z.strictObject({

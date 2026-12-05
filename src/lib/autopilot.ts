@@ -46,6 +46,9 @@ export const AUTOPILOT_ANGLES: { goal: string; lines: string[] }[] = [
   { goal: 'jawaban untuk pertanyaan yang sering ditanyakan pembeli', lines: ['Sesuai foto kok.', 'Banyak yang nanya ini.', 'Jawabannya: iya, bagus.', 'Gampang dirawat juga.', 'Aman buat dipakai.', 'Udah, jangan ragu.'] },
   { goal: 'sebelum beli, lihat dulu cara pakainya', lines: ['Cara pakainya gampang.', 'Lihat, begini saja.', 'Nggak pakai ribet.', 'Hasilnya langsung kelihatan.', 'Semua bisa kok.', 'Simpel banget, kan?'] },
 ];
+// The same, for a culinary review: each video of one menu tells the viewer another reason to come and eat.
+const FOOD_GOALS = ['review jujur menu andalan outlet ini', 'kuliner enak dengan harga yang ramah di kantong', 'rasa khas daerah yang jarang ada di tempat lain',
+  'menu favorit pelanggan yang bikin balik lagi', 'cocok buat makan bareng keluarga atau teman', 'wajib coba kalau lewat daerah sini'];
 export const angleOf = (slot: Pick<AutopilotSlot, 'angle'>) => AUTOPILOT_ANGLES[(slot.angle ?? 0) % AUTOPILOT_ANGLES.length];
 // Spoken lines without the AI: as many as the video has beats between its hook and its call to action (the
 // renderer fills beats in order, so one more would replace the call to action).
@@ -111,9 +114,11 @@ export function planAutopilot(data: Data, now = Date.now(), limit = AUTOPILOT_BA
 export function autopilotBrief(slot: AutopilotSlot): Brief {
   const { product, profile, production } = slot;
   return {
-    title: product.name.slice(0, 100), persona: product.persona, goal: angleOf(slot).goal.slice(0, 200),
+    title: product.name.slice(0, 100), persona: product.persona, goal: (product.food ? FOOD_GOALS[(slot.angle ?? 0) % FOOD_GOALS.length] : angleOf(slot).goal).slice(0, 200),
     audience: ('Calon pelanggan ' + profile.name).slice(0, 200), tone: 'Ramah', duration: production.duration, resolution: production.resolution,
-    restrictions: 'Gunakan informasi dari katalog. Tanpa harga.', cadence: 'Autopilot harian', cta: personaCTAs[product.persona][0],
+    // A culinary review says the outlet's real price; every other video leaves prices to the cart or the shop.
+    restrictions: product.food ? 'Gunakan informasi dari katalog. Harga sesuai katalog.' : 'Gunakan informasi dari katalog. Tanpa harga.',
+    cadence: 'Autopilot harian', cta: personaCTAs[product.persona][0],
   };
 }
 
@@ -152,7 +157,8 @@ const hashtagsOf = (caption: string) => caption.match(/#[\p{L}\p{N}_]+/gu) ?? []
 
 export async function writeAutopilotDraft(slot: AutopilotSlot, recentCaptions: string[], write: Writer | undefined, now = Date.now()): Promise<Draft> {
   const brief = autopilotBrief(slot);
-  const product = { name: slot.product.name, knowledge: slot.product.knowledge, category: slot.product.category };
+  const product = { name: slot.product.name, knowledge: slot.product.knowledge, category: slot.product.category,
+    ...(slot.product.persona === 'UMKM_OFFLINE' && slot.product.food ? { food: slot.product.food, dialect: slot.profile.dialect } : {}) };
   const avoidTags = recentCaptions.flatMap(hashtagsOf);
   const [caption, direction] = await Promise.all([
     aiCaption(brief, product, write, { avoidTags }).catch(() => undefined),

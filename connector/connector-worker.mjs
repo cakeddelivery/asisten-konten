@@ -148,8 +148,8 @@ export function createWorker(options = {}) {
         await call("/api/connector/jobs", { action: "heartbeat", id: job.id }).catch(() => {});
         const rendered = await rendering(job, profile);
         const clips = Array.isArray(rendered) ? rendered : rendered?.clips;
-        // A video is made of at most 4 clips (3 joins): the most the prompt planner ever cuts it into.
-        if (!Array.isArray(clips) || clips.length < 1 || clips.length > 4) throw Object.assign(new Error("invalid_clips"), { fail: true });
+        // A video is made of at most 4 clips (3 joins), a culinary review of 9 (one per shot).
+        if (!Array.isArray(clips) || clips.length < 1 || clips.length > 9) throw Object.assign(new Error("invalid_clips"), { fail: true });
         const form = new FormData();
         for (const clip of clips) {
           form.append("clip", new Blob([clip.bytes], { type: "video/mp4" }), "clip.mp4");
@@ -160,7 +160,7 @@ export function createWorker(options = {}) {
         if (billing) form.append("billing", JSON.stringify(billing));
         const response = await fetch(base() + "/api/connector/deliver", {
           method: "POST", headers: { authorization: basic(), "x-asko-job": job.id }, body: form,
-          signal: AbortSignal.timeout(120_000), redirect: "error",
+          signal: AbortSignal.timeout(300_000), redirect: "error",
         });
         const result = await response.json();
         if (!response.ok) throw Object.assign(new Error(result.code ?? "deliver_failed_" + response.status), { fail: true });

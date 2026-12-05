@@ -2,10 +2,13 @@ import { createRequire } from "node:module";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { buildScenes, flowCredits, maxClipsPerVideo, videoDurations } from "./flow-prompt.mjs";
+import { buildFoodReview, isFoodReview } from "./food-review.mjs";
 
 // Renders a job's clip in Google Flow by driving the proven Flow pilot over its MCP SDK, the same way
 // scripts/flow-rani-pilot.mjs does. Credits are never spent blindly: the session's balance is read first and
 // Flow's own quote is checked against max_credits by the pilot before anything is generated.
+// A culinary review is filmed as nine shots, one Flow clip each.
+export const maxFoodClips = 9;
 export const renderDefaults = { pilot: "", output: "", character: "", waitSeconds: 20, attempts: 24 };
 
 function fail(code, extra = {}) { return Object.assign(new Error(code), { fail: true, ...extra }); }
@@ -60,8 +63,10 @@ export function createRenderer(options = {}) {
   async function render(job, profile) {
     if (!job?.brief) throw fail("brief_missing");
     const duration = Number(job.duration);
+    // A culinary review (Review kuliner) has its own fixed nine shots, each as long as its sentence.
+    const food = isFoodReview(job.brief);
     // Only the lengths the server offers: anything else could not be planned into whole clips.
-    if (!videoDurations.includes(duration)) throw fail("invalid_duration");
+    if (!food && !videoDurations.includes(duration)) throw fail("invalid_duration");
     const resolution = job.resolution === "360p" ? "360p" : "720p";
     // WHO speaks comes from the account's profile (job.brief.voice), so the voice follows the character chosen
     // there. settings.character may still name the Flow character to use; it cannot change the gender.
@@ -71,12 +76,13 @@ export function createRenderer(options = {}) {
     // The look written for a character made in Asiko keeps the same face in every scene without a Flow asset.
     const look = typeof job.brief.characterLook === "string" ? job.brief.characterLook.trim().slice(0, 500) : "";
     const setting = typeof job.brief.settingLook === "string" ? job.brief.settingLook.trim().slice(0, 500) : "";
-    const planned = buildScenes({ ...job.brief, cta: job.brief.cta ?? "" }, { duration, resolution, voice, character, look, setting });
+    const planned = food ? buildFoodReview(job.brief, { resolution, voice, character, look, setting, dialect: job.brief.dialect })
+      : buildScenes({ ...job.brief, cta: job.brief.cta ?? "" }, { duration, resolution, voice, character, look, setting });
     if (planned.error || !planned.scenes?.length) throw fail("invalid_duration");
     const { scenes } = planned;
     const sceneCredits = scene => flowCredits(scene.duration, resolution);
     const needed = scenes.reduce((sum, scene) => sum + sceneCredits(scene), 0);
-    if (scenes.length > maxClipsPerVideo) throw fail("too_many_scenes");
+    if (scenes.length > (food ? maxFoodClips : maxClipsPerVideo)) throw fail("too_many_scenes");
     const client = await connect(settings, profile);
     try {
       // Read the balance first: a job must not start if the account cannot pay for the whole video.
