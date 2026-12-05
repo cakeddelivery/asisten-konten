@@ -124,6 +124,26 @@ export function completeConnectorJob(id: string, now = Date.now()) {
     .run(now, id).changes === 1);
 }
 
+// A job failed as render_interrupted (its connector restarted, or could not reach the server for a while) may still
+// have its paid clips on the connector, which sends them again by itself. When they arrive the job is taken back,
+// unless the owner already asked for a new render of the same draft ("Coba lagi"): then the late clips are refused.
+export function reviveInterruptedJob(id: string, now = Date.now()) {
+  return dbWork(db => {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const job = db.prepare(`SELECT j.draft_id FROM connector_job j JOIN connector_job_error e ON e.id=j.id
+        WHERE j.id=? AND j.state='failed' AND e.code='render_interrupted'`).get(id) as { draft_id: string } | undefined;
+      const other = job && db.prepare(`SELECT 1 FROM connector_job WHERE draft_id=? AND id<>? AND state IN ('queued','claimed','running','done') LIMIT 1`)
+        .get(job.draft_id, id);
+      if (!job || other) { db.exec('ROLLBACK'); return false; }
+      db.prepare(`UPDATE connector_job SET state='running', finished_at=NULL, claim_expires=? WHERE id=?`).run(now + CLAIM_MS, id);
+      db.prepare('DELETE FROM connector_job_error WHERE id=?').run(id);
+      db.exec('COMMIT');
+      return true;
+    } catch (error) { try { db.exec('ROLLBACK'); } catch { /* already closed */ } throw error; }
+  });
+}
+
 export function failConnectorJob(id: string, code: string, now = Date.now()) {
   return dbWork(db => {
     if (db.prepare(`UPDATE connector_job SET state='failed', finished_at=?, claim_expires=NULL WHERE id=? AND state IN ('claimed','running')`)

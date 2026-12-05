@@ -23,7 +23,7 @@ export const divisions: Division[] = [
   { id: 'joko', name: 'Joko', division: 'Divisi Editing & QC', task: 'Menyambung klip, subtitle, backsound, lalu cek visual', color: '#10B981',
     blockers: key => key === 'held' },
   { id: 'laras', name: 'Laras', division: 'Divisi Publikasi', task: 'Memposting ke TikTok sesuai jadwal dan memasang keranjang kuning', color: '#0EA5E9',
-    blockers: key => ['post-stopped', 'posting-stuck', 'ready-late', 'cart-gap'].includes(key) || key.startsWith('not-queued:') || key.startsWith('shop-expiry:') },
+    blockers: key => ['post-stopped', 'posting-stuck', 'ready-late', 'cart-gap', 'cart-held'].includes(key) || key.startsWith('not-queued:') || key.startsWith('shop-expiry:') },
 ];
 
 type Item = { draftId: string; scheduledAt: string; state: string; reason: string | null; title?: string };

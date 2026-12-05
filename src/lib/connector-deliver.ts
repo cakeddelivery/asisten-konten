@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { assembleVideo } from './assemble-video';
-import { completeConnectorJob, getConnectorJob } from './connector-jobs';
+import { completeConnectorJob, getConnectorJob, reviveInterruptedJob } from './connector-jobs';
 import { editStyle } from './edit-style';
 import { cleanCaption } from './content-caption';
 import { maxTikTokVideoBytes } from './tiktok-video';
@@ -177,6 +177,8 @@ export async function qualityCheckJob(jobId: string, clips: { index: number; byt
 }
 
 export async function deliverConnectorJob(jobId: string, clips: Clip[], qc?: QcSummary) {
+  // Clips sent again after the job was marked interrupted: the video is already paid for, so it is taken back.
+  if (getConnectorJob(jobId)?.error === 'render_interrupted') reviveInterruptedJob(jobId);
   const job = getConnectorJob(jobId);
   if (!job) throw new DeliveryError('not_found', 404);
   if (job.state !== 'claimed' && job.state !== 'running') throw new DeliveryError('job_not_claimed', 409);

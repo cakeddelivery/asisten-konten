@@ -976,7 +976,7 @@ button.topbar-profile{cursor:pointer;color:var(--text);font:inherit;font-size:13
 .account-row small{font-size:12.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .account-add{background:none!important;color:var(--muted)}
 .account-foot{margin:8px 0 0;font-size:12px;color:var(--muted)}.account-foot a{color:inherit}
-@media (max-width:760px){.account-pop{position:fixed;top:64px;right:12px;left:12px;width:auto}}
+@media (max-width:760px){.account-pop{position:fixed;top:64px;right:12px;left:12px;width:auto;max-height:calc(100dvh - 76px)}}
 .settings-stack{grid-template-columns:minmax(0,1fr);min-width:0}.settings-stack>*{min-width:0}
 .settings-tabs{overflow-x:auto;justify-self:start}
 .account-add-form{display:grid;gap:8px;padding:12px 14px;border-top:1px solid var(--line)}
@@ -1011,7 +1011,11 @@ button.status-chip{cursor:pointer;color:inherit;font-family:inherit}
 .status-chip[data-state="warn"] i{background:var(--warn)}
 .status-chip[data-state="off"]{border-color:color-mix(in srgb,var(--bad) 45%,var(--line))}
 .status-chip[data-state="busy"] i{background:var(--orange);animation:pulse-dot 1.2s infinite}
-.pc-pop{justify-items:stretch;text-align:left;gap:10px}
+.pc-pop{justify-items:stretch;align-content:start;text-align:left;gap:10px}
+/* A long status (urgent notices, failed renders, the next videos) is taller than a laptop screen: the popover keeps
+   to the window and scrolls inside, without scrolling the page behind it. */
+.account-pop{max-height:calc(100dvh - 96px);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.pc-install-form{display:grid;margin:0}
 .pc-pop-title{display:flex;align-items:center;gap:8px;margin:0;padding-right:28px;font-weight:800;font-size:15px}
 .pc-pop-title i{flex:none;width:10px;height:10px;border-radius:50%;background:var(--ok)}
 .pc-pop-title[data-state="off"] i{background:var(--bad)}

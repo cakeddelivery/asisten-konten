@@ -31,12 +31,15 @@ async function connectTikTokAs(t: { mock: { method: (target: typeof globalThis, 
 
 test('the installer carries its own connector token, and that token works for the connector routes only', async t => {
   const { origin, owner } = setup(t);
-  const { GET: installer } = await import('../src/app/api/connector/installer/route');
+  const { GET: link, POST: installer } = await import('../src/app/api/connector/installer/route');
   const { POST: jobs } = await import('../src/app/api/connector/jobs/route');
   const { GET: status } = await import('../src/app/api/flow/status/route');
 
-  assert.equal((await installer(new Request(origin + '/api/connector/installer'))).status, 401, 'only the owner or a super admin gets an installer');
-  const response = await installer(new Request(origin + '/api/connector/installer', { headers: owner }));
+  const windows = origin + '/api/connector/installer?file=windows';
+  assert.equal((await link()).status, 405, 'opening a link never makes a token');
+  assert.equal((await installer(new Request(windows, { method: 'POST', headers: { origin } }))).status, 401, 'only the owner or a super admin gets an installer');
+  assert.equal((await installer(new Request(windows, { method: 'POST', headers: owner }))).status, 403, 'only from the dashboard');
+  const response = await installer(new Request(windows, { method: 'POST', headers: { ...owner, origin } }));
   assert.equal(response.status, 200);
   assert.match(response.headers.get('content-disposition') ?? '', /Pasang-Asiko-Connector\.cmd/);
   const script = await response.text();
@@ -264,4 +267,23 @@ test('two connectors (PC and VPS) report side by side, and the dashboard shows t
   t.mock.method(globalThis, 'fetch', (async () => { throw new TypeError('fetch failed'); }) as unknown as typeof fetch);
   const shown = await (await GET(new Request(origin + '/api/flow/status', { headers: owner }))).json();
   assert.equal(shown.machines.length, 2);
+});
+
+test('making new installers never cancels the token a running connector signs in with', async t => {
+  setup(t);
+  const { mintConnectorToken, connectorTokenValid } = await import('../src/lib/connector-token');
+  const day = 24 * 3600_000;
+  const start = Date.parse('2026-12-01T00:00:00Z');
+  const active = mintConnectorToken(start);
+  assert.ok(connectorTokenValid('Bearer ' + active, start + 1000), 'the PC connector signs in');
+  const downloads = Array.from({ length: 12 }, (_, index) => mintConnectorToken(start + 2000 + index));
+  assert.ok(connectorTokenValid('Bearer ' + active, start + 3000), 'still valid after many more installers');
+  assert.equal(connectorTokenValid('Bearer ' + downloads[0], start + 3000), false, 'an old installer that was never run expires');
+  assert.ok(connectorTokenValid('Bearer ' + downloads[11], start + 3000), 'the newest installer works');
+  const unused = mintConnectorToken(start + 4000);
+  mintConnectorToken(start + 8 * day);
+  assert.equal(connectorTokenValid('Bearer ' + unused, start + 8 * day), false, 'an installer not run within a week expires');
+  assert.ok(connectorTokenValid('Bearer ' + active, start + 80 * day), 'a machine that keeps polling stays signed in');
+  mintConnectorToken(start + 171 * day);
+  assert.equal(connectorTokenValid('Bearer ' + active, start + 171 * day), false, 'a machine silent for 90 days is signed out');
 });

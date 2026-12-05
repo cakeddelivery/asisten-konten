@@ -41,6 +41,7 @@ test('a creator connects, and at the posting time the video goes out through Tik
     if (url.includes('/affiliate_creator/202508/profiles')) return Response.json({ code: 0, data: { username: 'riwariwips', user_type: 'TIKTOK_SHOP_CREATOR', selection_region: 'ID' } });
     if (url.includes('/affiliate_creator/202505/videos/video_files')) return Response.json({ code: 0, data: { video_file: { id: 'file-1' } } });
     if (url.includes('/affiliate_creator/202607/videos')) return Response.json({ code: 0, data: { video: { id: 'v-1', quota: '3/day' } } });
+    if (url.startsWith('https://vt.tokopedia.com/')) return new Response(null, { status: 200 });
     if (url.includes('/affiliate_creator/202509/videos/v-1/status')) return Response.json({ code: 0, data: { video: { id: 'v-1', post_status: 'SUCCESS' } } });
     throw new TypeError('unexpected ' + url);
   }) as unknown as typeof fetch);
@@ -65,11 +66,16 @@ test('a creator connects, and at the posting time the video goes out through Tik
   const { PUT } = await import('../src/app/dashboard/workspace-data/route');
   const draftId = 'b1b1b1b1-b1b1-4b1b-8b1b-b1b1b1b1b1b1';
   const product = { id: 'c1c1c1c1-c1c1-4c1c-8c1c-c1c1c1c1c1c1', persona: 'SELLER', category: 'Kuliner', name: 'Kopi Susu Aren 250ml!', knowledge: 'Kopi susu gula aren.', target: '', shopId: '1729592969712207012', weight: 1 };
+  // A second product saved with only a share link that does not lead to a product page: its cart cannot be attached.
+  const linkOnly = { ...product, id: 'c2c2c2c2-c2c2-4c2c-8c2c-c2c2c2c2c2c2', name: 'Mukena Safwah', target: 'https://vt.tokopedia.com/t/ZSnone/', shopId: '' };
+  const heldDraftId = 'b2b2b2b2-b2b2-4b2b-8b2b-b2b2b2b2b2b2';
   assert.equal((await PUT(new Request(origin + '/dashboard/workspace-data', { method: 'PUT', headers: { ...auth, origin, 'content-type': 'application/json' }, body: JSON.stringify({ version: 0, data: {
-    profile: { name: 'Riwa', persona: 'SELLER', category: 'Kuliner', address: '', hours: '' }, products: [product],
+    profile: { name: 'Riwa', persona: 'SELLER', category: 'Kuliner', address: '', hours: '' }, products: [product, linkOnly],
     productionProfiles: [{ accountId: 'tt-1', videosPerDay: 1, duration: '10', resolution: '720p', recommendedTimes: ['19:00'], enabled: true, shopAnchor: true, shopCreatorId: 'creator-9' }],
     drafts: [{ id: draftId, caption: 'Pagi #kopi', scheduledAt: new Date(Date.now() + 3_600_000).toISOString(), tiktokAccountId: 'tt-1', product,
-      brief: { title: 'Kopi', persona: 'SELLER', goal: 'x', audience: 'y', tone: 'Santai', duration: '10', resolution: '720p', restrictions: '-', cadence: '-', cta: 'Keranjang kuning' } }] } }) }))).status, 200);
+      brief: { title: 'Kopi', persona: 'SELLER', goal: 'x', audience: 'y', tone: 'Santai', duration: '10', resolution: '720p', restrictions: '-', cadence: '-', cta: 'Keranjang kuning' } },
+      { id: heldDraftId, caption: 'Mukena #ramadan', scheduledAt: new Date(Date.now() + 7_200_000).toISOString(), tiktokAccountId: 'tt-1', product: linkOnly,
+      brief: { title: 'Mukena', persona: 'SELLER', goal: 'x', audience: 'y', tone: 'Santai', duration: '10', resolution: '720p', restrictions: '-', cadence: '-', cta: 'Keranjang kuning' } }] } }) }))).status, 200);
   const { enqueueDirectJob, runDirectWorker, listDirectJobs } = await import('../src/lib/tiktok-direct-queue');
   assert.equal(enqueueDirectJob('d1d1d1d1-d1d1-4d1d-8d1d-d1d1d1d1d1d1', 'tt-1', 'Pagi #kopi', Date.now() - 1000, 10, Buffer.from('video-bytes'), draftId, 'tt-1'), true);
 
@@ -85,4 +91,25 @@ test('a creator connects, and at the posting time the video goes out through Tik
   await runDirectWorker();
   const job = (listDirectJobs() as { id: string; state: string }[]).find(item => item.id === 'd1d1d1d1-d1d1-4d1d-8d1d-d1d1d1d1d1d1');
   assert.equal(job?.state, 'PUBLISH_COMPLETE');
+
+  // 4. The link-only product: held with a notice, never posted privately without its cart.
+  const heldId = 'd2d2d2d2-d2d2-4d2d-8d2d-d2d2d2d2d2d2';
+  assert.equal(enqueueDirectJob(heldId, 'tt-1', 'Mukena #ramadan', Date.now() - 500, 10, Buffer.from('video-bytes'), heldDraftId, 'tt-1'), true);
+  const before = calls.length;
+  await runDirectWorker();
+  assert.ok(calls.slice(before).some(call => call.url.startsWith('https://vt.tokopedia.com/')), 'the share link was followed for an ID');
+  assert.ok(!calls.slice(before).some(call => call.url.includes('open.tiktokapis.com') || call.url.includes('/affiliate_creator/202607/videos')), 'nothing was posted');
+  const held = (listDirectJobs() as { id: string; state: string }[]).find(item => item.id === heldId);
+  assert.equal(held?.state, 'review');
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(process.env.ASKO_DB_PATH!);
+  assert.equal((db.prepare('SELECT code FROM direct_job_error WHERE id=?').get(heldId) as { code: string }).code, 'cart_unavailable');
+  db.close();
+  const { noticesFor } = await import('../src/lib/notifier');
+  const notice = noticesFor([{ draftId: heldDraftId, scheduledAt: new Date().toISOString(), state: 'post_failed', reason: 'cart_unavailable', title: 'Mukena' }], undefined)[0];
+  assert.match(notice.title + notice.body, /keranjang kuning.*ID produk/);
+  // The owner fixes the product, then "Coba posting lagi" sends it again.
+  const { retryBrowserPost } = await import('../src/lib/tiktok-direct-queue');
+  assert.equal(retryBrowserPost(heldDraftId), true);
+  assert.equal((listDirectJobs() as { id: string; state: string }[]).find(entry => entry.id === heldId)?.state, 'scheduled');
 });

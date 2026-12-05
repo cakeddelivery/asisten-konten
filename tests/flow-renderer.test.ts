@@ -158,3 +158,17 @@ test('without a pilot directory nothing starts, and a profile without a CDP port
   const noPilot = await createRenderer().render(job, profile).catch(e => e);
   assert.equal(noPilot.message, 'pilot_not_configured');
 });
+
+test('Chrome not answering before anything is generated is flow_unreachable (nothing spent), never a raw pilot error', async t => {
+  const pilot = fakePilot(t, { flow_status: new Error('browserType.connectOverCDP: Timeout 30000ms exceeded. Call log: - <ws preparing> retrieving websocket url from http://127.0.0.1:9333') });
+  const renderer = createRenderer({ output: pilot.dir, connect: pilot.connect });
+  await assert.rejects(renderer.render(job, profile), (error: Error & { fail?: boolean; detail?: string; billing?: unknown }) =>
+    error.message === 'flow_unreachable' && error.fail === true && /connectOverCDP/.test(error.detail ?? '') && error.billing === undefined);
+  assert.deepEqual(pilot.calls.map(c => c.name), ['flow_status'], 'nothing was generated');
+  assert.equal(pilot.closed, 1, 'the pilot is closed');
+
+  const broken = createRenderer({ output: pilot.dir, connect: async () => { throw new Error('spawn node ENOENT'); } });
+  await assert.rejects(broken.render(job, profile), { message: 'flow_unreachable' });
+  const notReady = fakePilot(t, { flow_status: { flow: { signedIn: false } } });
+  await assert.rejects(createRenderer({ output: notReady.dir, connect: notReady.connect }).render(job, profile), { message: 'flow_not_ready' }, 'known codes stay as they are');
+});

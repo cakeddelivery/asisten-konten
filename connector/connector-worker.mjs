@@ -1,4 +1,5 @@
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 
 // Job loop for the AsKO server: claim -> pick a Flow profile -> render -> keep the claim alive -> deliver.
 // The render step is pluggable. Until a renderer is configured a job fails with a clear code instead of
@@ -149,6 +150,102 @@ export function createWorker(options = {}) {
     return { qc: { checked: true, failed, retaken }, billing };
   }
 
+  // Sends a rendered video's clips to the server. `retry` is true when the server could not be reached, timed out or
+  // answered with a server error: worth sending the same clips again later. Any other refusal is final.
+  async function deliver(entry) {
+    const form = new FormData();
+    for (const clip of entry.clips) {
+      form.append("clip", new Blob([clip.bytes], { type: "video/mp4" }), "clip.mp4");
+      form.append("duration", String(clip.duration));
+    }
+    if (entry.billing) form.append("billing", JSON.stringify(entry.billing));
+    if (entry.qc) form.append("qc", JSON.stringify(entry.qc));
+    try {
+      const response = await fetch(base() + "/api/connector/deliver", {
+        method: "POST", headers: { authorization: basic(), "x-asko-job": entry.id }, body: form,
+        signal: AbortSignal.timeout(300_000), redirect: "error",
+      });
+      const result = await response.json().catch(() => ({}));
+      if (response.ok) return { ok: true, result };
+      const retry = response.status >= 500 || response.status === 408 || response.status === 429;
+      return { ok: false, retry, code: result.code ?? "deliver_failed_" + response.status };
+    } catch (error) {
+      return { ok: false, retry: true, code: error?.name === "TimeoutError" ? "deliver_timeout" : "deliver_unreachable" };
+    }
+  }
+
+  function delivered(id, result) {
+    state.handled++;
+    state.lastError = null;
+    // The loop checks `running` after this tick, so clearing it ends the worker without scheduling another claim.
+    if (state.stopAt !== null && state.handled >= state.stopAt) state.running = false;
+    return { outcome: "delivered", id, post: result?.id, error: undefined };
+  }
+
+  // Rendered videos the server has not accepted yet. With `pendingDir` they are also written to disk (one folder per
+  // job: the clips and a small note), so a connector restart or a PC reboot does not lose a paid video either.
+  const pending = new Map();
+  let loaded = !config.pendingDir;
+  const folder = id => join(config.pendingDir, id);
+  async function keep(entry) {
+    pending.set(entry.id, entry);
+    if (!config.pendingDir) return;
+    try {
+      await mkdir(folder(entry.id), { recursive: true });
+      for (const [index, clip] of entry.clips.entries()) await writeFile(join(folder(entry.id), "clip-" + index + ".mp4"), clip.bytes);
+      const { clips, ...note } = entry;
+      await writeFile(join(folder(entry.id), "pending.json"), JSON.stringify({ ...note, durations: clips.map(clip => clip.duration) }));
+    } catch { /* still kept in memory for this run */ }
+  }
+  async function forget(id) {
+    pending.delete(id);
+    if (config.pendingDir) await rm(folder(id), { recursive: true, force: true }).catch(() => {});
+  }
+  async function loadPending() {
+    if (loaded) return;
+    loaded = true;
+    const names = await readdir(config.pendingDir).catch(() => []);
+    for (const name of names) {
+      if (!/^[0-9a-f-]{36}$/i.test(name) || pending.has(name)) continue;
+      try {
+        const note = JSON.parse(await readFile(join(folder(name), "pending.json"), "utf8"));
+        const clips = [];
+        for (const [index, duration] of (note.durations ?? []).entries())
+          clips.push({ bytes: new Uint8Array(await readFile(join(folder(name), "clip-" + index + ".mp4"))), duration });
+        if (clips.length) pending.set(name, { ...note, id: name, clips, nextAt: 0 });
+      } catch { /* an unreadable folder is left alone for the owner to look at */ }
+    }
+  }
+  // Paid videos are kept for this long while the server cannot take them; after that the job is reported as failed.
+  const PENDING_MS = 3 * 24 * 3600_000;
+  // Tries the waiting deliveries whose time has come. Keeps each job's claim alive meanwhile, so the dashboard shows
+  // it as still being made. Returns an outcome once one is delivered or still waiting, so no new video is rendered
+  // (and paid for) while an earlier one cannot reach the server.
+  async function deliverPending() {
+    await loadPending();
+    if (!pending.size) return undefined;
+    const now = Date.now();
+    for (const entry of [...pending.values()]) {
+      call("/api/connector/jobs", { action: "heartbeat", id: entry.id }).catch(() => {});
+      if (entry.nextAt > now) continue;
+      const sent = await deliver(entry);
+      if (sent.ok) { await forget(entry.id); return delivered(entry.id, sent.result); }
+      if (sent.retry && now - (entry.since ?? now) < PENDING_MS) {
+        entry.attempts = (entry.attempts ?? 0) + 1;
+        entry.nextAt = now + Math.min(15 * 60_000, 30_000 * 2 ** Math.min(entry.attempts, 5));
+        continue;
+      }
+      // Refused for good (the owner already rendered the draft again, the draft was deleted) or kept too long.
+      await call("/api/connector/jobs", { action: "fail", id: entry.id, code: sent.retry ? "delivery_expired" : String(sent.code).slice(0, 120),
+        ...(entry.billing ? { billing: entry.billing } : {}) }).catch(() => {});
+      state.failed++;
+      await forget(entry.id);
+    }
+    if (!pending.size) return undefined;
+    state.lastError = "delivery_pending";
+    return { outcome: "delivery_pending", id: undefined, error: undefined, waiting: pending.size };
+  }
+
   // Runs one claim-to-deliver cycle. Returns a short outcome so callers and tests can assert on it.
   async function tick() {
     if (state.busy) return { outcome: "busy" };
@@ -158,6 +255,8 @@ export function createWorker(options = {}) {
       await report();
       const posted = await postNext();
       if (posted) return posted;
+      const late = await deliverPending();
+      if (late) return late;
       if (config.canClaim && !config.canClaim()) { state.lastError = "not_ready_to_render"; return { outcome: "not_ready", error: undefined, id: undefined }; }
       const job = await call("/api/connector/jobs", { action: "claim" });
       if (!job || job.code === "no_job") {
@@ -189,29 +288,20 @@ export function createWorker(options = {}) {
         if (!Array.isArray(clips) || clips.length < 1 || clips.length > 9) throw Object.assign(new Error("invalid_clips"), { fail: true });
         // Only a culinary review is checked (its nine shots must show the same creator); other videos go straight on.
         const quality = !Array.isArray(rendered) && rendered?.plan === "Review kuliner" ? await qualityPass(job, profile, rendered, clips) : undefined;
-        const form = new FormData();
-        for (const clip of clips) {
-          form.append("clip", new Blob([clip.bytes], { type: "video/mp4" }), "clip.mp4");
-          form.append("duration", String(clip.duration));
-        }
         // The real credit charge, as Flow reported it, travels with the clips so the server can bill from it.
         const first = Array.isArray(rendered) ? undefined : rendered?.billing;
         // Credits a retake spent are added to the same bill, so the record matches what left the Flow account.
         const billing = first && quality?.billing ? { ...first, charged: (first.charged ?? 0) + (quality.billing.charged ?? 0),
           scenes: [...(first.scenes ?? []), ...(quality.billing.scenes ?? [])], retakes: quality.billing.charged ?? 0 } : first;
-        if (billing) form.append("billing", JSON.stringify(quality ? { ...billing, qc: quality.qc } : billing));
-        if (quality) form.append("qc", JSON.stringify(quality.qc));
-        const response = await fetch(base() + "/api/connector/deliver", {
-          method: "POST", headers: { authorization: basic(), "x-asko-job": job.id }, body: form,
-          signal: AbortSignal.timeout(300_000), redirect: "error",
-        });
-        const result = await response.json();
-        if (!response.ok) throw Object.assign(new Error(result.code ?? "deliver_failed_" + response.status), { fail: true });
-        state.handled++;
-        state.lastError = null;
-        // The loop checks `running` after this tick, so clearing it ends the worker without scheduling another claim.
-        if (state.stopAt !== null && state.handled >= state.stopAt) state.running = false;
-        return { outcome: "delivered", id: job.id, post: result.id };
+        const entry = { id: job.id, clips: clips.map(clip => ({ bytes: clip.bytes, duration: clip.duration })),
+          billing: billing ? (quality ? { ...billing, qc: quality.qc } : billing) : undefined, qc: quality?.qc, attempts: 0, nextAt: 0, since: Date.now() };
+        const sent = await deliver(entry);
+        if (sent.ok) return delivered(job.id, sent.result);
+        // The video is paid for: a server that cannot be reached (or is briefly down) must not cost it. The clips are
+        // kept on this machine and sent again by later ticks; the job is not failed, so "Coba lagi" never renders
+        // (and pays for) the same video twice.
+        if (sent.retry) { await keep(entry); state.lastError = "delivery_pending"; return { outcome: "delivery_pending", id: job.id, error: sent.code }; }
+        throw Object.assign(new Error(sent.code), { fail: true });
       } finally { exitRender(); stop(); }
     } catch (error) {
       state.lastError = error.message;
@@ -250,7 +340,7 @@ export function createWorker(options = {}) {
     if (password !== undefined) settings.password = password;
     if (render) rendering = render;
   }
-  return { start, stop, tick, configure, state, report };
+  return { start, stop, tick, configure, state, report, pending };
 }
 
 // Reads server URL and password from the connector's own settings file, so they never appear on a command line.

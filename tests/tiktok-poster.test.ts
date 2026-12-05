@@ -95,3 +95,20 @@ test('without a product nothing is tagged, and "Only you" is chosen when asked',
   assert.ok(!run.clicks.includes('addLink'));
   assert.ok(run.clicks.indexOf('privacy_option') > run.clicks.indexOf('visibility'));
 });
+
+test('the product picker never takes a lone search result that is a different product', () => {
+  const row = (text: string) => ({ innerText: text, querySelector: () => ({ getBoundingClientRect: () => ({ left: 10, top: 20, width: 16, height: 16 }), scrollIntoView() {} }),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 20 }), scrollIntoView() {} });
+  const pick = (rows: ReturnType<typeof row>[], id: string, name: string, byId: boolean) => {
+    const saved = (globalThis as { document?: unknown }).document;
+    (globalThis as { document?: unknown }).document = { querySelectorAll: () => rows };
+    try { return (0, eval)(PICK_PRODUCT)(id, name, byId); } finally { (globalThis as { document?: unknown }).document = saved; }
+  };
+  assert.equal(pick([row('Gamis Rayon Polos Hitam Rp89.000')], '', 'Mukena Safwah Rayon Premium', false).x, undefined, 'a lone wrong result is left alone');
+  assert.equal(pick([row('MUKENA SAFWAH rayon   premium dewasa Rp120.000')], '', 'Mukena Safwah Rayon Premium', false).x, 18, 'the same product, written differently');
+  assert.equal(pick([row('Premium Rayon Mukena Safwah')], '', 'Mukena Safwah Rayon Premium', false).x, 18, 'every word of the name');
+  assert.equal(pick([row('Mukena Safwah Katun')], '', 'Mukena Safwah Rayon Premium', false).x, undefined, 'a sibling product is not the product');
+  assert.equal(pick([row('Mukena Safwah Rayon Premium')], '1729384756', '', true).x, 18, 'the only result of a search by the product ID');
+  assert.equal(pick([row('A'), row('B 1729384756')], '1729384756', '', true).y, 28, 'the row that prints the ID');
+  assert.equal(pick([row('A'), row('B')], '1729384756', '', true).x, undefined, 'several results without the ID: none');
+});
