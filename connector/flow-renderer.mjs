@@ -153,6 +153,17 @@ export function createRenderer(options = {}) {
     } finally { await client.close().catch(() => {}); }
   }
 
+  // The pilot failed while setting up the first generation (for example Flow changed its page and a button the
+  // pilot clicks is gone). When the balance is still exactly what it was before, nothing was generated: the failure
+  // is reported as flow_ui_changed, which the server retries later by itself, instead of a raw error it must treat
+  // as a render that may have been paid for. Any other case keeps the original error.
+  async function unspent(client, flow, error) {
+    if (!error?.fail || !Number.isFinite(flow?.credits_remaining)) throw error;
+    const now = await callTool(client, "flow_status").then(r => r?.flow?.credits_remaining, () => undefined);
+    if (now === flow.credits_remaining) throw fail("flow_ui_changed", { detail: error.message });
+    throw error;
+  }
+
   async function render(job, profile) {
     const { food, resolution, planned, scenes, sceneCredits, needed } = planFor(job);
     // Read the balance first: a job must not start if the account cannot pay for the whole video.
@@ -166,7 +177,7 @@ export function createRenderer(options = {}) {
         duration: scene.duration, variants: 1, max_credits: sceneCredits(scene), retries: 0,
         ...(includeReferences && scene.reference_images ? { reference_images: scene.reference_images } : {}),
         technique: scene.technique, on_screen_text: false, prompt: scene.prompt,
-      })) });
+      })) }).catch(error => unspent(client, flow, error));
       const ids = (queued?.jobs ?? []).map(item => item.id).filter(Boolean);
       if (ids.length !== scenes.length) throw fail("flow_queue_failed");
 

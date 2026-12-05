@@ -7,6 +7,8 @@
 // "warn": production still runs, but something should be looked at (a held video, a slow render, a product that has
 // no TikTok Shop ID for its yellow cart).
 
+import { failCode, failName } from './fail-code';
+
 export type HealthQueueItem = { draftId: string; scheduledAt: string; state: string; reason: string | null; retry?: boolean; detail?: string; title?: string };
 export type HealthInput = {
   now: number;
@@ -34,6 +36,7 @@ export type Blocker = { key: string; level: 'urgent' | 'warn'; title: string; bo
   // False when lib/notifier already pushes this one with its own wording.
   push: boolean };
 
+const QUIET = new Set(['no_profile', 'insufficient_credits', 'flow_not_ready', 'flow_unreachable', 'flow_ui_changed', 'not_ready_to_render', 'delivery_pending', 'render_interrupted']);
 export const OFFLINE_AFTER_MS = 10 * 60_000;
 const HOUR = 3600_000;
 const short = (text: string | undefined) => (text ?? 'Video').replace(/\s+/g, ' ').trim().slice(0, 60) || 'Video';
@@ -90,13 +93,15 @@ export function productionBlockers(input: HealthInput): Blocker[] {
     else if (known.length === input.credits.length && known.every(value => value <= 0)) add({ key: 'flow-no-credit', level: 'urgent', title: 'Kredit Google Flow habis',
       body: `Semua akun Flow tidak punya kredit; ${nextDay.length} video dalam 24 jam akan tertunda. Tambah akun Flow atau tunggu kredit diisi ulang.`, href: '/dashboard/settings#flow', action: 'Cek kredit Flow' });
   }
-  if (!offline && input.workerError && needsPc.length) add({ key: 'worker-error', level: 'warn', title: 'Connector melaporkan masalah',
-    body: input.workerError.slice(0, 160), href: '/dashboard/review', action: 'Lihat CCTV' });
-
   // 4. Per video: stopped posts, failed renders, held videos, videos stuck on their way out.
   const failedRenders = queue.filter(item => item.state === 'failed' && item.retry);
+  // The connector's last problem, in words, only when no other notice already covers it: a failed video has its own
+  // notice, and readiness problems (no credit, Flow not ready) are retried by themselves and shown on each video.
+  const code = failCode(input.workerError);
+  if (!offline && code && needsPc.length && !failedRenders.length && !QUIET.has(code) && !code.startsWith('posting: ')) add({ key: 'worker-error', level: 'warn',
+    title: 'Connector melaporkan masalah', body: failName(code).slice(0, 160), href: '/dashboard/review', action: 'Lihat CCTV' });
   if (failedRenders.length) add({ key: 'render-failed', level: 'urgent', push: false, title: `${failedRenders.length} render gagal`,
-    body: `${list(failedRenders.map(item => item.title))} gagal dibuat setelah kredit terpakai. Tekan Coba lagi bila ingin merender ulang.`, href: '/dashboard?pc=1', action: 'Lihat video' });
+    body: `${list(failedRenders.map(item => item.title))} gagal dibuat. Tekan Coba lagi di bawah video itu untuk merender ulang (memakai kredit Flow lagi).`, href: '/dashboard?pc=1', action: 'Lihat video' });
   // A yellow-cart video whose cart cannot be attached is held, never posted without it: the owner fixes the product.
   const CART = new Set(['cart_unavailable', 'shop_creator_disconnected']);
   const noCart = queue.filter(item => item.state === 'post_failed' && CART.has(item.reason ?? ''));

@@ -1,9 +1,33 @@
 // The code of a failed render as the dashboard shows it. Shared by the server and the browser (no imports).
 // The error may arrive wrapped in the pilot's JSON reply ({ "error": "browserType.connectOverCDP: …" }), so the
-// attach failure is recognised anywhere in the text.
+// attach failure is recognised anywhere in the text. Terminal colour codes from the pilot's log are removed.
 export function failCode(error: string | null | undefined) {
-  const text = error ?? '';
+  const text = (error ?? '').replace(/\u001b\[[0-9;]*m|\\u001b\[[0-9;]*m/g, '');
   if (/connectOverCDP|<ws preparing>/.test(text)) return 'flow_unreachable';
   const inner = /^\s*\{\s*"error"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(text)?.[1];
-  return inner ? inner.replace(/\\n/g, ' ').replace(/\\(.)/g, '$1').trim().slice(0, 300) : text;
+  const plain = inner ? inner.replace(/\\n/g, ' ').replace(/\\(.)/g, '$1').trim().slice(0, 300) : text;
+  // The pilot could not find a button on the Flow page (Flow changed its layout). Whether credits were spent is not
+  // known from this text alone; a connector that checked the balance reports flow_ui_changed instead.
+  if (/^locator\.\w+: Timeout|waiting for (getBy|locator)/.test(plain)) return 'flow_page_changed';
+  return plain;
+}
+
+// Render failures in the owner's words. Shared by the dashboard and the server's urgent notices.
+const failNames: Record<string, string> = {
+  no_profile: 'tidak ada akun Flow yang siap dengan kredit cukup', flow_not_ready: 'Flow belum siap (login atau proyek)',
+  insufficient_credits: 'kredit Flow kurang', flow_policy_refused: 'Flow menolak isi video', flow_render_timeout: 'render terlalu lama',
+  creator_unavailable: 'TikTok belum mengizinkan posting', invalid_caption: 'caption kosong atau terlalu panjang',
+  pilot_not_configured: 'renderer Flow belum diatur di PC', draft_not_scheduled: 'jadwalnya dihapus',
+  render_interrupted: 'render terputus (PC mati atau connector dinyalakan ulang saat merender)',
+  not_ready_to_render: 'connector belum bisa merender (pilot Flow atau jendela Flow belum diatur)',
+  flow_unreachable: 'Chrome Flow tidak menjawab sebelum render dimulai (kredit belum terpakai, dicoba lagi otomatis)',
+  flow_ui_changed: 'Google Flow mengubah tampilannya, jadi robot render belum menemukan tombolnya (kredit tidak terpakai, dicoba lagi otomatis)',
+  flow_page_changed: 'Google Flow mengubah tampilannya, jadi robot render belum menemukan tombolnya',
+  delivery_pending: 'video sudah jadi tapi server belum bisa menerimanya; connector menyimpan klipnya dan mengirim ulang sendiri',
+  delivery_expired: 'video jadi tapi server tidak bisa dihubungi selama 3 hari; klip asli ada di folder output Flow',
+};
+// A failure as the owner reads it: known codes by name, a raw tool error (JSON from the pilot) unwrapped.
+export function failName(reason: string | null | undefined) {
+  const code = failCode(reason);
+  return failNames[code] ?? (code || 'render gagal');
 }

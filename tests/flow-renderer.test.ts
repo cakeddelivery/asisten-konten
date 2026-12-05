@@ -181,3 +181,16 @@ test('the balance is read through the pilot without generating anything (newer F
   const unknown = fakePilot(t, { flow_status: new Error('connectOverCDP: Timeout') });
   assert.equal(await createRenderer({ output: unknown.dir, connect: unknown.connect }).balance(profile), undefined);
 });
+
+test('Flow changing its page before anything is generated is flow_ui_changed when the balance did not move', async t => {
+  const raw = new Error("locator.click: Timeout 30000ms exceeded. Call log: \u001b[2m - waiting for getByRole('button', { name: 'Settings trigger' })");
+  const same = fakePilot(t, { flow_status: { flow: { signedIn: true, inProject: true, credits_remaining: 50 } }, flow_generate: raw });
+  await assert.rejects(createRenderer({ output: same.dir, connect: same.connect }).render(job, profile),
+    (error: Error & { detail?: string }) => error.message === 'flow_ui_changed' && /Settings trigger/.test(String(error.detail)));
+  assert.deepEqual(same.calls.map(c => c.name), ['flow_status', 'flow_generate', 'flow_status'], 'the balance is read again after the failure');
+
+  // The balance went down: credits may have been spent, so the original error is kept (it waits for "Coba lagi").
+  let reads = 0;
+  const spent = fakePilot(t, { flow_status: () => ({ flow: { signedIn: true, inProject: true, credits_remaining: reads++ ? 20 : 50 } }), flow_generate: raw });
+  await assert.rejects(createRenderer({ output: spent.dir, connect: spent.connect }).render(job, profile), (error: Error) => /Settings trigger/.test(error.message));
+});

@@ -9,7 +9,9 @@ import {
   CLAIM_MS, claimConnectorJob, completeConnectorJob, createConnectorJob, failConnectorJob,
   getConnectorJob, heartbeatConnectorJob, listConnectorJobs, recordBilling, reviveInterruptedJob,
 } from '../src/lib/connector-jobs';
-import { failCode, spentFailures } from '../src/lib/production-scheduler';
+import { failCode, retryAt, spentFailures } from '../src/lib/production-scheduler';
+import { failName } from '../src/lib/fail-code';
+import { productionBlockers } from '../src/lib/production-health';
 
 function freshDb(t: { after: (fn: () => void) => void }) {
   const dir = mkdtempSync(join(tmpdir(), 'asko-connector-'));
@@ -175,6 +177,35 @@ test('a render that failed before Flow generated anything is retried by itself, 
   assert.equal(failCode('{ "error": "flow_result_mismatch" }'), 'flow_result_mismatch');
   assert.equal(failCode('{ "error": "kotak \\"prompt\\" tidak ada\\nlagi" }'), 'kotak "prompt" tidak ada lagi');
   assert.equal(failCode('render_interrupted'), 'render_interrupted');
+});
+
+test('a pilot that cannot find a Flow button is named in plain words, without terminal colour codes', () => {
+  const raw = "locator.click: Timeout 30000ms exceeded. Call log: \u001b[2m - waiting for getByRole('button', { name: 'Settings trigger' })\u001b[22m";
+  assert.equal(failCode(raw), 'flow_page_changed');
+  assert.equal(failCode(JSON.stringify({ error: raw })), 'flow_page_changed');
+  assert.doesNotMatch(failName(raw), /locator|\u001b|\[2m/);
+  // Unknown whether credits were spent: it waits for "Coba lagi". Checked by the connector (balance unchanged): retried.
+  assert.deepEqual(spentFailures([{ draftId: 'a', state: 'failed', error: raw, createdAt: 1 }, { draftId: 'b', state: 'failed', error: 'flow_ui_changed', createdAt: 1 }]), ['a']);
+});
+
+test('failures that spent nothing are retried with a growing wait, not every 5 seconds', () => {
+  const job = (n: number, error: string, state = 'failed') => ({ draftId: 'd', state, error, createdAt: n * 1000, finishedAt: n * 1000 + 500 });
+  assert.equal(retryAt([job(1, 'no_profile')], 'd'), 0, 'the first failure is retried right away');
+  assert.equal(retryAt([job(1, 'no_profile'), job(2, 'no_profile')], 'd'), 2500 + 30_000);
+  assert.equal(retryAt([job(1, 'no_profile'), job(2, 'no_profile'), job(3, 'no_profile')], 'd'), 3500 + 60_000);
+  assert.equal(retryAt([job(1, 'flow_ui_changed')], 'd'), 1500 + 120_000, 'a changed Flow page waits from the first failure');
+  assert.equal(retryAt(Array.from({ length: 12 }, (_, n) => job(n + 1, 'no_profile')), 'd'), 12_500 + 15 * 60_000, 'never more than 15 minutes');
+  assert.equal(retryAt([job(1, 'no_profile'), job(2, 'no_profile'), job(3, '', 'done')], 'd'), 0, 'a finished render resets the count');
+});
+
+test('the connector\'s last problem is not repeated when a video already shows it or it is only a readiness wait', () => {
+  const base = { now: Date.now(), lastReportAt: Date.now(), queue: [{ draftId: 'd', scheduledAt: new Date(Date.now() + 3_600_000).toISOString(), state: 'queued', reason: null as string | null, retry: false }] };
+  const keys = (workerError: string, queue = base.queue) => productionBlockers({ ...base, queue, workerError }).map(item => item.key);
+  assert.ok(!keys('not_ready_to_render').includes('worker-error'), 'a readiness code is old news once the machines are ready');
+  assert.ok(keys('flow_result_mismatch').includes('worker-error'));
+  const failed = [{ ...base.queue[0], state: 'failed', reason: 'flow_page_changed', retry: true }];
+  assert.ok(!keys('flow_page_changed', failed).includes('worker-error'), 'the failed video already has its own notice');
+  assert.match(productionBlockers({ ...base, workerError: '{ "error": "kotak hilang" }' }).find(item => item.key === 'worker-error')!.body, /^kotak hilang$/);
 });
 
 test('listConnectorJobs returns newest first', t => {
