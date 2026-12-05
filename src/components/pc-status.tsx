@@ -45,6 +45,7 @@ const postNames: Record<string, string> = {
   publication_uncertain: 'Post sudah ditekan tapi konfirmasi tidak terbaca; periksa akun dulu', browser_post_interrupted: 'posting terputus (connector dinyalakan ulang); periksa akun dulu',
   caption_not_set: 'caption tidak masuk', post_button_disabled: 'tombol Post tidak aktif', video_unavailable: 'video tidak bisa diunduh dari server',
   qc_failed: 'ditahan cek visual (karakter tidak konsisten); tonton dulu',
+  post_status_unknown: 'TikTok tidak memberi kabar hasil posting selama 3 jam; periksa akun dulu', shop_post_failed: 'TikTok Shop menolak posting',
   cart_unavailable: 'ditahan: ID produk TikTok Shop tidak ditemukan, keranjang kuning tidak bisa dipasang. Isi ID di Produk lalu coba posting lagi',
   shop_creator_disconnected: 'ditahan: akun TikTok Shop profil ini tidak tersambung, keranjang kuning tidak bisa dipasang',
   tiktok_window_missing: 'jendela Chrome akun ini tidak menyala', chrome_unreachable: 'Chrome connector tidak menjawab', cdp_unreachable: 'Chrome connector tidak menjawab',

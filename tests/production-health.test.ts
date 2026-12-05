@@ -71,6 +71,9 @@ test('Autopilot, quota and the yellow cart', () => {
   const shop = productionBlockers(base({ shop: [{ username: 'toko', refreshUntil: NOW + 2 * 86_400_000 }, { username: 'lain', refreshUntil: NOW + 20 * 86_400_000 }], cartGaps: ['Sepatu'] }));
   assert.deepEqual(shop.map(item => [item.key, item.level]), [['shop-expiry:toko', 'urgent'], ['cart-gap', 'warn']]);
   assert.match(shop[0].title, /@toko segera habis/);
+  const none = productionBlockers(base({ cartless: ['Tips merawat mukena'] }));
+  assert.deepEqual(none.map(item => [item.key, item.level]), [['cart-none', 'warn']], 'a brief without a product on a yellow-cart account');
+  assert.match(none[0].body, /Tips merawat mukena.*tanpa keranjang kuning/);
 });
 
 test('push: every urgent blocker the queue notices do not cover, reminded every 3 hours', () => {

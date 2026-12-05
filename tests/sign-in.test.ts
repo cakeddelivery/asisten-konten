@@ -5,7 +5,7 @@ import { POST as logout } from '../src/app/api/auth/logout/route';
 import { GET as flowStatus } from '../src/app/api/flow/status/route';
 import { proxy } from '../src/proxy';
 import { SESSION_COOKIE, authorizedHeaders, createSession, credentialsMatch, denied, validSession } from '../src/lib/private-access';
-import { SIGN_IN_LIMIT, safeNext } from '../src/lib/sign-in';
+import { SIGN_IN_LIMIT, SIGN_IN_NAME_LIMIT, clientAddress, safeNext } from '../src/lib/sign-in';
 
 const origin = 'https://asko.example';
 const password = 'a-very-long-owner-password-0123456789';
@@ -46,6 +46,21 @@ test('a wrong name or password goes back to the form, and repeated failures are 
   for (let i = 1; i < SIGN_IN_LIMIT; i++) await login(form({ username: 'edy', password: 'nope' }, headers));
   const blocked = await login(form({ username: 'edy', password }, headers));
   assert.equal(new URL(blocked.headers.get('location')!).searchParams.get('error'), 'blocked', 'even the right password waits');
+});
+
+test('a faked X-Forwarded-For buys no extra guesses: the proxy-added address counts, and so does the account name', async t => {
+  privateEnv(t, { ASKO_OWNER_USERNAME: 'tamu' });
+  assert.equal(clientAddress(new Headers({ 'x-forwarded-for': '1.1.1.1, 198.51.100.7' })), '198.51.100.7', 'the entry the proxy added');
+  assert.equal(clientAddress(new Headers({})), 'local');
+  // The attacker sends a new fake address with every try; the proxy appends the real one.
+  const wrong = (n: number) => login(form({ username: 'tamu', password: 'nope' }, { origin, 'x-forwarded-for': `10.0.${n}.1, 198.51.100.8` }));
+  for (let i = 0; i < SIGN_IN_LIMIT; i++) await wrong(i);
+  const blocked = await login(form({ username: 'tamu', password }, { origin, 'x-forwarded-for': '10.9.9.9, 198.51.100.8' }));
+  assert.equal(new URL(blocked.headers.get('location')!).searchParams.get('error'), 'blocked');
+  // Many real addresses (a botnet) against one name: the name itself is limited.
+  for (let i = 0; i < SIGN_IN_NAME_LIMIT; i++) await login(form({ username: 'tamu', password: 'nope' }, { origin, 'x-forwarded-for': `192.0.2.${i}` }));
+  const named = await login(form({ username: 'TAMU', password }, { origin, 'x-forwarded-for': '192.0.2.250' }));
+  assert.equal(new URL(named.headers.get('location')!).searchParams.get('error'), 'blocked', 'the same name in other letters');
 });
 
 test('the form only works from AsKO itself and never redirects to another site', async t => {

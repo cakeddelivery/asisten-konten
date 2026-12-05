@@ -40,7 +40,7 @@ test('urgent blockers turn the owning division red, warnings only when not worki
 
 test('every blocker key the health check makes has an owner', () => {
   const keys = ['scheduler-unreadable', 'scheduler-stopped', 'pc-offline', 'flow-no-account', 'flow-no-credit', 'worker-error', 'render-failed',
-    'post-stopped', 'held', 'posting-stuck', 'ready-late', 'render-late', 'not-queued:no_account', 'autopilot:x', 'drafts-full', 'shop-expiry:a', 'cart-gap', 'cart-held'];
+    'post-stopped', 'held', 'posting-stuck', 'ready-late', 'render-late', 'not-queued:no_account', 'autopilot:x', 'drafts-full', 'shop-expiry:a', 'cart-gap', 'cart-held', 'cart-none', 'backup-stale'];
   for (const key of keys) assert.equal(divisions.filter(d => d.blockers(key)).length, 1, key);
 });
 

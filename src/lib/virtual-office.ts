@@ -17,13 +17,13 @@ export const divisions: Division[] = [
   { id: 'sari', name: 'Sari', division: 'Divisi Copywriting', task: 'Menulis naskah, caption, dan ajakan sesuai persona dan kategori', color: '#EC4899',
     blockers: key => key === 'drafts-full' },
   { id: 'bima', name: 'Bima', division: 'Divisi Kreatif Visual', task: 'Menyusun prompt video, karakter, dan background untuk Flow', color: '#8B5CF6',
-    blockers: key => key.startsWith('scheduler-') },
+    blockers: key => key.startsWith('scheduler-') || key === 'backup-stale' },
   { id: 'dewi', name: 'Dewi', division: 'Divisi Produksi Render', task: 'Merender video di Google Flow lewat PC connector', color: '#FF5A00',
     blockers: key => ['pc-offline', 'flow-no-credit', 'flow-no-account', 'render-failed', 'worker-error', 'render-late'].includes(key) },
   { id: 'joko', name: 'Joko', division: 'Divisi Editing & QC', task: 'Menyambung klip, subtitle, backsound, lalu cek visual', color: '#10B981',
     blockers: key => key === 'held' },
   { id: 'laras', name: 'Laras', division: 'Divisi Publikasi', task: 'Memposting ke TikTok sesuai jadwal dan memasang keranjang kuning', color: '#0EA5E9',
-    blockers: key => ['post-stopped', 'posting-stuck', 'ready-late', 'cart-gap', 'cart-held'].includes(key) || key.startsWith('not-queued:') || key.startsWith('shop-expiry:') },
+    blockers: key => ['post-stopped', 'posting-stuck', 'ready-late', 'cart-gap', 'cart-held', 'cart-none'].includes(key) || key.startsWith('not-queued:') || key.startsWith('shop-expiry:') },
 ];
 
 type Item = { draftId: string; scheduledAt: string; state: string; reason: string | null; title?: string };

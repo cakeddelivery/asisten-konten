@@ -18,6 +18,7 @@ function dbWork<T>(work:(db:DatabaseSync)=>T){
     if(!columns.has('open_id'))db.exec('ALTER TABLE direct_job ADD COLUMN open_id TEXT');
     if(!columns.has('posted_at'))db.exec('ALTER TABLE direct_job ADD COLUMN posted_at INTEGER');
     if(!columns.has('attempts'))db.exec('ALTER TABLE direct_job ADD COLUMN attempts INTEGER DEFAULT 0');
+    if(!columns.has('sent_at'))db.exec('ALTER TABLE direct_job ADD COLUMN sent_at INTEGER');
     return work(db);
   } finally { db.close(); }
 }
@@ -74,9 +75,27 @@ export function approveHeldPost(draftId:string,now=Date.now()){
 export function moveDirectJobSchedule(id:string,due:number){
   return dbWork(db=>db.prepare("UPDATE direct_job SET due=?,state='scheduled',next_check=0 WHERE id=? AND state='scheduled'").run(due,id).changes===1);
 }
+// A post through the API (TikTok Shop or the Content Posting API) that never reaches an answer is not left "posting"
+// forever: one whose send was cut off (server restarted while uploading) after SEND_LEASE_MS, and one TikTok never
+// reported on after STATUS_GIVE_UP_MS, goes to review with a reason. The owner is told (push) and checks the account
+// before "Coba posting lagi", because TikTok may have published it after all.
+export const SEND_LEASE_MS = 15 * 60_000;
+export const STATUS_GIVE_UP_MS = 3 * 3600_000;
+export function sweepStuckPosts(now = Date.now()) {
+  return dbWork(db => {
+    const cut = db.prepare(`UPDATE direct_job SET state='review' WHERE state='sending' AND publish_id IS NULL AND account NOT LIKE 'browser:%'
+      AND COALESCE(sent_at,0)<=? RETURNING id`).all(now - SEND_LEASE_MS) as { id: string }[];
+    for (const { id } of cut) db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'publication_uncertain', null);
+    const silent = db.prepare(`UPDATE direct_job SET state='review' WHERE state IN ('sending','processing') AND account NOT LIKE 'browser:%'
+      AND COALESCE(sent_at,due)<=? RETURNING id`).all(now - STATUS_GIVE_UP_MS) as { id: string }[];
+    for (const { id } of silent) db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'post_status_unknown', null);
+    return cut.length + silent.length;
+  });
+}
 export async function runDirectWorker(){
-  const queued=dbWork(db=>db.prepare(`UPDATE direct_job SET state='sending' WHERE id=(SELECT id FROM direct_job
-    WHERE state='scheduled' AND due<=? AND account NOT LIKE 'browser:%' ORDER BY due LIMIT 1) RETURNING *`).get(Date.now()) as Job|undefined);
+  sweepStuckPosts();
+  const queued=dbWork(db=>db.prepare(`UPDATE direct_job SET state='sending', sent_at=? WHERE id=(SELECT id FROM direct_job
+    WHERE state='scheduled' AND due<=? AND account NOT LIKE 'browser:%' ORDER BY due LIMIT 1) RETURNING *`).get(Date.now(), Date.now()) as Job|undefined);
   const job=queued&&process.env.TIKTOK_SANDBOX==='true'?{...queued,due:Date.now()+30_000}:queued;
   if(job&&job!==queued)dbWork(db=>db.prepare("UPDATE direct_job SET due=?,state='scheduled' WHERE id=?").run(job.due,job.id));
   if(job){
@@ -211,18 +230,20 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string }
     return true;
   });
 }
-// "Coba lagi" for a browser post that stopped: it is posted again at the next poll. Only for posts that are known not
-// to be on TikTok, so the owner checks the account first when the post was interrupted after "Post" (review).
-// A video held because its yellow cart could not be attached was never sent anywhere, so it may be retried too
-// (through the TikTok Shop API), once the owner fixed the product or the TikTok Shop connection.
-export function retryBrowserPost(draftId: string, now = Date.now()) {
+// "Coba posting lagi" for a post that stopped: it is posted again at the next run. The owner is asked to check the
+// account first (the dashboard says so), because a post interrupted after it was sent may be on TikTok already.
+// Works for every way of posting: the connector's Chrome window, TikTok Shop (yellow cart) and the Content Posting API.
+export function retryPost(draftId: string, now = Date.now()) {
   return dbWork(db => {
-    const row = db.prepare(`SELECT j.id, e.code FROM direct_job j LEFT JOIN direct_job_error e ON e.id=j.id WHERE j.draft_id=? AND j.state='review'
-      AND j.media IS NOT NULL AND (j.account LIKE 'browser:%' OR e.code IN ('cart_unavailable','shop_creator_disconnected')) ORDER BY j.due DESC LIMIT 1`)
-      .get(draftId) as { id: string; code: string | null } | undefined;
+    const row = db.prepare(`SELECT id, account FROM direct_job WHERE draft_id=? AND state IN ('review','FAILED') AND media IS NOT NULL
+      ORDER BY due DESC LIMIT 1`).get(draftId) as { id: string; account: string } | undefined;
     if (!row) return false;
-    db.prepare(`UPDATE direct_job SET state='scheduled', due=?, attempts=0, next_check=0 WHERE id=?`).run(now, row.id);
-    if (row.code === 'cart_unavailable' || row.code === 'shop_creator_disconnected') db.prepare('DELETE FROM direct_job_error WHERE id=?').run(row.id);
+    const browser = row.account.startsWith('browser:');
+    // An API post starts from scratch: the earlier publish id belongs to the attempt that stopped.
+    db.prepare(`UPDATE direct_job SET state='scheduled', due=?, attempts=0, next_check=0${browser ? '' : ', publish_id=NULL, sent_at=NULL'} WHERE id=?`).run(now, row.id);
+    if (!browser) db.prepare('DELETE FROM direct_job_error WHERE id=?').run(row.id);
+    else db.prepare(`DELETE FROM direct_job_error WHERE id=? AND code IN ('cart_unavailable','shop_creator_disconnected')`).run(row.id);
     return true;
   });
 }
+export const retryBrowserPost = retryPost;
