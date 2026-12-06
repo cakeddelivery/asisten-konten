@@ -52,3 +52,7 @@ export function coverPhoto(productId: string | undefined, space = ADMIN_SPACE) {
   if (!productId) return undefined;
   try { const cover = productCover(space, productId); return cover ? mediaImage(space, cover.id) : undefined; } catch { return undefined; }
 }
+export function hasProductPhoto(productId: string | undefined, space = ADMIN_SPACE) {
+  if (!productId) return false;
+  try { return !!productCover(space, productId); } catch { return false; }
+}

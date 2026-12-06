@@ -230,7 +230,54 @@ test('the visual check route only judges a culinary review and never blocks anot
   claimConnectorJob();
   const response = await ask(job.id, [file]);
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { checked: false, reason: 'not_food_review' }, 'an ordinary video is not judged');
+  assert.deepEqual(await response.json(), { checked: false, reason: 'no_product_photo' }, 'an ordinary video without a product photo is not judged');
   const bad = new FormData(); bad.append('clip', file); bad.append('index', '12');
   assert.equal((await qc(new Request(origin + '/api/connector/qc', { method: 'POST', headers: { ...auth, 'x-asko-job': job.id }, body: bad }))).status, 422);
+});
+
+test('a product video whose product differs from its photo after the retake is held for the owner, never scheduled', async t => {
+  const { dir, origin, auth } = setup(t);
+  mockTikTok(t);
+  const { connectTikTok, tiktokConfig } = await import('../src/lib/tiktok');
+  await connectTikTok('code', tiktokConfig()!);
+  const draftId = '46464646-4646-4646-8646-464646464646';
+  const productId = '47474747-4747-4747-8747-474747474747';
+  const { PUT } = await import('../src/app/dashboard/workspace-data/route');
+  const product = { id: productId, persona: 'SELLER', category: 'Fashion', name: 'Gamis Busui', knowledge: 'Gamis busui ungu motif bunga hitam.', target: '', shopId: '', weight: 1 };
+  const stored = await PUT(new Request(origin + '/dashboard/workspace-data', { method: 'PUT', headers: { ...auth, origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ version: 0, data: { profile: { name: 'Studio', persona: 'SELLER', category: 'Fashion', address: '', hours: '' }, products: [product],
+      drafts: [{ id: draftId, caption: 'Gamis baru #gamis', scheduledAt: new Date(Date.now() + 3_600_000).toISOString(), product,
+        brief: { title: 'Gamis Busui', persona: 'SELLER', goal: 'Kenalkan', audience: 'Ibu menyusui', tone: 'Santai', duration: '10', restrictions: '-', cadence: '-', cta: 'Keranjang kuning' } }] } }) }));
+  assert.equal(stored.status, 200);
+  // The product's photo in Menu Produk (a real 1x1 PNG).
+  const { addMedia } = await import('../src/lib/media');
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+  assert.ok('id' in addMedia('admin', { kind: 'product', profile: 'main', target: productId, image: png }));
+  const { briefForDraft, qualityCheckJob } = await import('../src/lib/connector-deliver');
+  assert.equal(briefForDraft(draftId)?.product?.photo, true, 'the connector is told to fetch the product photo');
+
+  const { id: jobId } = createConnectorJob(draftId, 10, '720p', ['sesi-a']);
+  assert.equal(claimConnectorJob()?.id, jobId);
+  const { GET: productPhoto } = await import('../src/app/api/connector/product-photo/route');
+  const photo = await productPhoto(new Request(origin + '/api/connector/product-photo?id=' + jobId, { headers: auth }));
+  assert.equal(photo.status, 200);
+  assert.equal(photo.headers.get('content-type'), 'image/png');
+
+  const bytes = Buffer.from(await clip(dir, 'p.mp4').arrayBuffer());
+  let prompt = '';
+  const verdict = await qualityCheckJob(jobId, [{ index: 0, bytes }], async request => { prompt = request.prompt;
+    return JSON.stringify({ shots: [{ shot: 1, ok: false, problems: ['warna maroon, bukan ungu'] }] }); });
+  assert.match(prompt, /real photo of the product being sold: Gamis Busui/);
+  assert.match(prompt, /WEARS this product/, 'a gamis is worn');
+  assert.deepEqual(verdict, { checked: true, shots: [{ index: 0, ok: false, problems: ['warna maroon, bukan ungu'] }] });
+
+  const form = new FormData();
+  form.append('clip', clip(dir, 'q.mp4')); form.append('duration', '2');
+  form.append('qc', JSON.stringify({ checked: true, failed: [{ index: 0, problems: ['warna maroon, bukan ungu'] }], retaken: [0] }));
+  const response = await deliver(new Request(origin + '/api/connector/deliver', { method: 'POST', headers: { ...auth, 'x-asko-job': jobId }, body: form }));
+  const body = await response.json() as { id?: string; held?: boolean };
+  assert.equal(response.status, 202, JSON.stringify({ body, unexpected }));
+  assert.equal(body.held, true);
+  const queued = listDirectJobs().find(job => job.id === body.id);
+  assert.equal(queued?.state, 'review', 'held for the owner: not scheduled, not posted');
 });

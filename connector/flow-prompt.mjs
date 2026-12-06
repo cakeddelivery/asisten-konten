@@ -456,6 +456,7 @@ export function buildScenes(brief, options = {}) {
   const aiProduct = direction && typeof direction.product_notes === 'string' ? unquote(clean(direction.product_notes)).slice(0, 300) : '';
   // What the product looks like, read from its first photo in Menu Produk (the photo itself never reaches Flow).
   const productLook = clean(brief.product?.look).slice(0, 400);
+  const productPhoto = typeof brief.productReference === 'string' && brief.productReference.trim() ? brief.productReference.trim() : '';
   // From 15 s the call to action asks for a comment itself (below), so a writer's line that asks too is not used.
   const ask = brief.commentAsk !== false && duration >= 15 ? commentAsk(brief.product?.name ?? product, brief.product?.knowledge, seed) : undefined;
   const usedLines = new Set(ask ? aiLines.filter(line => /\bkomen/i.test(line)) : []);
@@ -499,13 +500,16 @@ export function buildScenes(brief, options = {}) {
     const clipBeats = clip.beats.map(entry => entry.beat);
     return {
       type: 'video', model: 'Omni 1.2 Flash', aspect_ratio: '9:16', resolution, duration: clip.seconds, variants: 1,
-      reference_images: [`asset:${member.name}`],
+      // The product photo from Menu Produk (saved on the connector machine) is the second reference: Flow copies the
+      // product from it, not from words alone.
+      reference_images: productPhoto ? [`asset:${member.name}`, productPhoto] : [`asset:${member.name}`],
       technique: techniquesByClip[clipIndex % techniquesByClip.length],
       on_screen_text: false,
       prompt: [
         `Scene ${clipIndex + 1} of ${clips.length}. One continuous shot.`,
         'SECOND-BY-SECOND TIMELINE, in exactly this order:', timeline(clip.durations, clipBeats, c),
         who(member, look, worn, product, productLook || aiProduct || clean(brief.product?.knowledge).slice(0, 240)),
+        productPhoto ? `PRODUCT REFERENCE: the SECOND reference image is the real photo of ${product}. ${worn ? 'What the presenter wears' : 'The product shown'} must be exactly that product: the same colours, pattern, print, cut and details as in that photo, in every clip; never another product. Only the product is taken from it (not the person, pose or background in it).` : '',
         // A product that is held or shown (not worn) looks like its photo in Menu Produk, in every clip.
         !worn && productLook ? `THE PRODUCT: ${product} looks exactly like this, the same in every clip: ${productLook.replace(/[.\s]*$/, '')}. Its colours, shape and pattern never change and are never swapped for another product.` : '',
         criticalRules(worn ? '' : look, productLook ? "the product being sold has exactly the colours and pattern described for it, never the colours of the reference image's clothes;" : '', worn ? worn.replaces : ''),
