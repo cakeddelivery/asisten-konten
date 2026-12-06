@@ -184,3 +184,14 @@ test('locating a moved element: only a PNG screenshot is sent, only a real box c
   assert.equal(parseLocateAnswer('{"found": false}').found, false);
   assert.equal(parseLocateAnswer('nonsense').found, false);
 });
+
+test('a finished render closes the Flow failure, in the last run as well, so the Beranda banner goes away', async () => {
+  const maintenance = createMaintenance({ checks: [{ id: 'flow', label: 'Google Flow', run: async () => [{ id: 'flow:vps-1', state: 'failed', note: 'proyek Flow tidak bisa dibuka' }, { id: 'disk', label: 'Disk', state: 'ok', note: '22 GB' }] }] });
+  await maintenance.run();
+  assert.equal(maintenanceBlockers([{ ...maintenance.report()!, machine: 'magy' }], Date.now()).filter(b => b.level === 'urgent').length, 1);
+  maintenance.resolve('flow:', 'Flow di jendela vps-1 bisa dipakai: video baru saja berhasil dirender.');
+  const report = maintenance.report()!;
+  assert.deepEqual(report.items.map((item: { state: string }) => item.state), ['ok', 'ok']);
+  assert.equal(report.items[0].note, 'Flow di jendela vps-1 bisa dipakai: video baru saja berhasil dirender.');
+  assert.equal(maintenanceBlockers([{ ...report, machine: 'magy' }], Date.now()).filter(b => b.level === 'urgent').length, 0);
+});

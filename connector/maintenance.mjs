@@ -47,10 +47,16 @@ export function createMaintenance({ checks, file, now = Date.now, log = () => {}
     void persist();
   }
   // Failures of one kind are over (e.g. a post went through after TikTok changed its page).
-  function resolve(prefix) {
+  // `note`: what showed it works again; the last run's failed item of that kind then reads as fine too.
+  function resolve(prefix, note) {
     const before = events.length;
     events = events.filter(event => !(event.state === "failed" && event.id.startsWith(prefix)));
-    if (events.length !== before) void persist();
+    let changed = events.length !== before;
+    if (note && last?.items?.some(item => item.state === "failed" && item.id.startsWith(prefix))) {
+      last = { ...last, items: last.items.map(item => item.state === "failed" && item.id.startsWith(prefix) ? { ...item, state: "ok", note: clean(note) } : item) };
+      changed = true;
+    }
+    if (changed) void persist();
   }
 
   async function run(trigger = "jadwal") {
