@@ -331,8 +331,17 @@ export function createRenderer(options = {}) {
       return Number.isFinite(flow?.credits_remaining) ? flow.credits_remaining : undefined;
     } catch { return undefined; } finally { await client?.close().catch(() => {}); }
   }
+  // Maintenance: can this window's Flow be driven right now? Reads Flow's state only (free): { ok: true, credits }
+  // or { ok: false, code } (flow_not_ready, flow_unreachable, pilot_not_configured...).
+  async function check(profile) {
+    try {
+      const { client, flow } = await openFlow(profile);
+      await client.close().catch(() => {});
+      return { ok: true, credits: Number.isFinite(flow?.credits_remaining) ? flow.credits_remaining : undefined };
+    } catch (error) { return { ok: false, code: String(error?.message ?? "flow_unreachable").slice(0, 60) }; }
+  }
   function configure(values) { Object.assign(settings, values); }
-  return { render, retake, renderImage, balance, configure, settings };
+  return { render, retake, renderImage, balance, check, configure, settings };
 }
 
 export async function readRenderSettings(file) {

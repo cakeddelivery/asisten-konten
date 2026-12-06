@@ -1209,6 +1209,16 @@ button.status-chip{cursor:pointer;color:inherit;font-family:inherit}
 .urgent-head b{display:block;color:var(--bad);font:800 15px/1.2 var(--font-brand)}
 .urgent-head small{color:var(--muted);font-size:12.5px}
 .urgent-icon{display:grid;place-items:center;width:36px;height:36px;border-radius:11px;background:var(--bad);color:var(--bg);flex:none;animation:urgent-shake 3s ease-in-out infinite}
+.maintenance-report{margin-bottom:14px;border:1px solid color-mix(in srgb,var(--ok) 40%,var(--line));border-radius:var(--radius);background:color-mix(in srgb,var(--ok) 6%,var(--surface));overflow:hidden}
+.maintenance-head{display:flex;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid color-mix(in srgb,var(--ok) 22%,var(--line))}
+.maintenance-head b{display:block;color:var(--ok);font:800 14px/1.2 var(--font-brand)}
+.maintenance-head small{color:var(--muted);font-size:12.5px}
+.maintenance-icon{display:grid;place-items:center;width:32px;height:32px;border-radius:10px;background:var(--ok);color:var(--bg);flex:none}
+.maintenance-report ul{list-style:none;margin:0;padding:0}
+.maintenance-report li{padding:10px 16px;border-top:1px solid var(--line)}
+.maintenance-report li:first-child{border-top:0}
+.maintenance-report li strong{display:block;font-size:13.5px}
+.maintenance-report li p{margin:2px 0 0;color:var(--muted);font-size:13px;max-width:80ch}
 .urgent-alerts ul,.warn-alerts ul{list-style:none;margin:0;padding:0}
 .urgent-alerts li,.warn-alerts li{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:12px 16px;border-top:1px solid var(--line)}
 .urgent-alerts li:first-child{border-top:0}

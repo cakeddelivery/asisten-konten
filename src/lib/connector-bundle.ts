@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -58,4 +59,16 @@ export function tarGz(files: { path: string; bytes: Buffer }[], now = Date.now()
   }
   parts.push(Buffer.alloc(1024));
   return gzipSync(Buffer.concat(parts));
+}
+
+// The bundle's version: a short hash of its files, line endings ignored (a Windows checkout has CRLF). The connector
+// hashes its own folder the same way (connector/maintenance.mjs bundleVersion) and updates itself when they differ.
+export function connectorVersion(files: { path: string; bytes: Buffer }[]) {
+  const hash = createHash('sha256');
+  for (const file of files) {
+    hash.update(file.path + '\0');
+    hash.update(Buffer.from(file.bytes.toString('latin1').replace(/\r\n/g, '\n'), 'latin1'));
+    hash.update('\0');
+  }
+  return hash.digest('hex').slice(0, 16);
 }

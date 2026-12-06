@@ -53,4 +53,9 @@ export async function register() {
   };
   setTimeout(backup, 5 * 60_000).unref();
   setInterval(backup, 3600_000).unref();
+  // The server's own maintenance (lib/server-maintenance): disk room, every 30 minutes.
+  const { runServerMaintenance } = await import('./lib/server-maintenance');
+  const maintain = () => { try { runServerMaintenance(); } catch { console.error('AsKO server maintenance could not run'); } };
+  setTimeout(maintain, 3 * 60_000).unref();
+  setInterval(maintain, 30 * 60_000).unref();
 }

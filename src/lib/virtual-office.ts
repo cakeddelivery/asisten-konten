@@ -17,7 +17,7 @@ export const divisions: Division[] = [
   { id: 'sari', name: 'Sari', division: 'Divisi Copywriting', task: 'Menulis naskah, caption, dan ajakan sesuai persona dan kategori', color: '#EC4899',
     blockers: key => key === 'drafts-full' },
   { id: 'bima', name: 'Bima', division: 'Divisi Kreatif Visual', task: 'Menyusun prompt video, karakter, dan background untuk Flow', color: '#8B5CF6',
-    blockers: key => key.startsWith('scheduler-') || key === 'backup-stale' },
+    blockers: key => key.startsWith('scheduler-') || key === 'backup-stale' || key.startsWith('maintenance-failed:') },
   { id: 'dewi', name: 'Dewi', division: 'Divisi Produksi Render', task: 'Merender video di Google Flow lewat PC connector', color: '#FF5A00',
     blockers: key => ['pc-offline', 'flow-no-credit', 'flow-no-account', 'render-failed', 'worker-error', 'render-late'].includes(key) },
   { id: 'joko', name: 'Joko', division: 'Divisi Editing & QC', task: 'Menyambung klip, subtitle, backsound, lalu cek visual', color: '#10B981',
