@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CALENDAR, CHECK_CAPTCHA, CHECK_LOGIN, CHECK_RATE_LIMIT, LOCAL_PARTS, PICK_PRODUCT, READ_SCHEDULE, dateShows, timeShows, PRODUCT_TITLE, PostError, READ_CAPTION, SELECTORS, captionTokens, runPost, shortProductName } from '../connector/tiktok-poster.mjs';
+import { ANCHOR_STATE, CALENDAR, anchorAttached, productWords, CHECK_CAPTCHA, CHECK_LOGIN, CHECK_RATE_LIMIT, LOCAL_PARTS, PICK_PRODUCT, READ_SCHEDULE, dateShows, timeShows, PRODUCT_TITLE, PostError, READ_CAPTION, SELECTORS, captionTokens, runPost, shortProductName } from '../connector/tiktok-poster.mjs';
 
 type Spec = { xpath?: string; css?: string; text?: string };
 const names = new Map<unknown, string>(Object.entries(SELECTORS).map(([name, specs]) => [specs, name]));
@@ -184,4 +184,24 @@ test('the date and time fields are read in the formats TikTok shows', () => {
   for (const text of ['2026-12-08', '2026-11-07', '7 Nov 2026', '']) assert.ok(!dateShows(text, want), text);
   for (const text of ['19:05', '7:05 PM', '07:05 pm']) assert.ok(timeShows(text, want), text);
   for (const text of ['19:00', '7:05 AM', '']) assert.ok(!timeShows(text, want), text);
+});
+
+test('a tagged product is recognised on the post without the old chip class (TikTok Studio, December 2026)', async () => {
+  for (const [label, after, ok] of [
+    ['its name in the link area', { dialog: false, text: 'add link gamis malaysia layer', images: 1, named: true }, true],
+    ['its picture', { dialog: false, text: 'add link', images: 1, named: false }, true],
+    ['the dialog still open', { dialog: true, text: 'add link gamis', images: 1, named: true }, false],
+    ['nothing new', { dialog: false, text: 'add link add', images: 0, named: false }, false],
+  ] as const) {
+    const run = studio({ absent: ['productChip'] });
+    let states = 0;
+    const page = { ...run.page, async evaluate(expression: string) {
+      if (expression.startsWith(ANCHOR_STATE)) return states++ === 0 ? { dialog: false, text: 'add link add', images: 0, named: false } : after;
+      return run.page.evaluate(expression);
+    } };
+    const post = runPost(page, { videoPath: '/tmp/v.mp4', caption: CAPTION, privacy: 'public', product: { id: '1729753104495117938', name: 'Gamis Malaysia Layer Elegan // Gamis Crinkle' } });
+    if (ok) await post; else await assert.rejects(post, (error: PostError) => error.message === 'product_not_attached', label);
+  }
+  assert.deepEqual(productWords('AG - Jisoo Blazer [Tanpa Inner] Wanita'), ['jisoo', 'blazer', 'tanpa', 'inner']);
+  assert.equal(anchorAttached(undefined, null), false);
 });

@@ -38,7 +38,8 @@ export const SELECTORS = Object.freeze({
   productSearch: [{ xpath: "//input[@placeholder='Search products']" }, { xpath: "//input[contains(@placeholder, 'Search product')]" }, { xpath: "//input[contains(@placeholder, 'Cari produk')]" }],
   next: [{ xpath: "//button[contains(@class, 'TUXButton--primary') and .//div[text()='Next']]" }, { text: "Next" }, { text: "Berikutnya" }, { text: "Selanjutnya" }],
   add: [{ xpath: "//button[contains(@class, 'TUXButton--primary') and .//div[text()='Add']]" }, { text: "Add" }, { text: "Tambahkan" }],
-  productChip: [{ css: '[data-e2e="anchor_container"] .anchor-tag' }],
+  productChip: [{ css: '[data-e2e="anchor_container"] .anchor-tag' }, { css: '[data-e2e="anchor_container"] [class*="anchor-tag"]' },
+    { css: '[data-e2e="anchor_container"] [class*="product-item"]' }, { css: '[data-e2e="anchor_container"] [class*="AnchorTag"]' }],
   post: [{ xpath: "//button[@data-e2e='post_video_button']" }],
   postNow: [{ xpath: "//button[.//div[text()='Post now']]" }, { text: "Post now" }, { text: "Posting sekarang" }],
   // "When to post": the Schedule choice, then its date and time fields (TikTok Studio's own scheduler).
@@ -306,6 +307,37 @@ export const PRODUCT_TITLE = `(() => {
   }
   return null;
 })()`;
+// IS THE PRODUCT ON THE POST? Read from the post form itself, not from one class name (TikTok Studio renamed the
+// product chip in December 2026 and every tagged post was wrongly held as "produk gagal ditautkan"). The product
+// counts as attached when the add-product dialog has closed and the "Add link" area of the form now shows it: the
+// product's name (any word of it), its picture, or new content that was not there before.
+// Returns { dialog, text, images, named }.
+export const ANCHOR_STATE = `((words) => {
+  const shown = e => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  const norm = t => String(t || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+  const dialogs = [...document.querySelectorAll('[role=dialog],[aria-modal=true],[class*=Modal-content],[class*=modal-content]')].filter(shown);
+  const dialog = dialogs.some(d => d.querySelector('input[placeholder*="earch" i],input[placeholder*="ari" i]') || /add product links|tambahkan tautan produk|products?|produk/i.test(d.innerText || ''));
+  let box = document.querySelector('[data-e2e="anchor_container"]');
+  if (!box) {
+    const label = [...document.querySelectorAll('div,span,label')].find(e => shown(e) && !e.closest('[role=dialog],[aria-modal=true]') && /^(add link|tambahkan tautan|tambah tautan|link|tautan)$/i.test(norm(e.innerText)));
+    box = label ? (label.closest('[class*=anchor],[class*=Anchor],[class*=link-container],[class*=form-item]') || label.parentElement && label.parentElement.parentElement) : null;
+  }
+  if (!box) return { dialog, text: '', images: 0, named: false };
+  const text = norm(box.innerText);
+  const images = [...box.querySelectorAll('img')].filter(shown).length;
+  const named = words.some(w => w.length >= 3 && text.includes(w.toLowerCase()));
+  return { dialog, text: text.slice(0, 300), images, named };
+})`;
+export function productWords(name) {
+  return [...new Set(String(name ?? '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(word => word.length >= 3 && !/^(dan|the|and|untuk|wanita|pria|anak|baju)$/.test(word)))].slice(0, 12);
+}
+export function anchorAttached(before, after) {
+  if (!after || after.dialog) return false;
+  if (after.named || after.images > (before?.images ?? 0)) return true;
+  // New content in the link area that is more than its empty "Add" button (e.g. "1 product" or the product title).
+  return !!after.text && after.text !== (before?.text ?? '') && after.text.replace(/\b(add|tambahkan|tambah|link|tautan)\b/g, '').trim().length >= 6;
+}
+
 // A product name cut to `limit` characters at a word boundary ("AG - Jisoo Blazer [Tanpa Inner] Wanita ..." -> "AG - Jisoo Blazer").
 export function shortProductName(name, limit) {
   const clean = String(name ?? "").replace(/\s+/g, " ").trim();
@@ -321,6 +353,8 @@ export async function attachProduct(page, product) {
   // "Add link" only exists for accounts that may tag products (TikTok Shop affiliate / seller).
   const add = await waitFor(page, SELECTORS.addLink, { timeoutMs: 12_000, step: "add_link" })
     .catch(() => { throw new PostError("product_link_unavailable", { step: "add_link" }); });
+  const words = productWords(product.name);
+  const before = await page.evaluate(`${ANCHOR_STATE}(${JSON.stringify(words)})`).catch(() => null);
   await clickFound(page, add);
   await pause(page, 1200, 2500);
   await clickIfVisible(page, SELECTORS.next, 3000);
@@ -349,7 +383,15 @@ export async function attachProduct(page, product) {
     await pause(page, 600, 1200);
   }
   await click(page, SELECTORS.add, { timeoutMs: 10_000, step: "product_add", retry: false });
-  for (let i = 0; i < 15; i++) { if (await page.find(SELECTORS.productChip).catch(() => null)) return; await page.sleep(1000); }
+  for (let i = 0; i < 20; i++) {
+    await page.sleep(1000);
+    if (await page.find(SELECTORS.productChip).catch(() => null)) return;
+    const after = await page.evaluate(`${ANCHOR_STATE}(${JSON.stringify(words)})`).catch(() => null);
+    if (anchorAttached(before, after)) return;
+    // The dialog is still open on a last confirming step ("Add"/"Done"/"Selesai"): pressed once more.
+    if (after?.dialog && i === 4) await clickIfVisible(page, ["Add", "Tambahkan", "Done", "Selesai", "Confirm", "Konfirmasi"].map(label =>
+      ({ xpath: `//*[@role='dialog' or @aria-modal='true']//button[normalize-space(.)='${label}' and not(@disabled)]` })), 2000);
+  }
   throw new PostError("product_not_attached", { step: "product_verify" });
 }
 
