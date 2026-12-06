@@ -191,11 +191,21 @@ export function workspaceFacts(now = Date.now(), profileId?: string) {
     return !!profile?.enabled && !!profile.shopAnchor;
   });
   // A product with neither an ID nor a link that holds one (a share link is looked up when it is posted).
-  const cartGaps = soon.filter(draft => draft.product && !shopIdFrom(draft.product.shopId) && !shopIdFrom(draft.product.target ?? ''))
-    .map(draft => draft.brief.title);
+  // Named once per product (not once per video), as Produk is where it is fixed.
+  const cartGaps = [...new Set(soon.map(draft => liveProduct(data, draft))
+    .flatMap(product => product && !shopIdFrom(product.shopId) && !shopIdFrom(product.target ?? '') ? [product.name] : []))];
   // A brief written by hand without a product: it is posted without a yellow cart, which may be what the owner wants.
   const cartless = soon.filter(draft => !draft.product).map(draft => draft.brief.title);
   return { draftCount: data.drafts.length, shopCreators, cartGaps, cartless };
+}
+
+// A draft keeps a copy of its product from the day it was written. The product as it is NOW in Produk is used for
+// the yellow cart, so an ID or link filled in later counts (the copy is the fallback for a deleted product).
+type ProductRef = NonNullable<z.infer<typeof workspaceSchema>['drafts'][number]['product']>;
+export function liveProduct(data: { products?: ProductRef[] } | null | undefined, draft: { product?: ProductRef } | undefined): ProductRef | undefined {
+  if (!draft?.product) return undefined;
+  const current = (data?.products ?? []).find(item => item.id === draft.product!.id);
+  return current ? { ...draft.product, ...current } : draft.product;
 }
 
 // What the posting worker needs to know about a draft: whether its profile posts it with a TikTok Shop product
@@ -210,9 +220,10 @@ export async function shoppablePlan(draftId: string, connected: string[], fetche
   const profile = (data.productionProfiles ?? []).find(item => item.accountId === draft.tiktokAccountId);
   if (!profile?.shopAnchor) return undefined;
   if (!profile.shopCreatorId || !connected.includes(profile.shopCreatorId)) return { hold: 'shop_creator_disconnected' };
-  const productId = await productShopId(draft.product, fetcher);
+  const product = liveProduct(data, draft)!;
+  const productId = await productShopId(product, fetcher);
   if (!productId) return { hold: 'cart_unavailable' };
-  return { creator: profile.shopCreatorId, productId, productName: draft.product.name };
+  return { creator: profile.shopCreatorId, productId, productName: product.name };
 }
 
 // A video that finished rendering long after its posting time (PC was off, credits ran out) is not posted at
@@ -264,8 +275,9 @@ export async function browserPostPlan(draftId: string | null | undefined, fetche
   const draft = draftId ? data?.drafts.find(item => item.id === draftId) : undefined;
   const profile = (data?.productionProfiles ?? []).find(item => item.accountId === draft?.tiktokAccountId);
   // The ID is taken from the product's link (or the page its share link opens) when it was not typed in.
-  const productId = profile?.shopAnchor && draft?.product ? await productShopId(draft.product, fetcher) : '';
-  const product = profile?.shopAnchor && draft?.product ? { id: productId || undefined, name: draft.product.name } : undefined;
+  const current = profile?.shopAnchor ? liveProduct(data, draft) : undefined;
+  const productId = current ? await productShopId(current, fetcher) : '';
+  const product = current ? { id: productId || undefined, name: current.name } : undefined;
   // A video scheduled by hand without a draft (Pengaturan lanjutan) is a test: only the owner sees it.
   return { privacy: !draft ? 'private' as const : profile?.browserPrivacy ?? 'public', product, title: draft?.brief.title };
 }

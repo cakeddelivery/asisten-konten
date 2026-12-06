@@ -153,6 +153,10 @@ export function authUserOf(url) {
 // ("Settings trigger") and the render fails before anything is generated. Returns true when something was closed.
 export const CLOSE_OVERLAYS = `(() => {
   const label = e => (e.getAttribute('aria-label') ?? e.innerText ?? '').replace(/\\s+/g, ' ').trim();
+  // Flow's free bonus ("Claim 20 Flow credits" after a streak) is taken, not closed: closing it may forfeit it.
+  const claim = [...document.querySelectorAll('[role=dialog] button,[role=dialog] [role=button],.cdk-overlay-container button')]
+    .find(e => /^(claim|klaim)\\b.*(credit|kredit)/i.test(label(e)));
+  if (claim) { claim.click(); return true; }
   const button = [...document.querySelectorAll('[role=dialog] button,[role=dialog] [role=button],[role=menu] button,[role=menu] [role=button],.cdk-overlay-container button')]
     .find(e => /^(close account panel|close|tutup|tutup panel akun)$/i.test(label(e)));
   if (button) { button.click(); return true; }
@@ -164,10 +168,10 @@ export const CLOSE_OVERLAYS = `(() => {
 export async function closeOverlays(port) {
   let closed = false;
   for (const { tab } of await flowTabs(port)) {
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 4; i++) {
       if (!(await onTab(tab, cdp => cdp.eval(CLOSE_OVERLAYS)).catch(() => false))) break;
       closed = true;
-      await sleep(500);
+      await sleep(1000);
     }
   }
   return closed;
@@ -307,6 +311,7 @@ export async function discoverAccounts(port, { limit = 30, balance } = {}) {
     // Flow's home page no longer shows the balance; a project page still does. So an account whose balance the
     // home page hid is read again inside its first project (no project is created for this).
     if (!Number.isFinite(state.credits) && await openFirstProject(port, authUser, { create: false }).catch(() => false)) {
+      await closeOverlays(port).catch(() => false);
       for (let i = 0; i < 8; i++) {
         const inside = await readActiveAccount(port).catch(() => undefined);
         if (inside?.account === state.account && Number.isFinite(inside.credits)) {

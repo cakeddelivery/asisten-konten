@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CHECK_CAPTCHA, CHECK_LOGIN, CHECK_RATE_LIMIT, PICK_PRODUCT, PostError, READ_CAPTION, SELECTORS, captionTokens, runPost } from '../connector/tiktok-poster.mjs';
+import { CHECK_CAPTCHA, CHECK_LOGIN, CHECK_RATE_LIMIT, PICK_PRODUCT, PRODUCT_TITLE, PostError, READ_CAPTION, SELECTORS, captionTokens, runPost, shortProductName } from '../connector/tiktok-poster.mjs';
 
 type Spec = { xpath?: string; css?: string; text?: string };
 const names = new Map<unknown, string>(Object.entries(SELECTORS).map(([name, specs]) => [specs, name]));
 
 // A TikTok Studio upload page as the posting steps see it: what is on screen, what was typed, what was clicked.
-function studio(options: { absent?: string[]; processedAfter?: number; loginPage?: boolean; mentionBox?: boolean; productRows?: number } = {}) {
+function studio(options: { absent?: string[]; processedAfter?: number; loginPage?: boolean; mentionBox?: boolean; productRows?: number; titleLength?: number } = {}) {
   let clock = 0;
   let typed = '';
   let caption = '';
@@ -34,6 +34,7 @@ function studio(options: { absent?: string[]; processedAfter?: number; loginPage
       if (expression === CHECK_LOGIN) return !!options.loginPage;
       if (expression === CHECK_CAPTCHA || expression === CHECK_RATE_LIMIT) return false;
       if (expression === READ_CAPTION) { caption = typed; return typed; }
+      if (expression === PRODUCT_TITLE) { if (!options.titleLength) return null; last = 'product_title'; return { length: options.titleLength, limit: 30, x: 500, y: 400, w: 300, h: 36 }; }
       if (expression.startsWith(PICK_PRODUCT)) { last = 'product_row'; return (options.productRows ?? 1) ? { rows: 1, x: 300, y: 200, w: 16, h: 16 } : { rows: 0 }; }
       return null;
     },
@@ -45,7 +46,7 @@ function studio(options: { absent?: string[]; processedAfter?: number; loginPage
     async screenshot() { return Buffer.alloc(0); },
     url: async () => clock > 0 ? 'https://www.tiktok.com/tiktokstudio/content' : 'https://www.tiktok.com/tiktokstudio/upload',
   };
-  return { page, clicks, keys, files, caption: () => caption };
+  return { page, clicks, keys, files, caption: () => caption, typed: () => typed };
 }
 
 const CAPTION = 'Mukena adem dipakai.\n\nKamu suka warna apa? Tulis di komentar ya.\n\n#mukena #mukenarayon';
@@ -111,4 +112,17 @@ test('the product picker never takes a lone search result that is a different pr
   assert.equal(pick([row('Mukena Safwah Rayon Premium')], '1729384756', '', true).x, 18, 'the only result of a search by the product ID');
   assert.equal(pick([row('A'), row('B 1729384756')], '1729384756', '', true).y, 28, 'the row that prints the ID');
   assert.equal(pick([row('A'), row('B')], '1729384756', '', true).x, undefined, 'several results without the ID: none');
+});
+
+test('a product name longer than TikTok allows on the video is shortened before "Add"', async () => {
+  assert.equal(shortProductName('AG - Jisoo Blazer [Tanpa Inner] Wanita Long Outer Tali Ikat Pinggang', 30), 'AG - Jisoo Blazer');
+  assert.equal(shortProductName('Jisoo Blazer [Tanpa Inner] Wanita Long Outer', 30), 'Jisoo Blazer [Tanpa Inner]');
+  assert.equal(shortProductName('Mukena Safwah Rayon Premium', 30), 'Mukena Safwah Rayon Premium');
+  assert.equal(shortProductName('Supercalifragilisticexpialidocious-longword', 10), 'Supercalif');
+  const name = 'AG - Jisoo Blazer [Tanpa Inner] Wanita Long Outer Tali Ikat Pinggang';
+  const run = studio({ titleLength: name.length });
+  await runPost(run.page, { videoPath: '/tmp/v.mp4', caption: 'Halo', product: { id: '1729753104495117938', name } });
+  const at = (step: string) => run.clicks.lastIndexOf(step);
+  assert.ok(at('product_title') > at('next') && at('product_title') < at('add'), 'name box edited between Next and Add: ' + run.clicks.join(','));
+  assert.ok(run.typed().endsWith('AG - Jisoo Blazer'));
 });

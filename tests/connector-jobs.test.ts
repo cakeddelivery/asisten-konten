@@ -216,3 +216,12 @@ test('listConnectorJobs returns newest first', t => {
   assert.ok(ids.indexOf(b.id) < ids.indexOf(a.id) || ids.indexOf(a.id) < ids.indexOf(b.id), 'both jobs are listed');
   assert.equal(ids.length, 2);
 });
+
+test('the yellow cart uses the product as it is now in Produk, not the copy kept in the draft', async () => {
+  const { liveProduct } = await import('../src/lib/production-scheduler');
+  const old = { id: 'p1', persona: 'AFFILIATE', category: 'Fashion', name: 'Jisoo Blazer', knowledge: 'x', target: '', shopId: '', weight: 1 };
+  const data = { products: [{ ...old, shopId: '1729753104495117938' }] };
+  assert.equal(liveProduct(data as never, { product: old } as never)?.shopId, '1729753104495117938');
+  assert.equal(liveProduct({ products: [] } as never, { product: old } as never)?.name, 'Jisoo Blazer', 'a deleted product falls back to the copy');
+  assert.equal(liveProduct(data as never, {} as never), undefined);
+});
