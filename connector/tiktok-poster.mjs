@@ -85,7 +85,8 @@ export const PRIVACY_LABELS = Object.freeze({ public: ["Everyone", "Semua orang"
 
 export class PostError extends Error {
   // `retry`: TikTok has certainly not published anything yet (the step failed before Post was pressed).
-  constructor(code, { retry = false, step } = {}) { super(code); this.code = code; this.retry = retry; this.step = step; }
+  // `detail`: what was seen, in words, for the connector's log (e.g. how much of the caption arrived).
+  constructor(code, { retry = false, step, detail } = {}) { super(code); this.code = code; this.retry = retry; this.step = step; this.detail = detail; }
 }
 
 export const humanDelay = (min, max, rand = Math.random) => Math.round(min + (max - min) * rand());
@@ -194,6 +195,8 @@ export function cdpPage(cdp, { sleep = ms => new Promise(r => setTimeout(r, ms))
       await cdp.call("Input.dispatchKeyEvent", { type: "keyUp", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 2 });
       await cdp.call("Input.dispatchKeyEvent", { type: "keyUp", key: "Control", code: "ControlLeft", windowsVirtualKeyCode: 17 });
     },
+    // A whole piece of text at once, as a paste would put it (no key events per letter).
+    insertText: text => cdp.call("Input.insertText", { text }),
     async typeChar(ch) {
       if (ch === "\n") return key("Enter");
       if (!typable(ch)) return cdp.call("Input.insertText", { text: ch });
@@ -341,8 +344,34 @@ async function guard(page, step) {
 }
 
 export const READ_CAPTION = `(() => { const e = document.querySelector('[data-e2e="caption_container"] [contenteditable="true"]') || document.querySelector('[contenteditable="true"]'); return e ? e.innerText : ''; })()`;
-// Types the caption into the editor and checks that it arrived.
+// Types the caption into the editor and checks that it arrived. A long caption typed key by key can lose letters
+// (TikTok moves the focus while it finishes the upload, seen 2026-12-06 with a 500-letter caption): then the box is
+// cleared and the caption is put in line by line at once, and checked again.
 export async function typeCaption(page, caption) {
+  const plain = s => String(s).replace(/\s+/g, "");
+  const want = plain(caption).length;
+  const arrived = async () => plain(await page.evaluate(READ_CAPTION).catch(() => "")).length;
+  await typeByKeys(page, caption);
+  if (await arrived() >= want * 0.7) return;
+  await click(page, SELECTORS.caption, { timeoutMs: 30_000, step: "caption" });
+  await page.sleep(humanDelay(300, 700, page.rand));
+  await page.selectAll();
+  await page.press("Backspace");
+  await page.sleep(humanDelay(300, 600, page.rand));
+  const lines = String(caption ?? "").replace(/\r\n?/g, "\n").split("\n");
+  for (const [index, line] of lines.entries()) {
+    if (index) await page.press("Enter");
+    if (line) { if (page.insertText) await page.insertText(line); else for (const ch of line) await page.typeChar(ch); }
+    await page.sleep(humanDelay(150, 350, page.rand));
+  }
+  // A caption ending in a hashtag leaves TikTok's suggestion list open: a space closes the tag, Escape the list.
+  await page.typeChar(" ");
+  await page.sleep(600);
+  if (await page.find(SELECTORS.mentionBox).catch(() => null)) await page.press("Escape");
+  const got = await arrived();
+  if (got < want * 0.7) throw new PostError("caption_not_set", { retry: true, step: "caption", detail: `caption terbaca ${got} dari ${want} huruf` });
+}
+async function typeByKeys(page, caption) {
   await click(page, SELECTORS.caption, { timeoutMs: 30_000, step: "caption" });
   await page.sleep(humanDelay(300, 700, page.rand));
   await page.selectAll();
@@ -367,9 +396,6 @@ export async function typeCaption(page, caption) {
       spaced = true;
     } else if (page.rand() < 0.08) await page.sleep(humanDelay(250, 900, page.rand));
   }
-  const typed = await page.evaluate(READ_CAPTION).catch(() => "");
-  const plain = s => String(s).replace(/\s+/g, "");
-  if (plain(typed).length < plain(caption).length * 0.7) throw new PostError("caption_not_set", { retry: true, step: "caption" });
 }
 
 export async function setPrivacy(page, privacy) {
@@ -817,6 +843,7 @@ export async function postToTikTok({ port, videoPath, caption, privacy, product,
       };
       return await runPost(page, { videoPath, caption, coverPath, onCover, privacy, product, scheduleAt, onStep: step => log("TikTok: " + step) });
     } catch (error) {
+      if (error?.detail) log("TikTok: " + error.detail);
       if (debugDir) await keepDebug(debugDir, `${jobId.slice(0, 8)}-${error?.step ?? "error"}.png`, await page.screenshot().catch(() => Buffer.alloc(0)));
       throw error;
     }

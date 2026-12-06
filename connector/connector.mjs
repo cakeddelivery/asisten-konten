@@ -228,7 +228,10 @@ function refresh() {
   // a video is being posted in the same window.
   // Nor while the owner works in the window from the dashboard ("Layar connector"): the account panel would cover
   // the page they are signing in on.
-  if (isRendering() || isPosting() || isControlling()) return null;
+  // Nor while the maintenance agent checks Flow: an account scan moves the Flow tab through every account's address
+  // and puts it back on the home page, so the check saw the project it had just opened vanish (seen 2026-12-06:
+  // "proyek Flow sudah dibuka tapi Flow belum menganggapnya siap", tab back on flow.google.com/u/7/).
+  if (isRendering() || isPosting() || isControlling() || maintenanceBusy) return null;
   if (cycle) return cycle;
   if (Date.now() - lastCycle < REFRESH_MS) return null;
   cycle = (async () => {
@@ -256,7 +259,7 @@ async function scanNow() {
 const RESCAN_MS = Number(process.env.ASKO_CONNECTOR_RESCAN_MS || 3600_000);
 let lastScan = 0;
 async function rescan() {
-  if (isRendering() || isPosting() || isControlling() || cycle) return false;
+  if (isRendering() || isPosting() || isControlling() || maintenanceBusy || cycle) return false;
   lastScan = Date.now();
   lastCycle = 0;
   for (const p of profiles) p.accounts = [];
@@ -614,6 +617,8 @@ async function runMaintenance() {
   const trigger = triggers.size ? [...triggers].join("+") : "jadwal";
   triggers.clear();
   maintenanceBusy = true;
+  // A window check or account scan already under way finishes first, so it never moves the Flow tab mid-check.
+  if (cycle) await cycle.catch(() => {});
   try { await maintenance.run(trigger); }
   catch (error) { console.error("Perawatan berhenti: " + error?.message); }
   finally { maintenanceBusy = false; }
