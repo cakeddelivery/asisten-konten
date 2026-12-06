@@ -1,18 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ANCHOR_STATE, CALENDAR, anchorAttached, productWords, CHECK_CAPTCHA, CHECK_LOGIN, CHECK_RATE_LIMIT, LOCAL_PARTS, PICK_PRODUCT, READ_SCHEDULE, dateShows, timeShows, PRODUCT_TITLE, PostError, READ_CAPTION, SELECTORS, captionTokens, runPost, shortProductName } from '../connector/tiktok-poster.mjs';
+import { AI_LABEL, ANCHOR_STATE, CALENDAR, anchorAttached, productWords, CHECK_CAPTCHA, CHECK_LOGIN, CHECK_RATE_LIMIT, LOCAL_PARTS, PICK_PRODUCT, READ_SCHEDULE, dateShows, timeShows, PRODUCT_TITLE, PostError, READ_CAPTION, SELECTORS, captionTokens, runPost, shortProductName } from '../connector/tiktok-poster.mjs';
 
 type Spec = { xpath?: string; css?: string; text?: string };
 const names = new Map<unknown, string>(Object.entries(SELECTORS).map(([name, specs]) => [specs, name]));
 
 // A TikTok Studio upload page as the posting steps see it: what is on screen, what was typed, what was clicked.
-function studio(options: { absent?: string[]; processedAfter?: number; loginPage?: boolean; mentionBox?: boolean; productRows?: number; titleLength?: number } = {}) {
+function studio(options: { aiLabel?: 'off' | 'missing'; absent?: string[]; processedAfter?: number; loginPage?: boolean; mentionBox?: boolean; productRows?: number; titleLength?: number } = {}) {
   let clock = 0;
   let typed = '';
   let caption = '';
   let selected = false;
   let polls = 0;
   let last = '';
+  let aiOn = options.aiLabel !== 'off';
   const clicks: string[] = [];
   const keys: string[] = [];
   const files: string[] = [];
@@ -26,19 +27,21 @@ function studio(options: { absent?: string[]; processedAfter?: number; loginPage
       if (options.absent?.includes(name)) return null;
       if (name === 'processed' && polls++ < (options.processedAfter ?? 0)) return null;
       if (name === 'mentionBox' && !options.mentionBox) return null;
-      if (['posted', 'discardDraft', 'contentChecksCancel', 'joyrideSkip', 'gotIt', 'splitWindowNotNow', 'cookieBanner', 'postNow'].includes(name)) return null;
+      if (name === 'aiLabelTurnOn' && aiOn) return null;
+      if (['scheduleAllow', 'showMore', 'posted', 'discardDraft', 'contentChecksCancel', 'joyrideSkip', 'gotIt', 'splitWindowNotNow', 'cookieBanner', 'postNow'].includes(name)) return null;
       last = name;
       return rect(name === 'visibility' ? 'Everyone' : '');
     },
     async evaluate(expression: string) {
       if (expression === CHECK_LOGIN) return !!options.loginPage;
       if (expression === CHECK_CAPTCHA || expression === CHECK_RATE_LIMIT) return false;
+      if (expression === AI_LABEL) { if (options.aiLabel === 'missing') return null; last = 'ai_switch'; return { on: aiOn, x: 600, y: 700, w: 30, h: 16 }; }
       if (expression === READ_CAPTION) { caption = typed; return typed; }
       if (expression === PRODUCT_TITLE) { if (!options.titleLength) return null; last = 'product_title'; return { length: options.titleLength, limit: 30, x: 500, y: 400, w: 300, h: 36 }; }
       if (expression.startsWith(PICK_PRODUCT)) { last = 'product_row'; return (options.productRows ?? 1) ? { rows: 1, x: 300, y: 200, w: 16, h: 16 } : { rows: 0 }; }
       return null;
     },
-    async clickAt() { clicks.push(last); },
+    async clickAt() { clicks.push(last); if (last === 'aiLabelTurnOn') aiOn = true; },
     async press(key: string) { keys.push(key); if (key === 'Backspace' && selected) { typed = ''; selected = false; } if (key === 'Enter') typed += '\n'; },
     async selectAll() { selected = true; },
     async typeChar(ch: string) { typed += ch; },
@@ -222,4 +225,66 @@ test('an unsaved earlier upload ("Continue editing?" banner, then "Discard this 
   };
   await runPost(page, { videoPath: '/tmp/v.mp4', caption: CAPTION, privacy: 'public' });
   assert.deepEqual(order.slice(0, 3), ['discard', 'discard', 'upload']);
+});
+
+test('the product photo becomes the cover: Edit cover, Upload cover, the photo, Confirm; the post goes on', async () => {
+  const run = studio();
+  let dialog = false;
+  const order: string[] = [];
+  const results: string[] = [];
+  const page = { ...run.page,
+    async find(specs: Spec[]) {
+      if (specs === SELECTORS.editCover) return dialog ? null : { x: 10, y: 10, w: 80, h: 30, text: 'Edit cover', disabled: false, name: 'editCover' };
+      if (specs === SELECTORS.coverDialog) return dialog ? { x: 0, y: 0, w: 600, h: 600, text: '', disabled: false } : null;
+      if (specs === SELECTORS.coverUploadTab) return dialog ? { x: 20, y: 20, w: 80, h: 30, text: 'Upload cover', disabled: false, name: 'coverUploadTab' } : null;
+      if (specs === SELECTORS.coverConfirm) return dialog ? { x: 30, y: 30, w: 80, h: 30, text: 'Confirm', disabled: false, name: 'coverConfirm' } : null;
+      return run.page.find(specs);
+    },
+    async clickAt(x: number, y: number) {
+      if (x === 10 && y === 10 && !dialog) { order.push('editCover'); dialog = true; return; }
+      if (dialog && x === 20 && y === 20) { order.push('upload_tab'); return; }
+      if (dialog && x === 30 && y === 30) { order.push('confirm'); dialog = false; return; }
+      return (run.page.clickAt as (...a: unknown[]) => Promise<void>)(x, y);
+    },
+    async setFile(specs: Spec[], path: string) { order.push(specs === SELECTORS.coverFileInput ? 'cover:' + path : 'video:' + path); return true; },
+  };
+  await runPost(page, { videoPath: '/tmp/v.mp4', coverPath: '/tmp/v-cover.jpg', onCover: (result: string) => { results.push(result); }, caption: CAPTION, privacy: 'public' });
+  assert.deepEqual(order, ['video:/tmp/v.mp4', 'editCover', 'upload_tab', 'cover:/tmp/v-cover.jpg', 'confirm']);
+  assert.deepEqual(results, ['set']);
+  assert.equal(run.clicks.at(-1), 'post');
+});
+
+test('"AI-generated content" is always turned on before Post (Turn on in its dialog); without it nothing is posted', async () => {
+  const run = studio({ aiLabel: 'off' });
+  await runPost(run.page, { videoPath: '/tmp/v.mp4', caption: CAPTION, privacy: 'public' });
+  const at = run.clicks.indexOf('ai_switch');
+  assert.ok(at >= 0 && run.clicks.indexOf('aiLabelTurnOn') > at && run.clicks.indexOf('post') > at, run.clicks.join(','));
+  assert.ok(SELECTORS.aiLabelTurnOn.every(spec => spec.xpath?.includes("not(contains(., 'automatic content checks'))")), 'never the content-checks "Turn on"');
+
+  const missing = studio({ aiLabel: 'missing' });
+  await assert.rejects(runPost(missing.page, { videoPath: '/tmp/v.mp4', caption: CAPTION, privacy: 'public' }),
+    (error: unknown) => error instanceof PostError && error.code === 'ai_label_not_set');
+  assert.ok(!missing.clicks.includes('post'));
+});
+
+test('the product dialog\'s Next and Add are only the popup\'s own buttons on top, never the form\'s "+ Add" behind it', () => {
+  for (const name of ['next', 'add', 'scheduleAllow', 'aiLabelTurnOn'] as const)
+    assert.ok((SELECTORS[name] as { top?: boolean }[]).every(spec => spec.top === true), name);
+  assert.ok(!(SELECTORS.add as { text?: string }[]).some(spec => spec.text), 'no bare "Add" text: the form has one too');
+});
+
+test('a cover dialog that cannot be found or confirmed never stops the post', async () => {
+  const run = studio({ absent: ['editCover'] });
+  const results: string[] = [];
+  await runPost(run.page, { videoPath: '/tmp/v.mp4', coverPath: '/tmp/c.jpg', onCover: (result: string) => { results.push(result); }, caption: CAPTION, privacy: 'public' });
+  assert.deepEqual(results, ['edit_cover']);
+  assert.equal(run.clicks.at(-1), 'post');
+
+  // The dialog opens but Confirm never appears: it is closed with Cancel, and the post still goes out.
+  const stuck = studio({ absent: ['coverConfirm'] });
+  const seen: string[] = [];
+  await runPost(stuck.page, { videoPath: '/tmp/v.mp4', coverPath: '/tmp/c.jpg', onCover: (result: string) => { seen.push(result); }, caption: CAPTION, privacy: 'public' });
+  assert.deepEqual(seen, ['cover_confirm']);
+  assert.ok(stuck.clicks.includes('coverCancel'));
+  assert.equal(stuck.clicks.at(-1), 'post');
 });

@@ -83,6 +83,20 @@ test('the face of the reference comes first; a worn fashion product replaces onl
   assert.equal(wornSlot('kecantikan', 'Serum Wajah'), undefined);
 });
 
+test('the product photo, read as words, decides what the worn or shown product looks like (not the reference clothes)', () => {
+  const productLook = 'A long purple gamis with a black floral print, long sleeves, a front zip for nursing and a matte flowing fabric.';
+  const gamis = buildScenes({ ...base, title: 'Gamis Busui', persona: 'AFFILIATOR', product: { name: 'Gamis Busui by Hafsha Fashion', knowledge: '', look: productLook } }, { duration: 15, look });
+  for (const scene of gamis.scenes as { prompt: string }[]) {
+    assert.match(scene.prompt, /it looks like this: A long purple gamis with a black floral print/);
+    assert.match(scene.prompt, /the clothes in the reference are NOT worn/);
+    assert.match(scene.prompt, /never the colours of the reference image's clothes/);
+  }
+  const tumbler = buildScenes({ ...base, title: 'Tumbler', persona: 'SELLER', product: { name: 'Tumbler Stainless', look: 'A matte sage green steel tumbler with a bamboo lid.' } }, { duration: 15, look });
+  assert.match(tumbler.scenes[0].prompt as string, /THE PRODUCT: Tumbler( Stainless)? looks exactly like this, the same in every clip: A matte sage green steel tumbler with a bamboo lid\./);
+  const none = buildScenes({ ...base, title: 'Tumbler', persona: 'SELLER', product: { name: 'Tumbler Stainless' } }, { duration: 15, look });
+  assert.doesNotMatch(none.scenes[0].prompt as string, /THE PRODUCT:/);
+});
+
 test('a culinary review of a drink is sipped and "seger"; food is bitten', () => {
   const food = { price: 8000, outlet: 'Warung Bu Sri', location: 'Pasar Gede', highlight: '' };
   const drink = foodScript({ persona: 'UMKM_OFFLINE', title: 'Es Dawet Ayu', product: { name: 'Es Dawet Ayu' }, food })!;

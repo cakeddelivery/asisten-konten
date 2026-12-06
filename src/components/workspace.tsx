@@ -1,5 +1,6 @@
 'use client';
 import { refreshPush } from '@/lib/push-client';
+import { RemoteScreen } from './remote-screen';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
@@ -68,7 +69,7 @@ const navItems: Record<string, NavItem> = {
   branding: { href: '/dashboard/branding', label: 'Branding Asiko', hint: 'Produk dan materi promosi Asiko', icon: Megaphone },
   // The connector's Chrome window, live (VPS or PC): posting progress, TikTok Studio and Flow, without going through
   // the Flow account list first.
-  screen: { href: '/dashboard/layar', label: 'Layar connector', short: 'Layar', hint: 'Lihat dan kendalikan Chrome connector', icon: Monitor },
+  layar: { href: '/dashboard/layar', label: 'Layar connector', short: 'Layar', hint: 'Lihat dan kendalikan Chrome connector', icon: Monitor },
   more: { href: '/dashboard/more', label: 'Lainnya', hint: 'Semua menu', icon: LayoutGrid },
 };
 const sideGroups = [
@@ -77,7 +78,7 @@ const sideGroups = [
   { label: 'Alat', ids: ['character', 'visual'] },
   { label: 'Akun', ids: ['settings'] },
 ];
-const adminGroup = { label: 'Super admin', ids: ['screen', 'users', 'reports', 'branding'] };
+const adminGroup = { label: 'Super admin', ids: ['layar', 'users', 'reports', 'branding'] };
 const bottomIds = ['overview', 'review', 'brief', 'schedule', 'more'];
 const moreIds = ['content', 'catalog', 'character', 'affiliate', 'billing', 'visual', 'settings'];
 const adminIds = adminGroup.ids;
@@ -90,6 +91,7 @@ const sectionHints: Record<string, string> = {
   character: 'Satu karakter yang sama di setiap video Anda.', users: 'Lihat data pengguna, beri akses, dan atur paket.',
   reports: 'Pendapatan, pengeluaran, dan laba bersih Asiko.', branding: 'Produk dan materi promosi untuk akun TikTok Asiko.',
   settings: 'Akun TikTok, produksi, Google Flow, dan profil bisnis.', more: 'Semua menu Asiko ada di sini.',
+  layar: 'Jendela Chrome connector secara langsung: posting TikTok, login TikTok dan Google Flow.',
 };
 const shortTime = new Intl.DateTimeFormat('id-ID', {weekday:'short', hour:'2-digit', minute:'2-digit', timeZone:'Asia/Jakarta'});
 const wib = new Intl.DateTimeFormat('id-ID', {dateStyle:'medium', timeStyle:'short', timeZone:'Asia/Jakarta'});
@@ -104,8 +106,10 @@ const tiktokLabels = {
   unavailable: 'Status tidak dapat dibaca',
 };
 
-export function Workspace({section, privateMode, admin = true, viewer, flowPilot, flowConnectHref, tiktok, tiktokAccount, tiktokAccountId, tiktokAccounts, tiktokSetup, tiktokResult}: {
+export function Workspace({section, privateMode, admin = true, viewer, flowPilot, flowConnectHref, tiktok, tiktokAccount, tiktokAccountId, tiktokAccounts, tiktokSetup, tiktokResult, screen}: {
   section: string;
+  // Layar connector: the machine and the guide (login TikTok / Flow) asked for in the link.
+  screen?: { machine?: string; guide?: 'tiktok' | 'flow' };
   privateMode: boolean;
   admin?: boolean;
   viewer?: Viewer;
@@ -661,6 +665,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           <p className="compact-help">Referral, komisi, dan pencairan nyata memerlukan akun produksi.</p></section>}
         {section==='character'&&<CharacterPage profileName={demo.profile.name} ops={ops} plan={planId} voice={demo.profile.voice ?? 'female'} characterName={demo.profile.characterName ?? ''} production={ops}
           save={value=>save({...demo,profile:{...demo.profile,voice:value.voice,characterName:value.characterName}})}/>}
+        {section==='layar'&&superAdmin&&privateMode&&<RemoteScreen embedded initialMachine={screen?.machine} guide={screen?.guide}/>}
         {section==='users'&&superAdmin&&<AdminUsers/>}
         {section==='reports'&&superAdmin&&<AdminReports/>}
         {section==='branding'&&superAdmin&&<BrandingKit persona={demo.profile.persona} products={demo.products ?? []} save={async (items: Product[])=>save({...demo,products:[...(demo.products??[]).filter(item=>!items.some((next: Product)=>next.id===item.id)),...items]})}/>}
@@ -754,39 +759,52 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
         </div>}
       </>}
       {draft&&demo&&<Modal title={draft.brief.title} onClose={()=>{setActiveDraft(undefined);setNotice('');setManualCopy(undefined)}} wide>
-        <p><Link className="text-link" href="/dashboard/review" onClick={()=>setActiveDraft(undefined)}>Buka Ruang Tinjau <ArrowUpRight size={16} aria-hidden="true"/></Link></p>
-        <Storyboard draftId={draft.id} version={JSON.stringify([draft.brief,draft.product?.id,draft.direction?.lines,draft.tiktokAccountId])} fallback={<div className="draft-preview"><h3>Ringkasan brief · {draft.brief.duration} detik</h3><ol><li>Hook · Perkenalkan {draft.brief.title} dengan gaya {draft.brief.tone.toLowerCase()}.</li><li>Isi · Sampaikan tujuan “{draft.brief.goal}” kepada {draft.brief.audience}.</li><li>Penutup · Arahkan penonton ke {draft.brief.cta}.</li></ol><p>Batasan · {draft.brief.restrictions}</p><p className="compact-help">Storyboard lengkap muncul di sini setelah draft tersimpan di dashboard produksi.</p></div>}/>
-        {draft.product&&<div className="draft-preview"><strong>{draft.product.name}</strong><p>{draft.product.knowledge}</p>{draft.product.shopId&&<p>ID TikTok Shop · {draft.product.shopId}</p>}{draft.product.target&&safeTarget(draft.product.target,draft.product.persona)&&<a className="text-link" href={draft.product.target} target="_blank" rel="noreferrer">Buka tujuan CTA <ArrowUpRight size={15}/></a>}</div>}
-        <form className="form-grid" onSubmit={event=>{
-          event.preventDefault();
-          linkProduct(draft,String(new FormData(event.currentTarget).get('product')??''));
-        }}>
-          <label>Entri katalog<select key={draft.product?.id??'none'} name="product" defaultValue={draft.product?.id??''}>
-            <option value="">Tanpa entri katalog</option>
-            {draft.product&&!products.some(item=>item.id===draft.product?.id)&&<option value={draft.product.id} disabled>{draft.product.name} · tersimpan di draft</option>}
-            {products.filter(item=>item.persona===draft.brief.persona).map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
-          </select></label>
-          <button className="btn btn-outline">Simpan tautan katalog</button>
-        </form>
-        <form className="form-grid" onSubmit={storeSchedule}>
-          <label className="full">Caption<textarea value={caption} maxLength={1800} required onChange={event=>setCaption(event.target.value)}/></label>
-          <button type="button" className="btn btn-outline" onClick={async ()=>{
-            if (!cleanCaption(caption)) return setNotice('Caption tidak boleh kosong.');
-            if (await save({...demo,drafts:demo.drafts.map(item=>item.id===draft.id?{...item,caption:cleanCaption(caption)}:item)})) { setCaption(cleanCaption(caption)); setNotice('Caption tersimpan.'); }
-          }}>Simpan caption</button>
-          <button type="button" className="btn btn-outline" disabled={!cleanCaption(caption)}
-            onClick={() => void copyDraftText(cleanCaption(caption), 'Caption')}>Salin caption</button>
-          <button type="button" className="btn btn-outline"
-            onClick={() => void copyDraftText(videoPrompt(draft), 'Prompt video')}>Salin prompt video</button>
-          <a className="btn btn-outline" href="https://labs.google/fx/tools/flow" target="_blank" rel="noopener noreferrer">Buka Google Flow</a>
-          {(()=>{const food=foodPlanOf(draft);return food?<p className="full">Review kuliner · hook + 8 shot dalam 3 scene, {food.clips} klip Omni Flash 1.2 (satu per shot), sekitar {food.duration} detik sebelum dipangkas; estimasi {food.credits} kredit Flow. Harga diucapkan, logat {DIALECTS[(demo.profile.dialect ?? 'netral') as keyof typeof DIALECTS]}. Teks hook, subtitle, banner ajakan, dan backsound ditambahkan di server.</p>:null;})()}
-          {!foodPlanOf(draft)&&<p className="full">Pilih Omni Flash 1.2 di Flow. Video {draft.brief.duration} detik dirender dalam {flowMaxClips} klip paling banyak (3 sambungan), masing-masing 3–10 detik, dengan resolusi {draft.brief.resolution ?? '720p'}; estimasi {flowCreditEstimate(draft.brief.duration, draft.brief.resolution ?? '720p')} kredit Flow. Hook tampil di detik pertama.</p>}
-          {draft.scheduledAt?<p className="full">Terjadwal · {wib.format(new Date(draft.scheduledAt))} WIB</p>:<>
-            <p className="full">Pilih jadwal dalam WIB.</p><Field label="Tanggal" name="date" type="date"/><Field label="Jam" name="time" type="time"/><button className="btn btn-dark" type="submit">Simpan jadwal</button>
-          </>}
-          {manualCopy && <label className="full">{manualCopy.label}<textarea readOnly value={manualCopy.value} onFocus={event => event.target.select()}/></label>}
-          {notice&&<p className="full work-notice" role="status">{notice}</p>}
-        </form>
+        <div className="draft-top"><span className="compact-help">{draft.brief.duration} detik · {labels[draft.brief.persona] ?? draft.brief.persona}{draft.scheduledAt ? ' · terjadwal ' + wib.format(new Date(draft.scheduledAt)) + ' WIB' : ' · belum dijadwalkan'}</span>
+          <Link className="text-link" href="/dashboard/review" onClick={()=>setActiveDraft(undefined)}>Buka Ruang Tinjau <ArrowUpRight size={16} aria-hidden="true"/></Link></div>
+        <section className="draft-section"><h3>1. Naskah per adegan</h3>
+          <Storyboard draftId={draft.id} version={JSON.stringify([draft.brief,draft.product?.id,draft.direction?.lines,draft.tiktokAccountId])} fallback={<div className="draft-preview"><h3>Ringkasan brief · {draft.brief.duration} detik</h3><ol><li>Hook · Perkenalkan {draft.brief.title} dengan gaya {draft.brief.tone.toLowerCase()}.</li><li>Isi · Sampaikan tujuan “{draft.brief.goal}” kepada {draft.brief.audience}.</li><li>Penutup · Arahkan penonton ke {draft.brief.cta}.</li></ol><p>Batasan · {draft.brief.restrictions}</p><p className="compact-help">Storyboard lengkap muncul di sini setelah draft tersimpan di dashboard produksi.</p></div>}/>
+        </section>
+        <section className="draft-section"><h3>2. Produk di video</h3>
+          {draft.product?<div className="draft-product"><strong>{draft.product.name}</strong>{draft.product.knowledge&&<p className="draft-clamp">{draft.product.knowledge}</p>}
+            <div className="draft-meta">{draft.product.shopId&&<span>ID TikTok Shop · {draft.product.shopId}</span>}{draft.product.target&&safeTarget(draft.product.target,draft.product.persona)&&<a className="text-link" href={draft.product.target} target="_blank" rel="noreferrer">Buka tujuan CTA <ArrowUpRight size={15}/></a>}</div></div>
+            :<p className="compact-help">Belum ada produk. Pilih dari katalog agar video dan keranjang kuning memakai produk yang benar.</p>}
+          <form className="draft-inline" onSubmit={event=>{
+            event.preventDefault();
+            linkProduct(draft,String(new FormData(event.currentTarget).get('product')??''));
+          }}>
+            <label>Ganti produk<select key={draft.product?.id??'none'} name="product" defaultValue={draft.product?.id??''}>
+              <option value="">Tanpa produk</option>
+              {draft.product&&!products.some(item=>item.id===draft.product?.id)&&<option value={draft.product.id} disabled>{draft.product.name} · tersimpan di draft</option>}
+              {products.filter(item=>item.persona===draft.brief.persona).map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
+            </select></label>
+            <button className="btn btn-outline">Simpan produk</button>
+          </form>
+        </section>
+        <section className="draft-section"><h3>3. Caption</h3>
+          <textarea className="draft-caption" aria-label="Caption" value={caption} maxLength={1800} required onChange={event=>setCaption(event.target.value)}/>
+          <div className="draft-actions"><span className="compact-help">{cleanCaption(caption).length}/1800 karakter</span>
+            <button type="button" className="btn btn-outline btn-small" disabled={!cleanCaption(caption)}
+              onClick={() => void copyDraftText(cleanCaption(caption), 'Caption')}><Copy size={15}/> Salin</button>
+            <button type="button" className="btn btn-dark btn-small" onClick={async ()=>{
+              if (!cleanCaption(caption)) return setNotice('Caption tidak boleh kosong.');
+              if (await save({...demo,drafts:demo.drafts.map(item=>item.id===draft.id?{...item,caption:cleanCaption(caption)}:item)})) { setCaption(cleanCaption(caption)); setNotice('Caption tersimpan.'); }
+            }}>Simpan caption</button></div>
+        </section>
+        <section className="draft-section"><h3>4. Jadwal posting</h3>
+          {draft.scheduledAt?<p>Terjadwal · <b>{wib.format(new Date(draft.scheduledAt))} WIB</b>. Video dibuat dan diposting otomatis.</p>:
+          <form className="draft-inline" onSubmit={storeSchedule}>
+            <Field label="Tanggal (WIB)" name="date" type="date"/><Field label="Jam (WIB)" name="time" type="time"/><button className="btn btn-dark" type="submit">Simpan jadwal</button>
+          </form>}
+        </section>
+        <details className="draft-section draft-manual"><summary>Buat video manual di Google Flow (opsional)</summary>
+          {(()=>{const food=foodPlanOf(draft);return food?<p>Review kuliner · hook + 8 shot dalam 3 scene, {food.clips} klip Omni Flash 1.2 (satu per shot), sekitar {food.duration} detik sebelum dipangkas; estimasi {food.credits} kredit Flow. Harga diucapkan, logat {DIALECTS[(demo.profile.dialect ?? 'netral') as keyof typeof DIALECTS]}. Teks hook, subtitle, banner ajakan, dan backsound ditambahkan di server.</p>:null;})()}
+          {!foodPlanOf(draft)&&<p>Pilih Omni Flash 1.2 di Flow. Video {draft.brief.duration} detik dirender dalam {flowMaxClips} klip paling banyak (3 sambungan), masing-masing 3–10 detik, dengan resolusi {draft.brief.resolution ?? '720p'}; estimasi {flowCreditEstimate(draft.brief.duration, draft.brief.resolution ?? '720p')} kredit Flow. Hook tampil di detik pertama.</p>}
+          <div className="draft-actions"><button type="button" className="btn btn-outline btn-small"
+            onClick={() => void copyDraftText(videoPrompt(draft), 'Prompt video')}><Copy size={15}/> Salin prompt video</button>
+          <a className="btn btn-outline btn-small" href="https://labs.google/fx/tools/flow" target="_blank" rel="noopener noreferrer">Buka Google Flow <ArrowUpRight size={15}/></a></div>
+        </details>
+        {manualCopy && <label className="draft-section">{manualCopy.label}<textarea readOnly value={manualCopy.value} onFocus={event => event.target.select()}/></label>}
+        {notice&&<p className="work-notice" role="status">{notice}</p>}
       </Modal>}
       {calendarDraft&&<Modal title={calendarDraft.brief.title} onClose={()=>{if(calendarVideo?.url)URL.revokeObjectURL(calendarVideo.url);setCalendarVideo(undefined);setCalendarDraft(undefined);}} wide><div className="result">{(()=>{const onTikTok=queueOf.get(calendarDraft.id)?.reason==='tiktok_scheduled';const finished=!onTikTok&&['ready','posting','posted','post_failed'].includes(queueOf.get(calendarDraft.id)?.state??'');const shown=calendarVideo?.id===calendarDraft.id?calendarVideo:undefined;return <div className="calendar-video"><VideoThumb draftId={calendarDraft.id} title={calendarDraft.brief.title} productId={calendarDraft.product?.id} duration={calendarDraft.brief.duration+' dtk'} playable={finished&&!shown?.url} onPlay={finished?()=>void playCalendarVideo(calendarDraft.id):undefined} video={shown?.url}/>
           {finished&&!shown?.url&&<button type="button" className="btn btn-outline btn-small" disabled={!!shown&&!shown.error} onClick={()=>void playCalendarVideo(calendarDraft.id)}>{shown&&!shown.error?'Memuat video…':'Putar video'}</button>}

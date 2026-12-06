@@ -271,8 +271,8 @@ button.thumb:hover .thumb-play{transform:scale(1.08)}
 .form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
 .form-grid .full,.form-grid>details,.form-grid>p{grid-column:1/-1}
 .form-grid label,.account-switcher,.filter{display:grid;gap:6px;font-size:13.5px;font-weight:600;color:var(--text)}
-.form-grid :is(input,textarea,select),.account-switcher select,.filter select{width:100%;min-width:0;min-height:44px;padding:10px 12px;background:var(--surface);color:var(--text);border:1px solid var(--line-strong);border-radius:12px;transition:border-color .2s var(--ease),box-shadow .2s var(--ease)}
-.form-grid :is(input,textarea,select):focus,.account-switcher select:focus{outline:none;border-color:var(--orange);box-shadow:0 0 0 4px color-mix(in srgb,var(--orange) 22%,transparent)}
+.form-grid :is(input,textarea,select),.draft-section :is(input,textarea,select),.account-switcher select,.filter select{width:100%;min-width:0;min-height:44px;padding:10px 12px;background:var(--surface);color:var(--text);border:1px solid var(--line-strong);border-radius:12px;transition:border-color .2s var(--ease),box-shadow .2s var(--ease)}
+.form-grid :is(input,textarea,select):focus,.draft-section :is(input,textarea,select):focus,.account-switcher select:focus{outline:none;border-color:var(--orange);box-shadow:0 0 0 4px color-mix(in srgb,var(--orange) 22%,transparent)}
 .form-grid input[type=file]{padding:8px}
 .form-grid textarea{min-height:110px;resize:vertical}
 .form-grid button{justify-self:start}
@@ -1124,6 +1124,8 @@ button.status-chip{cursor:pointer;color:inherit;font-family:inherit}
 .pc-push{display:grid;gap:6px;padding:10px 12px;border-radius:14px;background:var(--surface);border:1px solid var(--line)}
 .pc-push b{display:flex;align-items:center;gap:6px;font-size:13px}
 .pc-push .compact-help{margin:0}
+.pc-push-devices{margin:0;padding-inline-start:18px;font-size:12.5px;color:var(--muted);display:grid;gap:2px}
+.pc-push-devices b{display:inline;font-size:12.5px;color:var(--text)}
 .pc-push-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .trend-list{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .trend-chip{display:inline-flex;gap:6px;align-items:baseline;max-width:100%}
@@ -1293,3 +1295,23 @@ button.status-chip{cursor:pointer;color:inherit;font-family:inherit}
 .subtitle-sample-caption::before{content:'';display:block;width:60%;height:9px;margin-bottom:3px;border-radius:2px;background:rgba(255,206,0,.85)}
 .subtitle-sample-icons{position:absolute;right:4px;bottom:28%;width:11px;height:38%;background:radial-gradient(circle,rgba(255,255,255,.75) 40%,transparent 42%) 0 0/11px 20%}
 @media (max-width:480px){.subtitle-option{grid-template-columns:1fr}.subtitle-sample{width:84px}}
+.screen-embedded{max-width:none;margin:0}
+.screen-embedded .screen-head{justify-content:space-between}
+/* Draft popup: four numbered parts, then the optional manual Flow tools. */
+.draft-top{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:4px}
+.draft-section{border-top:1px solid var(--line);padding-top:14px;margin-top:14px;display:grid;gap:10px}
+.draft-section>h3{font-size:15px;margin:0}
+.draft-section .draft-preview{margin-bottom:0}
+.draft-product{padding:12px 14px;background:var(--surface-2);border-radius:12px;display:grid;gap:4px}
+.draft-product p{margin:0}
+.draft-clamp{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;color:var(--muted);font-size:14px}
+.draft-meta{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;color:var(--muted)}
+.draft-inline{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end}
+.draft-inline label{flex:1 1 200px;display:grid;gap:6px}
+.draft-inline .btn{flex:0 0 auto}
+.draft-caption{width:100%;min-height:150px;resize:vertical}
+.draft-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:flex-end}
+.draft-actions .compact-help{margin-right:auto}
+.draft-manual summary{cursor:pointer;font-weight:600}
+.draft-manual p{margin:0;font-size:14px;color:var(--muted)}
+.draft-manual[open]{gap:10px}

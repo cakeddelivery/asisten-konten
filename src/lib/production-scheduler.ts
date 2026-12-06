@@ -312,8 +312,11 @@ export async function browserPostPlan(draftId: string | null | undefined, fetche
   const current = profile?.shopAnchor ? liveProduct(data, draft) : undefined;
   const productId = current ? await productShopId(current, fetcher) : '';
   const product = current ? { id: productId || undefined, name: current.name } : undefined;
+  // The cover of the video is the first photo (Menu Produk) of the very product tagged in its yellow cart, or of the
+  // draft's product when no cart is tagged.
+  const coverProductId = (current ?? liveProduct(data, draft))?.id;
   // A video scheduled by hand without a draft (Pengaturan lanjutan) is a test: only the owner sees it.
-  return { privacy: !draft ? 'private' as const : profile?.browserPrivacy ?? 'public', product, title: draft?.brief.title };
+  return { privacy: !draft ? 'private' as const : profile?.browserPrivacy ?? 'public', product, title: draft?.brief.title, coverProductId };
 }
 
 // WHERE THE OPEN PROFILE'S VIDEOS ARE POSTED, as the dashboard tells the owner. Posting goes through the TikTok

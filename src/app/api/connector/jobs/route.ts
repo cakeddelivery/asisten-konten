@@ -5,7 +5,7 @@ import {
   claimConnectorJob, completeConnectorJob, createConnectorJob, ensureConnectorJob, failConnectorJob,
   getConnectorJob, heartbeatConnectorJob, listConnectorJobs, recordBilling, recordConnectorStatus,
 } from '@/lib/connector-jobs';
-import { briefForDraft, durationForDraft, productionConfigForDraft, resolutionForDraft } from '@/lib/connector-deliver';
+import { briefForDraft, durationForDraft, productionConfigForDraft, readyProductLook, resolutionForDraft } from '@/lib/connector-deliver';
 import { flowClipDurations, flowCreditEstimate } from '@/lib/domain';
 import { foodPlan } from '@/lib/food-plan';
 import { claimCharacterJob, failCharacterJob, finishCharacterJob } from '@/lib/character-jobs';
@@ -13,6 +13,7 @@ import { browserAccountId, recordBrowserAccounts, validUsername } from '@/lib/br
 import { adoptBrowserAccount } from '@/lib/tiktok';
 import { claimBrowserPost, finishBrowserPost } from '@/lib/tiktok-direct-queue';
 import { browserPostPlan } from '@/lib/production-scheduler';
+import { coverPhoto } from '@/lib/product-look';
 
 const requestSchema = z.strictObject({
   draftId: z.uuid(),
@@ -59,12 +60,15 @@ export async function POST(request: Request) {
     const a = action.data;
     if (a.action === 'ensure_daily') {
       const jobs = a.draftIds.map(draftId => ensureConnectorJob(draftId, a.duration, a.resolution, a.profileIds));
+      // Read each product photo ahead of the render (in the background), so the claim does not wait for Gemini.
+      for (const draftId of a.draftIds) void readyProductLook(draftId, 60_000);
       return Response.json({jobs},{headers:privateHeaders});
     }
     if(a.action==='get_brief'){
       const job=getConnectorJob(a.id);if(!job)return Response.json({code:'not_found'},{status:404,headers:privateHeaders});
       const info=productionConfigForDraft(job.draftId);if(!info)return Response.json({code:'draft_not_found'},{status:404,headers:privateHeaders});
       if(!info.draft.scheduledAt)return Response.json({code:'draft_not_scheduled'},{status:409,headers:privateHeaders});
+      await readyProductLook(job.draftId);
       return Response.json({...job,brief:briefForDraft(job.draftId),duration:durationForDraft(job.draftId)??job.duration,resolution:resolutionForDraft(job.draftId)??job.resolution},{headers:privateHeaders});
     }
     if (a.action === 'claim') {
@@ -73,6 +77,7 @@ export async function POST(request: Request) {
       // The draft's own length and resolution win: they may have been changed after the job was queued.
       const job = claimed ? { ...claimed, duration: durationForDraft(claimed.draftId) ?? claimed.duration, resolution: resolutionForDraft(claimed.draftId) ?? claimed.resolution } : undefined;
       // The brief is attached so the connector can write the prompt; it is read from the stored draft.
+      if (job) await readyProductLook(job.draftId);
       const brief = job ? briefForDraft(job.draftId) : undefined;
       const resolution = job?.resolution === '360p' ? '360p' : '720p';
       // A culinary review has its own nine shots, so its credits come from that plan, not from the chosen length.
@@ -97,7 +102,9 @@ export async function POST(request: Request) {
       const post = claimBrowserPost(a.usernames.filter(validUsername).map(browserAccountId));
       if (!post) return Response.json({ code: 'no_job' }, { headers: privateHeaders });
       const plan = await browserPostPlan(post.draftId);
-      return Response.json({ ...post, username: post.account.slice('browser:'.length), privacy: plan.privacy, product: plan.product, title: plan.title }, { headers: privateHeaders });
+      // `cover`: the product has a photo in Menu Produk, fetched from /api/connector/post-cover for the video's cover.
+      const cover = !!plan.coverProductId && !!coverPhoto(plan.coverProductId);
+      return Response.json({ ...post, username: post.account.slice('browser:'.length), privacy: plan.privacy, product: plan.product, title: plan.title, cover }, { headers: privateHeaders });
     }
     if (a.action === 'finish_post') {
       const ok = finishBrowserPost(a.id, a.ok ? { ok: true, url: a.url && /^https:\/\/www\.tiktok\.com\//.test(a.url) ? a.url : undefined, scheduled: a.scheduled === true }

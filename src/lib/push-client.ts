@@ -71,7 +71,20 @@ export async function refreshPush() {
   await enablePush().catch(() => undefined);
 }
 
-export async function sendTestPush() {
-  const response = await fetch('/api/notifications/push', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ test: true }) });
-  return response.ok;
+export type PushDevice = { name: string; status: string; at: number; mine: boolean };
+async function myEndpoint() {
+  const registration = await registerWorker();
+  return (await registration?.pushManager.getSubscription().catch(() => null))?.endpoint;
+}
+// "Kirim tes": to this device only, so what the owner sees (or does not) is about the device in their hand.
+export async function sendTestPush(): Promise<{ sent: boolean; status: string }> {
+  const endpoint = await myEndpoint();
+  const response = await fetch('/api/notifications/push', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ test: true, endpoint }) });
+  const value = await response.json().catch(() => undefined) as { sent?: number; devices?: { status: string }[] } | undefined;
+  return { sent: response.ok && !!value?.sent, status: value?.devices?.[0]?.status ?? (value ? 'none' : 'network') };
+}
+export async function pushDeviceList(): Promise<PushDevice[]> {
+  const endpoint = await myEndpoint();
+  const value = await fetch(`/api/notifications/push${endpoint ? `?endpoint=${encodeURIComponent(endpoint)}` : ''}`, { cache: 'no-store' }).then(r => r.ok ? r.json() : undefined).catch(() => undefined);
+  return Array.isArray(value?.list) ? value.list : [];
 }

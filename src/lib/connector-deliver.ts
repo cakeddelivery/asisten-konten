@@ -15,6 +15,7 @@ import { activeCharacter, characterImage } from './characters';
 import { checkFoodClips, qcNote, type QcAsk, type QcResult, type QcSummary } from './food-qc';
 import { profileForDraft } from './profiles';
 import { activeBackground, mediaImage, productPhotos } from './media';
+import { ensureProductLook, productLook } from './product-look';
 import { foodPlan } from './food-plan';
 import { assembleFoodReview, type FoodInserts } from './food-edit';
 import { burnSubtitles } from './video-subtitles';
@@ -110,7 +111,10 @@ export function briefForDraft(draftId: string) {
     const { draft, profile } = value ?? {};
     return draft ? { title: draft.brief.title, goal: draft.brief.goal, audience: draft.brief.audience,
       tone: draft.brief.tone, persona: draft.brief.persona, restrictions: draft.brief.restrictions, cta: draft.brief.cta,
-      ...castFor(profile), product: draft.product ? {name:draft.product.name,knowledge:draft.product.knowledge,category:draft.product.category} : undefined,
+      ...castFor(profile), product: draft.product ? {name:draft.product.name,knowledge:draft.product.knowledge,category:draft.product.category,
+        // What the product looks like, read from its first photo in Menu Produk (lib/product-look): Flow never sees
+        // that photo, only these words, so without them it shows a product of its own.
+        ...(productLook(draft.product.id) ? { look: productLook(draft.product.id) } : {})} : undefined,
       // What KIND of product (drink, food, fashion, service…) decides its words and actions; the draft id keeps the
       // template choices stable for this video and different from the next one (connector/product-lexicon.mjs).
       category: draft.product?.category || profile?.category, seed: draftId,
@@ -120,6 +124,12 @@ export function briefForDraft(draftId: string) {
       ...(draft.brief.persona === 'UMKM_OFFLINE' && draft.product?.food ? { food: draft.product.food, dialect: profile?.dialect } : {}),
       direction: draft.direction, ...scriptOptions(value) } : undefined;
   } catch { return undefined; }
+}
+// Makes sure the draft's product has its written look before the brief is sent (at most `timeoutMs`; the video is
+// made without it when Gemini is not connected or too slow, and the look is kept for the next video).
+export async function readyProductLook(draftId: string, timeoutMs = 10_000) {
+  try { const id = readWorkspace(draftId)?.draft?.product?.id; return id ? await ensureProductLook(id, ADMIN_SPACE, timeoutMs) : ''; }
+  catch { return ''; }
 }
 // Produksi akun's script options for the draft's TikTok account: the greeting and the comment question.
 function scriptOptions(value: ReturnType<typeof readWorkspace>) {
