@@ -1344,3 +1344,5 @@ button.status-chip{cursor:pointer;color:inherit;font-family:inherit}
 .photo-grid li.is-chosen{outline:3px solid var(--ok);outline-offset:-3px}
 .photo-grid li.is-left-out img{opacity:.35;filter:grayscale(1)}
 @media (max-width:560px){.product-link-row{flex-direction:column}}
+.product-link-error{display:grid;gap:10px;justify-items:start}
+.product-link-error p{margin:0}

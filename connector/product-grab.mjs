@@ -56,7 +56,10 @@ export const GRAB = `(() => {
   }
   const body = (document.body && document.body.innerText) || '';
   const lower = body.toLowerCase();
-  const captcha = !!document.querySelector('#captcha-verify-container, .captcha_verify_container, [id*="captcha" i] iframe') || /verify to continue|drag the slider|geser untuk|verifikasi untuk melanjutkan/.test(lower);
+  // A verification (puzzle) shown INSTEAD of the product: what gave it away, or ''.
+  const box = document.querySelector('#captcha-verify-container, .captcha_verify_container, #captcha_container, [class*="captcha-verify" i]');
+  const words = /drag the slider|verify to continue|geser slider|geser untuk menyelesaikan|verifikasi untuk melanjutkan|selesaikan teka-teki|i'm not a robot|saya bukan robot/.exec(lower);
+  const captcha = box ? 'elemen ' + (box.id || box.className || box.tagName).toString().slice(0, 40) : words ? 'teks "' + words[0] + '"' : '';
   return { url: location.href, ready: document.readyState, meta, jsonLd, dom: { name, description, price }, ids, images: images.slice(0, 30), text: body.slice(0, 6000), captcha };
 })()`;
 
@@ -159,13 +162,18 @@ async function connect(wsUrl) {
 const devtools = (port, path) => fetch(`http://127.0.0.1:${port}${path}`, { signal: AbortSignal.timeout(5000) });
 
 // Opens `link` in a background tab of the window on `port`, reads it and closes the tab: { ok, page } or { ok:false, code }.
+// A page that asked for a verification is left open (in the background), so the owner can solve it in Layar
+// connector (its tab shows above the screen there); it is closed when the next link is read.
+let held = null;
+const named = page => !!(page && (page.jsonLd?.length || page.dom?.name || page.meta?.["og:title"]));
 export async function readProductPage(port, link, { waitMs = 35_000 } = {}) {
   if (!shopLink(link)) return { ok: false, code: "not_shop_link" };
   const version = await devtools(port, "/json/version").then(r => r.json()).catch(() => null);
   if (!version?.webSocketDebuggerUrl) return { ok: false, code: "chrome_unreachable" };
   const browser = await connect(version.webSocketDebuggerUrl).catch(() => null);
   if (!browser) return { ok: false, code: "chrome_unreachable" };
-  let targetId, tab;
+  if (held) { await browser.call("Target.closeTarget", { targetId: held }).catch(() => {}); held = null; }
+  let targetId, tab, keep = false;
   try {
     ({ targetId } = await browser.call("Target.createTarget", { url: "about:blank", background: true }));
     tab = await connect(`ws://127.0.0.1:${port}/devtools/page/${targetId}`);
@@ -176,24 +184,27 @@ export async function readProductPage(port, link, { waitMs = 35_000 } = {}) {
       return result?.value;
     };
     const until = Date.now() + waitMs;
-    let page = null, settled = 0;
+    let page = null, settled = 0, captcha = "";
     while (Date.now() < until) {
       await sleep(2000);
       page = await evaluate().catch(() => page);
       if (!page) continue;
-      if (page.captcha) return { ok: false, code: "captcha" };
+      // A puzzle can show for a moment while the page checks the browser; it only counts while no product shows.
+      captcha = page.captcha && !named(page) ? page.captcha : "";
       if (/^chrome-error:/.test(page.url)) return { ok: false, code: "page_error" };
       if (!shopLink(page.url) && !/^about:/.test(page.url)) return { ok: false, code: "not_shop_link" };
       // Read once more after the page looked complete, for the gallery that loads after the name.
       if (readable(page) && page.ready === "complete" && ++settled >= 2) break;
     }
-    if (!page || !readable(page)) return { ok: false, code: page?.dom?.name || page?.meta?.["og:title"] ? "no_photo" : "not_product", ...(page ? { page } : {}) };
+    if (captcha) { keep = true; held = targetId; return { ok: false, code: "captcha", detail: captcha }; }
+    // A product without photos is still worth filling in: the owner adds the photos.
+    if (!named(page)) return { ok: false, code: "not_product" };
     return { ok: true, page };
   } catch (error) {
     return { ok: false, code: "page_error", detail: String(error?.message ?? error).slice(0, 80) };
   } finally {
     tab?.close();
-    if (targetId) await browser.call("Target.closeTarget", { targetId }).catch(() => {});
+    if (targetId && !keep) await browser.call("Target.closeTarget", { targetId }).catch(() => {});
     browser.close();
   }
 }
@@ -219,7 +230,7 @@ export function createProductGrab({ server, auth, window, log = () => {}, fetchI
         log(`Produk terbaca: ${String(page.dom?.name || page.meta?.["og:title"] || "").slice(0, 60)} (${found.length} foto).`);
       } else {
         answer = { ok: false, code: read1.code };
-        log("Produk dari tautan tidak terbaca: " + read1.code);
+        log("Produk dari tautan tidak terbaca: " + read1.code + (read1.detail ? ` (${read1.detail})` : "") + (read1.code === "captcha" ? ". Tab-nya dibiarkan terbuka: selesaikan di Layar connector." : ""));
       }
     }
     await call("/api/connector/grab", { method: "POST", body: JSON.stringify({ id: request.id, ...answer }), signal: AbortSignal.timeout(120_000) }).catch(() => {});
