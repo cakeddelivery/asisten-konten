@@ -31,7 +31,7 @@ export const KINDS = {
       proof: ['Nambah lagi, ah.', 'Habis, bersih!', 'Bikin nagih.'],
       showcase: ['Ini dia, {p}.', 'Wajib cicip, {p}.'],
     },
-    hooks: { UMKM_OFFLINE: ['{p}? Wajib cicip!', '{p}, juara banget!'], SELLER: ['Ini {p}. Cicipin!', '{p}, gurih parah!'], AFFILIATOR: ['Tunggu! {p} beda.', '{p} ini nagih!'] },
+    hooks: { UMKM_OFFLINE: ['{p}? Wajib cicip!', '{p}, juara banget!'], SELLER: ['Ini {p}. Cicipin!', '{p}, gurih parah!'], AFFILIATOR: ['{p} ini nagih!', 'Cobain {p} ini!', 'Spill {p} favoritku!', 'Tunggu! {p} beda.'] },
     act: {
       hook: 'sets {product} down on the table toward the lens with a satisfying clink, steam rising',
       tryIt: '{subject} takes a real bite of {product}, chews, and reacts honestly with a pleased nod.',
@@ -66,7 +66,7 @@ export const KINDS = {
       proof: ['Seruput lagi, ah.', 'Habis sekali teguk!', 'Bikin nagih.'],
       showcase: ['Ini dia, {p}.', 'Wajib coba, {p}.'],
     },
-    hooks: { UMKM_OFFLINE: ['{p}? Seger parah!', 'Haus? Coba {p}!'], SELLER: ['Ini {p}. Seger!', 'Haus? Ada {p}!'], AFFILIATOR: ['Tunggu! {p} beda.', '{p} ini nagih!'] },
+    hooks: { UMKM_OFFLINE: ['{p}? Seger parah!', 'Haus? Coba {p}!'], SELLER: ['Ini {p}. Seger!', 'Haus? Ada {p}!'], AFFILIATOR: ['{p} ini nagih!', 'Cobain {p} ini!', 'Haus? Cobain {p}!', 'Tunggu! {p} beda.'] },
     act: {
       hook: 'puts the cold cup of {product} down toward the lens, ice rattling and condensation on the glass',
       tryIt: '{subject} takes a slow sip of {product} from the cup or straw and reacts honestly, refreshed.',
@@ -101,7 +101,10 @@ export const KINDS = {
       proof: ['Lihat bedanya.', 'Kulitnya kelihatan segar.', 'Tahan seharian.'],
       showcase: ['Ini dia, {p}.', 'Andalanku, {p}.'],
     },
-    hooks: {},
+    hooks: {
+      AFFILIATOR: ['Spill {p} andalanku!', 'Cobain {p} ini!', 'Lagi cari {p}?', 'Rutinku pakai {p}!'],
+      SELLER: ['Lagi cari {p}?', 'Lihat {p} ini!', 'Kenalan sama {p}!'],
+    },
     act: {
       tryIt: '{subject} applies a little {product} to the back of {possessive} hand or cheek, blends it in, and shows the result to the lens.',
       actOut: '{subject} opens {product} and shows its texture on a fingertip, close to the lens.',
@@ -123,7 +126,10 @@ export const KINDS = {
       proof: ['Dipakai seharian, nyaman.', 'Gampang dipadukan.', 'Nggak gampang kusut.'],
       showcase: ['Ini dia, {p}.', 'Outfit andalan, {p}.'],
     },
-    hooks: {},
+    hooks: {
+      AFFILIATOR: ['Spill {p} favoritku!', 'OOTD pakai {p}!', 'Lagi cari {p}?', 'Cobain {p} ini!', '{p}, cakep banget!', 'Nemu {p} kece!'],
+      SELLER: ['{p}, baru datang!', 'Lagi cari {p}?', 'Lihat {p} ini!', '{p}, modelnya cakep!'],
+    },
     act: {
       tryIt: '{subject} holds {product} against {possessive} body or wears it, turns once to show how it falls, and reacts honestly.',
       actOut: '{subject} shows the fabric, the stitching and the inside of {product} up close to the lens.',
@@ -316,8 +322,23 @@ const GENERIC_LINES = {
   showcase: ['Ini dia, {p}.'],
 };
 const GENERIC_CTA = {
-  'Keranjang kuning': ['Cek keranjang kuning ya.', 'Klik keranjang kuning, ya.'],
+  'Keranjang kuning': ['Cek keranjang kuning ya.', 'Klik keranjang kuning, ya.', 'Ada di keranjang kuning!', 'Checkout di keranjang kuning!', 'Langsung klik keranjang kuning!'],
   WhatsApp: ['Chat WhatsApp di bawah.'], Website: ['Info lengkap di website ya.'],
+  'Lokasi outlet': ['Lokasi di bawah, mampir!'], Reservasi: ['Reservasi lewat link bawah.'],
+};
+// Hooks for any product, per persona, when the kind has none of its own. At most two words besides the product's
+// short name (itself at most two words), so a hook is said in under two seconds; none claims something unknown
+// ("baru buka", "diskon").
+const GENERIC_HOOKS = {
+  AFFILIATOR: ['Spill {p} favoritku!', 'Cobain {p} ini!', 'Lagi cari {p}?', 'Nemu {p} keren!', 'Stop scroll! {p}!', 'Tunggu! {p} beda.'],
+  SELLER: ['Ini {p}. Dengerin!', 'Lagi cari {p}?', 'Lihat {p} ini!', 'Kenalan sama {p}!', '{p}, cek dulu!'],
+  SERVICE: ['Bantu kamu, sekarang.', 'Ribet? Serahkan kami.', 'Butuh {p}? Sini!'],
+  UMKM_OFFLINE: ['{p}? Mampir sini!', 'Lagi cari {p}?', 'Ada {p} di sini!', 'Kenalan sama {p}!'],
+};
+// Short words for the 8 s video, which says every line in at most four words.
+const SHORT_CTA = {
+  'Keranjang kuning': ['Cek keranjang kuning ya.', 'Klik keranjang kuning, ya.', 'Ada di keranjang kuning!', 'Checkout di keranjang kuning!'],
+  WhatsApp: ['Chat WhatsApp di bawah.', 'Pesan lewat WhatsApp, ya.'], Website: ['Cek website kami, ya.'],
   'Lokasi outlet': ['Lokasi di bawah, mampir!'], Reservasi: ['Reservasi lewat link bawah.'],
 };
 const GENERIC_CAPTION = {
@@ -387,7 +408,66 @@ export function beatLine(kind, beat, product, seed) {
 }
 export function hookLine(kind, persona, product, seed) {
   const own = kindOf(kind).hooks?.[persona];
-  return own?.length ? fill(pick(own, seed, 'hook'), product) : undefined;
+  const list = own?.length ? own : GENERIC_HOOKS[persona] ?? GENERIC_HOOKS.SELLER;
+  return fill(pick(list, seed, 'hook'), product);
+}
+export function shortCtaLine(cta, seed) {
+  return pick(SHORT_CTA[cta] ?? SHORT_CTA['Keranjang kuning'], seed, 'cta');
+}
+
+// WHAT THE PRODUCT IS WORTH, in its own facts. Lines of at most four words, each said only when the product's name
+// or description (product knowledge) states that fact: the material, a feature, a certificate. Nothing is added
+// that the seller did not write. A negated fact ("tidak busui friendly") is skipped.
+const FACTS = [
+  [/\b(rayon|viscose)\b/i, 'Bahannya rayon, adem.'],
+  [/\b(katun|cotton)\b/i, 'Bahannya katun, adem.'],
+  [/\blinen\b/i, 'Bahannya linen, adem.'],
+  [/\bvoal\b/i, 'Bahannya voal, adem.'],
+  [/\bair ?flow\b/i, 'Bahan airflow, adem.'],
+  [/\bcrinkle\b/i, 'Bahan crinkle, anti kusut.'],
+  [/\bceruti\b/i, 'Bahan ceruti, jatuhnya cantik.'],
+  [/\b(wolfis|wolvis|wollpeach)\b/i, 'Bahannya wolfis, adem.'],
+  [/\bjersey\b/i, 'Bahannya jersey, melar.'],
+  [/\bsatin\b/i, 'Bahan satin, kilaunya cantik.'],
+  [/\b(moscrepe|moss ?crepe)\b/i, 'Bahan moscrepe, jatuhnya cantik.'],
+  [/\btoyobo\b/i, 'Bahannya toyobo, adem.'],
+  [/\bbusui\b/i, 'Busui friendly, praktis!'],
+  [/\bwudh?u\b/i, 'Wudhu friendly, praktis!'],
+  [/\b(tidak|nggak|gak|anti) ?(me)?nerawang\b/i, 'Nggak nerawang, aman!'],
+  [/\b(anti ?kusut|tidak (mudah |gampang )?kusut)\b/i, 'Anti kusut, praktis!'],
+  [/\ball ?size\b/i, 'All size, pas!'],
+  [/\b(jumbo|big ?size|xxl)\b/i, 'Ada ukuran jumbo!'],
+  [/\boversize\b/i, 'Modelnya oversize, santai!'],
+  [/\b(layer|lapis|tumpuk)\b/i, 'Modelnya berlapis, elegan!'],
+  [/\b(saku|kantong|kantung)\b/i, 'Ada sakunya, praktis!'],
+  [/\b(resleting|ritsleting|zipper|sleting)\b/i, 'Ada resletingnya, praktis!'],
+  [/\bbpom\b/i, 'Sudah terdaftar BPOM.'],
+  [/\bhalal\b/i, 'Sudah bersertifikat halal.'],
+  [/\bniacinamide\b/i, 'Ada niacinamide-nya!'],
+  [/\bspf ?\d+/i, 'Ada SPF-nya, lho!'],
+  [/\bnon[- ]?comedogenic\b/i, 'Non-comedogenic, lho!'],
+  [/\btanpa pengawet\b/i, 'Tanpa pengawet, lho!'],
+  [/\bhomemade\b/i, 'Homemade, bikin sendiri!'],
+  [/\bgula aren\b/i, 'Pakai gula aren!'],
+  [/\bgaransi\b/i, 'Ada garansinya, tenang!'],
+  [/\b(waterproof|anti air|tahan air)\b/i, 'Tahan air, lho!'],
+  [/\b(lipat|foldable)\b/i, 'Bisa dilipat, praktis!'],
+  [/\b(rechargeable|bisa dicas)\b/i, 'Bisa dicas, praktis!'],
+  [/\bstainless\b/i, 'Bahannya stainless, awet.'],
+  [/\b(tahan panas|panas (dan |& |\/ ?)?dingin)\b/i, 'Tahan panas dan dingin!'],
+  [/\banti ?bocor\b/i, 'Anti bocor, aman!'],
+];
+// A fact written in the negative ("tidak busui", "belum BPOM") is not a selling point.
+const NEGATED = /\b(tidak|bukan|belum|nggak|gak|non|tanpa)\s*$/i;
+export function valueLines(name = '', knowledge = '') {
+  const text = `${name} . ${String(knowledge ?? '').slice(0, 1500)}`;
+  const lines = [];
+  for (const [pattern, line] of FACTS) {
+    const match = pattern.exec(text);
+    if (!match || NEGATED.test(text.slice(Math.max(0, match.index - 10), match.index))) continue;
+    if (!lines.includes(line)) lines.push(line);
+  }
+  return lines;
 }
 // What the presenter does in a beat, for this kind (English, for the video model), or undefined for the default.
 export function beatAction(kind, beat, c, product) {

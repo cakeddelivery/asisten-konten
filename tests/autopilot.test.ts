@@ -113,10 +113,13 @@ test('three videos of the same product are three different videos, also without 
   assert.equal(new Set(prompts).size, 3, 'another script for Flow each time');
   // The spoken lines really reach the script (they fit the timeline), and the call to action stays.
   drafts.forEach((draft, index) => assert.ok(prompts[index].includes(draft.direction!.lines[0]), 'line used: ' + draft.direction!.lines[0]));
-  assert.ok(prompts.every(prompt => prompt.includes('Cek keranjang kuning ya.')));
-  // A 10-second video uses the angle's first line too.
+  assert.ok(prompts.every(prompt => /keranjang kuning/i.test(prompt)));
+  // A 10-second video has one beat between hook and call to action: it says a fact of the product (here: rayon,
+  // jumbo, tidak menerawang), and the angle's line when the product has none.
   const short = buildScenes({ ...drafts[0].brief, duration: '10', direction: { lines: [AUTOPILOT_ANGLES[2].lines[0]], product_notes: '' } }, { duration: 10 });
-  assert.ok(JSON.stringify(short.scenes).includes(AUTOPILOT_ANGLES[2].lines[0]));
+  assert.match(JSON.stringify(short.speech), /Bahannya rayon, adem\.|Ada ukuran jumbo!|Nggak nerawang, aman!/);
+  const plain = buildScenes({ ...drafts[0].brief, product: { name: 'Mukena Safwah', knowledge: '' }, duration: '10', direction: { lines: [AUTOPILOT_ANGLES[2].lines[0]], product_notes: '' } }, { duration: 10 });
+  assert.ok(JSON.stringify(plain.scenes).includes(AUTOPILOT_ANGLES[2].lines[0]));
 });
 
 test('drafts written before angles, still waiting to render, are rewritten so they differ', async () => {

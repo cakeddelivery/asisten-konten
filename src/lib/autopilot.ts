@@ -45,7 +45,7 @@ export const AUTOPILOT_ANGLES: { goal: string; lines: string[] }[] = [
   { goal: 'lihat detail dan kualitasnya dari dekat', lines: ['Lihat detailnya, rapi.', 'Aslinya lebih cantik.', 'Kualitasnya kerasa banget.', 'Sesuai foto, beneran.', 'Rapi sampai ujung.', 'Nggak nyesel deh.'] },
   { goal: 'nyaman dan praktis untuk sehari-hari', lines: ['Praktis, nggak ribet.', 'Tiap hari aku pakai.', 'Nyaman banget, serius.', 'Favorit aku sekarang.', 'Awet, sudah kebukti.', 'Pas buat sehari-hari.'] },
   { goal: 'ide hadiah yang berguna untuk orang tersayang', lines: ['Ibu pasti suka.', 'Cocok banget buat hadiah.', 'Berguna setiap hari.', 'Hadiah yang kepakai.', 'Bikin orang senang.', 'Langsung kasih aja.'] },
-  { goal: 'alasan banyak orang memilih yang ini', lines: ['Ini alasannya laris.', 'Banyak yang beli lagi.', 'Kualitasnya bikin balik.', 'Pantas jadi favorit.', 'Coba sendiri deh.', 'Aku juga ketagihan.'] },
+  { goal: 'alasan banyak orang memilih yang ini', lines: ['Ini alasan aku pilih.', 'Detailnya bikin yakin.', 'Kualitasnya bikin balik.', 'Pantas jadi favorit.', 'Coba sendiri deh.', 'Aku juga ketagihan.'] },
   { goal: 'jawaban untuk pertanyaan yang sering ditanyakan pembeli', lines: ['Sesuai foto kok.', 'Banyak yang nanya ini.', 'Jawabannya: iya, bagus.', 'Gampang dirawat juga.', 'Aman buat dipakai.', 'Udah, jangan ragu.'] },
   { goal: 'sebelum beli, lihat dulu cara pakainya', lines: ['Cara pakainya gampang.', 'Lihat, begini saja.', 'Nggak pakai ribet.', 'Hasilnya langsung kelihatan.', 'Semua bisa kok.', 'Simpel banget, kan?'] },
 ];

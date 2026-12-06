@@ -3,7 +3,7 @@ import { refreshPush } from '@/lib/push-client';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowUpRight, BadgePercent, BarChart3, CalendarDays, ChevronLeft, ChevronRight, Clapperboard, Copy, FileText, House, Images, LayoutGrid, LogOut, Megaphone, Network, Package, Plus, Settings, Sparkles, UserRound, UsersRound, Wallet, type LucideIcon } from 'lucide-react';
+import { ArrowUpRight, BadgePercent, BarChart3, CalendarDays, ChevronLeft, ChevronRight, Clapperboard, Copy, FileText, House, Images, LayoutGrid, LogOut, Megaphone, Monitor, Network, Package, Plus, Settings, Sparkles, UserRound, UsersRound, Wallet, type LucideIcon } from 'lucide-react';
 import { id } from '@/locales/id';
 import { DIALECTS, isKuliner } from '@/lib/food';
 import { foodPlan } from '@/lib/food-plan';
@@ -65,6 +65,9 @@ const navItems: Record<string, NavItem> = {
   users: { href: '/dashboard/users', label: 'Pengguna', hint: 'Akses, paket, dan data pengguna', icon: UsersRound },
   reports: { href: '/dashboard/reports', label: 'Laporan', hint: 'Pendapatan dan pengeluaran', icon: BarChart3 },
   branding: { href: '/dashboard/branding', label: 'Branding Asiko', hint: 'Produk dan materi promosi Asiko', icon: Megaphone },
+  // The connector's Chrome window, live (VPS or PC): posting progress, TikTok Studio and Flow, without going through
+  // the Flow account list first.
+  screen: { href: '/dashboard/layar', label: 'Layar connector', short: 'Layar', hint: 'Lihat dan kendalikan Chrome connector', icon: Monitor },
   more: { href: '/dashboard/more', label: 'Lainnya', hint: 'Semua menu', icon: LayoutGrid },
 };
 const sideGroups = [
@@ -73,7 +76,7 @@ const sideGroups = [
   { label: 'Alat', ids: ['character', 'visual'] },
   { label: 'Akun', ids: ['settings'] },
 ];
-const adminGroup = { label: 'Super admin', ids: ['users', 'reports', 'branding'] };
+const adminGroup = { label: 'Super admin', ids: ['screen', 'users', 'reports', 'branding'] };
 const bottomIds = ['overview', 'review', 'brief', 'schedule', 'more'];
 const moreIds = ['content', 'catalog', 'character', 'affiliate', 'billing', 'visual', 'settings'];
 const adminIds = adminGroup.ids;

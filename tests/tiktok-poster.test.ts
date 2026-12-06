@@ -205,3 +205,21 @@ test('a tagged product is recognised on the post without the old chip class (Tik
   assert.deepEqual(productWords('AG - Jisoo Blazer [Tanpa Inner] Wanita'), ['jisoo', 'blazer', 'tanpa', 'inner']);
   assert.equal(anchorAttached(undefined, null), false);
 });
+
+test('an unsaved earlier upload ("Continue editing?" banner, then "Discard this video?") is discarded before the new upload', async () => {
+  // The banner is matched outside a dialog too (TikTok Studio, December 2026).
+  assert.ok(SELECTORS.discardDraft.some(spec => spec.xpath?.includes('Continue editing') && !spec.xpath.startsWith("//div[@role='dialog'")));
+  const run = studio();
+  let shown = 2;
+  const order: string[] = [];
+  const page = { ...run.page,
+    async find(specs: Spec[]) {
+      if (specs === SELECTORS.discardDraft) return shown > 0 ? { x: 40, y: 36, w: 60, h: 21, text: 'Discard', disabled: false } : null;
+      return run.page.find(specs);
+    },
+    async clickAt(...args: unknown[]) { if (shown > 0) { shown--; order.push('discard'); return; } return (run.page.clickAt as (...a: unknown[]) => Promise<void>)(...args); },
+    async setFile(specs: Spec[], path: string) { order.push('upload'); return run.page.setFile(specs, path); },
+  };
+  await runPost(page, { videoPath: '/tmp/v.mp4', caption: CAPTION, privacy: 'public' });
+  assert.deepEqual(order.slice(0, 3), ['discard', 'discard', 'upload']);
+});
