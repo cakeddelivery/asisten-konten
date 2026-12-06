@@ -10,7 +10,7 @@ import { directPostCreator } from './tiktok-direct-post';
 import { enqueueDirectJob } from './tiktok-direct-queue';
 import { moveLateDraft } from './production-scheduler';
 import { workspaceSchema } from './workspace-data';
-import { nextRecommendedSlot } from './domain';
+import { nextRecommendedSlot, type FlowDuration } from './domain';
 import { activeCharacter, characterImage } from './characters';
 import { checkFoodClips, qcNote, type QcAsk, type QcResult, type QcSummary } from './food-qc';
 import { profileForDraft } from './profiles';
@@ -77,7 +77,7 @@ export function prepareDraftForProduction(draftId:string,accountId:string) {
     const data=workspaceSchema.parse(JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)),decipher.final()]).toString('utf8')));
     const draft=data.drafts.find(item=>item.id===draftId);if(!draft)throw new DeliveryError('draft_not_found',404);
     const profiles=[...(data.productionProfiles??[])];let profile=profiles.find(item=>item.accountId===accountId);
-    if(!profile){profile={accountId,videosPerDay:1,duration:(draft.brief.duration as '10'|'15'|'20'|'25'|'30'),resolution:draft.brief.resolution??'720p',recommendedTimes:['19:00'],enabled:true};profiles.push(profile);}
+    if(!profile){profile={accountId,videosPerDay:1,duration:(draft.brief.duration as FlowDuration),resolution:draft.brief.resolution??'720p',recommendedTimes:['19:00'],enabled:true};profiles.push(profile);}
     if(!draft.scheduledAt)draft.scheduledAt=nextRecommendedSlot(Date.now(),profile.recommendedTimes,data.drafts.flatMap(item=>item.scheduledAt?[item.scheduledAt]:[]));
     const payloadData=workspaceSchema.parse({...data,productionProfiles:profiles});
     const iv=randomBytes(12);const cipher=createCipheriv('aes-256-gcm',Buffer.from(process.env.ASKO_STORAGE_KEY!,'hex'),iv);const encrypted=Buffer.concat([cipher.update(JSON.stringify(payloadData),'utf8'),cipher.final()]);const payload=Buffer.concat([iv,cipher.getAuthTag(),encrypted]);

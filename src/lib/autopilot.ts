@@ -75,7 +75,7 @@ export function goalOf(slot: Pick<AutopilotSlot, 'angle' | 'product'>) {
 }
 // Spoken lines without the AI: as many as the video has beats between its hook and its call to action (the
 // renderer fills beats in order, so one more would replace the call to action).
-const middleBeats: Record<string, number> = { '10': 1, '15': 2, '20': 3, '25': 4, '30': 6 };
+const middleBeats: Record<string, number> = { '8': 1, '10': 1, '15': 2, '20': 3, '25': 4, '30': 6 };
 export function templateDirection(slot: AutopilotSlot) {
   // Lines that name a use ("pakai") fit goods only; food, drinks and services keep the renderer's own lines, which
   // are written for their kind (connector/product-lexicon.mjs). A line that does not fit the kind is left out.

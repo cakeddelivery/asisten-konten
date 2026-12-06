@@ -2,8 +2,9 @@ export const personaCTAs: Record<string, string[]> = {
   AFFILIATOR: ['Keranjang kuning'], SELLER: ['Keranjang kuning'], SERVICE: ['WhatsApp', 'Website'], UMKM_OFFLINE: ['Lokasi outlet', 'WhatsApp', 'Reservasi'],
 };
 // Total video length, in seconds. Each is told in Flow clips of 3-10 s, cut where a sentence has ended, with at
-// most 3 joins. 8 s is not on offer: the shortest script does not fit in 8 s without cutting a line off.
-export const flowClipDurations = ['10', '15', '20', '25', '30'] as const;
+// most 3 joins. 8 s is one clip of three short lines (at most four words each), the cheapest video: 24 credits.
+export const flowClipDurations = ['8', '10', '15', '20', '25', '30'] as const;
+export type FlowDuration = typeof flowClipDurations[number];
 export const defaultFlowDuration = '10';
 export const flowMaxClipSeconds = 10;
 // The most clips one video is cut into. The real count follows the script and is decided when the prompt is written.
@@ -18,6 +19,10 @@ export function flowCreditEstimate(duration: string, resolution: FlowResolution)
   if (!flowClipDurations.some(value => value === duration)) return 0;
   const seconds = Number(duration);
   return resolution === '720p' ? seconds * 3 : seconds;
+}
+// The choice as the user reads it: the length and what it costs, so the cheapest one is easy to spot.
+export function durationLabel(duration: string, resolution: FlowResolution) {
+  return `${duration} detik · ${flowCreditEstimate(duration, resolution)} kredit${duration === flowClipDurations[0] ? ' (paling hemat)' : ''}`;
 }
 // Posting times (WIB) suggested for a number of videos a day: evening first, the busiest time on TikTok in
 // Indonesia, then spread over the day. Every account can change them in Produksi akun.
@@ -50,7 +55,7 @@ export function validateBrief(brief: Brief, used: number, quota: number): string
   if (Object.values(brief).some(value => !value.trim())) return 'Lengkapi semua bagian briefing terlebih dahulu.';
   if (!personaCTAs[brief.persona]?.includes(brief.cta)) return 'CTA tidak sesuai dengan persona profil Anda.';
   if (used >= quota) return 'Kuota video paket Anda sudah habis. Pilih paket lain untuk melanjutkan.';
-  if (!flowClipDurations.some(duration => duration === brief.duration)) return 'Pilih durasi 10, 15, 20, 25, atau 30 detik.';
+  if (!flowClipDurations.some(duration => duration === brief.duration)) return 'Pilih durasi 8, 10, 15, 20, 25, atau 30 detik.';
   return null;
 }
 export function validateSchedule(date: string, scheduled: string[], now = Date.now(), contentId?: string): string | null {

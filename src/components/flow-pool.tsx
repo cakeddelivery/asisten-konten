@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import type { WorkspaceData } from '@/lib/workspace-data';
-import { cleanTimes, flowClipDurations, flowCreditEstimate, flowMaxClips, recommendedTimes, type FlowResolution } from '@/lib/domain';
+import { cleanTimes, defaultFlowDuration, durationLabel, flowClipDurations, type FlowDuration, flowCreditEstimate, flowMaxClips, recommendedTimes, type FlowResolution } from '@/lib/domain';
 
 type Accounts = NonNullable<WorkspaceData['flowAccounts']>;
 const numbers = new Intl.NumberFormat('id-ID');
@@ -22,7 +22,7 @@ export function FlowPool({ accounts, live, busy, connectHref, save, productionPr
   const [clipsPerVideo, setClipsPerVideo] = useState(1);
   const [creditsPerClip, setCreditsPerClip] = useState(30);
   // The length and resolution the plan is costed for. The estimate follows the choice at once.
-  const [duration, setDuration] = useState<string>(flowClipDurations[0]);
+  const [duration, setDuration] = useState<string>(defaultFlowDuration);
   const [resolution, setResolution] = useState<FlowResolution>('720p');
   const estimate = { total: flowCreditEstimate(duration, resolution) };
   const total = accounts.reduce((sum, account) => sum + account.credits, 0);
@@ -81,7 +81,7 @@ export function FlowPool({ accounts, live, busy, connectHref, save, productionPr
       <details><summary>Perbarui saldo manual</summary><p className="compact-help">Gunakan hanya jika connector tidak dapat membaca saldo otomatis.</p><form className="form-grid" onSubmit={update}><label>Email Google<input name="email" type="email" maxLength={254} required/></label><label>Saldo kredit<input name="credits" type="number" min={0} max={1_000_000} step={1} required/></label><button className="btn btn-outline" disabled={busy}>Simpan saldo</button></form></details>
     </details>}
     <details className="flow-profile-spec"><summary>Rincian estimasi kredit</summary>
-      <div className="form-grid"><label>Durasi<select value={duration} onChange={event=>setDuration(event.target.value)}>{flowClipDurations.map(seconds=><option key={seconds} value={seconds}>{seconds} detik</option>)}</select></label><label>Resolusi<select value={resolution} onChange={event=>setResolution(event.target.value==='360p'?'360p':'720p')}><option>720p</option><option>360p</option></select></label></div>
+      <div className="form-grid"><label>Durasi<select value={duration} onChange={event=>setDuration(event.target.value)}>{flowClipDurations.map(seconds=><option key={seconds} value={seconds}>{durationLabel(seconds,resolution)}</option>)}</select></label><label>Resolusi<select value={resolution} onChange={event=>setResolution(event.target.value==='360p'?'360p':'720p')}><option>720p</option><option>360p</option></select></label></div>
       <p>Estimasi satu video: <b>{numbers.format(estimate.total)} kredit</b> · Maks. {flowMaxClips} klip. Quote Flow saat render menjadi biaya final.</p>
       <div className="form-grid"><label>Video per bulan<input type="number" min={1} max={400} value={monthlyVideos} onChange={event=>setMonthlyVideos(Math.min(400,Math.max(1,Math.trunc(Number(event.target.value)))))}/></label><label>Klip per video<select value={clipsPerVideo} onChange={event=>setClipsPerVideo(Number(event.target.value))}><option value={1}>1</option><option value={2}>2</option><option value={3}>3</option></select></label><label>Kredit per klip<input type="number" min={1} max={1_000_000} value={creditsPerClip} onChange={event=>setCreditsPerClip(Math.min(1_000_000,Math.max(1,Math.trunc(Number(event.target.value)))))}/></label></div>
       <p>{numbers.format(requiredCredits)} kredit/bulan · saldo pool mendanai sekitar {numbers.format(supportedVideos)} video lengkap.</p>
@@ -99,7 +99,7 @@ export function TikTokProductionProfile({accountId,current,save,shopCreators=[],
   const [privacy,setPrivacy]=useState<'public'|'friends'|'private'>(current?.browserPrivacy??'public');
   const [shopAnchor,setShopAnchor]=useState(current?.shopAnchor??false);
   const [shopCreatorId,setShopCreatorId]=useState(current?.shopCreatorId??shopCreators.find(item=>item.canPost)?.openId??'');
-  const [quantity,setQuantity]=useState<1|3|5|10>(current?.videosPerDay??1); const [duration,setDuration]=useState<'10'|'15'|'20'|'25'|'30'>(current?.duration??'20'); const [resolution,setResolution]=useState<FlowResolution>(current?.resolution??'720p'); const [enabled,setEnabled]=useState(current?.enabled??true); const [autopilot,setAutopilot]=useState(current?.autopilot??false);
+  const [quantity,setQuantity]=useState<1|3|5|10>(current?.videosPerDay??1); const [duration,setDuration]=useState<FlowDuration>(current?.duration??'20'); const [resolution,setResolution]=useState<FlowResolution>(current?.resolution??'720p'); const [enabled,setEnabled]=useState(current?.enabled??true); const [autopilot,setAutopilot]=useState(current?.autopilot??false);
   // Posting times (WIB): one per video a day. They start as Asiko's suggestion and can be changed freely.
   const [times,setTimes]=useState<string[]>(()=>current?.recommendedTimes?.length===(current?.videosPerDay??1)?[...current!.recommendedTimes]:recommendedTimes(current?.videosPerDay??1));
   const [notice,setNotice]=useState('');
@@ -115,7 +115,7 @@ export function TikTokProductionProfile({accountId,current,save,shopCreators=[],
   }
   return <div className="form-grid">
     <label>Video per hari<select value={quantity} onChange={e=>changeQuantity(Number(e.target.value) as 1|3|5|10)}>{[1,3,5,10].map(x=><option key={x} value={x}>{x}</option>)}</select></label>
-    <label>Durasi<select value={duration} onChange={e=>setDuration(e.target.value as '10'|'15'|'20'|'25'|'30')}>{flowClipDurations.map(x=><option key={x} value={x}>{x} detik</option>)}</select></label>
+    <label>Durasi<select value={duration} onChange={e=>setDuration(e.target.value as FlowDuration)}>{flowClipDurations.map(x=><option key={x} value={x}>{durationLabel(x,resolution)}</option>)}</select></label>
     <label>Resolusi<select value={resolution} onChange={e=>setResolution(e.target.value as FlowResolution)}><option value="360p">360p</option><option value="720p">720p</option></select></label>
     <label className="check-field"><input type="checkbox" checked={enabled} onChange={e=>setEnabled(e.target.checked)}/> Produksi otomatis aktif</label>
     <fieldset className="full autopilot"><legend>Autopilot</legend>

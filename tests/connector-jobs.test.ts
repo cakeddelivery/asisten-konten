@@ -59,7 +59,7 @@ test('the route persists jobs, gates them behind the owner password, and reports
   assert.equal((await post({ action: 'fail', id: job.id, code: '' }, auth)).status, 400, 'an error code is required');
   assert.equal((await post({ draftId: 'not-a-uuid', duration: 10, resolution: '720p', profileIds: ['a'] }, auth)).status, 400);
   // A length that is not on offer is refused before it reaches the queue.
-  for (const duration of [4, 6, 8, 9, 12, 60, 8.5]) {
+  for (const duration of [4, 6, 7, 9, 12, 60, 8.5]) {
     assert.equal((await post({ draftId, duration, resolution: '720p', profileIds: ['a'] }, auth)).status, 400, 'duration ' + duration);
   }
   assert.equal((await post({ action: 'complete', id: job.id }, auth)).status, 200);

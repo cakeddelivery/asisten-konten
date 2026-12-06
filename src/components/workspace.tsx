@@ -7,7 +7,7 @@ import { ArrowUpRight, BadgePercent, BarChart3, CalendarDays, ChevronLeft, Chevr
 import { id } from '@/locales/id';
 import { DIALECTS, isKuliner } from '@/lib/food';
 import { foodPlan } from '@/lib/food-plan';
-import { defaultFlowDuration, flowClipDurations, flowMaxClips, jakartaToUTC, nextRecommendedSlot, personaCTAs, validateBrief, validateSchedule, type Brief, flowCreditEstimate } from '@/lib/domain';
+import { defaultFlowDuration, durationLabel, flowClipDurations, flowMaxClips, jakartaToUTC, nextRecommendedSlot, personaCTAs, validateBrief, validateSchedule, type Brief, type FlowDuration, flowCreditEstimate } from '@/lib/domain';
 import { plans } from '@/lib/plans';
 import { Logo, Empty, Modal, Monogram, ThemeToggle } from './ui';
 import { ThumbProvider, VideoThumb } from './video-thumb';
@@ -408,7 +408,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
     const product = products.find(item=>item.id===form.get('product'));
     let productionProfiles=demo.productionProfiles??[];
     if(ops&&tiktokAccountId&&!savedProduction){
-      productionProfiles=[...productionProfiles,{accountId:tiktokAccountId,videosPerDay:1,duration:duration as '10'|'15'|'20'|'25'|'30',resolution:resolution as '360p'|'720p',recommendedTimes:['19:00'],enabled:true}];
+      productionProfiles=[...productionProfiles,{accountId:tiktokAccountId,videosPerDay:1,duration:duration as FlowDuration,resolution:resolution as '360p'|'720p',recommendedTimes:['19:00'],enabled:true}];
     }
     let scheduledAt=nextRecommendedSlot(Date.now(),postingTimes,demo.drafts.flatMap(item=>item.scheduledAt?[item.scheduledAt]:[]));
     if(form.get('when')==='custom'){
@@ -792,7 +792,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
             return <><p className="vcard-state" data-tone={label.tone}>{label.text}</p>{(render||post)&&<p><RetryButton id={calendarDraft.id} title={calendarDraft.brief.title} post={post} strong/></p>}</>;})()}
         {(()=>{const queued=queueOf.get(calendarDraft.id);const locked=['rendering','ready','posting','posted','post_failed'].includes(queued?.state??'');return <form className="draft-quality" onSubmit={async event=>{event.preventDefault();const form=new FormData(event.currentTarget);const duration=String(form.get('duration'));const resolution=form.get('resolution')==='360p'?'360p':'720p';const next={...calendarDraft,brief:{...calendarDraft.brief,duration,resolution},qualityOverride:true} as Draft;if(demo&&await save({...demo,drafts:demo.drafts.map(item=>item.id===next.id?next:item)})){setCalendarDraft(next);setNotice('Durasi dan resolusi diperbarui. Video dibuat dengan pengaturan ini.');}}}>
           <strong>Kualitas video</strong>
-          <div className="form-grid"><label>Durasi<select name="duration" defaultValue={calendarDraft.brief.duration} disabled={locked}>{flowClipDurations.map(seconds=><option key={seconds} value={seconds}>{seconds} detik</option>)}</select></label>
+          <div className="form-grid"><label>Durasi<select name="duration" defaultValue={calendarDraft.brief.duration} disabled={locked}>{flowClipDurations.map(seconds=><option key={seconds} value={seconds}>{durationLabel(seconds,(calendarDraft.brief.resolution??'720p') as '720p')}</option>)}</select></label>
           <label>Resolusi<select name="resolution" defaultValue={calendarDraft.brief.resolution ?? '720p'} disabled={locked}><option value="720p">720p</option><option value="360p">360p (±⅓ kredit)</option></select></label></div>
           <p className="compact-help">{locked?'Video ini sudah dirender atau sedang dirender, jadi durasi dan resolusinya tidak bisa diubah lagi.':`Perkiraan ${flowCreditEstimate(calendarDraft.brief.duration, (calendarDraft.brief.resolution ?? '720p') as '720p')} kredit Flow dengan pengaturan sekarang. Bisa diubah selama belum dirender.`}</p>
           {(()=>{const own=demo?.productionProfiles?.find(item=>item.accountId===calendarDraft.tiktokAccountId);return <p className="compact-help">{calendarDraft.qualityOverride?'Diatur khusus untuk konten ini.':own?`Mengikuti pengaturan profil (${own.duration} detik · ${own.resolution}).`:'Mengikuti pengaturan profil.'}</p>;})()}

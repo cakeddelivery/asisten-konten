@@ -18,9 +18,9 @@ const beats = (prompt: string) => [...prompt.matchAll(/(\d+\.\d)-(\d+\.\d) s: (?
 const englishInLine = /\b(the|and|with|this|that|please|click|check|below|here|your|says|speak)\b/i;
 const quoted = (prompt: string) => [...prompt.matchAll(/says in Indonesian, "([^"]+)"/g)].map(m => m[1]);
 const words = (line: string) => line.trim().split(/\s+/).filter(Boolean).length;
-test('the lengths on offer are 10, 15, 20, 25 and 30 s: an 8 s video cannot say its three lines uncut', () => {
-  assert.deepEqual(videoDurations, [10, 15, 20, 25, 30]);
-  for (const other of [3, 4, 5, 6, 8, 9, 40, 60, 8.5, NaN, 0, -10]) {
+test('the lengths on offer are 8, 10, 15, 20, 25 and 30 s', () => {
+  assert.deepEqual(videoDurations, [8, 10, 15, 20, 25, 30]);
+  for (const other of [3, 4, 5, 6, 7, 9, 40, 60, 8.5, NaN, 0, -10]) {
     assert.equal(buildScenes(brief, { duration: other }).error, 'invalid_duration', 'duration ' + other);
   }
   for (const duration of videoDurations) {
@@ -246,3 +246,53 @@ test('AI creative direction replaces the generic lines while keeping every speec
   }
 });
 //__TESTS2__
+
+test('8 s is one clip of 24 credits whose three short lines are all said in full, the last half second silent', () => {
+  const titles = ['Kopi Susu Aren', 'AG - Jisoo Blazer [Tanpa Inner] Wanita', 'Jasa Laundry Kiloan Express', 'Es Dawet Ayu Banjarnegara Asli'];
+  for (const title of titles) for (const persona of ['AFFILIATOR', 'SELLER', 'SERVICE', 'UMKM_OFFLINE']) {
+    for (const cta of ['Keranjang kuning', 'WhatsApp', 'Website', 'Lokasi outlet', 'Reservasi']) {
+      // Even long AI lines never make the 8 s script run over: they are left out and the short lines stay.
+      const direction = { lines: ['Rasanya manis, tidak bikin eneg sama sekali.', 'Cek keranjang kuning ya, sebelum kehabisan.'], product_notes: '' };
+      for (const extra of [{}, { direction }]) {
+        const planned = buildScenes({ ...brief, ...extra, title, persona, cta }, { duration: 8 });
+        assert.equal(planned.error, undefined, `${title} / ${persona} / ${cta}`);
+        assert.deepEqual(planned.scenes.map(scene => scene.duration), [8], 'one 8 s clip');
+        assert.equal(planned.estimatedCredits, 24, '8 s costs 24 credits at 720p: two videos from a 50-credit account');
+        const prompt = planned.scenes[0].prompt;
+        const speech = speechSpansOf(prompt);
+        assert.equal(speech.length, 3, 'hook, payoff and call to action');
+        for (const [start, end, line] of speech) {
+          assert.ok(words(line) <= 4, `"${line}" is short enough for 8 s`);
+          assert.ok(end - start >= Math.max(1.8, words(line) / 2.2) - 0.05, `"${line}" gets the time it needs`);
+        }
+        for (let i = 1; i < speech.length; i++) assert.ok(speech[i][0] >= speech[i - 1][1], 'no line talks over another');
+        assert.ok(speech[2][1] <= 7.5, 'the last line ends before the silent last half second');
+        assert.ok(/keranjang kuning|whatsapp|website|lokasi|reservasi|link/i.test(speech[2][2]), 'and it is the call to action: ' + speech[2][2]);
+        // No long silence: every gap between lines (and after the last) is short or has its own move written for it.
+        for (let i = 1; i < speech.length; i++) assert.ok(speech[i][0] - speech[i - 1][1] <= 1.2, 'gap of ' + (speech[i][0] - speech[i - 1][1]) + ' s');
+      }
+    }
+  }
+  assert.equal(flowCredits(8, '720p'), 24);
+  assert.equal(flowCredits(8, '360p'), 8);
+});
+
+test('no dead air: every clip forbids pauses and frozen frames, and every silent stretch has a move written for it', () => {
+  for (const duration of videoDurations) {
+    for (const persona of ['AFFILIATOR', 'SELLER', 'SERVICE', 'UMKM_OFFLINE']) {
+      for (const scene of buildScenes({ ...brief, persona, title: 'Tumbler Stainless' }, { duration, voice: 'female' }).scenes) {
+        assert.match(scene.prompt, /CONTINUOUS MOTION, NO DEAD AIR/);
+        assert.match(scene.prompt, /never a pause, a frozen pose, a blank stare/);
+        assert.match(scene.prompt, /the camera keeps a gentle, steady movement for the whole clip/);
+        // Each beat whose line ends 0.8 s or more before the beat does says what happens in that time.
+        const entries = scene.prompt.split(/(?=\d+\.\d-\d+\.\d s: (?!\w+ says in Indonesian))/).filter(entry => /^\d/.test(entry));
+        for (const [index, entry] of entries.entries()) {
+          const [, , end] = entry.match(/^(\d+\.\d)-(\d+\.\d) s:/)!.map(Number);
+          const spoken = entry.match(/(\d+\.\d)-(\d+\.\d) s: \w+ says in Indonesian/);
+          const silent = spoken ? end - Number(spoken[2]) : end;
+          if (silent >= 0.8 || index === entries.length - 1) assert.match(entry, /with no pause, .+never frozen/, `${duration} s: "${entry.slice(0, 120)}"`);
+        }
+      }
+    }
+  }
+});
