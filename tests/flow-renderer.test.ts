@@ -247,3 +247,69 @@ test('the maintenance check says which part of Flow is not ready', async t => {
   const ready = fakePilot(t, { flow_status: { flow: { signedIn: true, inProject: true, credits_remaining: 50 } } });
   assert.deepEqual(await createRenderer({ connect: ready.connect }).check(profile), { ok: true, credits: 50 });
 });
+
+test('production (no character asset): the product photo and the background photo are Flow\'s references; a pilot that refuses them (nothing spent) drops the background first, then both', async t => {
+  const file = join(mkdtempSync(join(tmpdir(), 'asko-render-file-')), 'scene-01.mp4');
+  writeFileSync(file, Buffer.concat([Buffer.from([0, 0, 0, 12]), Buffer.from('ftyp', 'ascii'), Buffer.from([1, 2, 3, 4])]));
+  const pilot = fakePilot(t, {
+    flow_status: { flow: { signedIn: true, inProject: true, credits_remaining: 50 } },
+    flow_generate: { jobs: [{ id: 'job-1' }] },
+    flow_wait: { finished: true, jobs: [{ id: 'job-1', status: 'done', files: [file], credits: 30 }] },
+  });
+  const withPhotos = { ...job, brief: { ...brief, product: { name: 'Kopi Susu Aren', photo: true }, background: true,
+    productReference: '/tmp/refs/kopi.jpg', backgroundReference: '/tmp/refs/kopi-background.jpg' } };
+
+  // A pilot that takes both photos: one generate call, the product photo first, the place second, no character asset.
+  const rendered = await createRenderer({ output: pilot.dir, connect: pilot.connect, characterAsset: false, character: 'AsKO Pilot Rani' }).render(withPhotos, profile);
+  const first = pilot.calls.filter(c => c.name === 'flow_generate').map(c => (c.args.scenes as { reference_images?: string[]; prompt: string }[])[0]);
+  assert.equal(first.length, 1);
+  assert.deepEqual(first[0].reference_images, ['/tmp/refs/kopi.jpg', '/tmp/refs/kopi-background.jpg']);
+  assert.match(first[0].prompt, /PRODUCT REFERENCE: the FIRST reference image is the real photo of Kopi Susu Aren/);
+  assert.match(first[0].prompt, /LOCATION REFERENCE: the SECOND reference image is the real place/);
+  assert.match(first[0].prompt, /No reference image shows the presenter/);
+  assert.doesNotMatch(first[0].prompt, /identical to the reference|as the reference image|match the reference/, 'the face is never taken from the product or place photo');
+  assert.deepEqual(rendered.references, { product: true, background: true });
+
+  // A pilot that refuses more than one photo, then any photo (before spending): background dropped, then both.
+  const refusing = fakePilot(t, {
+    flow_status: { flow: { signedIn: true, inProject: true, credits_remaining: 50 } },
+    flow_wait: { finished: true, jobs: [{ id: 'job-1', status: 'done', files: [file], credits: 30 }] },
+  });
+  let limit = 1;
+  const connect = async () => { const client = await refusing.connect(); return { ...client, callTool: async (call: { name: string; arguments: Record<string, unknown> }) => {
+    if (call.name !== 'flow_generate') return client.callTool(call);
+    refusing.calls.push({ name: call.name, args: call.arguments });
+    const refs = (call.arguments.scenes as { reference_images?: string[] }[])[0].reference_images ?? [];
+    if (refs.length > limit) return { isError: true, content: [{ type: 'text', text: 'reference upload failed' }] };
+    return { isError: false, content: [{ type: 'text', text: JSON.stringify({ jobs: [{ id: 'job-1' }] }) }] };
+  } }; };
+  const productOnly = await createRenderer({ output: refusing.dir, connect, characterAsset: false }).render(withPhotos, profile);
+  let tries = refusing.calls.filter(c => c.name === 'flow_generate').map(c => (c.args.scenes as { reference_images?: string[]; prompt: string }[])[0]);
+  assert.deepEqual(tries.map(s => s.reference_images), [['/tmp/refs/kopi.jpg', '/tmp/refs/kopi-background.jpg'], ['/tmp/refs/kopi.jpg']]);
+  assert.match(tries[1].prompt, /PRODUCT REFERENCE: the FIRST/);
+  assert.doesNotMatch(tries[1].prompt, /LOCATION REFERENCE/, 'the prompt never names a photo Flow did not get');
+  assert.deepEqual(productOnly.references, { product: true, background: false });
+
+  refusing.calls.length = 0;
+  limit = 0;
+  const none = await createRenderer({ output: refusing.dir, connect, characterAsset: false }).render(withPhotos, profile);
+  tries = refusing.calls.filter(c => c.name === 'flow_generate').map(c => (c.args.scenes as { reference_images?: string[]; prompt: string }[])[0]);
+  assert.equal(tries.length, 3);
+  assert.equal(tries[2].reference_images, undefined, 'last try: no reference image at all (as before this change)');
+  assert.doesNotMatch(tries[2].prompt, /REFERENCE/);
+  assert.deepEqual(none.references, { product: false, background: false });
+});
+
+test('a photo refused AFTER credits moved is never retried (the error stands)', async t => {
+  let balance = 50;
+  const pilot = fakePilot(t, { flow_status: () => ({ flow: { signedIn: true, inProject: true, credits_remaining: balance } }) });
+  const connect = async () => { const client = await pilot.connect(); return { ...client, callTool: async (call: { name: string; arguments: Record<string, unknown> }) => {
+    if (call.name !== 'flow_generate') return client.callTool(call);
+    pilot.calls.push({ name: call.name, args: call.arguments });
+    balance = 20;
+    return { isError: true, content: [{ type: 'text', text: 'generation failed' }] };
+  } }; };
+  const withPhotos = { ...job, brief: { ...brief, product: { name: 'Kopi Susu Aren', photo: true }, productReference: '/tmp/refs/kopi.jpg', backgroundReference: '/tmp/refs/bg.jpg' } };
+  await assert.rejects(createRenderer({ connect, characterAsset: false }).render(withPhotos, profile), /generation failed/);
+  assert.equal(pilot.calls.filter(c => c.name === 'flow_generate').length, 1, 'credits moved: no second generation');
+});

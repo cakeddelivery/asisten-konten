@@ -207,3 +207,49 @@ test('a final refusal of a waiting video fails its job and forgets the clips', a
   assert.equal(worker.pending.size, 0);
   assert.deepEqual([getConnectorJob(jobId)?.state, getConnectorJob(jobId)?.error], ['failed', 'draft_not_found']);
 });
+
+test('the product photo and the active background photo are saved for Flow before the render, and removed after it', async t => {
+  const { origin, password } = server(t);
+  const auth = { authorization: 'Basic ' + Buffer.from('owner:' + password).toString('base64') };
+  // The photo routes are served too (the server() mock sends every other path to deliver).
+  const { GET: productPhoto } = await import('../src/app/api/connector/product-photo/route');
+  const routed = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', (async (input: URL | Request | string, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url.startsWith(origin + '/api/connector/product-photo')) return productPhoto(new Request(url, { headers: new Headers(init?.headers) }));
+    return routed(input, init);
+  }) as unknown as typeof fetch);
+  const draftId = '56565656-5656-4656-8656-565656565656';
+  const productId = '57575757-5757-4757-8757-575757575757';
+  const product = { id: productId, persona: 'SELLER', category: 'Fashion', name: 'Gamis Jasmine', knowledge: 'Gamis rayon premium.', target: '', shopId: '', weight: 1 };
+  const { PUT } = await import('../src/app/dashboard/workspace-data/route');
+  const stored = await PUT(new Request(origin + '/dashboard/workspace-data', { method: 'PUT', headers: { ...auth, origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ version: 0, data: { profile: { name: 'Studio', persona: 'SELLER', category: 'Fashion', address: '', hours: '' }, products: [product],
+      drafts: [{ id: draftId, caption: 'Gamis baru #gamis', scheduledAt: new Date(Date.now() + 3_600_000).toISOString(), product,
+        brief: { title: 'Gamis Jasmine', persona: 'SELLER', goal: 'Kenalkan', audience: 'Muslimah', tone: 'Santai', duration: '10', restrictions: '-', cadence: '-', cta: 'Keranjang kuning' } }] } }) }));
+  assert.equal(stored.status, 200);
+  const { addMedia } = await import('../src/lib/media');
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
+  assert.ok('id' in addMedia('admin', { kind: 'product', profile: 'main', target: productId, image: png }));
+  assert.ok('id' in addMedia('admin', { kind: 'background', profile: 'main', look: 'Ruang tamu minimalis, dinding krem, tanaman hijau', image: jpeg }));
+
+  const pending = mkdtempSync(join(tmpdir(), 'asko-pending-'));
+  t.after(() => rmSync(pending, { recursive: true, force: true }));
+  const { existsSync, readFileSync } = await import('node:fs');
+  let seen: { product?: string; background?: string; productBytes?: Buffer; backgroundBytes?: Buffer } = {};
+  const worker = createWorker({ pendingDir: join(pending, 'pending-deliveries'), pickProfile: () => ({ id: 'sesi-a', credits: 50 }) });
+  worker.configure(origin, password, async (job: { brief: { productReference?: string; backgroundReference?: string } }) => {
+    seen = { product: job.brief.productReference, background: job.brief.backgroundReference,
+      productBytes: job.brief.productReference ? readFileSync(job.brief.productReference) : undefined,
+      backgroundBytes: job.brief.backgroundReference ? readFileSync(job.brief.backgroundReference) : undefined };
+    throw Object.assign(new Error('flow_not_ready'), { fail: true });
+  });
+  createConnectorJob(draftId, 10, '720p', ['sesi-a']);
+  const outcome = await worker.tick();
+  assert.equal(outcome.error, 'flow_not_ready');
+  assert.deepEqual(seen.productBytes, png, 'the product photo reached the renderer');
+  assert.deepEqual(seen.backgroundBytes, jpeg, 'the background photo reached the renderer');
+  assert.match(String(seen.background), /-background\.jpg$/);
+  assert.ok(!existsSync(seen.product!) && !existsSync(seen.background!), 'both photos are removed after the render');
+});

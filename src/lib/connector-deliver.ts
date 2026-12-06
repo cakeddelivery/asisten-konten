@@ -95,11 +95,24 @@ export function prepareDraftForProduction(draftId:string,accountId:string) {
 // goes into every scene), else the profile's voice and the optional name of a character kept in Google Flow.
 function castFor(profile: { id?: string; voice?: string; characterName?: string } | undefined) {
   const made = (() => { try { return activeCharacter(ADMIN_SPACE, profile?.id ?? 'main'); } catch { return undefined; } })();
-  // The profile's active background (Background konten) sets where the video is filmed.
-  const place = (() => { try { return activeBackground(ADMIN_SPACE, profile?.id ?? 'main'); } catch { return undefined; } })();
+  // The profile's active background (Background konten) sets where the video is filmed: its written look goes into
+  // every scene, and its photo is fetched by the connector (/api/connector/product-photo?kind=background) as a
+  // reference image for Flow, so the place stays the same whatever product is filmed.
+  const place = placeFor(profile);
   const settingLook = place && place.look.length >= 20 ? place.look : undefined;
-  if (made) return { voice: made.gender, character: made.name, characterLook: made.look, settingLook };
-  return { voice: profile?.voice === 'male' ? 'male' : 'female', character: profile?.characterName || undefined, settingLook };
+  const background = place ? true : undefined;
+  if (made) return { voice: made.gender, character: made.name, characterLook: made.look, settingLook, background };
+  return { voice: profile?.voice === 'male' ? 'male' : 'female', character: profile?.characterName || undefined, settingLook, background };
+}
+function placeFor(profile: { id?: string } | undefined) {
+  try { return activeBackground(ADMIN_SPACE, profile?.id ?? 'main'); } catch { return undefined; }
+}
+// The photo of the active background of the draft's business profile (Background konten), if it has one.
+export function backgroundPhotoForDraft(draftId: string) {
+  try {
+    const place = placeFor({ id: (readWorkspace(draftId)?.profile as { id?: string } | undefined)?.id });
+    return place ? mediaImage(ADMIN_SPACE, place.id) : undefined;
+  } catch { return undefined; }
 }
 
 // Only the brief leaves the server for rendering. Caption, schedule and product stay on the server: the

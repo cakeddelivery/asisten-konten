@@ -52,7 +52,10 @@ export function createRenderer(options = {}) {
   const settings = { ...renderDefaults, ...options };
   // A test supplies its own MCP client factory; production uses the pilot's SDK (clientFor below).
   const connect = options.connect ?? clientFor;
-  const includeReferences = options.includeReferences !== false;
+  // `characterAsset: false` (production): the Flow character asset is not referenced, because Flow's asset picker is
+  // not reliable in every project and a picker timeout would block a whole scheduled video. The presenter is then
+  // described in words, and only the photos on this machine (the product, the active background) are references.
+  const characterAsset = options.characterAsset !== false;
 
   async function callTool(client, name, args = {}) {
     const response = await client.callTool({ name, arguments: args });
@@ -97,8 +100,8 @@ export function createRenderer(options = {}) {
     // The look written for a character made in Asiko keeps the same face in every scene without a Flow asset.
     const look = typeof job.brief.characterLook === "string" ? job.brief.characterLook.trim().slice(0, 500) : "";
     const setting = typeof job.brief.settingLook === "string" ? job.brief.settingLook.trim().slice(0, 500) : "";
-    const planned = food ? buildFoodReview(job.brief, { resolution, voice, character, look, setting, dialect: job.brief.dialect })
-      : buildScenes({ ...job.brief, cta: job.brief.cta ?? "" }, { duration, resolution, voice, character, look, setting });
+    const planned = food ? buildFoodReview(job.brief, { resolution, voice, character, look, setting, dialect: job.brief.dialect, characterAsset })
+      : buildScenes({ ...job.brief, cta: job.brief.cta ?? "" }, { duration, resolution, voice, character, look, setting, characterAsset });
     if (planned.error || !planned.scenes?.length) throw fail("invalid_duration");
     const { scenes } = planned;
     const sceneCredits = scene => flowCredits(scene.duration, resolution);
@@ -110,7 +113,7 @@ export function createRenderer(options = {}) {
   const sceneJob = (scene, resolution, prompt, maxCredits) => ({
     type: "video", model: scene.model, aspect_ratio: scene.aspect_ratio, resolution,
     duration: scene.duration, variants: 1, max_credits: maxCredits, retries: 0,
-    ...(includeReferences && scene.reference_images ? { reference_images: scene.reference_images } : {}),
+    ...(scene.reference_images?.length ? { reference_images: scene.reference_images } : {}),
     technique: scene.technique, on_screen_text: false, prompt,
   });
 
@@ -165,7 +168,9 @@ export function createRenderer(options = {}) {
   }
 
   async function render(job, profile) {
-    const { food, resolution, planned, scenes, sceneCredits, needed } = planFor(job);
+    const first = planFor(job);
+    const { food, resolution, planned, sceneCredits, needed } = first;
+    let { scenes } = first;
     // Read the balance first: a job must not start if the account cannot pay for the whole video.
     const { client, flow } = await openFlow(profile, needed);
     try {
@@ -175,23 +180,31 @@ export function createRenderer(options = {}) {
       const generate = list => callTool(client, "flow_generate", { project, scenes: list.map(scene => ({
         type: "video", model: scene.model, aspect_ratio: scene.aspect_ratio, resolution,
         duration: scene.duration, variants: 1, max_credits: sceneCredits(scene), retries: 0,
-        ...(includeReferences && scene.reference_images ? { reference_images: scene.reference_images } : {}),
+        ...(scene.reference_images?.length ? { reference_images: scene.reference_images } : {}),
         technique: scene.technique, on_screen_text: false, prompt: scene.prompt,
       })) });
-      // The product photo is a second reference (a file on this machine). A pilot that cannot take it, before any
-      // credit is spent, renders with the character alone; the product's written look stays in the prompt and the
-      // video is still checked against the photo afterwards (held, never posted, if the product differs).
-      const withPhoto = includeReferences && scenes.some(scene => (scene.reference_images ?? []).length > 1);
-      const queued = await generate(scenes).catch(async error => {
-        if (!withPhoto) return unspent(client, flow, error);
+      // The product photo and the active background's photo are references (files on this machine). A pilot that
+      // cannot take them, before any credit is spent, renders again without the background photo, then without both
+      // photos (the scenes are planned again, so the prompt never speaks of an image Flow did not get). The written
+      // looks stay in the prompt, and the video is still checked against the product photo afterwards (held, never
+      // posted, if the product differs).
+      const brief = job.brief;
+      const fallbacks = [
+        brief.productReference && brief.backgroundReference ? { backgroundReference: undefined } : undefined,
+        brief.productReference || brief.backgroundReference ? { productReference: undefined, backgroundReference: undefined } : undefined,
+      ].filter(Boolean);
+      let used = { product: !!brief.productReference, background: !!brief.backgroundReference };
+      const attempt = async (step, error) => {
+        const drop = fallbacks[step];
+        if (!drop) return unspent(client, flow, error);
         const now = await callTool(client, "flow_status").then(r => r?.flow?.credits_remaining, () => undefined);
         if (!Number.isFinite(flow?.credits_remaining) || now !== flow.credits_remaining) throw error;
-        for (const scene of scenes) {
-          scene.reference_images = (scene.reference_images ?? []).slice(0, 1);
-          scene.prompt = String(scene.prompt).replace(/PRODUCT REFERENCE: .*?\(not the person, pose or background in it\)\. ?/, "");
-        }
-        return generate(scenes).catch(again => unspent(client, flow, again));
-      });
+        const lighter = { ...brief, ...drop };
+        scenes = planFor({ ...job, brief: lighter }).scenes;
+        used = { product: !!lighter.productReference, background: !!lighter.backgroundReference };
+        return generate(scenes).catch(again => attempt(step + 1, again));
+      };
+      const queued = await generate(scenes).catch(error => attempt(0, error));
       const ids = (queued?.jobs ?? []).map(item => item.id).filter(Boolean);
       if (ids.length !== scenes.length) throw fail("flow_queue_failed");
 
@@ -224,7 +237,7 @@ export function createRenderer(options = {}) {
         const again = await callTool(client, "flow_generate", { project, scenes: retryScenes.map(scene => ({
           type: "video", model: scene.model, aspect_ratio: scene.aspect_ratio, resolution,
           duration: scene.duration, variants: 1, max_credits: sceneCredits(scene), retries: 0,
-          ...(includeReferences && scene.reference_images ? { reference_images: scene.reference_images } : {}),
+          ...(scene.reference_images?.length ? { reference_images: scene.reference_images } : {}),
           technique: scene.technique, on_screen_text: false, prompt: calmPrompt(scene.prompt),
         })) }).catch(() => undefined);
         const retryJobIds = (again?.jobs ?? []).map(item => item.id).filter(Boolean);
@@ -255,7 +268,7 @@ export function createRenderer(options = {}) {
             const totalCharged = billing.reduce((sum, item) => sum + (item.charged ?? 0), 0)
               + refused.reduce((sum, item) => sum + (Number.isFinite(item?.credits) ? item.credits : 0), 0);
             const after = await callTool(client, "flow_status").then(r => r?.flow?.credits_remaining, () => undefined);
-            return { clips, character: planned.character, voice: planned.voice, plan: planned.plan, hookLine: planned.hookLine,
+            return { clips, character: planned.character, voice: planned.voice, plan: planned.plan, hookLine: planned.hookLine, references: used,
               billing: { scenes: billing, estimated: needed, charged: totalCharged, balanceBefore: flow?.credits_remaining, balanceAfter: after, retried: true },
               credits: totalCharged, files: clips.map(clip => clip.file) };
           }
@@ -286,7 +299,7 @@ export function createRenderer(options = {}) {
       const charged = billing.reduce((sum, item) => sum + (item.charged ?? 0), 0);
       // Balance after the render, read from Flow again, so the charge can be reconciled with the account.
       const after = await callTool(client, "flow_status").then(r => r?.flow?.credits_remaining, () => undefined);
-      return { clips, character: planned.character, voice: planned.voice, plan: planned.plan, hookLine: planned.hookLine,
+      return { clips, character: planned.character, voice: planned.voice, plan: planned.plan, hookLine: planned.hookLine, references: used,
         billing: { scenes: billing, estimated: needed, charged, balanceBefore: flow?.credits_remaining, balanceAfter: after },
         credits: charged, files: clips.map(clip => clip.file) };
     } finally { await client.close().catch(() => {}); }

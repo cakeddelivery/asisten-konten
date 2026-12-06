@@ -159,22 +159,24 @@ export function buildFoodReview(brief, options = {}) {
   const setting = clean(options.setting).slice(0, 500).replace(/[.\s]*$/, "");
   const product = script.name;
   const values = { ...script.food, drink: script.drink };
+  // Without the Flow character asset (production), the creator is described in words only.
+  const characterImage = options.characterAsset !== false;
   const scenes = script.shots.map((shot, index) => ({
     type: "video", model: "Omni 1.2 Flash", aspect_ratio: "9:16", resolution, duration: shot.seconds, variants: 1,
-    reference_images: [`asset:${member.name}`], technique: shot.technique, on_screen_text: false,
+    ...(characterImage ? { reference_images: [`asset:${member.name}`] } : {}), technique: shot.technique, on_screen_text: false,
     prompt: [
       `Food review vlog, vertical 9:16, shot ${index + 1} of ${script.shots.length}. One continuous shot.`,
       "SECOND-BY-SECOND TIMELINE, in exactly this order:",
       `0.0-${shot.seconds.toFixed(1)} s: ${c.subjectCap} ${shot.action(c, product, values)}.${shot.id === "hook" ? " The words come first, on the very first frame." : ""}`,
       `${shot.speechStart.toFixed(1)}-${shot.speechEnd.toFixed(1)} s: ${c.subject} says in Indonesian, "${shot.line}"`,
-      look ? `Who: one ${member.person}, exactly as described: ${look}. The face must match the reference exactly (face shape, eyes, nose, lips, skin tone, age), the highest priority. The same person, face, clothes and accessories in every shot, the only presenter on screen.`
-        : `Who: the same ${member.person} as the reference image, the only presenter on screen.`,
+      look ? `Who: one ${member.person}, exactly as described: ${look}.${characterImage ? " The face must match the reference exactly (face shape, eyes, nose, lips, skin tone, age), the highest priority." : ""} The same person, face, clothes and accessories in every shot, the only presenter on screen.`
+        : characterImage ? `Who: the same ${member.person} as the reference image, the only presenter on screen.` : `Who: one ${member.person}, the same person in every shot, the only presenter on screen.`,
       `Voice: ${member.subject === "she" ? "a woman" : "a man"} speaking Indonesian with ${script.dialect.accent}; warm, honest, never over the top.`,
       `Location: ${setting ? setting + "." : `the food stall ${values.outlet} in ${values.location}, afternoon light, customers and cooking in the background.`} Any signboard lettering stays soft and out of focus, never readable invented text.`,
       realism,
       `Sound: ${member.possessive} own voice and the real sounds of the stall, no music, no narrator.`,
       `${c.subjectCap} finishes the sentence before the clip ends, and is silent for the last half second.`,
-      criticalRules(look, `No overacting; the reaction to the ${script.drink ? "drink" : "food"} is honest and natural.`),
+      criticalRules(look, `No overacting; the reaction to the ${script.drink ? "drink" : "food"} is honest and natural.`, "", characterImage),
     ].join(" ").replace(/\s+/g, " ").trim(),
   }));
   const duration = scenes.reduce((sum, scene) => sum + scene.duration, 0);

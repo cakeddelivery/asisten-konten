@@ -120,10 +120,11 @@ export function createWorker(options = {}) {
     } finally { posting--; }
   }
 
-  // The product photo of a render job, written next to the pending deliveries for the Flow pilot to upload.
-  async function productReference(job) {
+  // The product photo of a render job (or, with kind "background", the photo of the profile's active background),
+  // written next to the pending deliveries for the Flow pilot to upload as a reference image.
+  async function productReference(job, kind = "product") {
     try {
-      const response = await fetch(base() + "/api/connector/product-photo?id=" + encodeURIComponent(job.id), {
+      const response = await fetch(base() + "/api/connector/product-photo?id=" + encodeURIComponent(job.id) + (kind === "background" ? "&kind=background" : ""), {
         headers: { authorization: basic() }, signal: AbortSignal.timeout(60_000), redirect: "error" });
       if (!response.ok) return undefined;
       const type = response.headers.get("content-type") ?? "";
@@ -131,7 +132,7 @@ export function createWorker(options = {}) {
       if (!bytes.length) return undefined;
       const dir = config.pendingDir ? join(config.pendingDir, "..", "product-refs") : join(tmpdir(), "asko-product-refs");
       await mkdir(dir, { recursive: true });
-      const file = join(dir, job.id + (/png/.test(type) ? ".png" : /webp/.test(type) ? ".webp" : ".jpg"));
+      const file = join(dir, job.id + (kind === "background" ? "-background" : "") + (/png/.test(type) ? ".png" : /webp/.test(type) ? ".webp" : ".jpg"));
       await writeFile(file, bytes);
       return file;
     } catch { return undefined; }
@@ -306,10 +307,14 @@ export function createWorker(options = {}) {
         // Marks the job running before Flow may spend anything: if this PC dies from here on, the server does not
         // render it again by itself (that could charge the credits twice).
         await call("/api/connector/jobs", { action: "heartbeat", id: job.id }).catch(() => {});
-        // The product photo (Menu Produk) is saved on this machine and given to Flow as the second reference image.
+        // The product photo (Menu Produk) and the photo of the active background (Background konten) are saved on
+        // this machine and given to Flow as reference images: the product looks like its real photo, and every video
+        // of the profile is filmed in the same place, whatever the product.
         const reference = job.brief?.product?.photo ? await productReference(job) : undefined;
+        const place = job.brief?.background ? await productReference(job, "background") : undefined;
         if (reference) job.brief = { ...job.brief, productReference: reference };
-        const dropReference = () => reference ? rm(reference, { force: true }).catch(() => {}) : undefined;
+        if (place) job.brief = { ...job.brief, backgroundReference: place };
+        const dropReference = () => Promise.all([reference, place].filter(Boolean).map(file => rm(file, { force: true }).catch(() => {})));
         let rendered;
         try { rendered = await rendering(job, profile); }
         catch (error) { await dropReference(); throw error; }
