@@ -296,3 +296,29 @@ test('no dead air: every clip forbids pauses and frozen frames, and every silent
     }
   }
 });
+
+test('videos differ: the hook changes per video, the product\'s own facts are said, and the product is shown up close', async () => {
+  const { valueLines } = await import('../connector/product-lexicon.mjs');
+  const product = { name: 'Gamis Malaysia Layer Elegan', knowledge: 'Bahan ceruti, busui friendly, tidak nerawang. Belum BPOM.' };
+  // Only facts the seller wrote, and never one written in the negative.
+  const facts = valueLines(product.name, product.knowledge) as string[];
+  assert.ok(facts.includes('Busui friendly, praktis!') && facts.includes('Nggak nerawang, aman!'));
+  assert.ok(!facts.some(line => /BPOM/.test(line)), 'belum BPOM is not a selling point');
+  assert.deepEqual(valueLines('Kaos Polos', ''), []);
+  const runs = Array.from({ length: 12 }, (_, i) => buildScenes({ persona: 'AFFILIATOR', title: product.name, product, seed: `draft-${i}`, cta: 'Keranjang kuning' }, { duration: 8, voice: 'female' }));
+  const hooks = new Set(runs.map(run => run.hookLine));
+  assert.ok(hooks.size >= 4, `different openings: ${[...hooks].join(' | ')}`);
+  assert.ok(runs.filter(run => /^Tunggu/.test(run.hookLine)).length <= 3, 'not every video starts with "Tunggu"');
+  for (const run of runs) {
+    const lines = (run.speech ?? []).flat().map(line => line?.text ?? '');
+    assert.ok(lines.every((line: string) => line.split(/\s+/).length <= 4), lines.join(' / '));
+    assert.ok(facts.includes(lines[1]!), `the middle line says a fact of the product: ${lines[1]}`);
+    assert.match(run.scenes[0].prompt, /extreme close-up of its fabric/);
+    // Worn clothing is shown on the body, never tossed into a palm.
+    assert.doesNotMatch(run.scenes[0].prompt, /lands in her open palm/);
+  }
+  // A longer video shows the product up close as well.
+  const long = buildScenes({ persona: 'SELLER', title: 'Tumbler Stainless', product: { name: 'Tumbler Stainless', knowledge: 'anti bocor' }, seed: 'x' }, { duration: 15, voice: 'male' });
+  assert.match(JSON.stringify(long.scenes), /close-up of its details/);
+  assert.match(JSON.stringify(long.speech), /Anti bocor, aman!|Bahannya stainless, awet\./);
+});

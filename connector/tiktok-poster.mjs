@@ -22,7 +22,10 @@ export const SELECTORS = Object.freeze({
   processed: [{ xpath: "//div[contains(@class, 'resolution-label-text')]" }],
   uploadStatus: [{ css: '[data-e2e="upload_status_container"]' }],
   // "A video you were editing wasn't saved. Continue editing?" from an earlier, unfinished upload.
-  discardDraft: [{ xpath: "//div[@role='dialog' or @aria-modal='true']//button[.//div[text()='Discard'] or normalize-space(.)='Discard' or normalize-space(.)='Buang']" }],
+  // Since December 2026 this is a banner above the upload area ("A video you were editing wasn't saved. Continue
+  // editing?" with Discard / Continue), no longer a dialog: left alone, it holds the new upload back.
+  discardDraft: [{ xpath: "//div[@role='dialog' or @aria-modal='true']//button[.//div[text()='Discard'] or normalize-space(.)='Discard' or normalize-space(.)='Buang']" },
+    { xpath: "//button[(normalize-space(.)='Discard' or normalize-space(.)='Buang') and (following::button[1][normalize-space(.)='Continue' or normalize-space(.)='Lanjutkan'] or ancestor::div[contains(., 'Continue editing') or contains(., 'Lanjutkan mengedit') or contains(., 'wasn')][1])]" }],
   // "Turn on automatic content checks?": Cancel. Never "Turn on": that changes the account's settings.
   contentChecksCancel: [{ xpath: "//button[.//div[text()='Cancel'] and ancestor::div[contains(., 'Turn on automatic content checks?')]]" },
     { xpath: "//button[normalize-space(.)='Batal' and ancestor::div[contains(., 'pemeriksaan konten')]]" }],
@@ -523,7 +526,8 @@ export async function runPost(page, { videoPath, caption, privacy = "public", pr
     await guard(page, "open");
     await clickIfVisible(page, SELECTORS.cookieBanner, 2000);
     await clickIfVisible(page, SELECTORS.splitWindowNotNow, 2000);
-    await clickIfVisible(page, SELECTORS.discardDraft, 2000);
+    // An unsaved earlier upload: Discard on the banner, then Discard again on the "Discard this video?" question.
+    for (let i = 0; i < 3 && await clickIfVisible(page, SELECTORS.discardDraft, i ? 2500 : 2000); i++) await pause(page, 1200, 2000);
     await mark("upload");
     // The file goes straight into the page's file field (what "Select videos" opens), so no system dialog appears.
     let set = false;
