@@ -80,6 +80,11 @@ export const productionProfile = z.strictObject({
   browserPrivacy: z.enum(['public','friends','private']).optional(),
   // Subtitles burned into the video (lib/video-subtitles): Poppins, above TikTok's caption area. Absent means off.
   subtitles: z.boolean().optional(),
+  // How the presenter calls the viewer in the call to action ("Cek keranjang kuning, Bun!"). Absent: Asiko picks it
+  // from the product and its audience; 'none': no greeting.
+  greeting: z.enum(['none','Kak','Bun','Sis','Guys','Bestie','Bang','Gan']).optional(),
+  // Videos of 15 s and longer end with a question for the comments. Absent means on.
+  commentAsk: z.boolean().optional(),
 });
 
 export const workspaceSchema = z.strictObject({

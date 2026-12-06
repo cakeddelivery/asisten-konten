@@ -43,7 +43,7 @@ export type AutopilotSlot = { accountId: string; profile: BusinessProfile; produ
 // lines (the first at most three words, so it fits even a 10-second video) used when the AI writes no script.
 export const AUTOPILOT_ANGLES: { goal: string; lines: string[] }[] = [
   { goal: 'lihat detail dan kualitasnya dari dekat', lines: ['Lihat detailnya, rapi.', 'Aslinya lebih cantik.', 'Kualitasnya kerasa banget.', 'Sesuai foto, beneran.', 'Rapi sampai ujung.', 'Nggak nyesel deh.'] },
-  { goal: 'nyaman dan praktis untuk sehari-hari', lines: ['Praktis, nggak ribet.', 'Tiap hari aku pakai.', 'Nyaman banget, serius.', 'Favorit aku sekarang.', 'Awet, sudah kebukti.', 'Pas buat sehari-hari.'] },
+  { goal: 'nyaman dan praktis untuk sehari-hari', lines: ['Praktis, nggak ribet.', 'Tiap hari aku pakai.', 'Nyaman banget, serius.', 'Favorit aku sekarang.', 'Enak dipakai lama.', 'Pas buat sehari-hari.'] },
   { goal: 'ide hadiah yang berguna untuk orang tersayang', lines: ['Ibu pasti suka.', 'Cocok banget buat hadiah.', 'Berguna setiap hari.', 'Hadiah yang kepakai.', 'Bikin orang senang.', 'Langsung kasih aja.'] },
   { goal: 'alasan banyak orang memilih yang ini', lines: ['Ini alasan aku pilih.', 'Detailnya bikin yakin.', 'Kualitasnya bikin balik.', 'Pantas jadi favorit.', 'Coba sendiri deh.', 'Aku juga ketagihan.'] },
   { goal: 'jawaban untuk pertanyaan yang sering ditanyakan pembeli', lines: ['Sesuai foto kok.', 'Banyak yang nanya ini.', 'Jawabannya: iya, bagus.', 'Gampang dirawat juga.', 'Aman buat dipakai.', 'Udah, jangan ragu.'] },

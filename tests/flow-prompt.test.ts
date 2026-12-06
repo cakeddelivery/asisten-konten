@@ -322,3 +322,40 @@ test('videos differ: the hook changes per video, the product\'s own facts are sa
   assert.match(JSON.stringify(long.scenes), /close-up of its details/);
   assert.match(JSON.stringify(long.speech), /Anti bocor, aman!|Bahannya stainless, awet\./);
 });
+
+test('the call to action names the viewer as the market does, asks for a comment from 15 s, and the storyboard is the script', async () => {
+  const greetingFor = (await import('../connector/product-lexicon.mjs')).greetingFor as (input: Record<string, string>, seed?: string) => string | undefined;
+  const abaya = { name: 'Abaya Cheyra Vol-2', knowledge: 'Bahan sabrina anti UV, renda cantik, busui friendly, 5 warna, size L sampai XL' };
+  assert.equal(greetingFor({ kind: 'fashion', ...abaya }), 'Bun', 'busui: mothers');
+  assert.equal(greetingFor({ kind: 'barang', name: 'Hoodie', audience: 'mahasiswa dan anak muda' }), 'Guys');
+  assert.equal(greetingFor({ kind: 'barang', name: 'Dompet Kulit Pria' }), 'Bang');
+  assert.equal(greetingFor({ kind: 'barang', name: 'Tumbler' }), 'Kak');
+  assert.equal(greetingFor({ greeting: 'Bestie', kind: 'barang', name: 'Tumbler' }), 'Bestie', 'Produksi akun decides when set');
+  assert.equal(greetingFor({ greeting: 'none', kind: 'fashion', ...abaya }), undefined);
+  for (const duration of videoDurations) {
+    const plan = buildScenes({ persona: 'AFFILIATOR', title: abaya.name, product: abaya, seed: `s${duration}`, cta: 'Keranjang kuning' }, { duration, voice: 'female' });
+    assert.equal(plan.error, undefined, `${duration} s`);
+    const rows = plan.storyboard ?? [];
+    const last = rows[rows.length - 1];
+    assert.match(last.line, /keranjang kuning, Bun!/, `${duration} s: ${last.line}`);
+    if (duration >= 15) assert.match(last.line, /komen|tulis/i, 'a comment question from 15 s');
+    else assert.doesNotMatch(last.line, /komen/i, 'no room for it in 8-10 s');
+    // The storyboard is exactly the spoken script, in order, with its seconds covering the whole video.
+    assert.deepEqual(rows.map(row => row.line), (plan.speech ?? []).flat().map(line => line.text));
+    assert.equal(rows[0].start, 0);
+    assert.equal(last.end, duration);
+    for (const row of rows) assert.ok(row.part && row.visual && !/\b(the|and|with)\b/.test(row.visual), `Indonesian visual: ${row.visual}`);
+    assert.ok(rows.some(row => /close-up/i.test(row.visual)), 'the product is shown up close');
+  }
+  // Turned off in Produksi akun: no greeting, no comment question.
+  const plain = buildScenes({ persona: 'AFFILIATOR', title: abaya.name, product: abaya, seed: 'x', cta: 'Keranjang kuning', greeting: 'none', commentAsk: false }, { duration: 20 });
+  assert.doesNotMatch(JSON.stringify(plain.storyboard), /Bun!|komen/i);
+});
+
+test('clothing the presenter wears is revealed on the body, never turned over in the hands', () => {
+  const plan = buildScenes({ persona: 'SELLER', title: 'Gamis Katun Diana', product: { name: 'Gamis Katun Diana', knowledge: 'Gamis katun' }, seed: 'r' }, { duration: 15, voice: 'female' });
+  const reveal = plan.storyboard?.find(row => row.part === 'Perkenalan');
+  assert.match(reveal?.visual ?? '', /Berputar pelan di tempat/);
+  assert.match(plan.scenes.map(scene => scene.prompt).join(' '), /turns slowly on the spot so the whole Gamis Katun Diana she is wearing is seen/);
+  assert.doesNotMatch(plan.scenes.map(scene => scene.prompt).join(' '), /turns Gamis Katun Diana over slowly/);
+});

@@ -15,6 +15,7 @@ import { Pricing } from './pricing';
 import { Catalog } from './catalog';
 import { FlowPool, TikTokProductionProfile } from './flow-pool';
 import { DurationPicker } from './duration-picker';
+import { Storyboard } from './storyboard';
 import { CharacterPage } from './character';
 import { AdminUsers } from './admin-users';
 import { AdminReports } from './admin-reports';
@@ -754,7 +755,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
       </>}
       {draft&&demo&&<Modal title={draft.brief.title} onClose={()=>{setActiveDraft(undefined);setNotice('');setManualCopy(undefined)}} wide>
         <p><Link className="text-link" href="/dashboard/review" onClick={()=>setActiveDraft(undefined)}>Buka Ruang Tinjau <ArrowUpRight size={16} aria-hidden="true"/></Link></p>
-        <div className="draft-preview"><span className="tag">{id.ai}</span><h3>Storyboard · {draft.brief.duration} detik</h3><ol><li>Hook · Perkenalkan {draft.brief.title} dengan gaya {draft.brief.tone.toLowerCase()}.</li><li>Isi · Sampaikan tujuan “{draft.brief.goal}” kepada {draft.brief.audience}.</li><li>Penutup · Arahkan penonton ke {draft.brief.cta}.</li></ol><p>Batasan · {draft.brief.restrictions}</p></div>
+        <Storyboard draftId={draft.id} version={JSON.stringify([draft.brief,draft.product?.id,draft.direction?.lines,draft.tiktokAccountId])} fallback={<div className="draft-preview"><h3>Ringkasan brief · {draft.brief.duration} detik</h3><ol><li>Hook · Perkenalkan {draft.brief.title} dengan gaya {draft.brief.tone.toLowerCase()}.</li><li>Isi · Sampaikan tujuan “{draft.brief.goal}” kepada {draft.brief.audience}.</li><li>Penutup · Arahkan penonton ke {draft.brief.cta}.</li></ol><p>Batasan · {draft.brief.restrictions}</p><p className="compact-help">Storyboard lengkap muncul di sini setelah draft tersimpan di dashboard produksi.</p></div>}/>
         {draft.product&&<div className="draft-preview"><strong>{draft.product.name}</strong><p>{draft.product.knowledge}</p>{draft.product.shopId&&<p>ID TikTok Shop · {draft.product.shopId}</p>}{draft.product.target&&safeTarget(draft.product.target,draft.product.persona)&&<a className="text-link" href={draft.product.target} target="_blank" rel="noreferrer">Buka tujuan CTA <ArrowUpRight size={15}/></a>}</div>}
         <form className="form-grid" onSubmit={event=>{
           event.preventDefault();
