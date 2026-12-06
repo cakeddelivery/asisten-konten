@@ -277,6 +277,16 @@ const bridgeMoves = [
   'gives a small nod and an easy smile while the hands keep moving',
   'shifts the weight and tilts the head, still animated and engaged',
 ];
+// When each line of a clip is said, as the timeline writes it: the server times the subtitles with it.
+export function speechWindows(durations, beats) {
+  let start = 0;
+  return beats.flatMap((beat, index) => {
+    const speechStart = Math.round((start + (index === 0 ? 0 : 0.3)) * 10) / 10;
+    const speechEnd = Math.round((speechStart + speechSeconds(beat.line)) * 10) / 10;
+    start += durations[index];
+    return beat.line ? [{ start: speechStart, end: speechEnd, text: beat.line }] : [];
+  });
+}
 function timeline(durations, beats, c) {
   let start = 0;
   return beats.map((beat, index) => {
@@ -445,7 +455,9 @@ export function buildScenes(brief, options = {}) {
     };
   });
 
-  return { scenes, duration, plan: plan.name, character: member.name, voice: member.label, hookLine: h.line, clips: scenes.length,
+  // The spoken lines of every clip with their planned moment (for the optional subtitles).
+  const speech = clips.map(clip => speechWindows(clip.durations, clip.beats.map(entry => entry.beat)));
+  return { scenes, speech, duration, plan: plan.name, character: member.name, voice: member.label, hookLine: h.line, clips: scenes.length,
     estimatedCredits: scenes.reduce((sum, scene) => sum + flowCredits(scene.duration, resolution), 0) };
 }
 

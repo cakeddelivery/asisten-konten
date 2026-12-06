@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { FoodEdit } from './food-plan';
+import { assFile, assFilter, assText, assTime, subtitlePieces, SUBTITLE_STYLE } from './video-subtitles';
 
 const run = promisify(execFile);
 
@@ -39,26 +40,7 @@ export function parseSilences(log: string) {
   return out;
 }
 
-// Subtitles come in short pieces that follow the speech, never one block for the whole sentence.
-export function subtitlePieces(line: string, from: number, to: number) {
-  const words = line.replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
-  if (!words.length || to <= from) return [];
-  const count = Math.ceil(words.length / 5);
-  const size = Math.ceil(words.length / count);
-  const pieces: { text: string; start: number; end: number }[] = [];
-  for (let i = 0; i < words.length; i += size) {
-    const part = words.slice(i, i + size);
-    pieces.push({ text: part.join(' '), start: from + (to - from) * i / words.length, end: from + (to - from) * (i + part.length) / words.length });
-  }
-  return pieces;
-}
-
-const assTime = (seconds: number) => {
-  const cs = Math.max(0, Math.round(seconds * 100));
-  const h = Math.floor(cs / 360000), m = Math.floor(cs / 6000) % 60, s = Math.floor(cs / 100) % 60;
-  return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs % 100).padStart(2, '0')}`;
-};
-const assText = (text: string) => text.replace(/[\\{}]/g, '').replace(/[\r\n]+/g, ' ').trim();
+export { subtitlePieces } from './video-subtitles';
 
 // The overlay file: Sub (bottom, above TikTok's caption area), Hook (big, upper part), Banner (a box, last shot).
 export function foodSubtitles(edit: FoodEdit, starts: number[], lengths: number[], total: number) {
@@ -75,15 +57,12 @@ export function foodSubtitles(edit: FoodEdit, starts: number[], lengths: number[
     event('Hook', 0, starts[0] + lengths[0], `{\\fad(120,200)}${head}${rest.length ? `\\N{\\fs40\\c&HFFFFFF&}${rest.join(' ')}` : ''}`);
   }
   if (edit.banner) event('Banner', starts[starts.length - 1], total, `{\\fad(250,0)}${assText(edit.banner)}`);
-  return [
-    '[Script Info]', 'ScriptType: v4.00+', `PlayResX: ${W}`, `PlayResY: ${H}`, 'WrapStyle: 0', 'ScaledBorderAndShadow: yes', '',
-    '[V4+ Styles]',
-    'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
-    'Style: Sub,DejaVu Sans,44,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,1,0,0,0,100,100,0,0,1,3,1,2,60,60,300,1',
-    'Style: Hook,DejaVu Sans,60,&H0000E5FF,&H0000E5FF,&H00000000,&H80000000,1,0,0,0,100,100,0,0,1,5,2,8,40,40,220,1',
-    'Style: Banner,DejaVu Sans,42,&H00FFFFFF,&H00FFFFFF,&H00A02E6C,&H00A02E6C,1,0,0,0,100,100,0,0,3,14,0,2,50,50,420,1',
-    '', '[Events]', 'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text', ...events, '',
-  ].join('\n');
+  return assFile([
+    // The same subtitle style as every other video: Poppins, above TikTok's caption area (lib/video-subtitles).
+    SUBTITLE_STYLE,
+    'Style: Hook,Poppins SemiBold,60,&H0000E5FF,&H0000E5FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,5,2,8,40,40,220,1',
+    'Style: Banner,Poppins SemiBold,42,&H00FFFFFF,&H00FFFFFF,&H00A02E6C,&H00A02E6C,0,0,0,0,100,100,0,0,3,14,0,2,50,120,520,1',
+  ], events);
 }
 
 // A warm, slow pad: two soft major-seventh chords that drift into each other every 16 s.
@@ -160,7 +139,7 @@ export async function assembleFoodReview(clips: Buffer[], edit: FoodEdit, insert
       video = `vx${i}`; audio = `ax${i}`;
     }
     const end = Math.max(0, total - 0.8).toFixed(3);
-    graph.push(`[${video}]ass=subs.ass,fade=t=in:st=0:d=0.4,fade=t=out:st=${end}:d=0.8[vout]`);
+    graph.push(`[${video}]${assFilter('subs.ass')},fade=t=in:st=0:d=0.4,fade=t=out:st=${end}:d=0.8[vout]`);
     graph.push(`[${n}:a]lowpass=f=1500,tremolo=f=0.2:d=0.25,volume=0.05,afade=t=in:d=1.5,afade=t=out:st=${Math.max(0, total - 1.5).toFixed(3)}:d=1.5[pad]`);
     graph.push(`[${audio}][pad]amix=inputs=2:duration=first,loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000,afade=t=in:d=0.3,afade=t=out:st=${end}:d=0.8[aout]`);
     await run('ffmpeg', ['-nostdin', '-v', 'error', '-filter_threads', '1', ...sceneFiles.flatMap(file => ['-i', file]),

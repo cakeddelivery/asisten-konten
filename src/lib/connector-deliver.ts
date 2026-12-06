@@ -17,6 +17,8 @@ import { profileForDraft } from './profiles';
 import { activeBackground, mediaImage, productPhotos } from './media';
 import { foodPlan } from './food-plan';
 import { assembleFoodReview, type FoodInserts } from './food-edit';
+import { burnSubtitles } from './video-subtitles';
+import { buildScenes } from '../../connector/flow-prompt.mjs';
 import { ADMIN_SPACE, GeminiError, geminiConnected, geminiText } from './gemini';
 import { isBrowserAccount } from './browser-tiktok';
 import { activeTikTokAccountId } from './tiktok';
@@ -139,6 +141,22 @@ export function durationForDraft(draftId: string) {
 export function resolutionForDraft(draftId: string) {
   return qualityForDraft(draftId)?.resolution;
 }
+// "Subtitle di video" in Produksi akun: the profile of the draft's TikTok account burns subtitles into its videos.
+export function subtitlesForDraft(draftId: string) {
+  try {
+    const value = readWorkspace(draftId);
+    const draft = value?.draft;
+    return !!draft && !!value.productionProfiles.find(item => item.accountId === draft.tiktokAccountId)?.subtitles;
+  } catch { return false; }
+}
+// Each clip's spoken lines and their planned moments: the same plan the connector filmed (same brief and length).
+export function speechForDraft(draftId: string, clipCount: number) {
+  const brief = briefForDraft(draftId);
+  const duration = durationForDraft(draftId);
+  if (!brief || !duration) return undefined;
+  const plan = buildScenes({ ...brief, voice: brief.voice === 'male' ? 'male' : 'female', cta: brief.cta ?? '' }, { duration, resolution: resolutionForDraft(draftId) === '360p' ? '360p' : '720p' });
+  return plan.speech?.length === clipCount ? plan.speech : undefined;
+}
 
 // The owner's real photos for a culinary review: the product's first photo is the close-up, its second the outlet
 // (banner); without a second one the profile's active content background is used as the outlet.
@@ -201,7 +219,14 @@ export async function deliverConnectorJob(jobId: string, clips: Clip[], qc?: QcS
       video = edited.video;
       duration = Math.ceil(edited.duration);
     } catch { video = await plain(); }
-  } else video = await plain();
+  } else {
+    video = await plain();
+    // Subtitles, when the profile asks for them. If anything goes wrong the video is posted without them.
+    const speech = subtitlesForDraft(job.draftId) ? speechForDraft(job.draftId, clips.length) : undefined;
+    if (speech) {
+      try { video = await burnSubtitles(video, clips.map((clip, index) => ({ ...clip, speech: speech[index] }))); } catch {}
+    }
+  }
   // Ready long after its time: posted at the profile's next posting time instead of right now.
   const moved = moveLateDraft(job.draftId);
   const due = Date.parse(moved ?? draft.scheduledAt);

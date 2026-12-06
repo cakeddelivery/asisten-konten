@@ -78,6 +78,8 @@ export const productionProfile = z.strictObject({
   autopilot: z.boolean().optional(),
   // Who may watch a video posted through a connector's Chrome window (TikTok Studio). Absent means everyone.
   browserPrivacy: z.enum(['public','friends','private']).optional(),
+  // Subtitles burned into the video (lib/video-subtitles): Poppins, above TikTok's caption area. Absent means off.
+  subtitles: z.boolean().optional(),
 });
 
 export const workspaceSchema = z.strictObject({

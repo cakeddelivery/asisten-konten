@@ -99,7 +99,7 @@ export function TikTokProductionProfile({accountId,current,save,shopCreators=[],
   const [privacy,setPrivacy]=useState<'public'|'friends'|'private'>(current?.browserPrivacy??'public');
   const [shopAnchor,setShopAnchor]=useState(current?.shopAnchor??false);
   const [shopCreatorId,setShopCreatorId]=useState(current?.shopCreatorId??shopCreators.find(item=>item.canPost)?.openId??'');
-  const [quantity,setQuantity]=useState<1|3|5|10>(current?.videosPerDay??1); const [duration,setDuration]=useState<FlowDuration>(current?.duration??'20'); const [resolution,setResolution]=useState<FlowResolution>(current?.resolution??'720p'); const [enabled,setEnabled]=useState(current?.enabled??true); const [autopilot,setAutopilot]=useState(current?.autopilot??false);
+  const [quantity,setQuantity]=useState<1|3|5|10>(current?.videosPerDay??1); const [duration,setDuration]=useState<FlowDuration>(current?.duration??'20'); const [resolution,setResolution]=useState<FlowResolution>(current?.resolution??'720p'); const [enabled,setEnabled]=useState(current?.enabled??true); const [autopilot,setAutopilot]=useState(current?.autopilot??false); const [subtitles,setSubtitles]=useState(current?.subtitles??false);
   // Posting times (WIB): one per video a day. They start as Asiko's suggestion and can be changed freely.
   const [times,setTimes]=useState<string[]>(()=>current?.recommendedTimes?.length===(current?.videosPerDay??1)?[...current!.recommendedTimes]:recommendedTimes(current?.videosPerDay??1));
   const [notice,setNotice]=useState('');
@@ -110,7 +110,7 @@ export function TikTokProductionProfile({accountId,current,save,shopCreators=[],
   async function submit(){
     if(clean.length!==quantity)return setNotice('Setiap jam posting harus berbeda dan terisi.');
     if(shopAnchor&&!browser&&!shopCreators.some(item=>item.openId===shopCreatorId))return setNotice('Pilih akun TikTok Shop untuk keranjang kuning, atau sambungkan dulu di tab TikTok Shop.');
-    if(await save({accountId,videosPerDay:quantity,duration,resolution,recommendedTimes:clean,enabled,...(autopilot?{autopilot:true}:{}),
+    if(await save({accountId,videosPerDay:quantity,duration,resolution,recommendedTimes:clean,enabled,...(autopilot?{autopilot:true}:{}),...(subtitles?{subtitles:true}:{}),
       ...(shopAnchor?(browser?{shopAnchor:true}:{shopAnchor:true,shopCreatorId}):{}),...(browser&&privacy!=='public'?{browserPrivacy:privacy}:{})}))setNotice(autopilot?'Tersimpan. Autopilot menulis dan menjadwalkan konten akun ini sendiri, mulai dalam 10 menit.':'Pengaturan produksi tersimpan. Brief berikutnya diposting di jam ini.');
   }
   return <div className="form-grid">
@@ -118,6 +118,11 @@ export function TikTokProductionProfile({accountId,current,save,shopCreators=[],
     <label>Durasi<select value={duration} onChange={e=>setDuration(e.target.value as FlowDuration)}>{flowClipDurations.map(x=><option key={x} value={x}>{durationLabel(x,resolution)}</option>)}</select></label>
     <label>Resolusi<select value={resolution} onChange={e=>setResolution(e.target.value as FlowResolution)}><option value="360p">360p</option><option value="720p">720p</option></select></label>
     <label className="check-field"><input type="checkbox" checked={enabled} onChange={e=>setEnabled(e.target.checked)}/> Produksi otomatis aktif</label>
+    <fieldset className="full subtitle-option"><legend>Subtitle</legend>
+      <label className="check-field"><input type="checkbox" checked={subtitles} onChange={e=>setSubtitles(e.target.checked)}/> Tampilkan subtitle di video</label>
+      <div className="subtitle-sample" aria-hidden="true"><span className="subtitle-sample-text">Cek keranjang</span><span className="subtitle-sample-caption">@akun · caption TikTok…</span><span className="subtitle-sample-icons"/></div>
+      <p className="compact-help">Ucapan di video muncul sebagai teks putih berhuruf Poppins, potongan pendek (paling banyak 3 kata) mengikuti suara. Letaknya di atas area caption, nama akun, dan keranjang kuning TikTok, dan tidak terhalang tombol di sisi kanan. Berlaku untuk video yang selesai dirender setelah disimpan. Teks mengikuti naskah; kalau Flow mengucapkan kata sedikit berbeda, subtitle bisa beda sedikit. Review kuliner selalu memakai subtitle.</p>
+    </fieldset>
     <fieldset className="full autopilot"><legend>Autopilot</legend>
       <label className="check-field"><input type="checkbox" checked={autopilot} disabled={!enabled} onChange={e=>setAutopilot(e.target.checked)}/> Buat konten sendiri setiap hari</label>
       <p className="compact-help">Asiko menulis konten untuk setiap jam posting di bawah, hari ini (yang masih lebih dari 3 jam lagi) dan besok: produk bergiliran dari menu Produk profil ini, caption dan naskah tanpa harga, ada ajakan komentar, dan hashtag yang berganti setiap video. Konten muncul di Jadwal dan bisa diubah atau dihapus sebelum dirender.</p>
