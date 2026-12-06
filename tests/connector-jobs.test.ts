@@ -225,3 +225,17 @@ test('the yellow cart uses the product as it is now in Produk, not the copy kept
   assert.equal(liveProduct({ products: [] } as never, { product: old } as never)?.name, 'Jisoo Blazer', 'a deleted product falls back to the copy');
   assert.equal(liveProduct(data as never, {} as never), undefined);
 });
+
+test('a finished video that missed its time gets Asiko\'s next free posting times, and only a future time is accepted', async () => {
+  const { suggestSlots, rescheduleMissedPost } = await import('../src/lib/production-scheduler');
+  // Sun 6 Dec 2026, 10:28 WIB; 12:00 is taken by another video.
+  const now = Date.parse('2026-12-06T10:28:00+07:00');
+  const slots = suggestSlots(now, ['09:00', '12:00', '15:00', '19:00', '21:00'], ['2026-12-06T05:00:00.000Z']);
+  assert.deepEqual(slots, ['2026-12-06T08:00:00.000Z', '2026-12-06T12:00:00.000Z', '2026-12-06T14:00:00.000Z'], '15:00, 19:00, 21:00 WIB');
+  let moved = 0;
+  const move = () => { moved++; return true; };
+  assert.equal(rescheduleMissedPost('d', '2026-12-06T03:00:00.000Z', now, move), false, 'a time that passed');
+  assert.equal(rescheduleMissedPost('d', 'besok', now, move), false, 'not a time');
+  assert.equal(rescheduleMissedPost('d', '2027-03-01T03:00:00.000Z', now, move), false, 'more than 60 days ahead');
+  assert.equal(moved, 0);
+});
