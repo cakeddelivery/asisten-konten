@@ -9,7 +9,7 @@ import { createWorker } from '../connector/connector-worker.mjs';
 import { browserAccountId, listBrowserAccounts, recordBrowserAccounts } from '../src/lib/browser-tiktok';
 import { activeTikTokAccountId, listTikTokAccounts, tiktokAccountId, tiktokAccountIds, tiktokStatus } from '../src/lib/tiktok';
 import {
-  BROWSER_POST_GAP_MS, BROWSER_POST_LEASE_MS, claimBrowserPost, enqueueDirectJob, finishBrowserPost, listDirectJobs, reschedulePost, retryBrowserPost, unpostedDraftIds,
+  BROWSER_POST_ATTEMPTS, BROWSER_POST_GAP_MS, BROWSER_POST_LEASE_MS, SCHEDULE_MAX_LEAD_MS, SCHEDULE_MIN_LEAD_MS, claimBrowserPost, directDraftVideo, enqueueDirectJob, finishBrowserPost, listDirectJobs, reschedulePost, retryBrowserPost, unpostedDraftIds,
 } from '../src/lib/tiktok-direct-queue';
 
 const VIDEO = Buffer.from('00000020ftypisom' + 'x'.repeat(64));
@@ -154,12 +154,75 @@ test('a finished video that missed its time is moved to a new time and posted th
   assert.ok(reschedulePost(DRAFT, later));
   assert.equal(stateOf(id)?.state, 'scheduled');
   assert.ok(!unpostedDraftIds(now).has(DRAFT), 'waiting for its new time');
+  // (With TikTok's own scheduler it would be handed over now, for `later`: see the test below.)
+  process.env.ASIKO_TIKTOK_SCHEDULE = '0';
   assert.equal(claimBrowserPost([account], now), undefined, 'not before the new time');
   assert.equal(claimBrowserPost([account], later)?.id, id);
+  delete process.env.ASIKO_TIKTOK_SCHEDULE;
   // A post that stopped (in review) can be moved too, and its reason is cleared.
   assert.ok(finishBrowserPost(id, { ok: false, code: 'product_not_attached', retry: false }, later + 1000));
   assert.ok(unpostedDraftIds(later + 2000).has(DRAFT));
   assert.ok(reschedulePost(DRAFT, later + 86_400_000));
   assert.equal(stateOf(id)?.error_code ?? null, null);
   assert.equal(reschedulePost('99999999-9999-4999-8999-999999999999', later), false, 'no video for that draft');
+});
+
+test('a finished video is handed to TikTok\'s own scheduler for its time, and Asiko keeps no copy once TikTok has it', t => {
+  env(t);
+  const account = browserAccountId('diana.livina');
+  const now = Date.parse('2026-12-06T05:00:00Z');
+  const due = Date.parse('2026-12-07T12:02:00Z'); // 19:02 WIB tomorrow: TikTok takes 5-minute steps
+  const id = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+  enqueueDirectJob(id, account, 'Caption #mukena', due, 10, VIDEO, DRAFT, account);
+  const claim = claimBrowserPost([account], now);
+  assert.equal(claim?.id, id, 'claimed as soon as it is ready, long before its time');
+  assert.equal(claim?.scheduleAt, Date.parse('2026-12-07T12:05:00Z'), 'rounded up to the next 5 minutes');
+  assert.ok(finishBrowserPost(id, { ok: true, scheduled: true }, now + 120_000));
+  const row = (listDirectJobs() as unknown as { id: string }[]).find(job => job.id === id) as unknown as { state: string; due: number; has_media: number };
+  assert.equal(row.state, 'TIKTOK_SCHEDULED');
+  assert.equal(row.due, Date.parse('2026-12-07T12:05:00Z'), 'Asiko shows the time TikTok has');
+  assert.equal(row.has_media, 0, 'the video is not kept in Asiko');
+  assert.equal(directDraftVideo(DRAFT), undefined);
+  assert.equal(claimBrowserPost([account], due + 60_000), undefined, 'never posted a second time from the window');
+  assert.ok(!unpostedDraftIds(due + 3600_000).has(DRAFT), 'not listed as missed: TikTok publishes it');
+});
+
+test('only times TikTok can schedule are handed over; when TikTok Studio cannot, it is posted at its time as before', t => {
+  env(t);
+  const account = browserAccountId('diana.livina');
+  const now = Date.parse('2026-12-06T05:00:00Z');
+  const soon = 'f1111111-1111-4111-8111-111111111111', far = 'f2222222-2222-4222-8222-222222222222', later = 'f3333333-3333-4333-8333-333333333333';
+  enqueueDirectJob(soon, account, 'a', now + SCHEDULE_MIN_LEAD_MS - 60_000, 10, VIDEO, undefined, account);
+  enqueueDirectJob(far, account, 'b', now + SCHEDULE_MAX_LEAD_MS + 60_000, 10, VIDEO, undefined, account);
+  assert.equal(claimBrowserPost([account], now), undefined, 'too close (posted at its time) or too far (TikTok allows 10 days)');
+  enqueueDirectJob(later, account, 'c', now + 2 * 86_400_000, 10, VIDEO, undefined, account);
+  const claim = claimBrowserPost([account], now)!;
+  assert.equal(claim.id, later);
+  // TikTok Studio offered no schedule (page changed, or not for this video): nothing was posted.
+  assert.ok(finishBrowserPost(later, { ok: false, code: 'schedule_unavailable', retry: false }, now + 60_000));
+  const row = () => (listDirectJobs() as unknown as { id: string }[]).find(job => job.id === later) as unknown as { state: string; due: number; error_code: string | null };
+  assert.equal(row().state, 'scheduled');
+  // An hour on, only the close video is taken (posted at its time); the one TikTok could not schedule waits.
+  const close = claimBrowserPost([account], now + 3600_000);
+  assert.equal(close?.id, soon, 'not handed over again');
+  assert.equal(close?.scheduleAt, undefined);
+  finishBrowserPost(soon, { ok: true }, now + 3600_000);
+  const atTime = claimBrowserPost([account], now + 2 * 86_400_000);
+  assert.equal(atTime?.id, later, 'posted from the window at its time');
+  assert.equal(atTime?.scheduleAt, undefined, 'posted, not scheduled');
+  // A hand-over that keeps failing before anything was sent also ends up posted at its time, never early.
+  const again = 'f4444444-4444-4444-8444-444444444444';
+  enqueueDirectJob(again, account, 'd', now + 4 * 86_400_000, 10, VIDEO, undefined, account);
+  let at = now + 2 * 86_400_000 + BROWSER_POST_GAP_MS + 60_000;
+  finishBrowserPost(later, { ok: true }, at - BROWSER_POST_GAP_MS - 1);
+  for (let attempt = 1; attempt <= BROWSER_POST_ATTEMPTS; attempt++) {
+    const next = claimBrowserPost([account], at);
+    assert.equal(next?.id, again, 'attempt ' + attempt);
+    assert.ok(next?.scheduleAt);
+    finishBrowserPost(again, { ok: false, code: 'ui_changed_processing', retry: true }, at);
+    at += 20 * 60_000;
+  }
+  assert.notEqual(claimBrowserPost([account], at)?.id, again, 'no more hand-overs (the far video is now within TikTok\'s 10 days)');
+  finishBrowserPost(far, { ok: false, code: 'schedule_unavailable' }, at);
+  assert.equal(claimBrowserPost([account], now + 4 * 86_400_000)?.scheduleAt, undefined, 'posted at its time');
 });

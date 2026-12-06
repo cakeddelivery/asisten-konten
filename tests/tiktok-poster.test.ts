@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CHECK_CAPTCHA, CHECK_LOGIN, CHECK_RATE_LIMIT, PICK_PRODUCT, PRODUCT_TITLE, PostError, READ_CAPTION, SELECTORS, captionTokens, runPost, shortProductName } from '../connector/tiktok-poster.mjs';
+import { CALENDAR, CHECK_CAPTCHA, CHECK_LOGIN, CHECK_RATE_LIMIT, LOCAL_PARTS, PICK_PRODUCT, READ_SCHEDULE, dateShows, timeShows, PRODUCT_TITLE, PostError, READ_CAPTION, SELECTORS, captionTokens, runPost, shortProductName } from '../connector/tiktok-poster.mjs';
 
 type Spec = { xpath?: string; css?: string; text?: string };
 const names = new Map<unknown, string>(Object.entries(SELECTORS).map(([name, specs]) => [specs, name]));
@@ -125,4 +125,63 @@ test('a product name longer than TikTok allows on the video is shortened before 
   const at = (step: string) => run.clicks.lastIndexOf(step);
   assert.ok(at('product_title') > at('next') && at('product_title') < at('add'), 'name box edited between Next and Add: ' + run.clicks.join(','));
   assert.ok(run.typed().endsWith('AG - Jisoo Blazer'));
+});
+
+// TikTok Studio's scheduler on top of the upload page: the Schedule choice, a calendar and a time list.
+function scheduling(options: { option?: 'missing' | 'disabled'; shows?: { date: string; time: string }; button?: string; months?: number; confirmed?: boolean } = {}) {
+  const run = studio();
+  const base = run.page;
+  const at = Date.parse('2026-12-07T12:05:00Z');
+  let monthMoves = options.months ?? 0;
+  const picked: string[] = [];
+  const page = {
+    ...base,
+    async find(specs: Spec[], mark?: boolean) {
+      const name = names.get(specs);
+      if (name === 'scheduleOption') return options.option === 'missing' ? null : { x: 10, y: 10, w: 80, h: 20, text: 'Schedule', disabled: options.option === 'disabled' };
+      if (name === 'post') { picked.push('post'); return { x: 10, y: 10, w: 80, h: 20, text: options.button ?? 'Schedule', disabled: false }; }
+      if (name === 'scheduled') return options.confirmed === false ? null : { x: 1, y: 1, w: 1, h: 1, text: 'Video scheduled', disabled: false };
+      if (name === 'datePicker' || name === 'timePicker') { picked.push(name); return { x: 10, y: 10, w: 80, h: 20, text: '', disabled: false }; }
+      if (!name && specs[0]?.xpath?.includes('timepicker-left')) { picked.push('hour:' + specs[0].xpath!.match(/=(\d+)\]/)![1]); return { x: 1, y: 1, w: 10, h: 10, text: '', disabled: false }; }
+      if (!name && specs[0]?.xpath?.includes('timepicker-right')) { picked.push('minute:' + specs[0].xpath!.match(/=(\d+)\]/)![1]); return { x: 1, y: 1, w: 10, h: 10, text: '', disabled: false }; }
+      return base.find(specs);
+    },
+    async evaluate(expression: string) {
+      // The browser's clock is UTC+7 here (WIB), as on an Indonesian PC.
+      if (expression === LOCAL_PARTS(at)) return { y: 2026, m: 12, d: 7, h: 19, min: 5 };
+      if (expression.startsWith(CALENDAR)) { if (monthMoves > 0) { monthMoves--; picked.push('next-month'); return { move: 1, x: 5, y: 5 }; } picked.push('day'); return { x: 5, y: 5 }; }
+      if (expression === READ_SCHEDULE) return options.shows ?? { date: '2026-12-07', time: '19:05' };
+      return base.evaluate(expression);
+    },
+  };
+  return { ...run, page, picked, at };
+}
+
+test('a video is scheduled in TikTok Studio for the time Asiko gave: Schedule, the day, the hour, the minute', async () => {
+  const run = scheduling({ months: 1 });
+  const result = await runPost(run.page, { videoPath: '/tmp/v.mp4', caption: CAPTION, scheduleAt: run.at });
+  assert.deepEqual(result, { scheduled: true });
+  assert.deepEqual(run.picked, ['datePicker', 'next-month', 'day', 'timePicker', 'hour:19', 'minute:5', 'post']);
+});
+
+test('anything off about the schedule stops before publishing, as schedule_unavailable', async () => {
+  for (const [label, options] of [
+    ['no Schedule choice', { option: 'missing' }], ['Schedule switched off', { option: 'disabled' }],
+    ['the field shows another time', { shows: { date: '2026-12-07', time: '19:10' } }],
+    ['the field shows another day', { shows: { date: '2026-12-08', time: '19:05' } }],
+    ['the button would post now', { button: 'Post' }],
+  ] as const) {
+    const run = scheduling(options);
+    await assert.rejects(runPost(run.page, { videoPath: '/tmp/v.mp4', caption: CAPTION, scheduleAt: run.at }),
+      (error: PostError) => error.message === 'schedule_unavailable', label);
+    assert.ok(!run.clicks.includes('post'), label + ': Post/Schedule was never pressed');
+  }
+});
+
+test('the date and time fields are read in the formats TikTok shows', () => {
+  const want = { y: 2026, m: 12, d: 7, h: 19, min: 5 };
+  for (const text of ['2026-12-07', '07/12/2026', '12/07/2026', 'Dec 7, 2026', '7 Des 2026']) assert.ok(dateShows(text, want), text);
+  for (const text of ['2026-12-08', '2026-11-07', '7 Nov 2026', '']) assert.ok(!dateShows(text, want), text);
+  for (const text of ['19:05', '7:05 PM', '07:05 pm']) assert.ok(timeShows(text, want), text);
+  for (const text of ['19:00', '7:05 AM', '']) assert.ok(!timeShows(text, want), text);
 });

@@ -100,7 +100,7 @@ export function createWorker(options = {}) {
       if (!response.ok) throw Object.assign(new Error("video_unavailable"), { retry: true });
       const bytes = Buffer.from(await response.arrayBuffer());
       const result = await config.postVideo(job, bytes);
-      await call("/api/connector/jobs", { action: "finish_post", id: job.id, ok: true, ...(result?.url ? { url: result.url } : {}) }).catch(() => {});
+      await call("/api/connector/jobs", { action: "finish_post", id: job.id, ok: true, ...(result?.url ? { url: result.url } : {}), ...(result?.scheduled ? { scheduled: true } : {}) }).catch(() => {});
       state.posted++;
       state.lastError = null;
       return { outcome: "posted", id: job.id };
