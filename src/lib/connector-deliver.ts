@@ -106,7 +106,8 @@ function castFor(profile: { id?: string; voice?: string; characterName?: string 
 // `voice` is the character chosen on the account's profile: the voice follows that character.
 export function briefForDraft(draftId: string) {
   try {
-    const { draft, profile } = readWorkspace(draftId) ?? {};
+    const value = readWorkspace(draftId);
+    const { draft, profile } = value ?? {};
     return draft ? { title: draft.brief.title, goal: draft.brief.goal, audience: draft.brief.audience,
       tone: draft.brief.tone, persona: draft.brief.persona, restrictions: draft.brief.restrictions, cta: draft.brief.cta,
       ...castFor(profile), product: draft.product ? {name:draft.product.name,knowledge:draft.product.knowledge,category:draft.product.category} : undefined,
@@ -117,8 +118,13 @@ export function briefForDraft(draftId: string) {
         name: draft.product?.name ?? draft.brief.title, knowledge: draft.product?.knowledge }),
       // Review kuliner: the outlet's price, name and place, and the creator's dialect (connector/food-review.mjs).
       ...(draft.brief.persona === 'UMKM_OFFLINE' && draft.product?.food ? { food: draft.product.food, dialect: profile?.dialect } : {}),
-      direction: draft.direction } : undefined;
+      direction: draft.direction, ...scriptOptions(value) } : undefined;
   } catch { return undefined; }
+}
+// Produksi akun's script options for the draft's TikTok account: the greeting and the comment question.
+function scriptOptions(value: ReturnType<typeof readWorkspace>) {
+  const production = value?.draft ? value.productionProfiles.find(item => item.accountId === value.draft!.tiktokAccountId) : undefined;
+  return { ...(production?.greeting ? { greeting: production.greeting } : {}), ...(production?.commentAsk === false ? { commentAsk: false } : {}) };
 }
 
 // The resolution the user chose for this draft's video, so it is rendered, and charged, as they were told it would be.

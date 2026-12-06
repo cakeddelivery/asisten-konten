@@ -9,11 +9,15 @@ export type Plan = {
   hookLine: string; estimatedCredits: number; clips: number;
   // Per clip: each spoken line and when the timeline says it (seconds from the clip's start).
   speech?: SpeechWindow[][];
+  // The storyboard of this script (Indonesian), one row per beat, seconds from the start of the video.
+  storyboard?: StoryboardRow[];
 };
+export type StoryboardRow = { part: string; clip: number; start: number; end: number; visual: string; line: string };
 export type SpeechWindow = { start: number; end: number; text: string };
 export type BriefInput = { title?: string; goal?: string; audience?: string; tone?: string; persona?: string;
   restrictions?: string; cta?: string; duration?: string | number; voice?: 'female' | 'male';
   direction?: { lines?: string[]; product_notes?: string }; kind?: string; seed?: string; category?: string;
+  greeting?: string; commentAsk?: boolean;
   product?: { name?: string; knowledge?: string; category?: string } };
 export const indonesianRule: string;
 export const videoDurations: number[];

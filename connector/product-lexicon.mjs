@@ -98,7 +98,7 @@ export const KINDS = {
       tryIt: ['Aku oles ya. Lembut!', 'Aku pakai dulu. Meresap!', 'Ratakan… hasilnya natural!'],
       spec: ['Teksturnya ringan, cepat meresap.', 'Wanginya lembut, nggak menyengat.', 'Kemasannya praktis dibawa.'],
       detail: ['Lembut di kulit.', 'Nggak bikin lengket.', 'Hasilnya natural.'],
-      proof: ['Lihat bedanya.', 'Kulitnya kelihatan segar.', 'Tahan seharian.'],
+      proof: ['Lihat bedanya.', 'Kulitnya kelihatan segar.', 'Hasilnya rapi, natural.'],
       showcase: ['Ini dia, {p}.', 'Andalanku, {p}.'],
     },
     hooks: {
@@ -121,9 +121,9 @@ export const KINDS = {
       reveal: ['{p}, lihat ini.', 'Ini dia {p}.', 'Lihat modelnya!'],
       actOut: ['Lihat bahannya, lembut.', 'Jahitannya rapi semua.', 'Lihat detail kancingnya.'],
       tryIt: ['Aku pakai ya. Adem!', 'Aku coba dulu. Pas!', 'Muter dulu… cakep, kan?'],
-      spec: ['Bahannya adem, nggak gerah.', 'Jahitannya rapi sampai dalam.', 'Ukurannya pas di badan.'],
+      spec: ['Lihat bahannya dari dekat.', 'Jahitannya rapi sampai dalam.', 'Ukurannya pas di badan.'],
       detail: ['Halus, nggak kasar.', 'Jatuhnya bagus.', 'Warnanya cakep.'],
-      proof: ['Dipakai seharian, nyaman.', 'Gampang dipadukan.', 'Nggak gampang kusut.'],
+      proof: ['Dipakai seharian, nyaman.', 'Gampang dipadukan.', 'Cocok buat harian.'],
       showcase: ['Ini dia, {p}.', 'Outfit andalan, {p}.'],
     },
     hooks: {
@@ -318,7 +318,7 @@ const GENERIC_LINES = {
   tryIt: ['Aku coba ya. Hmm, bagus!', 'Aku pakai dulu. Praktis!'],
   spec: ['Ukurannya pas, tutupnya rapat.', 'Kokoh, nggak ringkih.'],
   detail: ['Halus, nggak kasar.', 'Rapi sampai ujung.'],
-  proof: ['Beratnya pas, solid.', 'Awet, sudah kebukti.'],
+  proof: ['Beratnya pas, solid.', 'Kokoh di tangan.'],
   showcase: ['Ini dia, {p}.'],
 };
 const GENERIC_CTA = {
@@ -353,7 +353,7 @@ const RULES = [
   ['makanan', /\b(nasi|mie|mi|bakso|soto|sate|ayam|bebek|ikan|seafood|udang|cumi|rawon|pecel|gado|rujak|martabak|roti|kue|cake|donat|pizza|burger|kebab|dimsum|siomay|batagor|cilok|seblak|gorengan|keripik|kerupuk|camilan|snack|sambal|rendang|gudeg|lontong|ketoprak|bakmi|pempek|tahu|tempe|geprek|penyet|steak|pasta|sushi|ramen|lalapan|nugget|frozen food|makanan|kuliner|menu|warung|lauk|bolu|brownies|cookies|pisang|lumpia|risol|pastel|manuk|burung)\b/i],
   ['kecantikan', /\b(skincare|serum|toner|moisturi[sz]er|pelembap|sunscreen|sunblock|facial wash|sabun muka|cleanser|masker wajah|lipstik|lipstick|lip|bedak|foundation|cushion|makeup|make up|maskara|eyeliner|parfum|parfume|perfume|body lotion|lotion|shampo|sampo|conditioner|hair|kosmetik|kecantikan|salon|nail|kuku)\b/i],
   ['kesehatan', /\b(suplemen|vitamin|herbal|madu|jamu|habbatussauda|minyak kayu putih|obat|kesehatan|probiotik|kolagen|collagen|teh herbal)\b/i],
-  ['fashion', /\b(baju|kaos|kemeja|blouse|gamis|dress|rok|celana|jeans|hoodie|jaket|sweater|hijab|jilbab|kerudung|pashmina|mukena|sepatu|sandal|sneakers|tas|dompet|topi|kaus kaki|batik|outfit|fashion|pakaian|busana|piyama|daster)\b/i],
+  ['fashion', /\b(baju|kaos|kemeja|blouse|gamis|abaya|kaftan|tunik|khimar|bergo|dress|rok|celana|jeans|hoodie|jaket|sweater|hijab|jilbab|kerudung|pashmina|mukena|sepatu|sandal|sneakers|tas|dompet|topi|kaus kaki|batik|outfit|fashion|pakaian|busana|piyama|daster)\b/i],
   ['elektronik', /\b(hp|handphone|smartphone|iphone|android|tablet|laptop|earphone|headset|tws|speaker|charger|powerbank|kabel|kamera|smartwatch|jam pintar|lampu led|router|elektronik|gadget|mouse|keyboard|monitor|printer)\b/i],
   ['hiburan', /\b(playstation|ps[1-5]|playbox|rental ps|konsol|game|billiard|biliar|karaoke|futsal|sewa mainan|odong)\b/i],
   ['hospitality', /\b(hotel|homestay|villa|penginapan|guest ?house|kos|kost|resort|glamping|camping ground|wisata|kafe tempat|ruang meeting|gedung|venue)\b/i],
@@ -419,6 +419,9 @@ export function shortCtaLine(cta, seed) {
 // or description (product knowledge) states that fact: the material, a feature, a certificate. Nothing is added
 // that the seller did not write. A negated fact ("tidak busui friendly") is skipped.
 const FACTS = [
+  // The choice on offer: how many colours, which sizes.
+  [/\b(\d{1,2}) ?(pilihan )?(warna|varian warna)\b/i, match => `Ada ${match[1]} pilihan warna!`],
+  [/\b(?:size|ukuran)\s*([SMLX]{1,4}|\d{2})\s*(?:-|–|sampai|s\.?d\.?|hingga|to)\s*([SMLX]{1,4}|\d{2})\b/i, match => `Size ${match[1].toUpperCase()} sampai ${match[2].toUpperCase()}!`],
   [/\b(rayon|viscose)\b/i, 'Bahannya rayon, adem.'],
   [/\b(katun|cotton)\b/i, 'Bahannya katun, adem.'],
   [/\blinen\b/i, 'Bahannya linen, adem.'],
@@ -454,6 +457,9 @@ const FACTS = [
   [/\b(lipat|foldable)\b/i, 'Bisa dilipat, praktis!'],
   [/\b(rechargeable|bisa dicas)\b/i, 'Bisa dicas, praktis!'],
   [/\bstainless\b/i, 'Bahannya stainless, awet.'],
+  [/\banti ?uv\b/i, 'Bahannya anti UV!'],
+  [/\b(renda|brukat|lace)\b/i, 'Ada detail rendanya!'],
+  [/\b(bordir|sulam)\b/i, 'Ada detail bordirnya!'],
   [/\b(tahan panas|panas (dan |& |\/ ?)?dingin)\b/i, 'Tahan panas dan dingin!'],
   [/\banti ?bocor\b/i, 'Anti bocor, aman!'],
 ];
@@ -465,7 +471,8 @@ export function valueLines(name = '', knowledge = '') {
   for (const [pattern, line] of FACTS) {
     const match = pattern.exec(text);
     if (!match || NEGATED.test(text.slice(Math.max(0, match.index - 10), match.index))) continue;
-    if (!lines.includes(line)) lines.push(line);
+    const said = typeof line === 'function' ? line(match) : line;
+    if (!lines.includes(said)) lines.push(said);
   }
   return lines;
 }
@@ -520,4 +527,38 @@ export function wornSlot(kind, name = '', knowledge = '') {
     if (hit) return { slot: hit[0], replaces: hit[2] };
   }
   return undefined;
+}
+
+// WHO IS WATCHING: the word the presenter calls the viewer, as sellers on TikTok do ("Cek keranjang kuning, Bun!").
+// Chosen in Produksi akun, or by Asiko from the product and its audience: mothers are "Bun", young buyers "Guys",
+// men "Bang", Muslim women's fashion "Bun" or "Kak", everyone else "Kak". 'none' leaves the viewer unnamed.
+export const GREETINGS = ['Kak', 'Bun', 'Sis', 'Guys', 'Bestie', 'Bang', 'Gan'];
+export function greetingFor({ greeting, kind, name = '', knowledge = '', audience = '' } = {}, seed = '') {
+  if (greeting === 'none') return undefined;
+  if (GREETINGS.includes(greeting)) return greeting;
+  const text = `${name} ${String(knowledge).slice(0, 600)} ${audience}`.toLowerCase();
+  if (/\b(remaja|gen ?z|mahasiswa|mahasiswi|anak muda|anak kos|kuliah|pelajar)\b/.test(text)) return 'Guys';
+  if (/\b(ibu|bunda|mama|mom|moms|busui|bumil|ibu hamil|bayi|balita|mpasi|anak)\b/.test(text)) return 'Bun';
+  if (/\b(pria|cowok|laki-laki|bapak|ayah|men|cowo)\b/.test(text)) return 'Bang';
+  if (kind === 'fashion' && /\b(gamis|abaya|mukena|hijab|jilbab|kerudung|khimar|pashmina|syar'?i|muslimah|tunik)\b/.test(text)) return pick(['Bun', 'Kak'], seed, 'greeting');
+  return 'Kak';
+}
+// The call to action with the viewer's name, in at most four words (8 s videos).
+const SHORT_CTA_GREETING = {
+  'Keranjang kuning': ['Cek keranjang kuning, {g}!', 'Klik keranjang kuning, {g}!', 'Ke keranjang kuning, {g}!'],
+  WhatsApp: ['Chat WhatsApp, {g}!'], Website: ['Cek website, {g}!'], 'Lokasi outlet': ['Lokasi di bawah, {g}!'], Reservasi: ['Reservasi sekarang, {g}!'],
+};
+export function shortCtaWithGreeting(cta, greeting, seed) {
+  return pick(SHORT_CTA_GREETING[cta] ?? SHORT_CTA_GREETING['Keranjang kuning'], seed, 'cta').replace('{g}', greeting);
+}
+// A longer call to action with the viewer's name: "Cek keranjang kuning ya." -> "Cek keranjang kuning, Kak!"
+export function withGreeting(line, greeting) {
+  const base = String(line).trim().replace(/[,\s]*\bya\b[.!?]*$/i, '').replace(/[.!?,\s]+$/, '');
+  return `${base}, ${greeting}!`;
+}
+// ASK FOR A COMMENT (15 s and longer): a question the viewer can answer, never a promise Asiko cannot keep (Asiko
+// does not reply to comments). A product with colours asks for the favourite colour.
+export function commentAsk(name = '', knowledge = '', seed = '') {
+  const colours = /\bwarna\b/i.test(`${name} ${knowledge}`);
+  return pick(colours ? ['Komen warna favoritmu!', 'Tulis warna incaranmu, ya!'] : ['Ada pertanyaan? Komen, ya!', 'Tanya-tanya di komen, ya!'], seed, 'comment');
 }
