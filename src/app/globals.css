@@ -1334,3 +1334,13 @@ button.status-chip{cursor:pointer;color:inherit;font-family:inherit}
 .brief-product-card div{display:grid;gap:2px;min-width:0}
 .brief-product-card strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .brief-product-card span{font-size:13px;color:var(--muted)}
+/* Produk: isi otomatis dari link */
+.product-link{display:grid;gap:6px;padding:14px;border:1px dashed var(--line);border-radius:var(--radius-sm);background:var(--surface-2)}
+.product-link-row{display:flex;gap:8px;margin-top:6px}
+.product-link-row input{flex:1;min-width:0}
+.product-link-row .btn{flex:none;display:inline-flex;align-items:center;gap:6px}
+.photo-grid .photo-pick{position:static;width:100%;height:100%;border-radius:0;padding:0;background:none;display:block}
+.photo-grid .photo-check{position:absolute;right:6px;top:6px;width:24px;height:24px;border-radius:50%;background:var(--ok);color:#fff;display:grid;place-items:center}
+.photo-grid li.is-chosen{outline:3px solid var(--ok);outline-offset:-3px}
+.photo-grid li.is-left-out img{opacity:.35;filter:grayscale(1)}
+@media (max-width:560px){.product-link-row{flex-direction:column}}

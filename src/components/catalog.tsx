@@ -2,6 +2,7 @@
 import { useState, type FormEvent } from 'react';
 import { isShop, shopHost, shopIdFrom, type Product } from '@/lib/catalog';
 import { ProductPhotos } from './product-photos';
+import { LinkPhotos, ProductLink, linkSummary, type LinkFound } from './product-link';
 import { isKuliner, parsePrice, rupiah, type Food } from '@/lib/food';
 
 export function Catalog({label,persona,category,products,save,privateMode=true}: {
@@ -12,6 +13,10 @@ export function Catalog({label,persona,category,products,save,privateMode=true}:
   const [showEditor,setShowEditor]=useState(false);
   const [error,setError]=useState('');
   const [saved,setSaved]=useState('');
+  // What "Ambil info" read from a product link: it fills the new product's fields; its chosen photos are added on save.
+  const [found,setFound]=useState<LinkFound>();
+  const [chosen,setChosen]=useState<number[]>([]);
+  const [photosKey,setPhotosKey]=useState(0);
   const shop=isShop(persona);
   const kuliner=isKuliner(persona,category);
   const total=products.reduce((sum,item)=>sum+item.weight,0);
@@ -28,14 +33,15 @@ export function Catalog({label,persona,category,products,save,privateMode=true}:
     let shopId=shopIdFrom(typedId)||shopIdFrom(target);
     // A share link (vt.tokopedia.com/t/…) holds no ID: the server opens it and reads the product's ID, and the owner
     // sees which product was found. Without it the yellow cart falls back to a search by name.
-    let found='';
+    let note='';
     const link=typedLink||target;
-    if(shop&&!shopId&&link&&privateMode) {
+    // (A link just read with "Ambil info" was already looked up there.)
+    if(shop&&!shopId&&link&&privateMode&&!(found&&link===found.url)) {
       setError('');setSaved('Membaca ID produk dari tautan…');
       const answer=await fetch('/api/catalog/shop-id',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({link})})
         .then(async response=>response.ok?await response.json() as {id:string;title?:string}:undefined).catch(()=>undefined);
-      if(answer?.id){shopId=answer.id;found=`ID produk ${answer.id} ditemukan dari tautan${answer.title?` (“${answer.title}”)`:''}. Pastikan itu produk yang benar.`;}
-      else found='ID produk tidak bisa dibaca dari tautan ini. Tautan tetap tersimpan; saat posting produk dicari dengan namanya. Agar keranjang kuning pasti benar, isi ID dari Seller Center → Produk (angka 17…).';
+      if(answer?.id){shopId=answer.id;note=`ID produk ${answer.id} ditemukan dari tautan${answer.title?` (“${answer.title}”)`:''}. Pastikan itu produk yang benar.`;}
+      else note='ID produk tidak bisa dibaca dari tautan ini. Tautan tetap tersimpan; saat posting produk dicari dengan namanya. Agar keranjang kuning pasti benar, isi ID dari Seller Center → Produk (angka 17…).';
       setSaved('');
     }
     try {
@@ -67,18 +73,28 @@ export function Catalog({label,persona,category,products,save,privateMode=true}:
     const product={id:editing?.id??crypto.randomUUID(),persona,category,name,knowledge,target,shopId,weight,...(food?{food}:{})};
     if(await save(product)) {
       setError('');
+      // The photos chosen from the product link are added to the product just saved.
+      if(found&&!editing&&chosen.length) {
+        setSaved('Menyimpan foto dari link…');
+        const added=await fetch('/api/catalog/grab',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({grab:found.grab,product:product.id,photos:chosen})})
+          .then(async response=>response.ok?await response.json() as {added:number}:undefined).catch(()=>undefined);
+        note=(note?note+' ':'')+(added?.added?`${added.added} foto dari link ditambahkan.`:'Foto dari link belum tersimpan (hasil bacaan kedaluwarsa); tambahkan fotonya di bawah.');
+        setPhotosKey(key=>key+1);
+      }
+      if(found){setFound(undefined);setChosen([]);}
       // A new product stays open so its photos can be added right away; one whose ID was looked up stays open too,
       // so the owner reads what was found.
-      if(!editing&&privateMode){setEditing(product);setSaved((found?found+' ':'')+'Produk tersimpan. Tambahkan fotonya di bawah.');}
-      else if(found){setEditing(product);setSaved(found+' Produk tersimpan.');}
+      if(!editing&&privateMode){setEditing(product);setSaved((note?note+' ':'')+'Produk tersimpan.'+(note.includes('ditambahkan')?' Foto lain bisa ditambahkan di bawah.':' Tambahkan fotonya di bawah.'));}
+      else if(note){setEditing(product);setSaved(note+' Produk tersimpan.');}
       else {form.reset();setEditing(undefined);setShowEditor(false);setSaved('');}
     }
   }
   return <>
     {!showEditor&&!editing&&<section className="work-card add-product-card"><div><h2>Produk</h2><p>Tambahkan produk agar Asiko bisa membuat konten yang spesifik.</p></div><button type="button" className="btn btn-dark" onClick={()=>setShowEditor(true)}>Tambah produk</button></section>}
-    {(showEditor||!!editing)&&<form key={editing?.id??'new'} className="work-card form-grid" onSubmit={submit}>
+    {(showEditor||!!editing)&&<form key={editing?.id??(found?'link-'+found.grab:'new')} className="work-card form-grid" onSubmit={submit}>
       <div className="full form-intro"><h2>{editing?'Edit produk':'Tambah produk'}</h2><p>Isi nama dan jelaskan produk atau layanan. Asiko memakai informasi ini untuk caption dan video.</p></div>
-      <label>Nama produk<input name="name" defaultValue={editing?.name} maxLength={100} required placeholder="Contoh: Sewa Playbox PS3"/></label>
+      {!editing&&shop&&privateMode&&<ProductLink onFound={next=>{setFound(next);setChosen(Array.from({length:next.photos},(_,index)=>index));setError('');setSaved(linkSummary(next));}}/>}
+      <label>Nama produk<input name="name" defaultValue={editing?.name??found?.name} maxLength={100} required placeholder="Contoh: Sewa Playbox PS3"/></label>
       {kuliner&&<fieldset className="full form-grid food-fields"><legend>Review kuliner</legend>
         <p className="full compact-help">Diisi untuk video review 9 shot: hook sambil makan, sapa di outlet, pamer menu dan harganya, gigitan pertama, lalu ajakan pesan. Harga diucapkan dan tampil di teks hook. Foto produk: foto pertama = menu dari dekat, foto kedua = depan outlet/banner (keduanya disisipkan asli ke video).</p>
         <label>Harga (Rp)<input name="price" inputMode="numeric" defaultValue={editing?.food?rupiah(editing.food.price):''} maxLength={20} placeholder="15000"/></label>
@@ -87,13 +103,14 @@ export function Catalog({label,persona,category,products,save,privateMode=true}:
         <label>Keunggulan / keunikan<input name="highlight" defaultValue={editing?.food?.highlight} maxLength={80} placeholder="Kuliner unik hanya ada di Desa Balun"/></label>
         <label className="full">Ajakan pesan (diucapkan di akhir dan jadi banner)<input name="order" defaultValue={editing?.food?.order} maxLength={100} placeholder="Pesen lewat Cak Ed Delivery, tak terno sampe omah!"/><span className="compact-help">Banner diambil dari kalimat sebelum koma, misalnya “PESEN LEWAT CAK ED DELIVERY”. Kosong: ajakan mampir ke outlet.</span></label>
       </fieldset>}
-      <label className="full">Deskripsi produk<textarea name="knowledge" defaultValue={editing?.knowledge} maxLength={1500} required placeholder="Apa yang didapat, manfaat, lokasi, dan cara pesan?"/></label>
-      <details className="full"><summary>Pengaturan lanjutan</summary><div className="form-grid"><label>Prioritas rotasi<input name="weight" type="number" min={0} max={100} defaultValue={editing?.weight??1} required/><span className="compact-help">0 = jeda produk ini.</span></label>{shop&&<label>ID produk TikTok Shop (boleh kosong)<input name="shopId" defaultValue={editing?.shopId} maxLength={300} placeholder="1729… atau tempel link produk"/><span className="compact-help">Boleh tempel tautan produk (termasuk vt.tokopedia.com/t/…): saat disimpan, Asiko membaca ID-nya dan menampilkannya untuk Anda cek. ID juga ada di Seller Center → Produk → Kelola produk. Kosong: saat posting, produk dicari dengan namanya di etalase.</span></label>}<label>{shop?'URL produk TikTok Shop':'URL tujuan CTA'}<input name="target" type="url" defaultValue={editing?.target} maxLength={500}/></label></div></details>
+      <label className="full">Deskripsi produk<textarea name="knowledge" defaultValue={editing?.knowledge??found?.description} maxLength={1500} required placeholder="Apa yang didapat, manfaat, lokasi, dan cara pesan?"/></label>
+      <details className="full"><summary>Pengaturan lanjutan</summary><div className="form-grid"><label>Prioritas rotasi<input name="weight" type="number" min={0} max={100} defaultValue={editing?.weight??1} required/><span className="compact-help">0 = jeda produk ini.</span></label>{shop&&<label>ID produk TikTok Shop (boleh kosong)<input name="shopId" defaultValue={editing?.shopId??found?.shopId} maxLength={300} placeholder="1729… atau tempel link produk"/><span className="compact-help">Boleh tempel tautan produk (termasuk vt.tokopedia.com/t/…): saat disimpan, Asiko membaca ID-nya dan menampilkannya untuk Anda cek. ID juga ada di Seller Center → Produk → Kelola produk. Kosong: saat posting, produk dicari dengan namanya di etalase.</span></label>}<label>{shop?'URL produk TikTok Shop':'URL tujuan CTA'}<input name="target" type="url" defaultValue={editing?.target??(found&&shop?found.url:undefined)} maxLength={500}/></label></div></details>
       {error&&<p className="full work-notice" role="status">{error}</p>}
       {saved&&<p className="full work-notice" role="status">{saved}</p>}
-      {editing&&privateMode&&<ProductPhotos productId={editing.id} productName={editing.name}/>}
+      {!editing&&found&&<LinkPhotos found={found} chosen={chosen} setChosen={setChosen}/>}
+      {editing&&privateMode&&<ProductPhotos key={photosKey} productId={editing.id} productName={editing.name}/>}
       <div className="btn-row full"><button className="btn btn-dark">Simpan produk</button>
-      {editing&&<button type="button" className="btn btn-outline" onClick={()=>{setEditing(undefined);setShowEditor(false);setError('');setSaved('')}}>Selesai</button>}</div>
+      {editing&&<button type="button" className="btn btn-outline" onClick={()=>{setEditing(undefined);setShowEditor(false);setError('');setSaved('');setFound(undefined);setChosen([])}}>Selesai</button>}</div>
     </form>}
     <section className="work-card">
       <div className="section-title-row"><div><h2>Produk tersimpan</h2><p>{products.length ? `${products.length} produk siap dipakai.` : 'Belum ada produk.'}</p></div></div>

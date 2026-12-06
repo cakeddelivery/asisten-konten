@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { rm, writeFile } from "node:fs/promises";
 import { createScreen, isControlling } from "./remote-screen.mjs";
 import { createGeminiRelay } from "./gemini-relay.mjs";
+import { createProductGrab } from "./product-grab.mjs";
 // Several Google accounts live in ONE Chrome window (the user signs in to each of them once); this module moves
 // the window from account to account, so a few windows can serve many accounts.
 import { authUserOf, closeGateTabs, closeOverlays, discoverAccounts, flowTabs, openFirstProject, readActiveAccount, signInPending, switchAccount } from "./flow-accounts.mjs";
@@ -648,6 +649,13 @@ const geminiRelay = createGeminiRelay({ server: () => screenSettings.server,
   auth: () => screenSettings.password.startsWith("asikoc_") ? "Bearer " + screenSettings.password : "Basic " + Buffer.from("owner:" + screenSettings.password).toString("base64"),
   log: line => console.log(line) });
 if (process.env.ASKO_GEMINI_RELAY !== "0") geminiRelay.start();
+// "Tambah dari link" in the dashboard: product pages are read here (in a background tab of a TikTok window, else of
+// any window), where TikTok Shop and Tokopedia show them. ASKO_PRODUCT_GRAB=0 turns it off.
+const productGrab = createProductGrab({ server: () => screenSettings.server,
+  auth: () => screenSettings.password.startsWith("asikoc_") ? "Bearer " + screenSettings.password : "Basic " + Buffer.from("owner:" + screenSettings.password).toString("base64"),
+  window: () => (tiktokWindows()[0] ?? profiles.find(p => typeof p.cdpPort === "number" && p.status !== "DISCONNECTED"))?.cdpPort,
+  log: line => console.log(line) });
+if (process.env.ASKO_PRODUCT_GRAB !== "0") productGrab.start();
 
 const server=http.createServer(async(req,res)=>{const url=new URL(req.url,"http://127.0.0.1:"+port); try {
   // Worker control: status always available; start needs the server URL and owner password.
