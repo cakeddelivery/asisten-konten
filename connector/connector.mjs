@@ -534,9 +534,16 @@ const maintenanceChecks = [
       let seen = await renderer.check(p);
       // Between renders the Flow tab often rests on the account's home page, outside a project: that is normal (a
       // render opens a project first, for free), so a project is opened here too before anything is reported.
+      // A project page is still loading right after it opens (Flow builds it after the page itself has loaded), so
+      // Flow is asked again a few times before anything is reported.
+      let opened;
       if (!seen.ok && seen.code === "flow_not_ready") {
-        await openFirstProject(p.cdpPort, undefined).catch(() => false);
-        seen = await renderer.check(p);
+        opened = await openFirstProject(p.cdpPort, undefined).catch(() => false);
+        for (let i = 0; i < 4; i++) {
+          await settle(5000);
+          seen = await renderer.check(p);
+          if (seen.ok || seen.code !== "flow_not_ready") break;
+        }
       }
       if (!seen.ok && seen.code === "flow_unreachable") {
         await reviveWindow(p, true);
@@ -545,7 +552,13 @@ const maintenanceChecks = [
         seen = await renderer.check(p);
         out.push(seen.ok ? { id, state: "repaired", note: `Flow di jendela ${p.id} tidak menjawab; Chrome-nya dinyalakan ulang otomatis dan Flow siap lagi.` }
           : { id, state: "failed", note: `Flow di jendela ${p.id} tetap tidak bisa dipakai setelah Chrome-nya dinyalakan ulang (${seen.code}), jadi video tidak bisa dirender di jendela ini. Buka Lihat layar → Flow; bila Google mengubah tampilan Flow, robot Flow perlu diperbarui.` });
-      } else if (!seen.ok && seen.code === "flow_not_ready") out.push({ id, state: "failed", note: `Flow di jendela ${p.id} belum bisa dipakai: proyek Flow tidak bisa dibuka (biasanya karena akun Google keluar dari jendela itu). Buka Lihat layar → Flow dan pastikan akun Google masih login.` });
+      } else if (!seen.ok && seen.code === "flow_not_ready") {
+        // What Flow showed, so the owner (and the developer) know which part is missing.
+        const tab = (await flowTabs(p.cdpPort).catch(() => []))[0]?.tab.url ?? "tidak ada tab Flow";
+        const why = seen.signedIn === false ? "Flow tidak membaca akun Google yang login"
+          : seen.inProject === false ? (opened ? "proyek Flow sudah dibuka tapi Flow belum menganggapnya siap" : "proyek Flow tidak bisa dibuka") : "Flow belum siap";
+        out.push({ id, state: "failed", note: `Flow di jendela ${p.id} belum bisa dipakai: ${why} (tab: ${String(tab).replace(/^https:\/\//, "").slice(0, 70)}). Buka Lihat layar → Flow: pastikan akun Google masih login dan sebuah proyek terbuka.` });
+      }
       else if (!seen.ok) out.push({ id, state: "failed", note: `Flow di jendela ${p.id} belum bisa dipakai (${seen.code}).` });
       else out.push({ id, state: "ok", note: `Flow di jendela ${p.id} siap${Number.isFinite(seen.credits) ? ` (${seen.credits} kredit)` : ""}.` });
     }

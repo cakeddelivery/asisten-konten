@@ -70,7 +70,7 @@ export function createRenderer(options = {}) {
     try {
       client = await connect(settings, profile);
       const { flow } = await callTool(client, "flow_status");
-      if (!flow?.signedIn || !flow?.inProject) throw fail("flow_not_ready");
+      if (!flow?.signedIn || !flow?.inProject) throw fail("flow_not_ready", { signedIn: !!flow?.signedIn, inProject: !!flow?.inProject });
       if (needed !== undefined && (!Number.isFinite(flow.credits_remaining) || flow.credits_remaining < needed)) throw fail("insufficient_credits");
       return { client, flow };
     } catch (error) {
@@ -338,7 +338,10 @@ export function createRenderer(options = {}) {
       const { client, flow } = await openFlow(profile);
       await client.close().catch(() => {});
       return { ok: true, credits: Number.isFinite(flow?.credits_remaining) ? flow.credits_remaining : undefined };
-    } catch (error) { return { ok: false, code: String(error?.message ?? "flow_unreachable").slice(0, 60) }; }
+    } catch (error) {
+      return { ok: false, code: String(error?.message ?? "flow_unreachable").slice(0, 60),
+        ...(typeof error?.signedIn === "boolean" ? { signedIn: error.signedIn, inProject: error.inProject } : {}) };
+    }
   }
   function configure(values) { Object.assign(settings, values); }
   return { render, retake, renderImage, balance, check, configure, settings };
