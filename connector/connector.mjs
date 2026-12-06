@@ -15,7 +15,7 @@ import { createScreen, isControlling } from "./remote-screen.mjs";
 import { createGeminiRelay } from "./gemini-relay.mjs";
 // Several Google accounts live in ONE Chrome window (the user signs in to each of them once); this module moves
 // the window from account to account, so a few windows can serve many accounts.
-import { authUserOf, closeGateTabs, discoverAccounts, flowTabs, readActiveAccount, signInPending, switchAccount } from "./flow-accounts.mjs";
+import { authUserOf, closeGateTabs, closeOverlays, discoverAccounts, flowTabs, readActiveAccount, signInPending, switchAccount } from "./flow-accounts.mjs";
 import { connectorHome, chromePath, stopChrome } from "./platform.mjs";
 
 const port = Number(process.env.ASKO_CONNECTOR_PORT || 8787);
@@ -328,6 +328,8 @@ async function renderJob(job, profile) {
   let current = profile;
   for (let tries = 0; ; tries++) {
     try {
+      // An account panel or menu left open over Flow hides the page's buttons from the pilot: closed first.
+      await closeOverlays(current.cdpPort).catch(() => false);
       const result = await renderer.render(job, current);
       // Which Flow account paid, and the Flow project the clips are in, so the dashboard can link straight to them.
       const projectUrl = await flowTabs(current.cdpPort).then(tabs => tabs[0]?.tab?.url ?? null).catch(() => null);

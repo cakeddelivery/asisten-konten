@@ -4,21 +4,21 @@ import { VirtualOffice } from './virtual-office';
 import type { OfficeStatus } from '@/lib/virtual-office';
 import { renderLocalVideo } from '@/lib/local-video';
 import { VideoThumb, type ThumbTone } from './video-thumb';
-import { RetryButton, failName } from './pc-status';
+import { RetryButton, failName, nextRefill, queueLabel, type FlowStatus as PcFlowStatus, type QueueItem } from './pc-status';
 import { failDetail } from '@/lib/fail-code';
 
 type Asset = { id: string; kind: 'product' | 'background' | 'video'; target: string; file: File; approved?: boolean };
 type Draft = { id: string; brief: {title: string; goal: string; cta: string; duration?:string; resolution?:'360p'|'720p'}; caption: string; scheduledAt?: string; product?: {id: string} };
 type Product = { id: string; name: string };
-type FlowStatus = { posting?: { ready: boolean; text: string }; profiles: {id:string;status:string;accounts?:{credits:number|null;account:string}[]}[]; worker: {running:boolean;configured:boolean;renderer:boolean;busy:boolean;lastError:string|null}; code?:string };
+type FlowStatus = { queue?: QueueItem[]; posting?: { ready: boolean; text: string }; profiles: {id:string;status:string;accounts?:{credits:number|null;account:string}[]}[]; worker: {running:boolean;configured:boolean;renderer:boolean;busy:boolean;lastError:string|null}; code?:string };
 type ProductionJob = { id: string; draftId: string; state: string; error: string | null; creditsEstimated?: number | null; creditsCharged?: number | null;
   billing?: { account?: string; projectUrl?: string; charged?: number | null; estimated?: number } | null };
 // Only Flow's own pages are linked from a render's record.
 const flowLink = (url?: string) => { try { const u = new URL(url ?? ''); return u.protocol === 'https:' && ['flow.google.com', 'labs.google'].includes(u.hostname) ? u.href : undefined; } catch { return undefined; } };
 const photoTypes = ['image/jpeg', 'image/png', 'image/webp'];
 const videoTypes = ['video/mp4', 'video/webm'];
-const jobLabels: Record<string,string> = { queued: 'Dalam antrean', claimed: 'Memulai', running: 'Merender di PC', done: 'Video siap', failed: 'Render gagal' };
-const jobTones: Record<string,ThumbTone> = { queued: 'plain', claimed: 'warn', running: 'warn', done: 'ok', failed: 'bad' };
+const jobLabels: Record<string,string> = { waiting: 'Menunggu, dicoba lagi otomatis', queued: 'Dalam antrean', claimed: 'Memulai', running: 'Merender di PC', done: 'Video siap', failed: 'Render gagal' };
+const jobTones: Record<string,ThumbTone> = { waiting: 'warn', queued: 'plain', claimed: 'warn', running: 'warn', done: 'ok', failed: 'bad' };
 const wib = new Intl.DateTimeFormat('id-ID', {dateStyle:'medium', timeStyle:'short', timeZone:'Asia/Jakarta'});
 
 async function mediaRequest<T>(privateMode: boolean, mode: IDBTransactionMode, run: (store: IDBObjectStore) => IDBRequest<T>) {
@@ -184,19 +184,25 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
       {!scheduled.length && <p>Belum ada video terjadwal. <a className="text-link" href="/dashboard/brief">Buat briefing</a> untuk memulai.</p>}
       {scheduled.map(draft => {
         const job = jobs.find(item => item.draftId === draft.id);
-        const state = job?.state;
+        // A failure that spent nothing (no account with enough credit yet, Flow not ready) is retried by itself: it is
+        // shown as waiting, with the reason, and no "Coba lagi" that would only fail the same way again.
+        const queued = flowStatus?.queue?.find(item => item.draftId === draft.id);
+        const waits = job?.state === 'failed' && queued?.state === 'failed' && !queued.retry;
+        const state = waits ? 'waiting' : job?.state;
+        const note = waits || (state === 'queued' && queued?.state === 'queued') ? queueLabel(queued, 'ok', nextRefill(flowStatus as PcFlowStatus | undefined))?.text : undefined;
         return <article className="result" key={draft.id}>
           <VideoThumb draftId={draft.id} title={draft.brief.title} productId={draft.product?.id}
-            status={job ? jobLabels[job.state] ?? job.state : 'Menunggu antrean'} tone={state ? jobTones[state] ?? 'plain' : 'plain'}
+            status={state ? jobLabels[state] ?? state : 'Menunggu antrean'} tone={state ? jobTones[state] ?? 'plain' : 'plain'}
             rendering={state === 'running' || state === 'claimed'} playable={state === 'done'} video={videoUrls[draft.id]}
             onPlay={state === 'done' ? () => void previewVideo(draft.id) : undefined}/>
           <div className="result-body">
             <h3>{draft.brief.title}</h3>
-            <div className="btn-row"><span className={'pill '+(state==='done'?'pill-ok':state==='failed'?'pill-bad':state?'pill-warn':'')}>{job ? jobLabels[job.state] ?? job.state : 'Menunggu antrean'}</span><span className="pill pill-plain">{draft.brief.duration} detik · {draft.brief.resolution ?? '720p'}</span></div>
+            <div className="btn-row"><span className={'pill '+(state==='done'?'pill-ok':state==='failed'?'pill-bad':state?'pill-warn':'')}>{state ? jobLabels[state] ?? state : 'Menunggu antrean'}</span><span className="pill pill-plain">{draft.brief.duration} detik · {draft.brief.resolution ?? '720p'}</span></div>
             <p className="compact-help">Tayang {wib.format(new Date(draft.scheduledAt!))} WIB</p>
             <p className="result-caption">{draft.caption}</p>
             {job?.billing?.account && <p className="compact-help">Kredit Flow dari <b>{job.billing.account}</b>{Number.isFinite(job.creditsCharged ?? job.billing.charged) ? ` · ${job.creditsCharged ?? job.billing.charged} kredit` : ''}{flowLink(job.billing.projectUrl) && <> · <a className="text-link" href={flowLink(job.billing.projectUrl)} target="_blank" rel="noopener noreferrer">Buka di Flow</a></>}</p>}
-            {job?.error && <p role="alert" className="compact-help">{state === 'failed' ? 'Gagal: ' : 'Catatan: '}{failName(job.error)}</p>}
+            {note && <p role="status" className="compact-help">{note}</p>}
+            {job?.error && !waits && <p role="alert" className="compact-help">{state === 'failed' ? 'Gagal: ' : 'Catatan: '}{failName(job.error)}</p>}
             {job?.error && failDetail(job.error) && <details className="compact-help fail-detail"><summary>Detail teknis</summary><code>{failDetail(job.error)}</code></details>}
             {state === 'failed' && <p><RetryButton id={draft.id} title={draft.brief.title} strong/></p>}
             {state === 'done' && !videoUrls[draft.id] && <p><button type="button" className="btn btn-outline btn-small" onClick={() => void previewVideo(draft.id)}>Putar video</button></p>}

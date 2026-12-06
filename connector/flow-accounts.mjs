@@ -124,9 +124,12 @@ export const READ_PANEL = `(async () => {
   for (let i = 0; i < 16 && !link; i++) { await wait(300); link = ${CREDIT_LINK}; }
   const panel = link ? link.closest('[role=dialog],[role=menu],cdk-overlay-container,mat-mdc-menu-panel') : null;
   const text = panel ? (panel.innerText || '').replace(/\\s+/g, ' ') : '';
-  const close = panel ? [...panel.querySelectorAll('button,[role=button]')].find(e => /^(close|tutup)$/i.test(name(e))) : null;
+  // English pages name the button "Close account panel", Indonesian ones "Tutup". Left open, the panel hides the rest
+  // of the page from the pilot (its buttons are found by role), so Escape closes it when no button matched.
+  const close = panel ? [...panel.querySelectorAll('button,[role=button]')].find(e => /^(close( account panel)?|tutup( panel akun)?)$/i.test(name(e))) : null;
   if (close) close.click();
-  if (close) await wait(300);
+  else document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+  await wait(300);
   if (!link) return JSON.stringify({ state: 'NO_CREDIT_LINK' });
   const n = Number(link.innerText.replace(/[^0-9]/g, ''));
   // The refill time is worded "Credits refresh daily at 11:21 AM" while credits remain and "Resets Dec 1 at 3:49 PM"
@@ -143,6 +146,31 @@ export const READ_PANEL = `(async () => {
 export function authUserOf(url) {
   const match = /\/u\/(\d+)\//.exec(url ?? '');
   return match ? Number(match[1]) : /flow\.google\.com\/(?:project\/|\?|$)/.test(url ?? '') ? 0 : null;
+}
+
+// Closes what sits over a Flow page: the account panel (opened to read the balance) and an open menu. While the
+// account panel shows, Flow hides the rest of the page from screen readers, so the pilot cannot find its own buttons
+// ("Settings trigger") and the render fails before anything is generated. Returns true when something was closed.
+export const CLOSE_OVERLAYS = `(() => {
+  const label = e => (e.getAttribute('aria-label') ?? e.innerText ?? '').replace(/\\s+/g, ' ').trim();
+  const button = [...document.querySelectorAll('[role=dialog] button,[role=dialog] [role=button],[role=menu] button,[role=menu] [role=button],.cdk-overlay-container button')]
+    .find(e => /^(close account panel|close|tutup|tutup panel akun)$/i.test(label(e)));
+  if (button) { button.click(); return true; }
+  const backdrop = document.querySelector('.cdk-overlay-backdrop.cdk-overlay-backdrop-showing');
+  if (backdrop) { backdrop.click(); return true; }
+  if (document.querySelector('[role=dialog],[role=menu]')) { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true })); return true; }
+  return false;
+})()`;
+export async function closeOverlays(port) {
+  let closed = false;
+  for (const { tab } of await flowTabs(port)) {
+    for (let i = 0; i < 3; i++) {
+      if (!(await onTab(tab, cdp => cdp.eval(CLOSE_OVERLAYS)).catch(() => false))) break;
+      closed = true;
+      await sleep(500);
+    }
+  }
+  return closed;
 }
 
 // Every Flow tab in the window, each with the account number its address says.
