@@ -184,3 +184,22 @@ test('an ordinary video is never sent to the visual check', async t => {
   assert.equal((await worker.tick()).outcome, 'delivered');
   assert.ok(!paths.includes('/api/connector/qc'));
 });
+
+test('a product video is checked against the product photo: a clip with another colour is rejected, by its own index', async () => {
+  const { checkProductClips, productQcPrompt, productQcNote } = await import('../src/lib/food-qc');
+  const prompt = productQcPrompt('Gamis Busui', 'purple gamis with black floral print', 2, true);
+  assert.match(prompt, /IMAGE 1 is the real photo of the product being sold: Gamis Busui/);
+  assert.match(prompt, /WEARS this product/);
+  assert.match(prompt, /not visible, small, blurred or partly hidden is not a reason to reject/);
+  const dir = mkdtempSync(join(tmpdir(), 'asko-pqc-'));
+  const bytes = clip(dir, 'a.mp4');
+  let images = 0;
+  // Clips 2 and 3 of a video (indexes 2 and 3): Gemini numbers them 1 and 2, the verdicts go back to 2 and 3.
+  const result = await checkProductClips({ name: 'Gamis Busui', look: '', worn: true, photo: { mimeType: 'image/jpeg', data: Buffer.from('x') },
+    clips: [{ index: 3, bytes }, { index: 2, bytes }] },
+    async request => { images = request.images.length; return JSON.stringify({ shots: [{ shot: 1, ok: true }, { shot: 2, ok: false, problems: ['warna maroon, bukan ungu'] }] }); });
+  rmSync(dir, { recursive: true, force: true });
+  assert.equal(images, 5);
+  assert.deepEqual(result, { checked: true, shots: [{ index: 2, ok: true, problems: [] }, { index: 3, ok: false, problems: ['warna maroon, bukan ungu'] }] });
+  assert.match(productQcNote({ checked: true, failed: [{ index: 1, problems: ['warna maroon, bukan ungu'] }], retaken: [1] }), /Klip 2: warna maroon/);
+});

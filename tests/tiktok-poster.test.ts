@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { AI_LABEL, ANCHOR_STATE, CALENDAR, anchorAttached, productWords, CHECK_CAPTCHA, CHECK_LOGIN, CHECK_RATE_LIMIT, LOCAL_PARTS, PICK_PRODUCT, READ_SCHEDULE, dateShows, timeShows, PRODUCT_TITLE, PostError, READ_CAPTION, SELECTORS, captionTokens, runPost, shortProductName } from '../connector/tiktok-poster.mjs';
+import { ADAPT, ELEMENT_AT, adaptable, AI_LABEL, ANCHOR_STATE, CALENDAR, anchorAttached, productWords, CHECK_CAPTCHA, CHECK_LOGIN, CHECK_RATE_LIMIT, LOCAL_PARTS, PICK_PRODUCT, READ_SCHEDULE, dateShows, timeShows, PRODUCT_TITLE, PostError, READ_CAPTION, SELECTORS, captionTokens, runPost, shortProductName } from '../connector/tiktok-poster.mjs';
 
 type Spec = { xpath?: string; css?: string; text?: string };
 const names = new Map<unknown, string>(Object.entries(SELECTORS).map(([name, specs]) => [specs, name]));
@@ -287,4 +287,76 @@ test('a cover dialog that cannot be found or confirmed never stops the post', as
   assert.deepEqual(seen, ['cover_confirm']);
   assert.ok(stuck.clicks.includes('coverCancel'));
   assert.equal(stuck.clicks.at(-1), 'post');
+});
+
+
+// ---------- adapting to a changed page (ADAPT) ----------
+
+const POST_SPEC = { xpath: "//button[normalize-space(.)='Posting']", top: true };
+function withElementAt(run: ReturnType<typeof studio>, answer: unknown) {
+  const evaluate = run.page.evaluate;
+  const asked: string[] = [];
+  Object.assign(run.page, { screenshot: async () => Buffer.from('png'), async evaluate(expression: string) {
+    if (expression.includes('innerWidth')) return { w: 1000, h: 800 };
+    if (expression.startsWith(ELEMENT_AT)) { asked.push(expression); return answer; }
+    return evaluate(expression);
+  } });
+  return asked;
+}
+
+test('TikTok moved the Post button: Gemini points at it, the button there is checked, pressed and remembered', async () => {
+  const run = studio({ absent: ['post'] });
+  const asked = withElementAt(run, { x: 900, y: 760, w: 90, h: 36, text: 'Posting', spec: POST_SPEC, disabled: false });
+  const learned: Record<string, unknown[]> = {};
+  const heard: { step: string; ok: boolean; text?: string }[] = [];
+  adaptable(run.page, { learned, onAdapt: result => { heard.push(result); },
+    locate: async ({ step, labels, image }: { step: string; labels: string[]; image: Buffer }) => {
+      assert.equal(step, 'post'); assert.ok(labels.includes('Post') && labels.includes('Posting')); assert.ok(Buffer.isBuffer(image));
+      return { found: true, box: [940, 850, 960, 950] };
+    } });
+  await runPost(run.page, { videoPath: '/tmp/v.mp4', caption: 'Halo' });
+  // The middle of Gemini's box (0-1000 scale) on a 1000×800 page, checked against the Post rule.
+  assert.equal(asked.length, 1);
+  assert.ok(asked[0].startsWith(`${ELEMENT_AT}(900, 760, ${JSON.stringify(ADAPT.post)})`));
+  assert.deepEqual(learned.post, [POST_SPEC]);
+  assert.deepEqual(heard.map(item => [item.step, item.ok, item.text]), [['post', true, 'Posting']]);
+});
+
+test('an element Gemini points at that is not the expected button is never pressed', async () => {
+  const run = studio({ absent: ['post'] });
+  withElementAt(run, null);
+  const heard: { ok: boolean; reason?: string }[] = [];
+  adaptable(run.page, { locate: async () => ({ found: true, box: [940, 850, 960, 950] }), onAdapt: result => { heard.push(result); } });
+  await assert.rejects(runPost(run.page, { videoPath: '/tmp/v.mp4', caption: 'Halo' }),
+    (error: unknown) => error instanceof PostError && error.code === 'ui_changed_post' && error.retry);
+  assert.ok(!run.clicks.includes('post'));
+  assert.deepEqual(heard.map(item => [item.ok, item.reason]), [[false, 'not_verified']]);
+});
+
+test('Gemini not available: the step fails as before and the reason is heard', async () => {
+  const run = studio({ absent: ['post'] });
+  withElementAt(run, null);
+  const heard: { ok: boolean; reason?: string }[] = [];
+  adaptable(run.page, { locate: async () => ({ found: false, reason: 'gemini_not_connected' }), onAdapt: result => { heard.push(result); } });
+  await assert.rejects(runPost(run.page, { videoPath: '/tmp/v.mp4', caption: 'Halo' }), (error: unknown) => error instanceof PostError && error.code === 'ui_changed_post');
+  assert.deepEqual(heard.map(item => [item.ok, item.reason]), [[false, 'gemini_not_connected']]);
+});
+
+test('a way learned earlier is tried before Gemini is asked again', async () => {
+  const run = studio({ absent: ['post'] });
+  let asked = 0;
+  adaptable(run.page, { learned: { post: [POST_SPEC] }, locate: async () => { asked++; return null; } });
+  await runPost(run.page, { videoPath: '/tmp/v.mp4', caption: 'Halo' });
+  assert.equal(asked, 0);
+});
+
+test('every step that can adapt names what it looks for and how its label is checked', () => {
+  for (const [step, rule] of Object.entries(ADAPT)) {
+    assert.ok(rule.want.length > 10, step);
+    assert.ok(['button', 'editable', 'input', 'select', 'choice'].includes(rule.kind), step);
+    if (rule.kind === 'button') assert.ok(rule.labels.length, step);
+  }
+  // The Post button is matched exactly: "Discard", "Save draft" or "Post now?" never pass.
+  assert.ok(!(ADAPT.post as { loose?: boolean }).loose);
+  assert.ok(ADAPT.product_next.dialog && ADAPT.product_add.dialog);
 });

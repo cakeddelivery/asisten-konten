@@ -223,12 +223,95 @@ export function cdpPage(cdp, { sleep = ms => new Promise(r => setTimeout(r, ms))
 const clock = page => (page.now ? page.now() : Date.now());
 async function waitFor(page, specs, { timeoutMs, step, every = 1000, retry = true }) {
   const until = clock(page) + timeoutMs;
+  // Ways learned earlier for this step (see ADAPT) are tried after the built-in ones.
+  const list = page.learned?.[step]?.length ? [...specs, ...page.learned[step]] : specs;
   for (;;) {
-    const found = await page.find(specs, true).catch(() => null);
+    const found = await page.find(list, true).catch(() => null);
     if (found) return found;
-    if (clock(page) >= until) throw new PostError("ui_changed_" + step, { retry, step });
+    if (clock(page) >= until) {
+      const adapted = page.adapt && ADAPT[step] ? await page.adapt(step).catch(() => null) : null;
+      if (adapted) return adapted;
+      throw new PostError("ui_changed_" + step, { retry, step });
+    }
     await page.sleep(every);
   }
+}
+
+// ADAPTING TO A CHANGED PAGE. When TikTok Studio moves or renames one of these elements and none of the ways above
+// finds it, the connector asks Gemini (through the Asiko server) where it is on a screenshot of the page. The answer
+// is never clicked on trust: the element at that point must be of the expected kind and carry one of the expected
+// labels (the Post button must read exactly Post/Schedule/...), or the step fails as before. A way to find it again
+// is kept (`learned`), so the next post finds it at once, and the owner is told on the Beranda.
+// `labels`: the element's text must equal one of them (`loose`: contain one). `kind`: button, editable, input, select.
+export const ADAPT = Object.freeze({
+  caption: { want: "the large text box where the video's caption (description) is typed", kind: "editable", labels: [] },
+  privacy: { want: "the drop-down that chooses who can watch this video", kind: "select", loose: true,
+    labels: [...PRIVACY_LABELS.public, ...PRIVACY_LABELS.friends, ...PRIVACY_LABELS.private] },
+  add_link: { want: "the button that adds a product link (in the 'Add link' part of the form)", kind: "button", loose: true, labels: ["Add", "Tambahkan", "Tambah"] },
+  product_search: { want: "the search box inside the open product dialog", kind: "input", dialog: true, labels: [] },
+  product_next: { want: "the Next button of the open product dialog", kind: "button", dialog: true, labels: ["Next", "Berikutnya", "Selanjutnya"] },
+  product_add: { want: "the Add button of the open product dialog", kind: "button", dialog: true, labels: ["Add", "Tambahkan", "Tambah"] },
+  schedule_option: { want: "the 'Schedule' choice under 'When to post'", kind: "choice", loose: true, labels: ["Schedule", "Jadwalkan", "Jadwal"] },
+  post: { want: "the main red button at the bottom of the form that posts or schedules the video", kind: "button",
+    labels: ["Post", "Posting", "Publish", "Unggah", "Schedule", "Jadwalkan"] },
+});
+// The element at (x, y) checked against a rule of ADAPT: { x, y, w, h, text, disabled, spec } or null. `spec` finds
+// it again next time (its data-e2e, else its exact label, else its placeholder).
+export const ELEMENT_AT = `((x, y, rule) => {
+  const norm = t => String(t || '').replace(/\\s+/g, ' ').trim();
+  const hit = document.elementFromPoint(x, y);
+  if (!hit) return null;
+  const inDialog = e => !!e.closest('[role=dialog],[aria-modal=true],[class*=Modal],[class*=modal]');
+  let e = null;
+  if (rule.kind === 'editable') e = hit.closest('[contenteditable=true]') || hit.querySelector('[contenteditable=true]');
+  else if (rule.kind === 'input') e = hit.closest('input,textarea') || hit.querySelector('input:not([type=hidden]),textarea');
+  else if (rule.kind === 'select') e = hit.closest('[role=combobox],select,[class*=select],[class*=Select]');
+  else if (rule.kind === 'choice') e = hit.closest('label,[role=radio],[role=switch],[role=tab],button,[role=button]');
+  else e = hit.closest('button,[role=button]');
+  if (!e) return null;
+  if (rule.dialog && !inDialog(e)) return null;
+  const text = norm(e.innerText || e.value || e.getAttribute('aria-label') || '');
+  const low = text.toLowerCase();
+  if (rule.labels.length && !rule.labels.some(l => rule.loose ? low.includes(l.toLowerCase()) : low === l.toLowerCase())) return null;
+  const r = e.getBoundingClientRect();
+  if (r.width <= 0 || r.height <= 0) return null;
+  const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+  if (!top || !(e === top || e.contains(top))) return null;
+  const quote = t => t.includes("'") ? null : "'" + t + "'";
+  const e2e = e.getAttribute('data-e2e');
+  let spec = null;
+  if (e2e && quote(e2e)) spec = { xpath: '//*[@data-e2e=' + quote(e2e) + ']' };
+  else if (rule.kind === 'input' && e.placeholder && quote(e.placeholder)) spec = { xpath: '//input[@placeholder=' + quote(e.placeholder) + ']' };
+  else if (text && text.length <= 40 && quote(text) && rule.kind !== 'editable') {
+    const tag = e.tagName.toLowerCase() === 'button' ? 'button' : e.getAttribute('role') ? '*[@role=' + quote(e.getAttribute('role')) + ']' : e.tagName.toLowerCase();
+    spec = { xpath: (rule.dialog ? "//*[@role='dialog' or @aria-modal='true' or contains(@class,'Modal') or contains(@class,'modal')]" : '') + '//' + tag + '[normalize-space(.)=' + quote(text) + ']', top: true };
+  }
+  e.scrollIntoView({ block: 'center', inline: 'center' });
+  const c = e.getBoundingClientRect();
+  return { x: c.left + c.width / 2, y: c.top + c.height / 2, w: c.width, h: c.height, text: text.slice(0, 120), spec,
+    disabled: e.disabled === true || e.getAttribute('aria-disabled') === 'true' || e.getAttribute('data-disabled') === 'true' };
+})`;
+// Gives `page` its `adapt(step)`: screenshot → locate (Gemini, on the server) → ELEMENT_AT check. `locate` answers
+// { box: [ymin, xmin, ymax, xmax] } on a 0-1000 scale (Gemini's own) or null. `onAdapt` hears every result.
+/**
+ * @param {any} page
+ * @param {{ locate: (request: { step: string, want: string, labels: string[], image: Buffer }) => Promise<any>, learned?: Record<string, any[]>, onAdapt?: (result: { step: string, ok: boolean, text?: string, spec: any, reason?: string }) => unknown }} options
+ */
+export function adaptable(page, { locate, learned = {}, onAdapt = () => {} }) {
+  page.learned = learned;
+  page.adapt = async step => {
+    const rule = ADAPT[step];
+    const view = await page.evaluate("({ w: innerWidth, h: innerHeight })").catch(() => null);
+    const image = await page.screenshot().catch(() => null);
+    if (!rule) return null;
+    const answer = view?.w && image?.length ? await locate({ step, want: rule.want, labels: rule.labels, image }).catch(() => null) : { reason: "no_screenshot" };
+    const box = Array.isArray(answer?.box) && answer.box.length === 4 && answer.box.every(n => Number.isFinite(n) && n >= 0 && n <= 1000) ? answer.box : null;
+    const found = box ? await page.evaluate(`${ELEMENT_AT}(${(box[1] + box[3]) / 2000 * view.w}, ${(box[0] + box[2]) / 2000 * view.h}, ${JSON.stringify(rule)})`).catch(() => null) : null;
+    if (found?.spec) learned[step] = [found.spec, ...(learned[step] ?? []).filter(item => JSON.stringify(item) !== JSON.stringify(found.spec))].slice(0, 3);
+    await onAdapt({ step, ok: !!found, text: found?.text, spec: found?.spec ?? null, reason: found ? undefined : box ? "not_verified" : answer?.reason ?? "not_found" });
+    return found;
+  };
+  return page;
 }
 async function clickFound(page, found) {
   await page.clickAt(found.x + (page.rand() - 0.5) * Math.min(found.w * 0.4, 16), found.y + (page.rand() - 0.5) * Math.min(found.h * 0.4, 8));
@@ -499,8 +582,10 @@ export async function setSchedule(page, at) {
       for (let i = 0; i < 8; i++) { await page.sleep(1000); const found = await page.find(SELECTORS.scheduleOption, true).catch(() => null); if (found) return found; }
       return null;
     })();
-    if (!option || option.disabled) throw unavailable("schedule_option");
-    await clickFound(page, option);
+    const chosen = option ?? (page.learned?.schedule_option ? await page.find(page.learned.schedule_option, true).catch(() => null) : null)
+      ?? (page.adapt ? await page.adapt("schedule_option").catch(() => null) : null);
+    if (!chosen || chosen.disabled) throw unavailable("schedule_option");
+    await clickFound(page, chosen);
     await pause(page, 900, 1600);
     // "Allow your video to be saved for scheduled posting?": Allow (TikTok keeps the video until its time).
     if (await clickIfVisible(page, SELECTORS.scheduleAllow, 4000)) await pause(page, 900, 1600);
@@ -709,7 +794,8 @@ async function keepDebug(dir, name, bytes) {
 }
 
 // Opens a new tab in the window on `port`, posts, and closes the tab again (Flow's tab is left as it was).
-export async function postToTikTok({ port, videoPath, caption, privacy, product, scheduleAt, coverPath, jobId = "post", debugDir, log = () => {} }) {
+// `locate`, `learned`, `onAdapt`: see adaptable() (finding a moved element again with Gemini).
+export async function postToTikTok({ port, videoPath, caption, privacy, product, scheduleAt, coverPath, jobId = "post", debugDir, log = () => {}, locate, learned, onAdapt }) {
   const tab = await openTab(port, UPLOAD_URL);
   let cdp;
   try {
@@ -718,6 +804,10 @@ export async function postToTikTok({ port, videoPath, caption, privacy, product,
     await cdp.call("Runtime.enable");
     await cdp.call("Page.bringToFront").catch(() => {});
     const page = cdpPage(cdp);
+    if (locate) adaptable(page, { locate, learned, onAdapt: async result => {
+      log(result.ok ? `TikTok: tampilan berubah di langkah ${result.step}; elemen ditemukan lagi ("${result.text ?? ""}")` : `TikTok: tampilan berubah di langkah ${result.step}; elemen tidak ditemukan (${result.reason})`);
+      await onAdapt?.(result);
+    } });
     try {
       // A cover that could not be set is logged with a screenshot; the post goes on with TikTok's own cover.
       const onCover = async result => {
@@ -734,6 +824,35 @@ export async function postToTikTok({ port, videoPath, caption, privacy, product,
     cdp?.close();
     // The tab is closed after a short wait, so an upload TikTok is still finishing is not cut off.
     await new Promise(resolve => setTimeout(resolve, 4000));
+    await closeTab(port, tab.id);
+  }
+}
+
+// MAINTENANCE PROBE: opens TikTok Studio's upload page in a new tab, checks that it is usable and closes the tab again,
+// without uploading anything. { login: false } (signed out), { captcha: true }, or { upload, select } (the video field
+// and its button were found). Only the upload page can be checked like this: the form after it appears only once a
+// video is uploaded, so its changes are found (and adapted to) during a real post.
+export async function probeUploadPage(port, { waitMs = 45_000 } = {}) {
+  const tab = await openTab(port, UPLOAD_URL);
+  let cdp;
+  try {
+    cdp = await connect(tab.webSocketDebuggerUrl);
+    await cdp.call("Runtime.enable");
+    const page = cdpPage(cdp);
+    const until = Date.now() + waitMs;
+    let state = null;
+    while (Date.now() < until) {
+      await page.sleep(3000);
+      if (await page.evaluate(CHECK_LOGIN).catch(() => false)) return { login: false };
+      if (await page.evaluate(CHECK_CAPTCHA).catch(() => false)) return { login: true, captcha: true };
+      const upload = !!await page.find(SELECTORS.fileInput).catch(() => null);
+      const select = !!await page.find(SELECTORS.selectVideos).catch(() => null);
+      state = { login: true, upload, select };
+      if (upload) break;
+    }
+    return state ?? { login: true, upload: false, select: false };
+  } finally {
+    cdp?.close();
     await closeTab(port, tab.id);
   }
 }

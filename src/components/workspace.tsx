@@ -1,6 +1,7 @@
 'use client';
 import { refreshPush } from '@/lib/push-client';
 import { RemoteScreen } from './remote-screen';
+import { briefFromProduct } from '@/lib/brief-autofill';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
@@ -644,10 +645,10 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           {briefSeed&&<p className="full work-notice">Ide dari Raka: <b>{briefSeed.title}</b>. Ubah isinya bila perlu.</p>}
           {ops&&tiktokAccountId&&<p className="full compact-help">Akun aktif: <strong>@{tiktokAccount?.username??'TikTok'}</strong> · durasi, resolusi, dan jam posting mengikuti <Link className="text-link" href="/dashboard/settings#produksi">Produksi profil</Link>.</p>}
           {!privateMode&&<p className="full compact-help">Persona <b>{labels[demo.profile.persona]}</b> · <Link className="text-link" href="/dashboard/settings">Ubah akun</Link></p>}
+          <BriefProduct products={products} privateMode={privateMode}/>
           <Field label="Topik atau nama produk" name="title" defaultValue={briefSeed?.title} maxLength={100}/>
           <Field label="Manfaat utama untuk pelanggan" name="goal" defaultValue={briefSeed?.goal} maxLength={200}/>
           <Field label="Untuk siapa?" name="audience" defaultValue={briefSeed?.audience} maxLength={200}/>
-          <label>Produk <span className="compact-help">(opsional)</span><select name="product"><option value="">Pilih produk</option>{products.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
           <PostTimeField mode={postWhen} setMode={setPostWhen} times={postingTimes}
             taken={demo.drafts.flatMap(item=>item.scheduledAt?[item.scheduledAt]:[])} settingsHref={ops&&tiktokAccountId?'/dashboard/settings#produksi':undefined}/>
           <details className="full"><summary>Lanjutan</summary><div className="form-grid"><Field label="Gaya penyampaian" name="tone" defaultValue="Santai, natural, dan meyakinkan" maxLength={100}/><label>Ajakan<select name="cta">{personaCTAs[demo.profile.persona].map(value=><option key={value}>{value}</option>)}</select></label><Field label="Hal yang harus dihindari" name="restrictions" optional defaultValue="Tidak ada batasan khusus." maxLength={300}/><Field label="Catatan" name="cadence" optional defaultValue="Slot berikutnya" maxLength={150}/>{(!privateMode||!tiktokAccountId)&&<DurationPicker/>}</div></details>
@@ -884,6 +885,46 @@ function ContentCalendar({items,month,setMonth,open}:{items:Draft[];month:Date;s
   const byDay=new Map<number,Draft[]>();items.forEach(item=>{const date=new Date(item.scheduledAt!);if(date.getFullYear()===year&&date.getMonth()===mon){const day=date.getDate();byDay.set(day,[...(byDay.get(day)??[]),item].slice(0,5))}});
   return <section className="work-card content-calendar"><div className="calendar-head"><div><h2>Kalender konten</h2><p>Klik konten untuk melihat caption dan waktu posting.</p></div><div><button className="btn btn-outline" type="button" aria-label="Bulan sebelumnya" onClick={()=>setMonth(new Date(year,mon-1,1))}>‹</button><b>{month.toLocaleDateString('id-ID',{month:'long',year:'numeric'})}</b><button className="btn btn-outline" type="button" aria-label="Bulan berikutnya" onClick={()=>setMonth(new Date(year,mon+1,1))}>›</button></div></div><div className="calendar-grid">{['Sen','Sel','Rab','Kam','Jum','Sab','Min'].map(day=><b key={day}>{day}</b>)}{Array.from({length:start+days},(_,index)=>{const day=index-start+1;const dayItems=day>0?(byDay.get(day)??[]):[];const today=new Date();const isToday=day>0&&today.getFullYear()===year&&today.getMonth()===mon&&today.getDate()===day;return <div className={'calendar-day '+(day<1?'is-empty':'')+(isToday?' is-today':'')} key={index}>{day>0&&<><strong>{day}</strong>{dayItems.map(item=><button key={item.id} type="button" className="calendar-item" onClick={()=>open(item)} title={item.brief.title}><VideoThumb draftId={item.id} title={item.brief.title} productId={item.product?.id}/><span>{item.brief.title}</span></button>)}{(byDay.get(day)?.length??0)>5&&<small>+ lainnya</small>}</>}</div>})}</div></section>;
 }
+// THE PRODUCT OF A BRIEF: the products already in Asiko (Menu Produk, including those taken from TikTok Shop). Picking one
+// fills the topic, the benefit and who it is for from the product's own description (each can still be changed); its
+// photo, link and TikTok Shop ID travel with the draft from the product itself.
+function BriefProduct({products,privateMode}:{products:Product[];privateMode:boolean}) {
+  const [picked,setPicked]=useState<Product>();
+  const [photo,setPhoto]=useState<string>();
+  const filled=useRef<Record<string,string>>({});
+  useEffect(()=>{
+    setPhoto(undefined);
+    if(!picked||!privateMode)return;
+    let live=true;
+    fetch('/api/media?product='+encodeURIComponent(picked.id),{cache:'no-store'}).then(r=>r.ok?r.json():undefined)
+      .then(data=>{const first=data?.photos?.[0]?.id;if(live&&first)setPhoto('/api/media/'+first);}).catch(()=>undefined);
+    return()=>{live=false};
+  },[picked,privateMode]);
+  function pick(select:HTMLSelectElement){
+    const product=products.find(item=>item.id===select.value);
+    setPicked(product);
+    if(!product||!select.form)return;
+    const next=briefFromProduct(product);
+    for(const name of ['title','goal','audience'] as const){
+      const input=select.form.elements.namedItem(name);
+      // A field the owner typed in is kept; an empty one, or one Asiko filled before, takes the product's words.
+      if(input instanceof HTMLInputElement&&(!input.value.trim()||input.value===filled.current[name]))input.value=next[name];
+    }
+    filled.current=next;
+  }
+  if(!products.length)return <p className="full compact-help">Belum ada produk di Asiko. <Link className="text-link" href="/dashboard/catalog">Tambah produk</Link> (atau ambil dari etalase TikTok Shop), lalu pilih di sini: topik, manfaat, dan sasaran terisi otomatis.</p>;
+  return <div className="full brief-product">
+    <label>Produk<select name="product" defaultValue="" onChange={event=>pick(event.currentTarget)}><option value="">Pilih produk dari Asiko (opsional)</option>{products.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select>
+      <span className="compact-help">Topik, manfaat, dan sasaran terisi otomatis dari deskripsi produk. Anda tetap bisa mengubahnya.</span></label>
+    {picked&&<div className="brief-product-card">
+      {photo?<img src={photo} alt={'Foto '+picked.name}/>:<span className="brief-product-nophoto"><Package size={22}/></span>}
+      <div><strong>{picked.name}</strong>
+        <span>{photo?'Foto produk dipakai sebagai acuan video dan cover TikTok.':'Belum ada foto produk. Tambahkan di menu Produk agar video dan cover memakai foto ini.'}</span>
+        {(picked.shopId||picked.target)&&<span>{picked.shopId&&<>ID TikTok Shop · {picked.shopId}</>}{picked.shopId&&picked.target&&' · '}{picked.target&&safeTarget(picked.target,picked.persona)&&<a className="text-link" href={picked.target} target="_blank" rel="noreferrer">Link produk <ArrowUpRight size={13}/></a>}</span>}
+      </div></div>}
+  </div>;
+}
+
 function Field({label,name,type='text',optional=false,maxLength,defaultValue}: {label:string;name:string;type?:string;optional?:boolean;maxLength?:number;defaultValue?:string}) {
   return <label>{label}<input name={name} type={type} required={!optional} maxLength={maxLength} defaultValue={defaultValue}/></label>;
 }

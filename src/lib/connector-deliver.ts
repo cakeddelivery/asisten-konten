@@ -12,18 +12,18 @@ import { moveLateDraft } from './production-scheduler';
 import { workspaceSchema } from './workspace-data';
 import { nextRecommendedSlot, type FlowDuration } from './domain';
 import { activeCharacter, characterImage } from './characters';
-import { checkFoodClips, qcNote, type QcAsk, type QcResult, type QcSummary } from './food-qc';
+import { checkFoodClips, checkProductClips, productQcNote, qcNote, type QcAsk, type QcResult, type QcSummary } from './food-qc';
 import { profileForDraft } from './profiles';
 import { activeBackground, mediaImage, productPhotos } from './media';
-import { ensureProductLook, productLook } from './product-look';
+import { coverPhoto, ensureProductLook, hasProductPhoto, productLook } from './product-look';
 import { foodPlan } from './food-plan';
 import { assembleFoodReview, type FoodInserts } from './food-edit';
 import { burnSubtitles } from './video-subtitles';
 import { buildScenes } from '../../connector/flow-prompt.mjs';
-import { ADMIN_SPACE, GeminiError, geminiConnected, geminiText } from './gemini';
+import { ADMIN_SPACE, GeminiError, browserMode, geminiConnected, geminiText } from './gemini';
 import { isBrowserAccount } from './browser-tiktok';
 import { activeTikTokAccountId } from './tiktok';
-import { productKind } from '../../connector/product-lexicon.mjs';
+import { productKind, wornSlot } from '../../connector/product-lexicon.mjs';
 
 export class DeliveryError extends Error {
   readonly status: number;
@@ -114,7 +114,9 @@ export function briefForDraft(draftId: string) {
       ...castFor(profile), product: draft.product ? {name:draft.product.name,knowledge:draft.product.knowledge,category:draft.product.category,
         // What the product looks like, read from its first photo in Menu Produk (lib/product-look): Flow never sees
         // that photo, only these words, so without them it shows a product of its own.
-        ...(productLook(draft.product.id) ? { look: productLook(draft.product.id) } : {})} : undefined,
+        ...(productLook(draft.product.id) ? { look: productLook(draft.product.id) } : {}),
+        // The product has a photo: the connector fetches it (/api/connector/product-photo) as Flow's second reference.
+        ...(hasProductPhoto(draft.product.id) ? { photo: true } : {})} : undefined,
       // What KIND of product (drink, food, fashion, service…) decides its words and actions; the draft id keeps the
       // template choices stable for this video and different from the next one (connector/product-lexicon.mjs).
       category: draft.product?.category || profile?.category, seed: draftId,
@@ -196,9 +198,18 @@ export async function qualityCheckJob(jobId: string, clips: { index: number; byt
   if (!draft) throw new DeliveryError('draft_not_found', 404);
   const brief = briefForDraft(job.draftId);
   const food = foodPlan(brief, resolutionForDraft(job.draftId) === '360p' ? '360p' : '720p');
-  if (!food) return { checked: false, reason: 'not_food_review' };
-  const write: QcAsk | undefined = ask ?? (geminiConnected(ADMIN_SPACE)
+  const write: QcAsk | undefined = ask ?? (geminiConnected(ADMIN_SPACE) && !browserMode(ADMIN_SPACE)
     ? async request => (await geminiText(ADMIN_SPACE, { ...request, json: true, temperature: 0 })).text : undefined);
+  // An ordinary video of a product with a photo: the product in the video must be the product in the photo.
+  if (!food) {
+    const photo = coverPhoto(draft.product?.id);
+    if (!draft.product || !photo) return { checked: false, reason: 'no_product_photo' };
+    if (!write) return { checked: false, reason: 'gemini_not_connected' };
+    const worn = !!wornSlot(brief?.kind ?? '', draft.product.name, draft.product.knowledge);
+    try {
+      return await checkProductClips({ name: draft.product.name, look: productLook(draft.product.id), worn, photo: { mimeType: photo.mime, data: photo.bytes }, clips }, write);
+    } catch (error) { return { checked: false, reason: error instanceof GeminiError ? error.code : 'qc_unavailable' }; }
+  }
   if (!write) return { checked: false, reason: 'gemini_not_connected' };
   const inserts = foodInserts(draft);
   const skip = food.edit.shots.flatMap((shot, index) => shot.insert && inserts[shot.insert] ? [index] : []);
@@ -248,7 +259,8 @@ export async function deliverConnectorJob(jobId: string, clips: Clip[], qc?: QcS
   const due = Date.parse(moved ?? draft.scheduledAt);
   // A culinary review whose shots still failed QC after the connector's retake is held for the owner: it is stored
   // with the reason and posted only when the owner says so ("Setujui & posting" in the PC status).
-  const held = food && qc?.checked && qc.failed.length ? qcNote(qc) : undefined;
+  // The same for an ordinary video whose product did not match its photo (Menu Produk) after the retake.
+  const held = qc?.checked && qc.failed.length ? (food ? qcNote(qc) : productQcNote(qc)) : undefined;
   const caption = cleanCaption(draft.caption);
   if (!caption.trim() || caption.length > 2200) throw new DeliveryError('invalid_caption', 422);
   const id = randomUUID();

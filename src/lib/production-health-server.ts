@@ -6,10 +6,12 @@ import { listShopConnections } from './tiktok-shop';
 import { latestBackup } from './db-backup';
 import { plans } from './plans';
 import { browserAccount, browserAccountId } from './browser-tiktok';
+import { serverMaintenanceReport } from './server-maintenance';
+import type { MaintenanceReport } from './production-health';
 
 type Profile = { credits?: number | null; account?: string | null; accounts?: { credits?: number | null }[] };
 type Signed = { kind?: unknown; account?: unknown; machine?: unknown; since?: unknown };
-type Status = { profiles?: Profile[]; worker?: { lastError?: string | null }; signedOut?: Signed[] };
+type Status = { profiles?: Profile[]; worker?: { lastError?: string | null }; signedOut?: Signed[]; maintenance?: unknown };
 const SIGNED_OUT_FORGET_MS = 3 * 24 * 3600_000;
 // The accounts a connector says were signed out of a window, without those still signed in somewhere else (the same
 // TikTok account in another machine's window, the same Google account in another Flow window) and without old ones.
@@ -27,6 +29,18 @@ export function signedOutOf(status: Status | undefined, now: number, tiktokSeen:
     if (seen.has(kind + account.toLowerCase())) return [];
     seen.add(kind + account.toLowerCase());
     return [{ kind, account, since, machine: typeof item.machine === 'string' ? item.machine.slice(0, 60) : undefined }];
+  });
+}
+// The maintenance reports in a connector status: one per machine (a single machine's own report is not a list yet).
+export function maintenanceOf(status: Status | undefined): MaintenanceReport[] {
+  const value = status?.maintenance;
+  const list = Array.isArray(value) ? value : value && typeof value === 'object' ? [value] : [];
+  const items = (raw: unknown) => (Array.isArray(raw) ? raw : []).filter((item): item is MaintenanceReport['events'] extends (infer T)[] | undefined ? T : never =>
+    !!item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string' && ['ok', 'repaired', 'adapted', 'failed'].includes(String((item as { state?: unknown }).state)))
+    .slice(0, 40).map(item => ({ ...item, id: String(item.id).slice(0, 80), label: String(item.label ?? '').slice(0, 80), note: String(item.note ?? '').slice(0, 400) }));
+  return list.filter(report => report && typeof report === 'object').slice(0, 10).map(report => {
+    const value = report as { machine?: unknown; at?: unknown; items?: unknown; events?: unknown };
+    return { machine: typeof value.machine === 'string' ? value.machine : undefined, at: typeof value.at === 'string' ? value.at : null, items: items(value.items), events: items(value.events) };
   });
 }
 // Every Google Flow account in a connector status, with its balance (null when not read).
@@ -63,6 +77,7 @@ export function serverBlockers(now = Date.now(), options: { live?: Status; queue
     cartless: facts?.cartless,
     backupAt: (() => { try { return latestBackup()?.at ?? null; } catch { return undefined; } })(),
     upSince: Date.now() - process.uptime() * 1000,
+    maintenance: [...maintenanceOf(status), ...(serverMaintenanceReport() ? [serverMaintenanceReport()!] : [])],
     signedOut: signedOutOf(status, now, username => {
       try { const seen = browserAccount(browserAccountId(username)); return !!seen && now - seen.seenAt <= WINDOW_FRESH_MS; } catch { return false; }
     }),

@@ -205,3 +205,36 @@ test("Google's usage limit on an account (nothing charged) is flow_usage_limit, 
   await assert.rejects(createRenderer({ connect: limited.connect }).render(job, profile),
     (error: Error & { fail?: boolean; detail?: string }) => error.message === 'flow_usage_limit' && error.fail === true && /usage limit/.test(String(error.detail)));
 });
+
+test('the product photo is Flow\'s second reference; a pilot that refuses it (nothing spent) renders with the character alone', async t => {
+  const file = join(mkdtempSync(join(tmpdir(), 'asko-render-file-')), 'scene-01.mp4');
+  writeFileSync(file, Buffer.concat([Buffer.from([0, 0, 0, 12]), Buffer.from('ftyp', 'ascii'), Buffer.from([1, 2, 3, 4])]));
+  let generated = 0;
+  const pilot = fakePilot(t, {
+    flow_status: { flow: { signedIn: true, inProject: true, credits_remaining: 50 } },
+    flow_generate: (args: Record<string, unknown>) => {
+      generated++;
+      const refs = (args.scenes as { reference_images?: string[] }[])[0].reference_images ?? [];
+      if (refs.length > 1) throw new Error('unexpected');
+      return { jobs: [{ id: 'job-1' }] };
+    },
+    flow_wait: { finished: true, jobs: [{ id: 'job-1', status: 'done', files: [file], credits: 30 }] },
+  });
+  // The fake pilot answers a refused photo with an error reply.
+  const connect = async () => { const client = await pilot.connect(); return { ...client, callTool: async (call: { name: string; arguments: Record<string, unknown> }) => {
+    if (call.name === 'flow_generate' && ((call.arguments.scenes as { reference_images?: string[] }[])[0].reference_images ?? []).length > 1) {
+      pilot.calls.push({ name: call.name, args: call.arguments }); return { isError: true, content: [{ type: 'text', text: 'reference image not supported' }] };
+    }
+    return client.callTool(call);
+  } }; };
+  const renderer = createRenderer({ output: pilot.dir, connect, character: 'AsKO Pilot Rani' });
+  const withPhoto = { ...job, brief: { ...brief, product: { name: 'Kopi Susu Aren', photo: true }, productReference: '/tmp/refs/kopi.jpg' } };
+  const rendered = await renderer.render(withPhoto, profile);
+  const tries = pilot.calls.filter(c => c.name === 'flow_generate').map(c => (c.args.scenes as { reference_images: string[]; prompt: string }[])[0]);
+  assert.deepEqual(tries[0].reference_images, ['asset:AsKO Pilot Rani', '/tmp/refs/kopi.jpg'], 'the photo goes to Flow with the character');
+  assert.match(tries[0].prompt, /PRODUCT REFERENCE: the SECOND reference image is the real photo/);
+  assert.deepEqual(tries[1].reference_images, ['asset:AsKO Pilot Rani'], 'refused before any credit was spent: the character alone');
+  assert.doesNotMatch(tries[1].prompt, /PRODUCT REFERENCE/, 'the prompt no longer names a photo Flow does not have');
+  assert.equal(generated, 1);
+  assert.equal(rendered.clips.length, 1);
+});

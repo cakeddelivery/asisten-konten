@@ -172,12 +172,26 @@ export function createRenderer(options = {}) {
 
       const project = "AsKO-" + job.id.slice(0, 8);
       // One call for the whole video: the pilot runs the scenes one at a time, each capped by its own quote.
-      const queued = await callTool(client, "flow_generate", { project, scenes: scenes.map(scene => ({
+      const generate = list => callTool(client, "flow_generate", { project, scenes: list.map(scene => ({
         type: "video", model: scene.model, aspect_ratio: scene.aspect_ratio, resolution,
         duration: scene.duration, variants: 1, max_credits: sceneCredits(scene), retries: 0,
         ...(includeReferences && scene.reference_images ? { reference_images: scene.reference_images } : {}),
         technique: scene.technique, on_screen_text: false, prompt: scene.prompt,
-      })) }).catch(error => unspent(client, flow, error));
+      })) });
+      // The product photo is a second reference (a file on this machine). A pilot that cannot take it, before any
+      // credit is spent, renders with the character alone; the product's written look stays in the prompt and the
+      // video is still checked against the photo afterwards (held, never posted, if the product differs).
+      const withPhoto = includeReferences && scenes.some(scene => (scene.reference_images ?? []).length > 1);
+      const queued = await generate(scenes).catch(async error => {
+        if (!withPhoto) return unspent(client, flow, error);
+        const now = await callTool(client, "flow_status").then(r => r?.flow?.credits_remaining, () => undefined);
+        if (!Number.isFinite(flow?.credits_remaining) || now !== flow.credits_remaining) throw error;
+        for (const scene of scenes) {
+          scene.reference_images = (scene.reference_images ?? []).slice(0, 1);
+          scene.prompt = String(scene.prompt).replace(/PRODUCT REFERENCE: .*?\(not the person, pose or background in it\)\. ?/, "");
+        }
+        return generate(scenes).catch(again => unspent(client, flow, again));
+      });
       const ids = (queued?.jobs ?? []).map(item => item.id).filter(Boolean);
       if (ids.length !== scenes.length) throw fail("flow_queue_failed");
 
@@ -317,8 +331,17 @@ export function createRenderer(options = {}) {
       return Number.isFinite(flow?.credits_remaining) ? flow.credits_remaining : undefined;
     } catch { return undefined; } finally { await client?.close().catch(() => {}); }
   }
+  // Maintenance: can this window's Flow be driven right now? Reads Flow's state only (free): { ok: true, credits }
+  // or { ok: false, code } (flow_not_ready, flow_unreachable, pilot_not_configured...).
+  async function check(profile) {
+    try {
+      const { client, flow } = await openFlow(profile);
+      await client.close().catch(() => {});
+      return { ok: true, credits: Number.isFinite(flow?.credits_remaining) ? flow.credits_remaining : undefined };
+    } catch (error) { return { ok: false, code: String(error?.message ?? "flow_unreachable").slice(0, 60) }; }
+  }
   function configure(values) { Object.assign(settings, values); }
-  return { render, retake, renderImage, balance, configure, settings };
+  return { render, retake, renderImage, balance, check, configure, settings };
 }
 
 export async function readRenderSettings(file) {

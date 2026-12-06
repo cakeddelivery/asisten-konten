@@ -4,12 +4,14 @@ import { loadProfiles, saveProfiles } from "./profiles-store.mjs";
 import { refreshAtOf } from "./flow-refresh.mjs";
 import { chooseAccount } from "./account-pick.mjs";
 import { homedir, hostname } from "node:os";
-import { join, isAbsolute } from "node:path";
+import { dirname, join, isAbsolute } from "node:path";
 import { spawn } from "node:child_process";
 import { createWorker, readWorkerSettings } from "./connector-worker.mjs";
 import { createRenderer, readRenderSettings } from "./flow-renderer.mjs";
 import { enterPost, exitPost, isPosting, isRendering } from "./connector-worker.mjs";
-import { postToTikTok, readTikTokAccount } from "./tiktok-poster.mjs";
+import { postToTikTok, probeUploadPage, readTikTokAccount } from "./tiktok-poster.mjs";
+import { MAINTENANCE_EVERY_MS, bundleVersion, createMaintenance, freeBytes, gb, removeOld, selfUpdate } from "./maintenance.mjs";
+import { fileURLToPath } from "node:url";
 import { rm, writeFile } from "node:fs/promises";
 import { createScreen, isControlling } from "./remote-screen.mjs";
 import { createGeminiRelay } from "./gemini-relay.mjs";
@@ -305,6 +307,7 @@ setTimeout(function tiktokLoop() {
 const tiktokWindows = () => profiles.filter(p => typeof p.cdpPort === "number" && p.tiktok?.username && p.tiktok.loggedIn !== false && p.status !== "DISCONNECTED");
 // Posts one claimed video in the window of its TikTok account, then puts Flow's tab in front again.
 async function postVideo(job, bytes, cover) {
+  adaptTried.clear();
   const profile = tiktokWindows().find(p => p.tiktok.username.toLowerCase() === String(job.username).toLowerCase());
   if (!profile) throw Object.assign(new Error("tiktok_window_missing"), { retry: true });
   const dir = join(root, "posts"); mkdirSync(dir, { recursive: true });
@@ -318,11 +321,18 @@ async function postVideo(job, bytes, cover) {
   console.log(`${scheduleAt ? "Menjadwalkan di TikTok" : "Memposting ke TikTok"} @${profile.tiktok.username}: ${job.title ?? job.id}${scheduleAt ? " untuk " + new Date(scheduleAt).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" }) + " WIB" : ""}`);
   try {
     const result = await postToTikTok({ port: profile.cdpPort, videoPath, caption: job.caption, privacy: job.privacy, product: job.product, scheduleAt, coverPath,
-      jobId: job.id, debugDir: join(root, "post-debug"), log: line => console.log(line) });
+      jobId: job.id, debugDir: join(root, "post-debug"), log: line => console.log(line), locate, learned: learnedSteps, onAdapt: adaptNote });
+    // Whatever TikTok changed is handled now: earlier failures of its steps are over.
+    maintenance.resolve("tiktok:");
     console.log(result?.scheduled ? `Terjadwal di TikTok @${profile.tiktok.username}` : `Terposting di @${profile.tiktok.username}${result?.url ? ": " + result.url : ""}`);
     return result;
   } catch (error) {
     console.error(`Posting gagal (${error?.step ?? "?"}): ${error?.message}`);
+    // A step whose element TikTok moved and that could not be found again (adaptNote already told the ones it tried).
+    const code = String(error?.message ?? "");
+    if ((/^ui_changed_/.test(code) && !adaptTried.has(error?.step)) || code === "ai_label_not_set") maintenance.note({ id: "tiktok:" + (error?.step ?? "post"), label: "Tampilan TikTok Studio",
+      state: "failed", note: `TikTok mengubah tampilan ${stepName(error?.step)} dan Asiko belum bisa menemukannya, jadi posting berhenti di langkah ini. Video dicoba lagi otomatis; bila tetap gagal, connector perlu diperbarui (laporkan ke pengembang Asiko).` });
+    adaptTried.clear();
     if (error?.message === "tiktok_login_required") { profile.tiktok = { ...profile.tiktok, loggedIn: false, lastUsername: profile.tiktok?.username, outSince: new Date().toISOString() }; save(); }
     throw error;
   } finally {
@@ -358,6 +368,8 @@ function statusPayload() {
     signedOut: signedOutList(),
     // This connector can show its window in the dashboard ("Layar connector").
     screen: true,
+    // The maintenance agent's last run and its recent repairs and failures (maintenance.mjs), shown on the Beranda.
+    maintenance: maintenance.report(),
     worker: { running: worker.state.running, configured: !!startupWorkerSettings.server, renderer: !!renderer.settings.pilot,
       busy: isRendering(), posting: isPosting(), controlling: isControlling(), lastError: worker.state.lastError, handled: worker.state.handled, failed: worker.state.failed, posted: worker.state.posted } };
 }
@@ -368,9 +380,9 @@ function statusPayload() {
 // yet, so nothing was paid; the server queues the video again by itself (flow_unreachable).
 const restarted = new Map();
 const answers = port => fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(3000) }).then(r => r.ok, () => false);
-async function reviveWindow(profile) {
+async function reviveWindow(profile, force = false) {
   const owner = profiles.find(p => p.id === profile.id);
-  if (!owner || (restarted.get(owner.id) ?? 0) > Date.now() - 10 * 60_000) return false;
+  if (!owner || !force && (restarted.get(owner.id) ?? 0) > Date.now() - 10 * 60_000) return false;
   restarted.set(owner.id, Date.now());
   console.log(`Chrome jendela Flow ${owner.id} tidak menjawab; dinyalakan ulang.`);
   await stopChrome(profileDir(owner)).catch(() => false);
@@ -439,12 +451,164 @@ async function drawCharacter(prompt) {
   }
   throw Object.assign(new Error("flow_not_ready"), { fail: true });
 }
+// ---------- THE MAINTENANCE AGENT (maintenance.mjs) ----------
+// Checks and repairs while nothing renders or posts: every 30 minutes, and soon after a step failed because TikTok or
+// Flow changed, or a window stopped answering. Renders and posts wait while it works (canClaim, postAccounts).
+const appDir = dirname(fileURLToPath(import.meta.url));
+let maintenanceBusy = false;
+let restartAfterUpdate = false;
+const settle = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function waitAnswer(port, ms = 45_000) { for (const until = Date.now() + ms; Date.now() < until; await settle(3000)) if (await answers(port)) return true; return false; }
+const serverAuth = () => String(screenSettings.password ?? "").startsWith("asikoc_") ? "Bearer " + screenSettings.password : "Basic " + Buffer.from("owner:" + (screenSettings.password ?? "")).toString("base64");
+// Only the Linux service updates itself: systemd starts the new version after the old one exits.
+const autoUpdate = process.platform === "linux" && !!process.env.INVOCATION_ID && process.env.ASKO_AUTO_UPDATE !== "0";
+let lastTikTokProbe = 0, lastFlowCheck = 0;
+// Steps of a TikTok post as the owner knows them.
+const STEP_NAMES = { open: "halaman TikTok Studio", upload: "kolom unggah video", processing: "tanda video selesai diproses", caption: "kolom caption",
+  privacy: "pilihan siapa yang bisa menonton", privacy_option: "pilihan siapa yang bisa menonton", add_link: "tombol Add link (keranjang kuning)",
+  product_search: "kolom cari produk", product_next: "tombol Next di daftar produk", product_add: "tombol Add produk", schedule_option: "pilihan Schedule",
+  ai_label: "tombol AI-generated content", post: "tombol Post" };
+const stepName = step => STEP_NAMES[step] ?? `langkah “${step ?? "?"}”`;
+// Elements of TikTok Studio found again after a change (tiktok-poster.mjs ADAPT), kept for the next posts.
+const learnedFile = join(root, "tiktok-learned.json");
+let learnedSteps = {};
+try { learnedSteps = JSON.parse(readFileSync(learnedFile, "utf8")) ?? {}; } catch { learnedSteps = {}; }
+const adaptTried = new Set();
+// Gemini (on the Asiko server) says where an element is on a screenshot; tiktok-poster checks the answer itself.
+async function locate({ step, want, labels, image }) {
+  if (!screenSettings.server) return { reason: "no_server" };
+  const response = await fetch(screenSettings.server.replace(/\/$/, "") + "/api/connector/locate", { method: "POST", redirect: "error", signal: AbortSignal.timeout(90_000),
+    headers: { "content-type": "application/json", authorization: serverAuth() }, body: JSON.stringify({ step, want, labels, image: image.toString("base64") }) });
+  return response.ok ? response.json() : { reason: "http_" + response.status };
+}
+async function adaptNote(result) {
+  adaptTried.add(result.step);
+  if (result.ok) {
+    await writeFile(learnedFile, JSON.stringify(learnedSteps)).catch(() => {});
+    maintenance.note({ id: "tiktok:" + result.step, label: "Tampilan TikTok Studio", state: "adapted",
+      note: `TikTok mengubah tampilan ${stepName(result.step)}. Asiko menemukannya lagi (tulisan “${String(result.text ?? "").slice(0, 40)}”) dan memakainya mulai sekarang. Tidak perlu tindakan.` });
+  } else maintenance.note({ id: "tiktok:" + result.step, label: "Tampilan TikTok Studio", state: "failed",
+    note: `TikTok mengubah tampilan ${stepName(result.step)} dan Asiko belum bisa menemukannya, jadi posting berhenti di langkah ini. Video dicoba lagi otomatis; bila tetap gagal, connector perlu diperbarui (laporkan ke pengembang Asiko).` +
+      (/gemini/.test(String(result.reason)) ? " Gemini belum tersambung di Asiko, jadi pencarian otomatis tidak bisa dipakai." : "") });
+}
+const maintenanceChecks = [
+  { id: "chrome", label: "Jendela Chrome connector", run: async () => {
+    const list = profiles.filter(p => typeof p.cdpPort === "number" && (process.env.ASKO_OPEN_PROFILES_ON_START === "1" || p.status !== "DISCONNECTED"));
+    if (!list.length) return null;
+    const dead = [];
+    for (const p of list) if (!await answers(p.cdpPort)) dead.push(p);
+    if (!dead.length) return { state: "ok", note: `${list.length} jendela menjawab.` };
+    const back = [], still = [];
+    for (const p of dead) { await reviveWindow(p, true); (await waitAnswer(p.cdpPort) ? back : still).push(p.id); }
+    return still.length ? { state: "failed", note: `Jendela ${still.join(", ")} mati dan tidak bisa dinyalakan ulang, jadi render dan posting di jendela itu berhenti. Mulai ulang VPS/PC, lalu periksa di Lihat layar.` }
+      : { state: "repaired", note: `Jendela ${back.join(", ")} sempat mati dan sudah dinyalakan ulang otomatis.` };
+  } },
+  { id: "tiktok", label: "Halaman upload TikTok Studio", run: async trigger => {
+    if (!trigger.includes("tiktok") && Date.now() - lastTikTokProbe < 6 * 3600_000) return null;
+    const windows = tiktokWindows();
+    if (!windows.length) return null;
+    lastTikTokProbe = Date.now();
+    const out = [];
+    for (const p of windows) {
+      const who = "@" + p.tiktok.username;
+      const probe = async () => { try { return await probeUploadPage(p.cdpPort); } catch (error) { return { error: String(error?.message ?? error).slice(0, 60) }; } finally { await activateFlow(p.cdpPort); } };
+      let seen = await probe();
+      if (seen?.login !== false && !seen?.upload && !seen?.captcha) { await settle(5000); seen = await probe(); }
+      const id = "tiktok-page:" + p.tiktok.username.toLowerCase();
+      if (seen?.login === false) continue; // told already as a signed-out account
+      if (seen?.captcha) out.push({ id, state: "failed", note: `TikTok meminta verifikasi (puzzle/captcha) di jendela ${who}, jadi posting tertahan. Buka Lihat layar → TikTok lalu selesaikan verifikasinya.` });
+      else if (seen?.error) out.push({ id, state: "failed", note: `Halaman upload TikTok Studio ${who} tidak bisa dibuka (${seen.error}). Periksa jendela Chrome di Lihat layar.` });
+      else if (!seen?.upload) out.push({ id, state: "failed", note: `TikTok mengubah halaman upload: kolom unggah video untuk ${who} tidak ditemukan, jadi video tidak bisa diposting. Connector perlu diperbarui (laporkan ke pengembang Asiko).` });
+      else out.push({ id, state: "ok", note: `Halaman upload ${who} bisa dipakai.` });
+    }
+    return out;
+  } },
+  { id: "flow", label: "Google Flow", run: async trigger => {
+    if (!renderer.settings.pilot) return null;
+    if (!trigger.includes("flow") && Date.now() - lastFlowCheck < 3 * 3600_000) return null;
+    lastFlowCheck = Date.now();
+    const out = [];
+    for (const p of profiles.filter(item => typeof item.cdpPort === "number" && item.status !== "DISCONNECTED")) {
+      const id = "flow:" + p.id;
+      let seen = await renderer.check(p);
+      if (!seen.ok && seen.code === "flow_unreachable") {
+        await reviveWindow(p, true);
+        await waitAnswer(p.cdpPort);
+        await settle(15_000);
+        seen = await renderer.check(p);
+        out.push(seen.ok ? { id, state: "repaired", note: `Flow di jendela ${p.id} tidak menjawab; Chrome-nya dinyalakan ulang otomatis dan Flow siap lagi.` }
+          : { id, state: "failed", note: `Flow di jendela ${p.id} tetap tidak bisa dipakai setelah Chrome-nya dinyalakan ulang (${seen.code}), jadi video tidak bisa dirender di jendela ini. Buka Lihat layar → Flow; bila Google mengubah tampilan Flow, robot Flow perlu diperbarui.` });
+      } else if (!seen.ok && seen.code === "flow_not_ready") out.push({ id, state: "failed", note: `Flow di jendela ${p.id} belum siap: Google belum login atau tidak ada proyek Flow yang terbuka. Buka Lihat layar → Flow.` });
+      else if (!seen.ok) out.push({ id, state: "failed", note: `Flow di jendela ${p.id} belum bisa dipakai (${seen.code}).` });
+      else out.push({ id, state: "ok", note: `Flow di jendela ${p.id} siap${Number.isFinite(seen.credits) ? ` (${seen.credits} kredit)` : ""}.` });
+    }
+    return out;
+  } },
+  { id: "disk", label: "Ruang disk connector", run: async () => {
+    // Files of a post or a reference left behind by an interruption.
+    await removeOld([join(root, "posts"), join(root, "product-refs")], 24 * 3600_000);
+    const free = await freeBytes(root);
+    if (free >= 2e9) return { state: "ok", note: `${gb(free)} kosong.` };
+    await removeOld([join(root, "post-debug")], 0);
+    const after = await freeBytes(root);
+    if (after >= 1e9) return { state: "repaired", note: `Ruang disk tinggal ${gb(free)}; file sementara lama dihapus, sekarang ${gb(after)} kosong.` };
+    return { state: "failed", note: `Ruang disk tinggal ${gb(after)}, jadi video baru bisa gagal disimpan. Hapus file besar di ${process.platform === "win32" ? "PC" : "VPS"}.` };
+  } },
+  { id: "update", label: "Versi connector", run: async () => {
+    if (!autoUpdate || !screenSettings.server) return null;
+    const server = screenSettings.server.replace(/\/$/, "");
+    const answer = await fetch(server + "/api/connector/bundle?version=1", { headers: { authorization: serverAuth() }, redirect: "error", signal: AbortSignal.timeout(20_000) })
+      .then(response => response.ok ? response.json() : null).catch(() => null);
+    if (!answer?.version) return null;
+    const mine = bundleVersion(appDir);
+    if (mine === answer.version) return { state: "ok", note: `Versi ${mine}, sama dengan server.` };
+    try {
+      const version = await selfUpdate({ appDir, server, auth: serverAuth(), log: line => console.log(line) });
+      await writeFile(join(root, "update.json"), JSON.stringify({ from: mine, to: version, at: new Date().toISOString() }));
+      restartAfterUpdate = true;
+      return { state: "repaired", note: `Connector diperbarui otomatis (versi ${mine} → ${version}) dengan perbaikan terbaru dari server, lalu dimulai ulang.` };
+    } catch (error) {
+      return { state: "failed", note: `Pembaruan otomatis connector gagal (${String(error?.message ?? error).slice(0, 120)}). Connector lama tetap berjalan; jalankan perintah update connector di VPS.` };
+    }
+  } },
+];
+const maintenance = createMaintenance({ checks: maintenanceChecks, file: join(root, "maintenance.json"), log: line => console.log(line) });
+// After a self-update: was the new version really started?
+try {
+  const done = JSON.parse(readFileSync(join(root, "update.json"), "utf8"));
+  await rm(join(root, "update.json"), { force: true });
+  if (done?.to && bundleVersion(appDir) !== done.to) maintenance.note({ id: "update", label: "Versi connector", state: "failed",
+    note: `Pembaruan connector ke versi ${done.to} tidak terpasang. Jalankan perintah update connector di VPS.` });
+} catch { /* no update was waiting */ }
+const triggers = new Set();
+let seenError = null;
+async function runMaintenance() {
+  const trigger = triggers.size ? [...triggers].join("+") : "jadwal";
+  triggers.clear();
+  maintenanceBusy = true;
+  try { await maintenance.run(trigger); }
+  catch (error) { console.error("Perawatan berhenti: " + error?.message); }
+  finally { maintenanceBusy = false; }
+  // The new version starts as soon as this one exits (systemd: Restart=always).
+  if (restartAfterUpdate) setTimeout(() => process.exit(0), 3000);
+}
+if (process.env.ASKO_MAINTENANCE !== "0") setInterval(() => {
+  // A step that failed because a page changed or a window stopped answering: checked soon, not in 30 minutes.
+  const error = String(worker.state.lastError ?? "");
+  if (error && error !== seenError) {
+    if (/ui_changed_|ai_label_not_set|chrome_unreachable|cdp_unreachable|tiktok_window_missing|browser_step_failed/.test(error)) triggers.add("tiktok");
+    if (/flow_ui_changed|flow_unreachable/.test(error)) triggers.add("flow");
+  }
+  seenError = error;
+  if (maintenanceBusy || restartAfterUpdate || isRendering() || isPosting() || isControlling()) return;
+  if (triggers.size || Date.now() - maintenance.lastRunAt() >= MAINTENANCE_EVERY_MS) void runMaintenance();
+}, 60_000).unref();
 // A machine that cannot render yet (no Flow pilot configured, or no Flow window) only reports its state: it does not
 // take jobs, so a second machine being set up never takes work away from the one that can do it.
 // Nor while the owner works in the window from the dashboard.
-const canClaim = () => !!renderer.settings.pilot && profiles.length > 0 && !isPosting() && !isControlling();
+const canClaim = () => !!renderer.settings.pilot && profiles.length > 0 && !isPosting() && !isControlling() && !maintenanceBusy;
 const worker = createWorker({ pendingDir: join(root, "pending-deliveries"), drawCharacter, canClaim, pickProfile: credits => takeAccount(credits), retake: (job, profile, shots) => renderer.retake(job, profile, shots), limit: Number(process.env.ASKO_WORKER_LIMIT || 0), report: () => statusPayload(),
-  postAccounts: () => isControlling() ? [] : tiktokWindows().map(p => p.tiktok.username), postVideo });
+  postAccounts: () => isControlling() || maintenanceBusy ? [] : tiktokWindows().map(p => p.tiktok.username), postVideo });
 // Production keeps the character and visual direction in the prompt. The Flow media picker for character assets is
 // optional and currently unreliable in some projects; omitting it prevents a picker timeout from blocking an entire
 // scheduled video. Admin/pilot can still render with explicit reference assets when needed.

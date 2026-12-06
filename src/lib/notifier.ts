@@ -40,8 +40,9 @@ export function noticesFor(queue: QueueItem[], connector: { reportedAt: number }
 // told at once and again every 3 hours until it is fixed.
 export const URGENT_REMINDER_MS = 3 * 3600_000;
 export function blockerNotices(blockers: Blocker[]): Notice[] {
-  return blockers.filter(item => item.push && (item.level === 'urgent' || item.notify)).map(item => ({ key: 'health:' + item.key, every: URGENT_REMINDER_MS,
-    title: '⚠️ ' + item.title, body: item.body, url: item.href.startsWith('/') ? item.href : '/dashboard?pc=1' }));
+  // A maintenance report (something repaired by itself) is told once; a problem again every 3 hours.
+  return blockers.filter(item => item.push && (item.level === 'urgent' || item.notify)).map(item => ({ key: 'health:' + item.key, every: item.report ? undefined : URGENT_REMINDER_MS,
+    title: (item.report ? '✅ ' : '⚠️ ') + item.title, body: item.body, url: item.href.startsWith('/') ? item.href : '/dashboard?pc=1' }));
 }
 
 // Sends what is due. Returns the notices sent (for tests and the log).

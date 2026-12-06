@@ -34,12 +34,19 @@ export type HealthInput = {
   backupAt?: number | null;
   // How long the server has been running, so a fresh install is not told off for having no copy yet.
   upSince?: number;
+  // The maintenance agents' reports (connector/maintenance.mjs on each machine, lib/server-maintenance on the server).
+  maintenance?: MaintenanceReport[];
 };
+export type MaintenanceItem = { id: string; label: string; state: 'ok' | 'repaired' | 'adapted' | 'failed'; note: string };
+export type MaintenanceReport = { machine?: string; at?: string | null; items?: MaintenanceItem[]; events?: (MaintenanceItem & { at: string })[] };
 export type Blocker = { key: string; level: 'urgent' | 'warn'; title: string; body: string; href: string; action: string;
   // False when lib/notifier already pushes this one with its own wording.
   push: boolean;
   // A warning that still goes to the owner's phone (urgent ones always do).
-  notify?: boolean };
+  notify?: boolean;
+  // A report of the maintenance agent: something it repaired or adapted by itself. Shown on the Beranda in its own
+  // panel and told to the phone once; nothing to do.
+  report?: boolean };
 
 const QUIET = new Set(['no_profile', 'insufficient_credits', 'flow_not_ready', 'flow_unreachable', 'flow_ui_changed', 'flow_usage_limit', 'not_ready_to_render', 'delivery_pending', 'render_interrupted']);
 export const OFFLINE_AFTER_MS = 10 * 60_000;
@@ -180,5 +187,42 @@ export function productionBlockers(input: HealthInput): Blocker[] {
         : `Salinan database terakhir dibuat ${Math.round((now - input.backupAt) / (24 * HOUR))} hari lalu. Periksa ruang disk dan folder asko-backup di VPS.`,
       href: '/dashboard/review', action: 'Lihat CCTV' });
 
+  // 9. The maintenance agents: what they could not repair is urgent; what they repaired or adapted to by themselves in
+  // the last day is reported (once to the phone).
+  out.push(...maintenanceBlockers(input.maintenance ?? [], now));
+
   return out.sort((a, b) => (a.level === b.level ? 0 : a.level === 'urgent' ? -1 : 1));
+}
+
+const MAINTENANCE_REPORT_MS = 24 * HOUR;
+const wib = (at: number) => new Date(at).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) + ' WIB';
+const LAYAR = /tiktok|flow|chrome|jendela/i;
+export function maintenanceBlockers(reports: MaintenanceReport[], now: number): Blocker[] {
+  const out: Blocker[] = [];
+  const seen = new Set<string>();
+  for (const report of reports) {
+    const machine = typeof report.machine === 'string' ? report.machine.slice(0, 60) : '';
+    const where = machine ? ` (${machine})` : '';
+    const fix = (id: string) => LAYAR.test(id) ? { href: '/dashboard/layar' + (machine ? '?machine=' + encodeURIComponent(machine) : ''), action: 'Lihat layar' } : { href: '/dashboard/review', action: 'Lihat CCTV' };
+    const failed = [...(report.items ?? []).filter(item => item.state === 'failed').map(item => ({ ...item, at: report.at ?? undefined })),
+      ...(report.events ?? []).filter(event => event.state === 'failed' && now - Date.parse(event.at) <= MAINTENANCE_REPORT_MS)];
+    for (const item of failed) {
+      const key = 'maintenance-failed:' + machine + ':' + item.id;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const at = Date.parse(item.at ?? '');
+      out.push({ key, level: 'urgent', push: true, title: `Agent perawatan gagal: ${item.label}${where}`,
+        body: item.note + (Number.isFinite(at) ? ` Diperiksa ${wib(at)}.` : ''), ...fix(item.id) });
+    }
+    for (const event of report.events ?? []) {
+      const at = Date.parse(event.at);
+      if ((event.state !== 'repaired' && event.state !== 'adapted') || !Number.isFinite(at) || now - at > MAINTENANCE_REPORT_MS) continue;
+      // A later failure of the same thing is what counts.
+      if (seen.has('maintenance-failed:' + machine + ':' + event.id)) continue;
+      out.push({ key: `maintenance-done:${machine}:${event.id}:${at}`, level: 'warn', push: true, notify: true, report: true,
+        title: `Agent perawatan ${event.state === 'adapted' ? 'menyesuaikan diri' : 'berhasil memperbaiki'}: ${event.label}${where}`,
+        body: `${event.note} ${wib(at)}.`, ...fix(event.id) });
+    }
+  }
+  return out;
 }

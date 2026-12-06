@@ -1,5 +1,6 @@
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 
 // Job loop for the AsKO server: claim -> pick a Flow profile -> render -> keep the claim alive -> deliver.
 // The render step is pluggable. Until a renderer is configured a job fails with a clear code instead of
@@ -117,6 +118,23 @@ export function createWorker(options = {}) {
       state.lastError = "posting: " + code;
       return { outcome: "post_failed", id: job.id, error: code };
     } finally { posting--; }
+  }
+
+  // The product photo of a render job, written next to the pending deliveries for the Flow pilot to upload.
+  async function productReference(job) {
+    try {
+      const response = await fetch(base() + "/api/connector/product-photo?id=" + encodeURIComponent(job.id), {
+        headers: { authorization: basic() }, signal: AbortSignal.timeout(60_000), redirect: "error" });
+      if (!response.ok) return undefined;
+      const type = response.headers.get("content-type") ?? "";
+      const bytes = Buffer.from(await response.arrayBuffer());
+      if (!bytes.length) return undefined;
+      const dir = config.pendingDir ? join(config.pendingDir, "..", "product-refs") : join(tmpdir(), "asko-product-refs");
+      await mkdir(dir, { recursive: true });
+      const file = join(dir, job.id + (/png/.test(type) ? ".png" : /webp/.test(type) ? ".webp" : ".jpg"));
+      await writeFile(file, bytes);
+      return file;
+    } catch { return undefined; }
   }
 
   // VISUAL CHECK of a culinary review (Review kuliner): the server judges stills of every shot against the character
@@ -288,12 +306,21 @@ export function createWorker(options = {}) {
         // Marks the job running before Flow may spend anything: if this PC dies from here on, the server does not
         // render it again by itself (that could charge the credits twice).
         await call("/api/connector/jobs", { action: "heartbeat", id: job.id }).catch(() => {});
-        const rendered = await rendering(job, profile);
+        // The product photo (Menu Produk) is saved on this machine and given to Flow as the second reference image.
+        const reference = job.brief?.product?.photo ? await productReference(job) : undefined;
+        if (reference) job.brief = { ...job.brief, productReference: reference };
+        const dropReference = () => reference ? rm(reference, { force: true }).catch(() => {}) : undefined;
+        let rendered;
+        try { rendered = await rendering(job, profile); }
+        catch (error) { await dropReference(); throw error; }
         const clips = Array.isArray(rendered) ? rendered : rendered?.clips;
         // A video is made of at most 4 clips (3 joins), a culinary review of 9 (one per shot).
         if (!Array.isArray(clips) || clips.length < 1 || clips.length > 9) throw Object.assign(new Error("invalid_clips"), { fail: true });
-        // Only a culinary review is checked (its nine shots must show the same creator); other videos go straight on.
-        const quality = !Array.isArray(rendered) && rendered?.plan === "Review kuliner" ? await qualityPass(job, profile, rendered, clips) : undefined;
+        // A culinary review is checked (its nine shots must show the same creator); a video of a product with a photo is
+        // checked against that photo (the product must be the same). A video that still fails is held, never posted.
+        const quality = !Array.isArray(rendered) && (rendered?.plan === "Review kuliner" || job.brief?.product?.photo)
+          ? await qualityPass(job, profile, rendered, clips).finally(dropReference) : undefined;
+        await dropReference();
         // The real credit charge, as Flow reported it, travels with the clips so the server can bill from it.
         const first = Array.isArray(rendered) ? undefined : rendered?.billing;
         // Credits a retake spent are added to the same bill, so the record matches what left the Flow account.
