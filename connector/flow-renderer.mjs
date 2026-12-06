@@ -252,6 +252,8 @@ export function createRenderer(options = {}) {
         // A job that is still queued/running when the wait ran out is reported as a timeout, not by its raw status.
         const reason = broken?.error ?? (broken && broken.status !== 'done' && broken.status !== 'failed' ? 'flow_render_timeout'
           : broken?.status === 'failed' ? 'flow_render_failed' : broken?.status ?? 'flow_render_failed');
+        // Google's limit on how much this account may generate: nothing was charged, so another account is tried.
+        if (spent === 0 && /usage limit|reached your (daily )?limit/i.test(String(reason))) throw fail("flow_usage_limit", { billing: partialBilling(), detail: String(reason).slice(0, 300) });
         throw fail(/polic/i.test(String(reason)) ? "flow_policy_refused" : String(reason).slice(0, 120), { billing: partialBilling() });
       }
       // Job.files are plain paths under FLOW_MCP_OUTPUT (e.g. <output>/<project>/scene-01.mp4).

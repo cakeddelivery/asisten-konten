@@ -376,6 +376,13 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
     .sort((a, b) => Date.parse(a.scheduledAt!) - Date.parse(b.scheduledAt!));
   const [calendarMonth,setCalendarMonth]=useState(()=>new Date());
   const [calendarDraft,setCalendarDraft]=useState<Draft>();
+  // The finished video of the draft open in the schedule window, played there ("Putar video").
+  const [calendarVideo,setCalendarVideo]=useState<{id:string;url?:string;error?:boolean}>();
+  async function playCalendarVideo(draftId:string){
+    setCalendarVideo({id:draftId});
+    try{const response=await fetch('/api/integrations/tiktok/schedule?preview='+encodeURIComponent(draftId),{cache:'no-store'});if(!response.ok)throw Error();const blob=await response.blob();if(!blob.size)throw Error();setCalendarVideo({id:draftId,url:URL.createObjectURL(blob)});}
+    catch{setCalendarVideo({id:draftId,error:true});}
+  }
   const draft = demo?.drafts.find(item => item.id === activeDraft);
 
   // The account's daily posting times: those saved in Produksi akun, else 19.00 WIB for a TikTok account that has
@@ -777,7 +784,9 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           {notice&&<p className="full work-notice" role="status">{notice}</p>}
         </form>
       </Modal>}
-      {calendarDraft&&<Modal title={calendarDraft.brief.title} onClose={()=>setCalendarDraft(undefined)} wide><div className="result"><VideoThumb draftId={calendarDraft.id} title={calendarDraft.brief.title} productId={calendarDraft.product?.id} duration={calendarDraft.brief.duration+' dtk'}/><div className="draft-preview"><strong>Jadwal posting</strong><p>{calendarDraft.scheduledAt&&wib.format(new Date(calendarDraft.scheduledAt))} WIB</p><p className="caption-preview">{calendarDraft.caption}</p><p>Video dibuat dan diposting otomatis.</p>
+      {calendarDraft&&<Modal title={calendarDraft.brief.title} onClose={()=>{if(calendarVideo?.url)URL.revokeObjectURL(calendarVideo.url);setCalendarVideo(undefined);setCalendarDraft(undefined);}} wide><div className="result">{(()=>{const finished=['ready','posting','posted','post_failed'].includes(queueOf.get(calendarDraft.id)?.state??'');const shown=calendarVideo?.id===calendarDraft.id?calendarVideo:undefined;return <div className="calendar-video"><VideoThumb draftId={calendarDraft.id} title={calendarDraft.brief.title} productId={calendarDraft.product?.id} duration={calendarDraft.brief.duration+' dtk'} playable={finished&&!shown?.url} onPlay={finished?()=>void playCalendarVideo(calendarDraft.id):undefined} video={shown?.url}/>
+          {finished&&!shown?.url&&<button type="button" className="btn btn-outline btn-small" disabled={!!shown&&!shown.error} onClick={()=>void playCalendarVideo(calendarDraft.id)}>{shown&&!shown.error?'Memuat video…':'Putar video'}</button>}
+          {shown?.error&&<p className="compact-help">Video belum bisa diputar dari server. Coba lagi sebentar, atau tonton di CCTV Office.</p>}</div>;})()}<div className="draft-preview"><strong>Jadwal posting</strong><p>{calendarDraft.scheduledAt&&wib.format(new Date(calendarDraft.scheduledAt))} WIB</p><p className="caption-preview">{calendarDraft.caption}</p><p>Video dibuat dan diposting otomatis.</p>
           {ops&&(()=>{const queued=queueOf.get(calendarDraft.id);const label=queueLabel(queued,pcState,nextRefill(flowStatus));if(!queued||!label)return null;
             const render=queued.state==='failed',post=queued.state==='post_failed'&&queued.reason!=='qc_failed';
             return <><p className="vcard-state" data-tone={label.tone}>{label.text}</p>{(render||post)&&<p><RetryButton id={calendarDraft.id} title={calendarDraft.brief.title} post={post} strong/></p>}</>;})()}

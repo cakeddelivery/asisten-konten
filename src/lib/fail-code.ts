@@ -15,6 +15,10 @@ export function failCode(error: string | null | undefined) {
   // The pilot could not find a button on the Flow page (Flow changed its layout). Whether credits were spent is not
   // known from this text alone; a connector that checked the balance reports flow_ui_changed instead.
   if (/^locator\.\w+: Timeout|waiting for (getBy|locator)/.test(plain)) return 'flow_page_changed';
+  // Google's own limit on how much one account may generate ("You've reached your usage limit"): the pilot says
+  // nothing was charged, and another account can make the video.
+  if (/usage limit|reached your (daily )?limit|batas penggunaan/i.test(plain) && /nothing was charged|flow_usage_limit/i.test(plain)) return 'flow_usage_limit';
+  if (plain === 'flow_usage_limit') return plain;
   return plain;
 }
 
@@ -29,6 +33,7 @@ const failNames: Record<string, string> = {
   flow_unreachable: 'Chrome Flow tidak menjawab sebelum render dimulai (kredit belum terpakai, dicoba lagi otomatis)',
   flow_ui_changed: 'Google Flow mengubah tampilannya, jadi robot render belum menemukan tombolnya (kredit tidak terpakai, dicoba lagi otomatis)',
   flow_page_changed: 'Google Flow mengubah tampilannya, jadi robot render belum menemukan tombolnya',
+  flow_usage_limit: 'akun Flow ini mencapai batas pemakaian dari Google (kredit tidak terpakai; dicoba di akun lain otomatis)',
   delivery_pending: 'video sudah jadi tapi server belum bisa menerimanya; connector menyimpan klipnya dan mengirim ulang sendiri',
   delivery_expired: 'video jadi tapi server tidak bisa dihubungi selama 3 hari; klip asli ada di folder output Flow',
 };

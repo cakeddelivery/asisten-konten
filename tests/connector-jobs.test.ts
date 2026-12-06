@@ -239,3 +239,13 @@ test('a finished video that missed its time gets Asiko\'s next free posting time
   assert.equal(rescheduleMissedPost('d', '2027-03-01T03:00:00.000Z', now, move), false, 'more than 60 days ahead');
   assert.equal(moved, 0);
 });
+
+test('a usage-limit failure spent nothing, so it is retried by itself (also when an older connector sent the raw text)', async () => {
+  const { failCode, failName } = await import('../src/lib/fail-code');
+  const { spentFailures } = await import('../src/lib/production-scheduler');
+  const raw = `Flow failed this generation 1 time(s) ("You've reached your usage limit. Please try again later, or upgrade for higher l`;
+  assert.equal(failCode(raw + '"). Nothing was charged. Try again later or reword the prompt.'), 'flow_usage_limit');
+  assert.equal(failCode(raw), raw, 'without "Nothing was charged" it may have been paid for');
+  assert.match(failName('flow_usage_limit'), /batas pemakaian/);
+  assert.deepEqual(spentFailures([{ draftId: 'g', state: 'failed', error: raw + '"). Nothing was charged.', createdAt: 1 }]), []);
+});

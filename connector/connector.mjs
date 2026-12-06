@@ -404,12 +404,16 @@ async function renderJob(job, profile) {
         await reviveWindow(current);
         throw error;
       }
-      if (error?.message !== "flow_not_ready" || tries >= 3) throw error;
-      resting.set(restKey(current, current), Date.now() + 30 * 60_000);
+      // Google's usage limit on this account (nothing was charged): the account rests until its credits refill (or
+      // 6 hours when that time is not known) and the next account that can pay makes the video right away.
+      const limited = error?.message === "flow_usage_limit";
+      if ((error?.message !== "flow_not_ready" && !limited) || tries >= 3) throw error;
       const owner = profiles.find(p => p.id === current.id);
       const known = (owner?.accounts ?? []).find(a => a.authUser === current.authUser);
-      if (known) known.problem = "flow_not_ready";
-      console.log(`Akun Flow ${current.account ?? current.id} belum siap (login/proyek); mencoba akun lain.`);
+      const refill = limited ? Date.parse(refreshAtOf(known?.refresh, known?.refreshKind) ?? "") : NaN;
+      resting.set(restKey(current, current), limited ? (Number.isFinite(refill) && refill > Date.now() ? refill : Date.now() + 6 * 3600_000) : Date.now() + 30 * 60_000);
+      if (known) known.problem = limited ? "flow_usage_limit" : "flow_not_ready";
+      console.log(limited ? `Akun Flow ${current.account ?? current.id} mencapai batas pemakaian Google; mencoba akun lain.` : `Akun Flow ${current.account ?? current.id} belum siap (login/proyek); mencoba akun lain.`);
       const next = await takeAccount(Number(job.credits ?? 0)).catch(() => undefined);
       if (!next) throw error;
       current = next;

@@ -194,3 +194,14 @@ test('Flow changing its page before anything is generated is flow_ui_changed whe
   const spent = fakePilot(t, { flow_status: () => ({ flow: { signedIn: true, inProject: true, credits_remaining: reads++ ? 20 : 50 } }), flow_generate: raw });
   await assert.rejects(createRenderer({ output: spent.dir, connect: spent.connect }).render(job, profile), (error: Error) => /Settings trigger/.test(error.message));
 });
+
+test("Google's usage limit on an account (nothing charged) is flow_usage_limit, so another account makes the video", async t => {
+  const reason = `Flow failed this generation 1 time(s) ("You've reached your usage limit. Please try again later, or upgrade for higher limits"). Nothing was charged.`;
+  const limited = fakePilot(t, {
+    flow_status: { flow: { signedIn: true, inProject: true, credits_remaining: 50 } },
+    flow_generate: { jobs: [{ id: 'job-1' }] },
+    flow_wait: { finished: true, jobs: [{ status: 'failed', error: reason, files: [] }] },
+  });
+  await assert.rejects(createRenderer({ connect: limited.connect }).render(job, profile),
+    (error: Error & { fail?: boolean; detail?: string }) => error.message === 'flow_usage_limit' && error.fail === true && /usage limit/.test(String(error.detail)));
+});

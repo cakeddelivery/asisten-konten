@@ -41,7 +41,7 @@ export type Blocker = { key: string; level: 'urgent' | 'warn'; title: string; bo
   // A warning that still goes to the owner's phone (urgent ones always do).
   notify?: boolean };
 
-const QUIET = new Set(['no_profile', 'insufficient_credits', 'flow_not_ready', 'flow_unreachable', 'flow_ui_changed', 'not_ready_to_render', 'delivery_pending', 'render_interrupted']);
+const QUIET = new Set(['no_profile', 'insufficient_credits', 'flow_not_ready', 'flow_unreachable', 'flow_ui_changed', 'flow_usage_limit', 'not_ready_to_render', 'delivery_pending', 'render_interrupted']);
 export const OFFLINE_AFTER_MS = 10 * 60_000;
 const HOUR = 3600_000;
 const short = (text: string | undefined) => (text ?? 'Video').replace(/\s+/g, ' ').trim().slice(0, 60) || 'Video';

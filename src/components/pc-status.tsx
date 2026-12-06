@@ -118,7 +118,8 @@ export function nextRefill(status: FlowStatus | undefined, now = new Date()) {
 // Failures before Flow spent anything are retried by themselves: shown as waiting, not as an error.
 const waitingFor: Record<string, string> = { no_profile: 'Menunggu kredit Flow', insufficient_credits: 'Menunggu kredit Flow', flow_not_ready: 'Menunggu Flow siap (login/proyek)',
   flow_unreachable: 'Menunggu Chrome Flow menjawab (dicoba lagi otomatis)',
-  flow_ui_changed: 'Tertunda: tampilan Google Flow berubah (kredit tidak terpakai, dicoba lagi otomatis tiap beberapa menit)' };
+  flow_ui_changed: 'Tertunda: tampilan Google Flow berubah (kredit tidak terpakai, dicoba lagi otomatis tiap beberapa menit)',
+  flow_usage_limit: 'Tertunda: akun Flow mencapai batas pemakaian Google (kredit tidak terpakai, dicoba di akun lain otomatis)' };
 export function queueLabel(item: QueueItem | undefined, pc: PcState, refill = '') {
   if (!item) return undefined;
   if (item.state === 'failed' && !item.retry && waitingFor[failCode(item.reason)]) {
