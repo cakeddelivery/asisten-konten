@@ -1272,3 +1272,6 @@ button.status-chip{cursor:pointer;color:inherit;font-family:inherit}
 .reschedule{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end}
 .reschedule label{display:grid;gap:4px}
 .reschedule select{min-height:36px;padding:6px 10px;border:1px solid var(--line,#ddd);border-radius:10px;background:var(--surface,#fff);color:inherit;font:inherit}
+
+.calendar-video{display:grid;gap:8px;align-content:start;min-width:0}
+.calendar-video .thumb{width:100%}
