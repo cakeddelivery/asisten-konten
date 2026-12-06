@@ -129,7 +129,7 @@ test('nothing is generated when the account cannot pay, the session is not ready
   const noBrief = await createRenderer({ connect: poor.connect }).render({ ...job, brief: undefined }, profile).catch(e => e);
   assert.equal(noBrief.message, 'brief_missing');
   const badDuration = await createRenderer({ connect: poor.connect }).render({ ...job, duration: 45 }, profile).catch(e => e);
-  assert.equal(badDuration.message, 'invalid_duration', 'only 6, 8 or 10 seconds can be rendered');
+  assert.equal(badDuration.message, 'invalid_duration', 'a length that is not on offer is refused');
 });
 
 test('a failed or unfinished render is reported, never replaced by a placeholder clip', async t => {

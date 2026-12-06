@@ -27,7 +27,14 @@ export function flowCredits(seconds, resolution) {
 }
 
 // Total lengths on offer, in seconds. Each is split into clips by what the script needs (see groupBeats).
-export const videoDurations = [10, 15, 20, 25, 30];
+// 8 s is the cheapest (24 credits at 720p): its three lines are each kept to at most four words and timed tightly
+// (see TIGHT_SECONDS), so they are said in full with no dead air left between them.
+export const videoDurations = [8, 10, 15, 20, 25, 30];
+// Up to this length a video is timed tightly: the speech windows sit close together, because a short video has no
+// room for silence (and silence is where a video model lets the presenter freeze).
+const TIGHT_SECONDS = 8;
+// The most words a line may have in a tightly timed video: 4 words take 1.8 s at 2.2 words a second.
+const TIGHT_WORDS = 4;
 // Clips that Flow can film: at least 3 s, at most 10 s.
 export const minClipSeconds = 3;
 export const maxClipSeconds = 10;
@@ -66,7 +73,9 @@ const hookActions = {
 // Hook lines are short enough to say in about two seconds whatever the product is called: the name is cut to
 // its two most telling words at most ("Kopi Susu Aren" -> "Kopi Aren") and the sentence around it stays minimal.
 const shortName = product => {
-  const parts = product.split(/\s+/);
+  // Only real words: "AG - Jisoo Blazer" is "AG Jisoo", never "AG -".
+  const parts = product.split(/\s+/).filter(part => /[\p{L}\p{N}]/u.test(part));
+  if (!parts.length) return product;
   // Indonesian puts the head first ("Es Dawet Ayu" -> "Es Dawet", "Nasi Goreng Kampung" -> "Nasi Goreng").
   return parts.length > 2 ? parts.slice(0, 2).join(' ') : product;
 };
@@ -123,6 +132,14 @@ const beatLibrary = {
 };
 
 
+const wordCount = line => String(line ?? '').trim().split(/\s+/).filter(Boolean).length;
+// Short lines (at most four words) for an 8 s video, used when the usual line is longer.
+const shortCtas = { WhatsApp: 'Chat WhatsApp di bawah.', Website: 'Cek website kami, ya.', 'Lokasi outlet': 'Lokasi di bawah, mampir!', Reservasi: 'Reservasi lewat link bawah.' };
+function shortLine(beat, product, cta) {
+  if (beat.sayFirst) return `${shortName(product)}, lihat ini!`;
+  if (/points down at the bottom of the frame/.test(beat.text)) return shortCtas[cta] ?? 'Cek keranjang kuning ya.';
+  return 'Suka banget, serius!';
+}
 const englishInLine = line => /\b(the|and|with|this|that|please|click|check|below|here|your|says|speak)\b/i.test(line);
 const clean = value => String(value ?? '').replace(/\s+/g, ' ').trim();
 const unquote = value => value.replace(/["“”]/g, '');
@@ -164,30 +181,37 @@ export function speechSeconds(line) {
 
 // How long a beat needs in total: its line, plus room for the action around it (half a second before the words
 // start and half a second after they end) and at least 1.5 s so the action is readable. Rounded up to 0.5 s.
-function beatSeconds(beat) {
+// A tightly timed video (8 s) gives exactly what the timeline uses instead: the line starts at 0.0 s in the first
+// beat and 0.3 s into the others, a fifth of a second follows it, and the last beat keeps its silent half second.
+function beatSeconds(beat, tight = false, index = 0, count = 1) {
   const line = speechSeconds(beat.line);
-  return Math.ceil(Math.max(1.5, line + 1) * 2) / 2;
+  if (!tight) return Math.ceil(Math.max(1.5, line + 1) * 2) / 2;
+  const before = index === 0 ? 0 : 0.3;
+  const after = index === count - 1 ? 0.5 : 0.2;
+  return Math.ceil(Math.max(1.5, before + line + after) * 2) / 2;
 }
 
-const beatNeeds = beat => ({ beat, seconds: beatSeconds(beat) });
+const beatNeeds = (beat, seconds) => ({ beat, seconds });
 
 // Plans a whole video for exactly `seconds`: the time each beat gets, and the clips it is cut into.
 // Every beat gets at least the time its line needs; the leftover goes to the beats by weight, so the hook stays
 // short and the product beats get the room. Each clip is a whole number of seconds, as Flow requires.
 // Returns null when the script cannot be said in that time, or when no cut into valid whole-second clips exists.
 export function planVideo(beats, seconds, maxClips = maxClipsPerVideo) {
-  const needs = beats.map(beatSeconds);
+  // A tight video is one clip (at most 10 s), so the first and last beat of the video are those of the clip.
+  const tight = seconds <= TIGHT_SECONDS;
+  const needs = beats.map((beat, index) => beatSeconds(beat, tight, index, beats.length));
   const minimum = needs.reduce((a, b) => a + b, 0);
   if (minimum > seconds) return null;
   // Work in half seconds: needs are multiples of 0.5 and `seconds` is whole, so nothing is rounded away.
   const halves = spread(needs.map(need => need * 2), seconds * 2, beats.map(beat => beat.weight ?? 1));
-  for (let count = 1; count <= maxClips; count++) {
+  for (let count = 1; count <= (tight ? 1 : maxClips); count++) {
     for (const groups of cuttings(needs.length, count)) {
       const clips = wholeSecondClips(halves, groups, needs);
       if (clips) {
         return groups.map((group, index) => ({
           seconds: clips[index].reduce((a, b) => a + b, 0),
-          beats: group.map(i => beatNeeds(beats[i])),
+          beats: group.map(i => beatNeeds(beats[i], needs[i])),
           durations: clips[index],
         }));
       }
@@ -244,6 +268,25 @@ function wholeSecondClips(halves, groups, needs) {
 // very end of the clip, so no part of the clip is ever left without direction.
 // Each line starts 0.3 s into its beat and finishes before the beat ends, so two lines never overlap and no
 // sentence runs past the end of the clip.
+// NO DEAD AIR. Where a beat has time left after its line, the prompt says what the presenter does with it, up to
+// the next second mark: a model given silence with nothing to do lets the presenter freeze and stare, and the
+// picture stops changing (seen in a real render). Each beat gets a different move, so the picture keeps changing.
+const bridgeMoves = [
+  'leans a little closer to the lens with a lively, changing expression',
+  'turns slightly to the other side of the frame, gesturing with the free hand',
+  'gives a small nod and an easy smile while the hands keep moving',
+  'shifts the weight and tilts the head, still animated and engaged',
+];
+// When each line of a clip is said, as the timeline writes it: the server times the subtitles with it.
+export function speechWindows(durations, beats) {
+  let start = 0;
+  return beats.flatMap((beat, index) => {
+    const speechStart = Math.round((start + (index === 0 ? 0 : 0.3)) * 10) / 10;
+    const speechEnd = Math.round((speechStart + speechSeconds(beat.line)) * 10) / 10;
+    start += durations[index];
+    return beat.line ? [{ start: speechStart, end: speechEnd, text: beat.line }] : [];
+  });
+}
 function timeline(durations, beats, c) {
   let start = 0;
   return beats.map((beat, index) => {
@@ -252,7 +295,13 @@ function timeline(durations, beats, c) {
     const speechEnd = Math.round((speechStart + speechSeconds(beat.line)) * 10) / 10;
     const spoken = beat.line ? ` ${speechStart.toFixed(1)}-${speechEnd.toFixed(1)} s: ${c.subject} says in Indonesian, "${beat.line}"` : '';
     const first = beat.sayFirst ? ' This is the very first thing that happens, before any other movement.' : '';
-    const entry = `${start.toFixed(1)}-${end.toFixed(1)} s: ${beat.text}${first}${spoken}`;
+    const last = index === beats.length - 1;
+    const after = Math.round((end - speechEnd) * 10) / 10;
+    const pointing = /points down at the bottom of the frame/.test(beat.text);
+    const bridge = last
+      ? ` Right after the line, with no pause, ${c.subject} keeps moving up to the very last frame at ${end.toFixed(1)} s: ${pointing ? 'a small nod, the smile widening, the hand still pointing' : bridgeMoves[index % bridgeMoves.length]}, never frozen.`
+      : after >= 0.8 ? ` Right after the line, with no pause, ${c.subject} ${bridgeMoves[index % bridgeMoves.length]} until ${end.toFixed(1)} s, never frozen.` : '';
+    const entry = `${start.toFixed(1)}-${end.toFixed(1)} s: ${beat.text}${first}${spoken}${bridge}`;
     start = end;
     return entry;
   }).join(' ');
@@ -306,7 +355,10 @@ function who(member, look, worn, product, productLook) {
 }
 
 // The rule that keeps speech whole, added to every clip.
-const speechRule = (c) => `${c.subjectCap} finishes every sentence before the clip ends, says one sentence at a time, never talks over another line, and is silent for the last half second of the clip.`;
+const speechRule = (c) => `${c.subjectCap} finishes every sentence before the clip ends, says one sentence at a time, never talks over another line, and is silent for the last half second of the clip (still moving, never frozen).`;
+// The rule that keeps the picture alive, added to every clip: no pause, no frozen presenter, no picture that stops
+// changing. A real render showed the presenter standing still and silent with the same frame for seconds.
+const motionRule = (c, product) => `CONTINUOUS MOTION, NO DEAD AIR: from the first frame to the last, ${c.subject} is always visibly doing something (speaking, handling ${product}, gesturing, leaning in, turning); never a pause, a frozen pose, a blank stare, a slow-motion moment or a still frame; between lines there is never a long silence and the action carries straight on; the camera keeps a gentle, steady movement for the whole clip, so the picture changes every second.`;
 
 export function buildScenes(brief, options = {}) {
   const duration = Number(options.duration ?? brief.duration);
@@ -369,8 +421,12 @@ export function buildScenes(brief, options = {}) {
     // with a word that does not fit the product (a drink called "bagus") is not used either.
     return line && !englishInLine(line) && !misfit(line, kind) && speechSeconds(line) <= speechSeconds(beat.line) ? { ...beat, line } : beat;
   });
+  // An 8 s video says each line in at most four words, so all three are said in full: a longer line is swapped
+  // for a short one that says the same thing.
+  const fitted = duration <= TIGHT_SECONDS ? directed.map(beat => wordCount(beat.line) <= TIGHT_WORDS ? beat
+    : { ...beat, line: shortLine(beat, product, brief.cta) }) : directed;
   // Where the clips are cut follows from the script: every beat gets the time its line needs.
-  const clips = planVideo(directed, duration);
+  const clips = planVideo(fitted, duration);
   if (!clips) return { scenes: [], error: 'invalid_duration', duration };
 
   const scenes = clips.map((clip, clipIndex) => {
@@ -390,6 +446,7 @@ export function buildScenes(brief, options = {}) {
         `Location: ${setting || settingsByPersona[persona] + '.'} Mood: ${mood}.`, realism,
         `Sound: ${member.possessive} real voice and the real sound of the action (the slap, the click, the pour), no music, no narrator.`,
         speechRule(c),
+        motionRule(c, product),
         clipIndex === 0 && goal ? `What this must get across: ${goal}.` : '',
         clipIndex === 0 && aiProduct ? `Product facts to show, never to invent beyond: ${aiProduct}.` : '',
         audience ? `Made for ${audience}.` : '',
@@ -398,7 +455,9 @@ export function buildScenes(brief, options = {}) {
     };
   });
 
-  return { scenes, duration, plan: plan.name, character: member.name, voice: member.label, hookLine: h.line, clips: scenes.length,
+  // The spoken lines of every clip with their planned moment (for the optional subtitles).
+  const speech = clips.map(clip => speechWindows(clip.durations, clip.beats.map(entry => entry.beat)));
+  return { scenes, speech, duration, plan: plan.name, character: member.name, voice: member.label, hookLine: h.line, clips: scenes.length,
     estimatedCredits: scenes.reduce((sum, scene) => sum + flowCredits(scene.duration, resolution), 0) };
 }
 

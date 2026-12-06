@@ -310,11 +310,13 @@ async function postVideo(job, bytes) {
   const dir = join(root, "posts"); mkdirSync(dir, { recursive: true });
   const videoPath = join(dir, job.id + ".mp4");
   await writeFile(videoPath, bytes);
-  console.log(`Memposting ke TikTok @${profile.tiktok.username}: ${job.title ?? job.id}`);
+  // `scheduleAt`: the server asks for the post to be scheduled in TikTok Studio for that time (TikTok publishes it).
+  const scheduleAt = Number.isFinite(job.scheduleAt) && job.scheduleAt > Date.now() ? job.scheduleAt : undefined;
+  console.log(`${scheduleAt ? "Menjadwalkan di TikTok" : "Memposting ke TikTok"} @${profile.tiktok.username}: ${job.title ?? job.id}${scheduleAt ? " untuk " + new Date(scheduleAt).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" }) + " WIB" : ""}`);
   try {
-    const result = await postToTikTok({ port: profile.cdpPort, videoPath, caption: job.caption, privacy: job.privacy, product: job.product,
+    const result = await postToTikTok({ port: profile.cdpPort, videoPath, caption: job.caption, privacy: job.privacy, product: job.product, scheduleAt,
       jobId: job.id, debugDir: join(root, "post-debug"), log: line => console.log(line) });
-    console.log(`Terposting di @${profile.tiktok.username}${result?.url ? ": " + result.url : ""}`);
+    console.log(result?.scheduled ? `Terjadwal di TikTok @${profile.tiktok.username}` : `Terposting di @${profile.tiktok.username}${result?.url ? ": " + result.url : ""}`);
     return result;
   } catch (error) {
     console.error(`Posting gagal (${error?.step ?? "?"}): ${error?.message}`);

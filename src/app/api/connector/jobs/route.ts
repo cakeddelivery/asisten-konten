@@ -37,7 +37,9 @@ const actionSchema = z.discriminatedUnion('action', [
   // Posting through the connector's Chrome window (TikTok Studio), for the TikTok accounts signed in there.
   z.strictObject({ action: z.literal('claim_post'), usernames: z.array(z.string().max(30)).min(1).max(20) }),
   z.strictObject({ action: z.literal('finish_post'), id: z.uuid(), ok: z.boolean(), code: z.string().regex(/^[a-z0-9_]{1,60}$/).optional(),
-    retry: z.boolean().optional(), url: z.url().max(300).optional() }),
+    retry: z.boolean().optional(), url: z.url().max(300).optional(),
+    // true: the video was scheduled in TikTok Studio for the time it was given (scheduleAt), not posted now.
+    scheduled: z.boolean().optional() }),
   // `billing` is optional: what Flow charged for the clips it finished before the job failed.
   z.strictObject({ action: z.literal('fail'), id: z.uuid(), code: z.string().min(1).max(120),
     billing: z.object({ charged: z.number().nonnegative().nullable().optional(), estimated: z.number().nonnegative().optional() }).passthrough().optional() }),
@@ -98,7 +100,7 @@ export async function POST(request: Request) {
       return Response.json({ ...post, username: post.account.slice('browser:'.length), privacy: plan.privacy, product: plan.product, title: plan.title }, { headers: privateHeaders });
     }
     if (a.action === 'finish_post') {
-      const ok = finishBrowserPost(a.id, a.ok ? { ok: true, url: a.url && /^https:\/\/www\.tiktok\.com\//.test(a.url) ? a.url : undefined }
+      const ok = finishBrowserPost(a.id, a.ok ? { ok: true, url: a.url && /^https:\/\/www\.tiktok\.com\//.test(a.url) ? a.url : undefined, scheduled: a.scheduled === true }
         : { ok: false, code: a.code ?? 'browser_post_failed', retry: a.retry });
       return Response.json({ ok }, { status: ok ? 200 : 409, headers: privateHeaders });
     }

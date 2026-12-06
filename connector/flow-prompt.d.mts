@@ -7,7 +7,10 @@ export type Scene = {
 export type Plan = {
   scenes: Scene[]; duration?: number; error?: 'invalid_duration'; plan: string; character: string; voice: string;
   hookLine: string; estimatedCredits: number; clips: number;
+  // Per clip: each spoken line and when the timeline says it (seconds from the clip's start).
+  speech?: SpeechWindow[][];
 };
+export type SpeechWindow = { start: number; end: number; text: string };
 export type BriefInput = { title?: string; goal?: string; audience?: string; tone?: string; persona?: string;
   restrictions?: string; cta?: string; duration?: string | number; voice?: 'female' | 'male';
   direction?: { lines?: string[]; product_notes?: string }; kind?: string; seed?: string; category?: string;
@@ -25,4 +28,5 @@ export function criticalRules(look: string, extra?: string, wears?: string): str
 export function speechSeconds(line: string): number;
 export type Beat = { weight?: number; text: string; line?: string; sayFirst?: boolean };
 export function planVideo(beats: Beat[], seconds: number, maxClips?: number): { seconds: number; beats: { beat: Beat; seconds: number }[]; durations: number[] }[] | null;
+export function speechWindows(durations: number[], beats: Beat[]): SpeechWindow[];
 export function buildScenes(brief: BriefInput, options?: { duration?: number; resolution?: '360p' | '720p'; character?: string; voice?: 'female' | 'male'; look?: string; setting?: string }): Plan;

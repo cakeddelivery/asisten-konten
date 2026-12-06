@@ -38,9 +38,21 @@ export const SELECTORS = Object.freeze({
   productSearch: [{ xpath: "//input[@placeholder='Search products']" }, { xpath: "//input[contains(@placeholder, 'Search product')]" }, { xpath: "//input[contains(@placeholder, 'Cari produk')]" }],
   next: [{ xpath: "//button[contains(@class, 'TUXButton--primary') and .//div[text()='Next']]" }, { text: "Next" }, { text: "Berikutnya" }, { text: "Selanjutnya" }],
   add: [{ xpath: "//button[contains(@class, 'TUXButton--primary') and .//div[text()='Add']]" }, { text: "Add" }, { text: "Tambahkan" }],
-  productChip: [{ css: '[data-e2e="anchor_container"] .anchor-tag' }],
+  productChip: [{ css: '[data-e2e="anchor_container"] .anchor-tag' }, { css: '[data-e2e="anchor_container"] [class*="anchor-tag"]' },
+    { css: '[data-e2e="anchor_container"] [class*="product-item"]' }, { css: '[data-e2e="anchor_container"] [class*="AnchorTag"]' }],
   post: [{ xpath: "//button[@data-e2e='post_video_button']" }],
   postNow: [{ xpath: "//button[.//div[text()='Post now']]" }, { text: "Post now" }, { text: "Posting sekarang" }],
+  // "When to post": the Schedule choice, then its date and time fields (TikTok Studio's own scheduler).
+  scheduleOption: [
+    { xpath: "//input[@type='radio' and (@value='schedule' or @value='SCHEDULE')]/ancestor::label[1]" },
+    { xpath: "//label[.//input[@type='radio'] and (normalize-space(.)='Schedule' or normalize-space(.)='Jadwalkan' or normalize-space(.)='Jadwal')]" },
+    { xpath: "//*[@role='radio' and (normalize-space(.)='Schedule' or normalize-space(.)='Jadwalkan')]" },
+    { xpath: "//div[@data-e2e='schedule_container' or contains(@class,'schedule-switch')]//*[@role='switch']" },
+  ],
+  datePicker: [{ xpath: "//div[contains(@class,'date-picker-input')]" }, { xpath: "//input[contains(@class,'date-picker')]" }, { css: '[data-e2e="schedule_date_picker"]' }],
+  timePicker: [{ xpath: "//div[contains(@class,'time-picker-input')]" }, { xpath: "//input[contains(@class,'time-picker')]" }, { css: '[data-e2e="schedule_time_picker"]' }],
+  scheduled: [{ text: "Your video has been scheduled", exact: false }, { text: "Video scheduled", exact: false }, { text: "Video dijadwalkan", exact: false },
+    { text: "telah dijadwalkan", exact: false }],
   posted: [{ xpath: "//div[contains(text(), 'Your video has been uploaded') or contains(text(), 'Video published')]" },
     { text: "Your video has been uploaded", exact: false }, { text: "Video published", exact: false }, { text: "Video telah diunggah", exact: false }, { text: "Video Anda telah diunggah", exact: false }],
 });
@@ -295,6 +307,37 @@ export const PRODUCT_TITLE = `(() => {
   }
   return null;
 })()`;
+// IS THE PRODUCT ON THE POST? Read from the post form itself, not from one class name (TikTok Studio renamed the
+// product chip in December 2026 and every tagged post was wrongly held as "produk gagal ditautkan"). The product
+// counts as attached when the add-product dialog has closed and the "Add link" area of the form now shows it: the
+// product's name (any word of it), its picture, or new content that was not there before.
+// Returns { dialog, text, images, named }.
+export const ANCHOR_STATE = `((words) => {
+  const shown = e => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  const norm = t => String(t || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+  const dialogs = [...document.querySelectorAll('[role=dialog],[aria-modal=true],[class*=Modal-content],[class*=modal-content]')].filter(shown);
+  const dialog = dialogs.some(d => d.querySelector('input[placeholder*="earch" i],input[placeholder*="ari" i]') || /add product links|tambahkan tautan produk|products?|produk/i.test(d.innerText || ''));
+  let box = document.querySelector('[data-e2e="anchor_container"]');
+  if (!box) {
+    const label = [...document.querySelectorAll('div,span,label')].find(e => shown(e) && !e.closest('[role=dialog],[aria-modal=true]') && /^(add link|tambahkan tautan|tambah tautan|link|tautan)$/i.test(norm(e.innerText)));
+    box = label ? (label.closest('[class*=anchor],[class*=Anchor],[class*=link-container],[class*=form-item]') || label.parentElement && label.parentElement.parentElement) : null;
+  }
+  if (!box) return { dialog, text: '', images: 0, named: false };
+  const text = norm(box.innerText);
+  const images = [...box.querySelectorAll('img')].filter(shown).length;
+  const named = words.some(w => w.length >= 3 && text.includes(w.toLowerCase()));
+  return { dialog, text: text.slice(0, 300), images, named };
+})`;
+export function productWords(name) {
+  return [...new Set(String(name ?? '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(word => word.length >= 3 && !/^(dan|the|and|untuk|wanita|pria|anak|baju)$/.test(word)))].slice(0, 12);
+}
+export function anchorAttached(before, after) {
+  if (!after || after.dialog) return false;
+  if (after.named || after.images > (before?.images ?? 0)) return true;
+  // New content in the link area that is more than its empty "Add" button (e.g. "1 product" or the product title).
+  return !!after.text && after.text !== (before?.text ?? '') && after.text.replace(/\b(add|tambahkan|tambah|link|tautan)\b/g, '').trim().length >= 6;
+}
+
 // A product name cut to `limit` characters at a word boundary ("AG - Jisoo Blazer [Tanpa Inner] Wanita ..." -> "AG - Jisoo Blazer").
 export function shortProductName(name, limit) {
   const clean = String(name ?? "").replace(/\s+/g, " ").trim();
@@ -310,6 +353,8 @@ export async function attachProduct(page, product) {
   // "Add link" only exists for accounts that may tag products (TikTok Shop affiliate / seller).
   const add = await waitFor(page, SELECTORS.addLink, { timeoutMs: 12_000, step: "add_link" })
     .catch(() => { throw new PostError("product_link_unavailable", { step: "add_link" }); });
+  const words = productWords(product.name);
+  const before = await page.evaluate(`${ANCHOR_STATE}(${JSON.stringify(words)})`).catch(() => null);
   await clickFound(page, add);
   await pause(page, 1200, 2500);
   await clickIfVisible(page, SELECTORS.next, 3000);
@@ -338,16 +383,138 @@ export async function attachProduct(page, product) {
     await pause(page, 600, 1200);
   }
   await click(page, SELECTORS.add, { timeoutMs: 10_000, step: "product_add", retry: false });
-  for (let i = 0; i < 15; i++) { if (await page.find(SELECTORS.productChip).catch(() => null)) return; await page.sleep(1000); }
+  for (let i = 0; i < 20; i++) {
+    await page.sleep(1000);
+    if (await page.find(SELECTORS.productChip).catch(() => null)) return;
+    const after = await page.evaluate(`${ANCHOR_STATE}(${JSON.stringify(words)})`).catch(() => null);
+    if (anchorAttached(before, after)) return;
+    // The dialog is still open on a last confirming step ("Add"/"Done"/"Selesai"): pressed once more.
+    if (after?.dialog && i === 4) await clickIfVisible(page, ["Add", "Tambahkan", "Done", "Selesai", "Confirm", "Konfirmasi"].map(label =>
+      ({ xpath: `//*[@role='dialog' or @aria-modal='true']//button[normalize-space(.)='${label}' and not(@disabled)]` })), 2000);
+  }
   throw new PostError("product_not_attached", { step: "product_verify" });
 }
 
+// ---------- scheduling in TikTok Studio ----------
+
+// The date and time of `at` (ms) as the browser shows them (TikTok Studio schedules in the browser's own time zone).
+export const LOCAL_PARTS = at => `(() => { const d = new Date(${Number(at)}); return { y: d.getFullYear(), m: d.getMonth() + 1, d: d.getDate(), h: d.getHours(), min: d.getMinutes() }; })()`;
+// The open calendar: { move: 1|-1, x, y } (the arrow to the wanted month), { x, y } (the wanted day), or { error }.
+export const CALENDAR = `((y, m, d) => {
+  const shown = e => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  const at = e => { e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; };
+  const names = [['jan'], ['feb'], ['mar'], ['apr'], ['may', 'mei'], ['jun'], ['jul'], ['aug', 'agu', 'ags'], ['sep'], ['oct', 'okt'], ['nov'], ['dec', 'des']];
+  const title = [...document.querySelectorAll('[class*="month-title"],[class*="month-header"],[class*="calendar"] [class*="title"],[class*="calendar"] [class*="header"]')]
+    .find(e => shown(e) && /\\d{4}/.test(e.innerText || ''));
+  if (!title) return { error: 'no_calendar' };
+  const text = (title.innerText || '').toLowerCase();
+  const year = Number(text.match(/\\d{4}/)[0]);
+  const numeric = text.match(/(\\d{4})[-\\/.](\\d{1,2})/);
+  const month = numeric ? Number(numeric[2]) : names.findIndex(list => list.some(n => text.includes(n))) + 1;
+  if (!month) return { error: 'unreadable_month', text };
+  const diff = (y - year) * 12 + (m - month);
+  if (diff) {
+    const arrows = [...document.querySelectorAll('[class*="arrow"]')].filter(shown);
+    if (arrows.length < 2) return { error: 'no_arrows' };
+    return { move: diff > 0 ? 1 : -1, ...at(diff > 0 ? arrows[arrows.length - 1] : arrows[0]) };
+  }
+  const box = title.closest('[class*="calendar"]') || document;
+  const cells = [...box.querySelectorAll('[class*="day"]')].filter(e => shown(e) && !e.children.length && Number((e.innerText || '').trim()) === d
+    && !/disabled|invalid|other|prev|next|outside/i.test(e.className + ' ' + (e.parentElement ? e.parentElement.className : '')));
+  if (!cells.length) return { error: 'day_not_selectable' };
+  return at(cells[0]);
+})`;
+// What the date and time fields show now.
+export const READ_SCHEDULE = `(() => {
+  const text = e => e ? String(e.value || e.innerText || e.textContent || '').trim() : '';
+  const pick = list => { for (const x of list) { const r = document.evaluate(x, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue; if (r) return r; } return null; };
+  const date = pick(["//div[contains(@class,'date-picker-input')]", "//input[contains(@class,'date-picker')]", "//*[@data-e2e='schedule_date_picker']"]);
+  const time = pick(["//div[contains(@class,'time-picker-input')]", "//input[contains(@class,'time-picker')]", "//*[@data-e2e='schedule_time_picker']"]);
+  const inner = e => e && e.querySelector ? (e.querySelector('input') ? e.querySelector('input').value : '') : '';
+  return { date: text(date) || inner(date), time: text(time) || inner(time) };
+})()`;
+const MONTHS = [['jan'], ['feb'], ['mar'], ['apr'], ['may', 'mei'], ['jun'], ['jul'], ['aug', 'agu', 'ags'], ['sep'], ['oct', 'okt'], ['nov'], ['dec', 'des']];
+// Does the date field show day d of month m in year y? ("2026-12-07", "07/12/2026", "Dec 7, 2026", "7 Des 2026")
+export function dateShows(text, { y, m, d }) {
+  const value = String(text ?? '').toLowerCase();
+  const numbers = (value.match(/\d+/g) ?? []).map(Number);
+  if (!numbers.includes(y) || !numbers.includes(d)) return false;
+  if (MONTHS[m - 1].some(name => value.includes(name))) return true;
+  const rest = numbers.filter(n => n !== y);
+  return rest.length === 2 && rest.includes(m) && rest.includes(d) || rest.length === 1 && m === d && rest[0] === d;
+}
+// Does the time field show h:min? ("19:05", "7:05 PM")
+export function timeShows(text, { h, min }) {
+  const match = String(text ?? '').match(/(\d{1,2})\s*[:.]\s*(\d{2})\s*(am|pm)?/i);
+  if (!match) return false;
+  let hour = Number(match[1]);
+  if (match[3]) hour = hour % 12 + (/pm/i.test(match[3]) ? 12 : 0);
+  return hour === h && Number(match[2]) === min;
+}
+
+// Sets "When to post" to Schedule at `at` (ms, a multiple of 5 minutes). Every step happens before anything is
+// published; whatever goes wrong here throws schedule_unavailable, and the video is posted at its time instead.
+export async function setSchedule(page, at) {
+  const unavailable = step => new PostError("schedule_unavailable", { step });
+  try {
+    const want = await page.evaluate(LOCAL_PARTS(at));
+    if (!want || want.min % 5) throw unavailable("schedule_time");
+    const option = await page.find(SELECTORS.scheduleOption, true).catch(() => null) ?? await (async () => {
+      for (let i = 0; i < 8; i++) { await page.sleep(1000); const found = await page.find(SELECTORS.scheduleOption, true).catch(() => null); if (found) return found; }
+      return null;
+    })();
+    if (!option || option.disabled) throw unavailable("schedule_option");
+    await clickFound(page, option);
+    await pause(page, 900, 1600);
+    await clickIfVisible(page, SELECTORS.gotIt, 2000);
+    // The date: open the calendar, go to the month, pick the day.
+    const date = await page.find(SELECTORS.datePicker, true).catch(() => null);
+    if (!date) throw unavailable("schedule_date");
+    await clickFound(page, date);
+    await pause(page, 700, 1200);
+    let picked = false;
+    for (let i = 0; i < 14 && !picked; i++) {
+      const cell = await page.evaluate(`${CALENDAR}(${want.y}, ${want.m}, ${want.d})`).catch(() => null);
+      if (!cell || cell.error) throw unavailable("schedule_calendar");
+      await page.clickAt(cell.x, cell.y);
+      await pause(page, 500, 900);
+      picked = !cell.move;
+    }
+    if (!picked) throw unavailable("schedule_calendar");
+    // The time: open the list, pick the hour, then the minute.
+    const time = await page.find(SELECTORS.timePicker, true).catch(() => null);
+    if (!time) throw unavailable("schedule_time");
+    await clickFound(page, time);
+    await pause(page, 700, 1200);
+    const hour = await page.find([{ xpath: `//span[contains(@class,'timepicker-left') and number(normalize-space(.))=${want.h}]` },
+      { xpath: `//*[contains(@class,'hour')]//*[not(*) and number(normalize-space(.))=${want.h}]` }], true).catch(() => null);
+    if (!hour) throw unavailable("schedule_hour");
+    await clickFound(page, hour);
+    await pause(page, 500, 900);
+    const minute = await page.find([{ xpath: `//span[contains(@class,'timepicker-right') and number(normalize-space(.))=${want.min}]` },
+      { xpath: `//*[contains(@class,'minute')]//*[not(*) and number(normalize-space(.))=${want.min}]` }], true).catch(() => null);
+    if (!minute) throw unavailable("schedule_minute");
+    await clickFound(page, minute);
+    await pause(page, 500, 900);
+    await page.press("Escape").catch(() => {});
+    await pause(page, 500, 900);
+    // Read back what the fields show: anything but exactly the wanted date and time is not scheduled.
+    const shown = await page.evaluate(READ_SCHEDULE).catch(() => null);
+    if (!shown || !dateShows(shown.date, want) || !timeShows(shown.time, want)) throw unavailable("schedule_check");
+    return want;
+  } catch (error) {
+    if (error instanceof PostError) throw error;
+    throw unavailable("schedule");
+  }
+}
+
 // The whole post. Returns { url? } once TikTok confirms it; throws PostError otherwise.
+// With `scheduleAt` (ms) it is scheduled in TikTok Studio for that time instead, and returns { scheduled: true }.
 /**
  * @param {any} page
- * @param {{ videoPath: string, caption: string, privacy?: string, product?: { id?: string, name?: string }, onStep?: (step: string) => unknown }} options
+ * @param {{ videoPath: string, caption: string, privacy?: string, product?: { id?: string, name?: string }, scheduleAt?: number, onStep?: (step: string) => unknown }} options
  */
-export async function runPost(page, { videoPath, caption, privacy = "public", product, onStep = () => {} }) {
+export async function runPost(page, { videoPath, caption, privacy = "public", product, scheduleAt, onStep = () => {} }) {
   let step = "open";
   const mark = async name => { step = name; await onStep(name); };
   try {
@@ -376,11 +543,14 @@ export async function runPost(page, { videoPath, caption, privacy = "public", pr
     await setPrivacy(page, privacy);
     await pause(page, 800, 1800);
     if (product?.id || product?.name) { await mark("product"); await attachProduct(page, product); await pause(page, 1000, 2500); }
+    if (scheduleAt) { await mark("schedule"); await setSchedule(page, scheduleAt); await pause(page, 800, 1600); }
     await guard(page, "before_post");
     await mark("post");
     let button = await waitFor(page, SELECTORS.post, { timeoutMs: 15_000, step: "post" });
     for (let i = 0; i < 60 && button.disabled; i++) { await page.sleep(2000); button = await waitFor(page, SELECTORS.post, { timeoutMs: 5000, step: "post" }); }
     if (button.disabled) throw new PostError("post_button_disabled", { retry: true, step: "post" });
+    // A scheduled post's button says Schedule: if it still says Post, pressing it would publish NOW.
+    if (scheduleAt && !/schedul|jadwal/i.test(button.text ?? "")) throw new PostError("schedule_unavailable", { step: "schedule_button" });
     await clickFound(page, button);
   } catch (error) {
     if (error instanceof PostError) throw error;
@@ -389,8 +559,10 @@ export async function runPost(page, { videoPath, caption, privacy = "public", pr
   // From here TikTok may have published the video: nothing is tried again by itself.
   try {
     await page.sleep(1500);
-    await clickIfVisible(page, SELECTORS.postNow, 5000);
+    // "Post now" (a content check still running) would publish at once: never pressed for a scheduled post.
+    if (!scheduleAt) await clickIfVisible(page, SELECTORS.postNow, 5000);
     for (let i = 0; i < 60; i++) {
+      if (scheduleAt && await page.find(SELECTORS.scheduled).catch(() => null)) break;
       if (await page.find(SELECTORS.posted).catch(() => null)) break;
       const url = await page.url().catch(() => "");
       if (/tiktokstudio\/content/.test(url)) break;
@@ -399,6 +571,7 @@ export async function runPost(page, { videoPath, caption, privacy = "public", pr
       if (i === 59) throw new PostError("publication_uncertain", { step: "confirm" });
       await page.sleep(1000);
     }
+    if (scheduleAt) return { scheduled: true };
     await page.sleep(3000);
     const url = await page.evaluate(`(() => { const a = document.querySelector('a[href*="/video/"]'); return a ? a.href : null; })()`).catch(() => null);
     return { url: typeof url === "string" && /^https:\/\/www\.tiktok\.com\/@[\w.]+\/video\/\d+/.test(url) ? url : undefined };
@@ -430,7 +603,7 @@ async function keepDebug(dir, name, bytes) {
 }
 
 // Opens a new tab in the window on `port`, posts, and closes the tab again (Flow's tab is left as it was).
-export async function postToTikTok({ port, videoPath, caption, privacy, product, jobId = "post", debugDir, log = () => {} }) {
+export async function postToTikTok({ port, videoPath, caption, privacy, product, scheduleAt, jobId = "post", debugDir, log = () => {} }) {
   const tab = await openTab(port, UPLOAD_URL);
   let cdp;
   try {
@@ -440,7 +613,7 @@ export async function postToTikTok({ port, videoPath, caption, privacy, product,
     await cdp.call("Page.bringToFront").catch(() => {});
     const page = cdpPage(cdp);
     try {
-      return await runPost(page, { videoPath, caption, privacy, product, onStep: step => log("TikTok: " + step) });
+      return await runPost(page, { videoPath, caption, privacy, product, scheduleAt, onStep: step => log("TikTok: " + step) });
     } catch (error) {
       if (debugDir) await keepDebug(debugDir, `${jobId.slice(0, 8)}-${error?.step ?? "error"}.png`, await page.screenshot().catch(() => Buffer.alloc(0)));
       throw error;

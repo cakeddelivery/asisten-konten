@@ -10,13 +10,15 @@ import { directPostCreator } from './tiktok-direct-post';
 import { enqueueDirectJob } from './tiktok-direct-queue';
 import { moveLateDraft } from './production-scheduler';
 import { workspaceSchema } from './workspace-data';
-import { nextRecommendedSlot } from './domain';
+import { nextRecommendedSlot, type FlowDuration } from './domain';
 import { activeCharacter, characterImage } from './characters';
 import { checkFoodClips, qcNote, type QcAsk, type QcResult, type QcSummary } from './food-qc';
 import { profileForDraft } from './profiles';
 import { activeBackground, mediaImage, productPhotos } from './media';
 import { foodPlan } from './food-plan';
 import { assembleFoodReview, type FoodInserts } from './food-edit';
+import { burnSubtitles } from './video-subtitles';
+import { buildScenes } from '../../connector/flow-prompt.mjs';
 import { ADMIN_SPACE, GeminiError, geminiConnected, geminiText } from './gemini';
 import { isBrowserAccount } from './browser-tiktok';
 import { activeTikTokAccountId } from './tiktok';
@@ -77,7 +79,7 @@ export function prepareDraftForProduction(draftId:string,accountId:string) {
     const data=workspaceSchema.parse(JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)),decipher.final()]).toString('utf8')));
     const draft=data.drafts.find(item=>item.id===draftId);if(!draft)throw new DeliveryError('draft_not_found',404);
     const profiles=[...(data.productionProfiles??[])];let profile=profiles.find(item=>item.accountId===accountId);
-    if(!profile){profile={accountId,videosPerDay:1,duration:(draft.brief.duration as '10'|'15'|'20'|'25'|'30'),resolution:draft.brief.resolution??'720p',recommendedTimes:['19:00'],enabled:true};profiles.push(profile);}
+    if(!profile){profile={accountId,videosPerDay:1,duration:(draft.brief.duration as FlowDuration),resolution:draft.brief.resolution??'720p',recommendedTimes:['19:00'],enabled:true};profiles.push(profile);}
     if(!draft.scheduledAt)draft.scheduledAt=nextRecommendedSlot(Date.now(),profile.recommendedTimes,data.drafts.flatMap(item=>item.scheduledAt?[item.scheduledAt]:[]));
     const payloadData=workspaceSchema.parse({...data,productionProfiles:profiles});
     const iv=randomBytes(12);const cipher=createCipheriv('aes-256-gcm',Buffer.from(process.env.ASKO_STORAGE_KEY!,'hex'),iv);const encrypted=Buffer.concat([cipher.update(JSON.stringify(payloadData),'utf8'),cipher.final()]);const payload=Buffer.concat([iv,cipher.getAuthTag(),encrypted]);
@@ -138,6 +140,22 @@ export function durationForDraft(draftId: string) {
 }
 export function resolutionForDraft(draftId: string) {
   return qualityForDraft(draftId)?.resolution;
+}
+// "Subtitle di video" in Produksi akun: the profile of the draft's TikTok account burns subtitles into its videos.
+export function subtitlesForDraft(draftId: string) {
+  try {
+    const value = readWorkspace(draftId);
+    const draft = value?.draft;
+    return !!draft && !!value.productionProfiles.find(item => item.accountId === draft.tiktokAccountId)?.subtitles;
+  } catch { return false; }
+}
+// Each clip's spoken lines and their planned moments: the same plan the connector filmed (same brief and length).
+export function speechForDraft(draftId: string, clipCount: number) {
+  const brief = briefForDraft(draftId);
+  const duration = durationForDraft(draftId);
+  if (!brief || !duration) return undefined;
+  const plan = buildScenes({ ...brief, voice: brief.voice === 'male' ? 'male' : 'female', cta: brief.cta ?? '' }, { duration, resolution: resolutionForDraft(draftId) === '360p' ? '360p' : '720p' });
+  return plan.speech?.length === clipCount ? plan.speech : undefined;
 }
 
 // The owner's real photos for a culinary review: the product's first photo is the close-up, its second the outlet
@@ -201,7 +219,14 @@ export async function deliverConnectorJob(jobId: string, clips: Clip[], qc?: QcS
       video = edited.video;
       duration = Math.ceil(edited.duration);
     } catch { video = await plain(); }
-  } else video = await plain();
+  } else {
+    video = await plain();
+    // Subtitles, when the profile asks for them. If anything goes wrong the video is posted without them.
+    const speech = subtitlesForDraft(job.draftId) ? speechForDraft(job.draftId, clips.length) : undefined;
+    if (speech) {
+      try { video = await burnSubtitles(video, clips.map((clip, index) => ({ ...clip, speech: speech[index] }))); } catch {}
+    }
+  }
   // Ready long after its time: posted at the profile's next posting time instead of right now.
   const moved = moveLateDraft(job.draftId);
   const due = Date.parse(moved ?? draft.scheduledAt);

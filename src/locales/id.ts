@@ -15,7 +15,7 @@ export const id = {
   faq: [
     {q:'Apakah saya perlu PC sendiri?',a:'Ya. Video dirender di PC Anda lewat Asiko Connector dan akun Google Flow milik Anda. Selama PC dan Connector menyala, antrean berjalan sendiri. Saat PC mati, antrean menunggu dan dilanjutkan otomatis.'},
     {q:'Berapa kredit Flow yang terpakai untuk satu video?',a:'Estimasinya 3 kredit per detik di 720p dan 1 kredit per detik di 360p. Video 10 detik 720p sekitar 30 kredit. Asiko menampilkan estimasi ini sebelum render; tagihan akhir mengikuti penawaran Flow saat render.'},
-    {q:'Berapa durasi video yang bisa dibuat?',a:'10, 15, 20, 25, atau 30 detik. Setiap video dipotong menjadi paling banyak 4 klip, lalu disambung dan diedit otomatis dengan hook di detik pertama.'},
+    {q:'Berapa durasi video yang bisa dibuat?',a:'8, 10, 15, 20, 25, atau 30 detik. Video 8 detik paling hemat (24 kredit di 720p) dan berisi 3 kalimat pendek. Setiap video dipotong menjadi paling banyak 4 klip, lalu disambung dan diedit otomatis dengan hook di detik pertama.'},
     {q:'Apakah Asiko langsung posting ke TikTok?',a:'Ya. Asiko mengunggah video ke akun TikTok Anda sesuai jadwal, lengkap dengan keranjang kuning bila produknya terhubung ke TikTok Shop. Anda tidak perlu mengunggah manual.'},
     {q:'Apakah saya bisa meninjau konten sebelum tayang?',a:'Bisa. Naskah, caption, dan CTA bisa ditinjau dan diubah sebelum jadwal tiba, dan hasil video bisa diputar di menu Produksi. Konten buatan AI selalu diberi label.'},
     {q:'Apa yang saya dapatkan di paket Free?',a:'1 profil dan akun TikTok, 3 video per bulan, 1 akun Flow per pool, penjadwalan 1 kali per minggu, dan penyimpanan 500 MB. Video paket Free memakai watermark Asiko.'},

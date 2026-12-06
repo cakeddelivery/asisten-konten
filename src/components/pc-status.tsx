@@ -120,12 +120,17 @@ const waitingFor: Record<string, string> = { no_profile: 'Menunggu kredit Flow',
   flow_unreachable: 'Menunggu Chrome Flow menjawab (dicoba lagi otomatis)',
   flow_ui_changed: 'Tertunda: tampilan Google Flow berubah (kredit tidak terpakai, dicoba lagi otomatis tiap beberapa menit)',
   flow_usage_limit: 'Tertunda: akun Flow mencapai batas pemakaian Google (kredit tidak terpakai, dicoba di akun lain otomatis)' };
+const wibTime = (iso: string) => new Date(iso).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) + ' WIB';
 export function queueLabel(item: QueueItem | undefined, pc: PcState, refill = '') {
   if (!item) return undefined;
   if (item.state === 'failed' && !item.retry && waitingFor[failCode(item.reason)]) {
     const credits = ['no_profile', 'insufficient_credits'].includes(failCode(item.reason));
     return { tone: 'warn', text: waitingFor[failCode(item.reason)] + (credits && refill ? ` · terisi ulang ${refill}` : '') };
   }
+  // Handed to TikTok's own scheduler (lib/tiktok-direct-queue): it is in TikTok Studio, not in Asiko any more.
+  if (item.state === 'posted' && item.reason === 'tiktok_scheduled') return { tone: 'ok', text: 'Dijadwalkan lewat TikTok · jamnya sudah lewat, cek di akun TikTok' };
+  if (item.state === 'ready' && item.reason === 'tiktok_scheduled') return { tone: 'ok', text: 'Terjadwal di TikTok ' + wibTime(item.scheduledAt) + ' · lihat di TikTok Studio › Postingan › Terjadwal' };
+  if (item.state === 'ready' && item.reason === 'schedule_unavailable') return { tone: 'ok', text: 'Video siap · TikTok Studio tidak bisa menjadwalkannya, jadi diposting dari jendela connector tepat pada jamnya' };
   if (item.state === 'posted') return { tone: 'ok', text: 'Sudah diposting' };
   if (item.state === 'posting') return { tone: 'busy', text: 'Sedang diposting' };
   if (item.state === 'post_failed' && item.reason === 'qc_failed') return { tone: 'warn', text: 'Ditahan cek visual' + (item.detail ? ': ' + item.detail : '') + ' · tonton lalu setujui' };

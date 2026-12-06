@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import type { WorkspaceData } from '@/lib/workspace-data';
-import { cleanTimes, flowClipDurations, flowCreditEstimate, flowMaxClips, recommendedTimes, type FlowResolution } from '@/lib/domain';
+import { cleanTimes, defaultFlowDuration, durationLabel, flowClipDurations, type FlowDuration, flowCreditEstimate, flowMaxClips, recommendedTimes, type FlowResolution } from '@/lib/domain';
 
 type Accounts = NonNullable<WorkspaceData['flowAccounts']>;
 const numbers = new Intl.NumberFormat('id-ID');
@@ -22,7 +22,7 @@ export function FlowPool({ accounts, live, busy, connectHref, save, productionPr
   const [clipsPerVideo, setClipsPerVideo] = useState(1);
   const [creditsPerClip, setCreditsPerClip] = useState(30);
   // The length and resolution the plan is costed for. The estimate follows the choice at once.
-  const [duration, setDuration] = useState<string>(flowClipDurations[0]);
+  const [duration, setDuration] = useState<string>(defaultFlowDuration);
   const [resolution, setResolution] = useState<FlowResolution>('720p');
   const estimate = { total: flowCreditEstimate(duration, resolution) };
   const total = accounts.reduce((sum, account) => sum + account.credits, 0);
@@ -81,7 +81,7 @@ export function FlowPool({ accounts, live, busy, connectHref, save, productionPr
       <details><summary>Perbarui saldo manual</summary><p className="compact-help">Gunakan hanya jika connector tidak dapat membaca saldo otomatis.</p><form className="form-grid" onSubmit={update}><label>Email Google<input name="email" type="email" maxLength={254} required/></label><label>Saldo kredit<input name="credits" type="number" min={0} max={1_000_000} step={1} required/></label><button className="btn btn-outline" disabled={busy}>Simpan saldo</button></form></details>
     </details>}
     <details className="flow-profile-spec"><summary>Rincian estimasi kredit</summary>
-      <div className="form-grid"><label>Durasi<select value={duration} onChange={event=>setDuration(event.target.value)}>{flowClipDurations.map(seconds=><option key={seconds} value={seconds}>{seconds} detik</option>)}</select></label><label>Resolusi<select value={resolution} onChange={event=>setResolution(event.target.value==='360p'?'360p':'720p')}><option>720p</option><option>360p</option></select></label></div>
+      <div className="form-grid"><label>Durasi<select value={duration} onChange={event=>setDuration(event.target.value)}>{flowClipDurations.map(seconds=><option key={seconds} value={seconds}>{durationLabel(seconds,resolution)}</option>)}</select></label><label>Resolusi<select value={resolution} onChange={event=>setResolution(event.target.value==='360p'?'360p':'720p')}><option>720p</option><option>360p</option></select></label></div>
       <p>Estimasi satu video: <b>{numbers.format(estimate.total)} kredit</b> · Maks. {flowMaxClips} klip. Quote Flow saat render menjadi biaya final.</p>
       <div className="form-grid"><label>Video per bulan<input type="number" min={1} max={400} value={monthlyVideos} onChange={event=>setMonthlyVideos(Math.min(400,Math.max(1,Math.trunc(Number(event.target.value)))))}/></label><label>Klip per video<select value={clipsPerVideo} onChange={event=>setClipsPerVideo(Number(event.target.value))}><option value={1}>1</option><option value={2}>2</option><option value={3}>3</option></select></label><label>Kredit per klip<input type="number" min={1} max={1_000_000} value={creditsPerClip} onChange={event=>setCreditsPerClip(Math.min(1_000_000,Math.max(1,Math.trunc(Number(event.target.value)))))}/></label></div>
       <p>{numbers.format(requiredCredits)} kredit/bulan · saldo pool mendanai sekitar {numbers.format(supportedVideos)} video lengkap.</p>
@@ -99,7 +99,7 @@ export function TikTokProductionProfile({accountId,current,save,shopCreators=[],
   const [privacy,setPrivacy]=useState<'public'|'friends'|'private'>(current?.browserPrivacy??'public');
   const [shopAnchor,setShopAnchor]=useState(current?.shopAnchor??false);
   const [shopCreatorId,setShopCreatorId]=useState(current?.shopCreatorId??shopCreators.find(item=>item.canPost)?.openId??'');
-  const [quantity,setQuantity]=useState<1|3|5|10>(current?.videosPerDay??1); const [duration,setDuration]=useState<'10'|'15'|'20'|'25'|'30'>(current?.duration??'20'); const [resolution,setResolution]=useState<FlowResolution>(current?.resolution??'720p'); const [enabled,setEnabled]=useState(current?.enabled??true); const [autopilot,setAutopilot]=useState(current?.autopilot??false);
+  const [quantity,setQuantity]=useState<1|3|5|10>(current?.videosPerDay??1); const [duration,setDuration]=useState<FlowDuration>(current?.duration??'20'); const [resolution,setResolution]=useState<FlowResolution>(current?.resolution??'720p'); const [enabled,setEnabled]=useState(current?.enabled??true); const [autopilot,setAutopilot]=useState(current?.autopilot??false); const [subtitles,setSubtitles]=useState(current?.subtitles??false);
   // Posting times (WIB): one per video a day. They start as Asiko's suggestion and can be changed freely.
   const [times,setTimes]=useState<string[]>(()=>current?.recommendedTimes?.length===(current?.videosPerDay??1)?[...current!.recommendedTimes]:recommendedTimes(current?.videosPerDay??1));
   const [notice,setNotice]=useState('');
@@ -110,26 +110,32 @@ export function TikTokProductionProfile({accountId,current,save,shopCreators=[],
   async function submit(){
     if(clean.length!==quantity)return setNotice('Setiap jam posting harus berbeda dan terisi.');
     if(shopAnchor&&!browser&&!shopCreators.some(item=>item.openId===shopCreatorId))return setNotice('Pilih akun TikTok Shop untuk keranjang kuning, atau sambungkan dulu di tab TikTok Shop.');
-    if(await save({accountId,videosPerDay:quantity,duration,resolution,recommendedTimes:clean,enabled,...(autopilot?{autopilot:true}:{}),
+    if(await save({accountId,videosPerDay:quantity,duration,resolution,recommendedTimes:clean,enabled,...(autopilot?{autopilot:true}:{}),...(subtitles?{subtitles:true}:{}),
       ...(shopAnchor?(browser?{shopAnchor:true}:{shopAnchor:true,shopCreatorId}):{}),...(browser&&privacy!=='public'?{browserPrivacy:privacy}:{})}))setNotice(autopilot?'Tersimpan. Autopilot menulis dan menjadwalkan konten akun ini sendiri, mulai dalam 10 menit.':'Pengaturan produksi tersimpan. Brief berikutnya diposting di jam ini.');
   }
   return <div className="form-grid">
     <label>Video per hari<select value={quantity} onChange={e=>changeQuantity(Number(e.target.value) as 1|3|5|10)}>{[1,3,5,10].map(x=><option key={x} value={x}>{x}</option>)}</select></label>
-    <label>Durasi<select value={duration} onChange={e=>setDuration(e.target.value as '10'|'15'|'20'|'25'|'30')}>{flowClipDurations.map(x=><option key={x} value={x}>{x} detik</option>)}</select></label>
+    <label>Durasi<select value={duration} onChange={e=>setDuration(e.target.value as FlowDuration)}>{flowClipDurations.map(x=><option key={x} value={x}>{durationLabel(x,resolution)}</option>)}</select></label>
     <label>Resolusi<select value={resolution} onChange={e=>setResolution(e.target.value as FlowResolution)}><option value="360p">360p</option><option value="720p">720p</option></select></label>
     <label className="check-field"><input type="checkbox" checked={enabled} onChange={e=>setEnabled(e.target.checked)}/> Produksi otomatis aktif</label>
+    <fieldset className="full subtitle-option"><legend>Subtitle</legend>
+      <label className="check-field"><input type="checkbox" checked={subtitles} onChange={e=>setSubtitles(e.target.checked)}/> Tampilkan subtitle di video</label>
+      <div className="subtitle-sample" aria-hidden="true"><span className="subtitle-sample-text">Cek keranjang</span><span className="subtitle-sample-caption">@akun · caption TikTok…</span><span className="subtitle-sample-icons"/></div>
+      <p className="compact-help">Ucapan di video muncul sebagai teks putih berhuruf Poppins, potongan pendek (paling banyak 3 kata) mengikuti suara. Letaknya di atas area caption, nama akun, dan keranjang kuning TikTok, dan tidak terhalang tombol di sisi kanan. Berlaku untuk video yang selesai dirender setelah disimpan. Teks mengikuti naskah; kalau Flow mengucapkan kata sedikit berbeda, subtitle bisa beda sedikit. Review kuliner selalu memakai subtitle.</p>
+    </fieldset>
     <fieldset className="full autopilot"><legend>Autopilot</legend>
       <label className="check-field"><input type="checkbox" checked={autopilot} disabled={!enabled} onChange={e=>setAutopilot(e.target.checked)}/> Buat konten sendiri setiap hari</label>
       <p className="compact-help">Asiko menulis konten untuk setiap jam posting di bawah, hari ini (yang masih lebih dari 3 jam lagi) dan besok: produk bergiliran dari menu Produk profil ini, caption dan naskah tanpa harga, ada ajakan komentar, dan hashtag yang berganti setiap video. Konten muncul di Jadwal dan bisa diubah atau dihapus sebelum dirender.</p>
     </fieldset>
     <fieldset className="full post-times"><legend>Jam posting (WIB)</legend>
-      <div>{times.map((time,index)=><input key={index} type="time" step={60} value={time} aria-label={'Jam posting '+(index+1)} onChange={e=>setTimes(list=>list.map((item,at)=>at===index?e.target.value:item))}/>)}</div>
+      <div>{times.map((time,index)=><input key={index} type="time" step={300} value={time} aria-label={'Jam posting '+(index+1)} onChange={e=>setTimes(list=>list.map((item,at)=>at===index?e.target.value:item))}/>)}</div>
       <p className="compact-help">Jam awal adalah saran Asiko (malam hari paling ramai di TikTok Indonesia). Ubah sesuai kapan penonton Anda aktif. <button type="button" className="text-link" onClick={()=>setTimes(recommendedTimes(quantity))}>Kembalikan ke saran</button></p>
     </fieldset>
     {browser?<fieldset className="full shop-anchor"><legend>Posting lewat Chrome (TikTok Studio)</legend>
       <label>Siapa yang bisa menonton<select value={privacy} onChange={e=>setPrivacy(e.target.value as 'public'|'friends'|'private')}><option value="public">Semua orang</option><option value="friends">Teman</option><option value="private">Hanya saya</option></select></label>
       <label className="check-field"><input type="checkbox" checked={shopAnchor} onChange={e=>setShopAnchor(e.target.checked)}/> Tambahkan produk (keranjang kuning)</label>
-      <p className="compact-help">Connector mengunggah video di jendela Chrome tempat akun ini login, tepat di jam posting, dengan jeda klik dan ketikan seperti orang. Produk konten dicari di etalase akun: lewat ID produk TikTok Shop bila diisi di Produk, kalau tidak lewat namanya. Bila tombol &quot;Add link&quot; tidak ada (akun belum bisa menautkan produk) atau produk tidak ditemukan, video tidak diposting dan muncul sebagai &quot;Perlu diperiksa&quot; di status.</p>
+      <p className="compact-help"><b>Jadwal di TikTok:</b> begitu video selesai dirender, connector langsung mengunggahnya ke TikTok Studio dan menjadwalkannya di sana untuk jam posting Asiko (menit dibulatkan ke kelipatan 5, aturan TikTok). Pantau dan ubah di aplikasi TikTok Studio › Postingan › Terjadwal; setelah itu video tidak disimpan lagi di Asiko. TikTok yang menayangkannya, jadi PC/VPS boleh mati di jam posting. Video yang jamnya kurang dari 30 menit lagi, atau yang tidak bisa dijadwalkan TikTok Studio, diposting langsung dari jendela Chrome tepat di jamnya seperti biasa.</p>
+      <p className="compact-help">Connector mengunggah video di jendela Chrome tempat akun ini login, dengan jeda klik dan ketikan seperti orang. Produk konten dicari di etalase akun: lewat ID produk TikTok Shop bila diisi di Produk, kalau tidak lewat namanya. Bila tombol &quot;Add link&quot; tidak ada (akun belum bisa menautkan produk) atau produk tidak ditemukan, video tidak diposting dan muncul sebagai &quot;Perlu diperiksa&quot; di status.</p>
     </fieldset>:<fieldset className="full shop-anchor"><legend>Keranjang kuning (TikTok Shop)</legend>
       <label className="check-field"><input type="checkbox" checked={shopAnchor} disabled={!shopCreators.length} onChange={e=>setShopAnchor(e.target.checked)}/> Posting dengan keranjang kuning</label>
       {shopCreators.length>0&&shopAnchor&&<label>Akun TikTok Shop<select value={shopCreatorId} onChange={e=>setShopCreatorId(e.target.value)}>{shopCreators.map(item=><option key={item.openId} value={item.openId} disabled={!item.canPost}>@{item.username||item.openId}{item.canPost?'':' (izin posting belum diberikan)'}</option>)}</select></label>}

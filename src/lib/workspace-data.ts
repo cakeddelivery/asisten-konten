@@ -47,7 +47,7 @@ const product = z.strictObject({
   (!isShop(item.persona) || /^\d*$/.test(item.shopId)));
 const brief = z.strictObject({
   title: required(100), persona, goal: required(200), audience: required(200), tone: required(100),
-  duration: z.enum(['10','15','20','25','30']),
+  duration: z.enum(['8','10','15','20','25','30']),
   // Video resolution in Flow. Optional so briefs saved before it existed still load; they are 720p.
   resolution: z.enum(['360p','720p']).optional(), restrictions: required(300), cadence: required(150), cta: required(80),
 }).refine(item => personaCTAs[item.persona].includes(item.cta));
@@ -70,7 +70,7 @@ const draft = z.strictObject({
 export const productionProfile = z.strictObject({
   accountId: z.string().min(1).max(200),
   videosPerDay: z.union([z.literal(1), z.literal(3), z.literal(5), z.literal(10)]),
-  duration: z.enum(['10','15','20','25','30']), resolution: z.enum(['360p','720p']),
+  duration: z.enum(['8','10','15','20','25','30']), resolution: z.enum(['360p','720p']),
   recommendedTimes: z.array(z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)).min(1).max(10), enabled: z.boolean(),
   // Yellow cart: post through TikTok Shop with the product's anchor (public), using this connected Shop creator.
   shopAnchor: z.boolean().optional(), shopCreatorId: z.string().min(1).max(200).optional(),
@@ -78,6 +78,8 @@ export const productionProfile = z.strictObject({
   autopilot: z.boolean().optional(),
   // Who may watch a video posted through a connector's Chrome window (TikTok Studio). Absent means everyone.
   browserPrivacy: z.enum(['public','friends','private']).optional(),
+  // Subtitles burned into the video (lib/video-subtitles): Poppins, above TikTok's caption area. Absent means off.
+  subtitles: z.boolean().optional(),
 });
 
 export const workspaceSchema = z.strictObject({
