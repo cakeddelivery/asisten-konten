@@ -145,6 +145,30 @@ async function pilotBalance(profile) {
     return await Promise.race([renderer.balance(profile), new Promise(resolve => setTimeout(resolve, 45_000))]);
   } catch { return undefined; }
 }
+// SIGNED OUT: an account that was signed in to a window and is no longer, so the owner's phone is told (see
+// statusPayload `signedOut`). A Flow account counts once two scans in a row missed it (one scan can miss an account
+// whose page did not load); it is forgotten 3 days after it was last seen, as it may have been removed on purpose.
+const FLOW_FORGET_MS = 3 * 24 * 3600_000;
+function noteFlowAccounts(profile) {
+  const now = Date.now();
+  const seen = profile.flowSeen && typeof profile.flowSeen === "object" ? profile.flowSeen : {};
+  const found = new Set((profile.accounts ?? []).map(a => String(a.account ?? "").toLowerCase()).filter(Boolean));
+  for (const email of found) seen[email] = { at: new Date(now).toISOString(), missed: 0 };
+  for (const [email, entry] of Object.entries(seen)) {
+    if (found.has(email)) continue;
+    if (now - Date.parse(entry.at) > FLOW_FORGET_MS) { delete seen[email]; continue; }
+    seen[email] = { ...entry, missed: (entry.missed ?? 0) + 1, outSince: entry.outSince ?? new Date(now).toISOString() };
+  }
+  profile.flowSeen = seen;
+  save();
+}
+function signedOutList() {
+  return profiles.flatMap(p => [
+    ...Object.entries(p.flowSeen ?? {}).filter(([, entry]) => (entry.missed ?? 0) >= 2)
+      .map(([account, entry]) => ({ kind: "flow", profileId: p.id, account, since: entry.outSince ?? entry.at })),
+    ...(p.tiktok?.loggedIn === false && p.tiktok.lastUsername ? [{ kind: "tiktok", profileId: p.id, account: p.tiktok.lastUsername, since: p.tiktok.outSince ?? p.tiktok.checkedAt }] : []),
+  ]);
+}
 async function inspect(profile) {
   try {
     const port = profile.cdpPort;
@@ -164,6 +188,7 @@ async function inspect(profile) {
     // account's balance is refreshed, which is quick and leaves the window where it is.
     if (!Array.isArray(profile.accounts) || !profile.accounts.length) {
       profile.accounts = await discoverAccounts(port, { balance: () => pilotBalance(profile) });
+      noteFlowAccounts(profile);
       if (!profile.accounts.length) { profile.status = "NO_ACCOUNT_BUTTON"; return; }
       profile.account = profile.accounts[0].account;
     }
@@ -241,8 +266,10 @@ function afterRelease(tries = 0) {
   setTimeout(() => {
     (async () => {
       if (cycle) await cycle.catch(() => {});
-      if (!(await rescan()) && tries < 20) afterRelease(tries + 1);
-      else await worker.report().catch(() => {});
+      if (!(await rescan()) && tries < 20) return afterRelease(tries + 1);
+      // The TikTok sign-in is read again too: the owner may have just signed in (or verified) there.
+      await checkTikTok().catch(() => {});
+      await worker.report().catch(() => {});
     })().catch(() => {});
   }, tries ? 30_000 : 2_000).unref();
 }
@@ -251,9 +278,10 @@ setTimeout(function scanLoop() {
   (due ? rescan() : Promise.resolve(false)).catch(() => {}).finally(() => setTimeout(scanLoop, due && !lastScan ? 60_000 : 5 * 60_000).unref());
 }, 45_000).unref();
 // The TikTok account signed in to each window, so Asiko can post to it there (TikTok Studio, see tiktok-poster.mjs).
-// Read shortly after start and every 6 hours, never during a render or a post. profiles.json may name the account
+// Read shortly after start, every hour and right after the owner leaves "Layar connector", never during a render or
+// a post. A sign-out is seen within the hour and the owner's phone is told (statusPayload `signedOut`). profiles.json may name the account
 // by hand (`tiktokUsername`) when it cannot be read; ASKO_TIKTOK_USERNAME does the same for the first window.
-const TIKTOK_CHECK_MS = 6 * 3600_000;
+const TIKTOK_CHECK_MS = Number(process.env.ASKO_TIKTOK_CHECK_MS || 3600_000);
 async function checkTikTok(force = false) {
   for (const [index, p] of profiles.entries()) {
     if (typeof p.cdpPort !== "number" || p.status === "DISCONNECTED" || isRendering() || isPosting() || (isControlling() && !force)) continue;
@@ -262,7 +290,11 @@ async function checkTikTok(force = false) {
     enterPost();
     const read = await readTikTokAccount(p.cdpPort).catch(() => ({ loggedIn: null })).finally(() => { exitPost(); return activateFlow(p.cdpPort); });
     const username = read.username ?? (read.loggedIn !== false && manual ? String(manual).replace(/^@/, "") : undefined);
-    p.tiktok = { loggedIn: username ? true : read.loggedIn, username, displayName: read.displayName, checkedAt: new Date().toISOString() };
+    const before = p.tiktok?.username ?? p.tiktok?.lastUsername;
+    const out = !username && read.loggedIn === false;
+    p.tiktok = { loggedIn: username ? true : read.loggedIn, username, displayName: read.displayName, checkedAt: new Date().toISOString(),
+      // Who was signed in before it signed out (or TikTok asked to verify again), so the owner is told which account.
+      ...(out && before ? { lastUsername: before, outSince: p.tiktok?.outSince ?? new Date().toISOString() } : {}) };
     if (username) console.log(`TikTok di jendela ${p.id}: @${username}`);
   }
   save();
@@ -286,7 +318,7 @@ async function postVideo(job, bytes) {
     return result;
   } catch (error) {
     console.error(`Posting gagal (${error?.step ?? "?"}): ${error?.message}`);
-    if (error?.message === "tiktok_login_required") { profile.tiktok = { ...profile.tiktok, loggedIn: false }; save(); }
+    if (error?.message === "tiktok_login_required") { profile.tiktok = { ...profile.tiktok, loggedIn: false, lastUsername: profile.tiktok?.username, outSince: new Date().toISOString() }; save(); }
     throw error;
   } finally {
     await rm(videoPath, { force: true }).catch(() => {});
@@ -316,6 +348,8 @@ function statusPayload() {
       accounts: Array.isArray(p.accounts) ? p.accounts.map(a => ({ ...a, refreshAt: refreshAtOf(a.refresh, a.refreshKind) })) : p.accounts })),
     // TikTok accounts signed in to this machine's windows: Asiko posts to them here (only the public username).
     tiktok: tiktokWindows().map(p => ({ profileId: p.id, username: p.tiktok.username, displayName: p.tiktok.displayName })),
+    // Accounts that were signed in to a window and are no longer (Flow: missed by two scans; TikTok: signed out).
+    signedOut: signedOutList(),
     // This connector can show its window in the dashboard ("Layar connector").
     screen: true,
     worker: { running: worker.state.running, configured: !!startupWorkerSettings.server, renderer: !!renderer.settings.pilot,

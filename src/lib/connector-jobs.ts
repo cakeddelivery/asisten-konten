@@ -195,6 +195,8 @@ export function readConnectorStatus(now = Date.now()) {
     ok: true, online: true,
     machines: reports.map(item => ({ machine: item.machine, profiles: item.report.profiles?.length ?? 0, renderer: !!item.report.worker?.renderer, busy: !!item.report.worker?.busy, screen: item.report.screen === true })),
     profiles: reports.flatMap(item => (item.report.profiles ?? []).map(profile => ({ ...profile, id: reports.length > 1 ? `${item.machine}/${String(profile.id)}` : profile.id }))),
+    // Accounts signed out of a window, each with the machine it was on.
+    signedOut: reports.flatMap(item => (Array.isArray(item.report.signedOut) ? item.report.signedOut : []).map(entry => ({ ...(entry as object), machine: item.machine }))),
     worker: workers.length ? {
       running: workers.some(w => w.running), configured: workers.some(w => w.configured), renderer: workers.some(w => w.renderer),
       busy: workers.some(w => w.busy), lastError: (able ?? workers[0]).lastError ?? null,

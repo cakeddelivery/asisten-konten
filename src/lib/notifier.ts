@@ -40,7 +40,7 @@ export function noticesFor(queue: QueueItem[], connector: { reportedAt: number }
 // told at once and again every 3 hours until it is fixed.
 export const URGENT_REMINDER_MS = 3 * 3600_000;
 export function blockerNotices(blockers: Blocker[]): Notice[] {
-  return blockers.filter(item => item.level === 'urgent' && item.push).map(item => ({ key: 'health:' + item.key, every: URGENT_REMINDER_MS,
+  return blockers.filter(item => item.push && (item.level === 'urgent' || item.notify)).map(item => ({ key: 'health:' + item.key, every: URGENT_REMINDER_MS,
     title: '⚠️ ' + item.title, body: item.body, url: item.href.startsWith('/') ? item.href : '/dashboard?pc=1' }));
 }
 

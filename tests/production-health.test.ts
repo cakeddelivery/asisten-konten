@@ -102,3 +102,31 @@ test('old posted drafts are cleared only when the quota is nearly full', () => {
   assert.ok(full.drafts.some(item => item.id === 'future'), 'upcoming videos stay');
   assert.ok(!full.drafts.some(item => item.id === 'd1'), 'the oldest go first');
 });
+
+test('an account signed out of a connector window is told to the owner, with where to sign in again', async () => {
+  const out = productionBlockers(base({ signedOut: [
+    { kind: 'tiktok', account: 'diana.shop', machine: 'VM-18-187-ubuntu', since: new Date(NOW - 3600_000).toISOString() },
+    { kind: 'flow', account: 'asko.noltiga@gmail.com', machine: 'PC' },
+  ] }));
+  const tiktok = out.find(item => item.key === 'signed-out:tiktok:diana.shop')!;
+  assert.equal(tiktok.level, 'urgent');
+  assert.match(tiktok.title, /@diana\.shop keluar/);
+  assert.equal(tiktok.href, '/dashboard/layar?for=tiktok&machine=VM-18-187-ubuntu');
+  const flow = out.find(item => item.key === 'signed-out:flow:asko.noltiga@gmail.com')!;
+  assert.equal(flow.level, 'warn', 'other accounts may still render');
+  // Both reach the phone: the TikTok one as urgent, the Flow one as a warning that notifies.
+  assert.deepEqual(blockerNotices(out).map(item => item.key).filter(key => key.includes('signed-out')).sort(),
+    ['health:signed-out:flow:asko.noltiga@gmail.com', 'health:signed-out:tiktok:diana.shop']);
+});
+
+test('a signed-out account still signed in elsewhere, or out for days, is not reported', async () => {
+  const { signedOutOf } = await import('../src/lib/production-health-server');
+  const now = Date.parse('2026-12-06T02:00:00Z');
+  const status = { profiles: [{ account: 'b@gmail.com', accounts: [{ account: 'c@gmail.com' }] }], signedOut: [
+    { kind: 'tiktok', account: 'diana.shop', machine: 'PC' }, { kind: 'tiktok', account: 'lain', machine: 'PC' },
+    { kind: 'flow', account: 'c@gmail.com' }, { kind: 'flow', account: 'a@gmail.com', since: new Date(now - 4 * 86_400_000).toISOString() },
+    { kind: 'flow', account: 'd@gmail.com', since: new Date(now - 3600_000).toISOString() }, { kind: 'other', account: 'x' },
+  ] };
+  const result = signedOutOf(status as never, now, username => username === 'diana.shop');
+  assert.deepEqual(result.map(item => item.kind + ':' + item.account), ['tiktok:lain', 'flow:d@gmail.com']);
+});
