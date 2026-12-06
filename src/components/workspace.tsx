@@ -912,7 +912,7 @@ function BriefProduct({products,privateMode}:{products:Product[];privateMode:boo
     }
     filled.current=next;
   }
-  if(!products.length)return <p className="full compact-help">Belum ada produk di Asiko. <Link className="text-link" href="/dashboard/catalog">Tambah produk</Link> (atau ambil dari etalase TikTok Shop), lalu pilih di sini: topik, manfaat, dan sasaran terisi otomatis.</p>;
+  if(!products.length)return <p className="full compact-help">Belum ada produk di Asiko. <Link className="text-link" href="/dashboard/catalog">Tambah produk</Link> di menu Produk, lalu pilih di sini: topik, manfaat, dan sasaran terisi otomatis.</p>;
   return <div className="full brief-product">
     <label>Produk<select name="product" defaultValue="" onChange={event=>pick(event.currentTarget)}><option value="">Pilih produk dari Asiko (opsional)</option>{products.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select>
       <span className="compact-help">Topik, manfaat, dan sasaran terisi otomatis dari deskripsi produk. Anda tetap bisa mengubahnya.</span></label>

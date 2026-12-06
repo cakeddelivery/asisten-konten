@@ -17,7 +17,7 @@ import { createScreen, isControlling } from "./remote-screen.mjs";
 import { createGeminiRelay } from "./gemini-relay.mjs";
 // Several Google accounts live in ONE Chrome window (the user signs in to each of them once); this module moves
 // the window from account to account, so a few windows can serve many accounts.
-import { authUserOf, closeGateTabs, closeOverlays, discoverAccounts, flowTabs, readActiveAccount, signInPending, switchAccount } from "./flow-accounts.mjs";
+import { authUserOf, closeGateTabs, closeOverlays, discoverAccounts, flowTabs, openFirstProject, readActiveAccount, signInPending, switchAccount } from "./flow-accounts.mjs";
 import { connectorHome, chromePath, stopChrome } from "./platform.mjs";
 
 const port = Number(process.env.ASKO_CONNECTOR_PORT || 8787);
@@ -531,6 +531,12 @@ const maintenanceChecks = [
     for (const p of profiles.filter(item => typeof item.cdpPort === "number" && item.status !== "DISCONNECTED")) {
       const id = "flow:" + p.id;
       let seen = await renderer.check(p);
+      // Between renders the Flow tab often rests on the account's home page, outside a project: that is normal (a
+      // render opens a project first, for free), so a project is opened here too before anything is reported.
+      if (!seen.ok && seen.code === "flow_not_ready") {
+        await openFirstProject(p.cdpPort, undefined).catch(() => false);
+        seen = await renderer.check(p);
+      }
       if (!seen.ok && seen.code === "flow_unreachable") {
         await reviveWindow(p, true);
         await waitAnswer(p.cdpPort);
@@ -538,7 +544,7 @@ const maintenanceChecks = [
         seen = await renderer.check(p);
         out.push(seen.ok ? { id, state: "repaired", note: `Flow di jendela ${p.id} tidak menjawab; Chrome-nya dinyalakan ulang otomatis dan Flow siap lagi.` }
           : { id, state: "failed", note: `Flow di jendela ${p.id} tetap tidak bisa dipakai setelah Chrome-nya dinyalakan ulang (${seen.code}), jadi video tidak bisa dirender di jendela ini. Buka Lihat layar → Flow; bila Google mengubah tampilan Flow, robot Flow perlu diperbarui.` });
-      } else if (!seen.ok && seen.code === "flow_not_ready") out.push({ id, state: "failed", note: `Flow di jendela ${p.id} belum siap: Google belum login atau tidak ada proyek Flow yang terbuka. Buka Lihat layar → Flow.` });
+      } else if (!seen.ok && seen.code === "flow_not_ready") out.push({ id, state: "failed", note: `Flow di jendela ${p.id} belum bisa dipakai: proyek Flow tidak bisa dibuka (biasanya karena akun Google keluar dari jendela itu). Buka Lihat layar → Flow dan pastikan akun Google masih login.` });
       else if (!seen.ok) out.push({ id, state: "failed", note: `Flow di jendela ${p.id} belum bisa dipakai (${seen.code}).` });
       else out.push({ id, state: "ok", note: `Flow di jendela ${p.id} siap${Number.isFinite(seen.credits) ? ` (${seen.credits} kredit)` : ""}.` });
     }
