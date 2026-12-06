@@ -375,11 +375,35 @@ test('reference images: with the character asset the photos come after it; witho
     assert.deepEqual(scene.reference_images, ['/refs/gamis.jpg', '/refs/gamis-background.jpg']);
     assert.match(scene.prompt, /PRODUCT REFERENCE: the FIRST reference image/);
     assert.match(scene.prompt, /LOCATION REFERENCE: the SECOND reference image/);
-    assert.match(scene.prompt, /Location: Ruang tamu minimalis/, 'the written look of the place stays');
+    assert.match(scene.prompt, /Location: exactly the place in the location reference image\./, 'the place photo decides it: its written look is not repeated');
+    assert.doesNotMatch(scene.prompt, /Ruang tamu minimalis/);
     assert.match(scene.prompt, /No reference image shows the presenter/);
     assert.doesNotMatch(scene.prompt, /the reference(?! image is)| reference outfit|as the reference/, 'no rule points at "the reference" for the presenter');
   }
   // No photo and no asset: no reference image at all, and no reference line.
   const plain = buildScenes({ title: 'Kopi', persona: 'SELLER', cta: 'Keranjang kuning' }, { duration: 10, characterAsset: false });
   assert.ok(plain.scenes.every(scene => scene.reference_images === undefined && !/REFERENCE/.test(scene.prompt)));
+});
+
+test('the presenter\'s photo is the FIRST reference; then only the concept is written, never what the photos show', () => {
+  const brief = { title: 'Gamis Jasmine', persona: 'SELLER', cta: 'Keranjang kuning',
+    product: { name: 'Gamis Jasmine Dress Casual Rayon Premium', knowledge: 'Bahan rayon premium', look: 'orange-peach rayon dress with white flower print', photo: true },
+    characterReference: '/refs/rani.jpg', productReference: '/refs/gamis.jpg', backgroundReference: '/refs/bg.jpg' };
+  const plan = buildScenes(brief, { duration: 15, characterAsset: false, character: 'Rani', look: 'Hijab hitam, kulit sawo matang, blazer maroon.', setting: 'Ruang tamu minimalis dengan dinding krem' });
+  for (const scene of plan.scenes) {
+    assert.deepEqual(scene.reference_images, ['/refs/rani.jpg', '/refs/gamis.jpg', '/refs/bg.jpg']);
+    assert.match(scene.prompt, /CHARACTER REFERENCE: the FIRST reference image is the presenter/);
+    assert.match(scene.prompt, /PRODUCT REFERENCE: the SECOND reference image/);
+    assert.match(scene.prompt, /LOCATION REFERENCE: the THIRD reference image/);
+    assert.match(scene.prompt, /Who: the presenter is exactly the person in the FIRST reference image/);
+    assert.match(scene.prompt, /FACE is identical to the person in the FIRST reference image/);
+    assert.match(scene.prompt, /WEARS Gamis Jasmine, the product being sold, as the whole outfit \(the hijab or hair stays as in the FIRST image\), instead of the clothes in the FIRST image/);
+    // What a photo shows is never written out as well.
+    assert.doesNotMatch(scene.prompt, /Hijab hitam|blazer maroon|orange-peach|Ruang tamu|No reference image shows the presenter|asset:/);
+    assert.doesNotMatch(scene.prompt, /as described/);
+  }
+  // Without the character photo the written look comes back (the photo was dropped, so it is described again).
+  const words = buildScenes({ ...brief, characterReference: undefined }, { duration: 15, characterAsset: false, look: 'Hijab hitam, kulit sawo matang, blazer maroon.' });
+  assert.match(words.scenes[0].prompt, /Hijab hitam/);
+  assert.deepEqual(words.scenes[0].reference_images, ['/refs/gamis.jpg', '/refs/bg.jpg']);
 });

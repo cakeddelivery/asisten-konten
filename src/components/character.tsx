@@ -126,7 +126,7 @@ export function CharacterPage({ plan, voice, characterName, production, ops, sav
     {unlocked ? <>
       <section className="work-card">
         <div className="section-title-row"><div><h2><UserRound size={18} style={{ verticalAlign: '-3px' }}/> Karakter{profileName ? ' · ' + profileName : ' saya'}</h2>
-          <p className="compact-help">Karakter untuk profil ini saja; setiap profil punya karakternya sendiri. Karakter aktif tampil di setiap adegan, dari hook sampai ajakan, tanpa membuka Google Flow.{!production && ' Dipakai saat produksi otomatis aktif untuk akun Anda.'}</p></div>
+          <p className="compact-help">Karakter untuk profil ini saja; setiap profil punya karakternya sendiri. Foto karakter aktif dikirim ke Google Flow sebagai gambar contoh wajah (bersama foto produk dan background), jadi orangnya sama di setiap adegan dan setiap video.{!production && ' Dipakai saat produksi otomatis aktif untuk akun Anda.'}</p></div>
           <span className="pill pill-ok">Aktif di paket Anda</span></div>
         {!listing ? <p className="compact-help" role="status">Memuat karakter…</p> : !listing.characters.length ? <p className="compact-help">Belum ada karakter. Buat yang pertama di bawah; karakter pertama otomatis dipakai.</p>
           : <ul className="char-grid">{listing.characters.map(item => <li key={item.id} className="char-card" data-active={item.active}>

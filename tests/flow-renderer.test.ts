@@ -268,7 +268,7 @@ test('production (no character asset): the product photo and the background phot
   assert.match(first[0].prompt, /LOCATION REFERENCE: the SECOND reference image is the real place/);
   assert.match(first[0].prompt, /No reference image shows the presenter/);
   assert.doesNotMatch(first[0].prompt, /identical to the reference|as the reference image|match the reference/, 'the face is never taken from the product or place photo');
-  assert.deepEqual(rendered.references, { product: true, background: true });
+  assert.deepEqual(rendered.references, { character: false, product: true, background: true });
 
   // A pilot that refuses more than one photo, then any photo (before spending): background dropped, then both.
   const refusing = fakePilot(t, {
@@ -288,7 +288,7 @@ test('production (no character asset): the product photo and the background phot
   assert.deepEqual(tries.map(s => s.reference_images), [['/tmp/refs/kopi.jpg', '/tmp/refs/kopi-background.jpg'], ['/tmp/refs/kopi.jpg']]);
   assert.match(tries[1].prompt, /PRODUCT REFERENCE: the FIRST/);
   assert.doesNotMatch(tries[1].prompt, /LOCATION REFERENCE/, 'the prompt never names a photo Flow did not get');
-  assert.deepEqual(productOnly.references, { product: true, background: false });
+  assert.deepEqual(productOnly.references, { character: false, product: true, background: false });
 
   refusing.calls.length = 0;
   limit = 0;
@@ -297,7 +297,7 @@ test('production (no character asset): the product photo and the background phot
   assert.equal(tries.length, 3);
   assert.equal(tries[2].reference_images, undefined, 'last try: no reference image at all (as before this change)');
   assert.doesNotMatch(tries[2].prompt, /REFERENCE/);
-  assert.deepEqual(none.references, { product: false, background: false });
+  assert.deepEqual(none.references, { character: false, product: false, background: false });
 });
 
 test('a photo refused AFTER credits moved is never retried (the error stands)', async t => {
@@ -312,4 +312,37 @@ test('a photo refused AFTER credits moved is never retried (the error stands)', 
   const withPhotos = { ...job, brief: { ...brief, product: { name: 'Kopi Susu Aren', photo: true }, productReference: '/tmp/refs/kopi.jpg', backgroundReference: '/tmp/refs/bg.jpg' } };
   await assert.rejects(createRenderer({ connect, characterAsset: false }).render(withPhotos, profile), /generation failed/);
   assert.equal(pilot.calls.filter(c => c.name === 'flow_generate').length, 1, 'credits moved: no second generation');
+});
+
+test('with the character photo too: three photos; a pilot that refuses them (nothing spent) drops the background, then the character, then the product', async t => {
+  const file = join(mkdtempSync(join(tmpdir(), 'asko-render-file-')), 'scene-01.mp4');
+  writeFileSync(file, Buffer.concat([Buffer.from([0, 0, 0, 12]), Buffer.from('ftyp', 'ascii'), Buffer.from([1, 2, 3, 4])]));
+  const pilot = fakePilot(t, {
+    flow_status: { flow: { signedIn: true, inProject: true, credits_remaining: 50 } },
+    flow_wait: { finished: true, jobs: [{ id: 'job-1', status: 'done', files: [file], credits: 30 }] },
+  });
+  let limit = 3;
+  const connect = async () => { const client = await pilot.connect(); return { ...client, callTool: async (call: { name: string; arguments: Record<string, unknown> }) => {
+    if (call.name !== 'flow_generate') return client.callTool(call);
+    pilot.calls.push({ name: call.name, args: call.arguments });
+    const refs = (call.arguments.scenes as { reference_images?: string[] }[])[0].reference_images ?? [];
+    if (refs.length > limit) return { isError: true, content: [{ type: 'text', text: 'reference upload failed' }] };
+    return { isError: false, content: [{ type: 'text', text: JSON.stringify({ jobs: [{ id: 'job-1' }] }) }] };
+  } }; };
+  const withPhotos = { ...job, brief: { ...brief, characterLook: 'Hijab hitam, blazer maroon.', product: { name: 'Kopi Susu Aren', photo: true },
+    characterReference: '/tmp/refs/rani.jpg', productReference: '/tmp/refs/kopi.jpg', backgroundReference: '/tmp/refs/bg.jpg' } };
+  const all = await createRenderer({ output: pilot.dir, connect, characterAsset: false }).render(withPhotos, profile);
+  const refsOf = () => pilot.calls.filter(c => c.name === 'flow_generate').map(c => (c.args.scenes as { reference_images?: string[]; prompt: string }[])[0]);
+  assert.deepEqual(refsOf()[0].reference_images, ['/tmp/refs/rani.jpg', '/tmp/refs/kopi.jpg', '/tmp/refs/bg.jpg']);
+  assert.doesNotMatch(refsOf()[0].prompt, /Hijab hitam/, 'the face comes from the photo, not from words');
+  assert.deepEqual(all.references, { character: true, product: true, background: true });
+
+  pilot.calls.length = 0;
+  limit = 0;
+  const none = await createRenderer({ output: pilot.dir, connect, characterAsset: false }).render(withPhotos, profile);
+  const tries = refsOf();
+  assert.deepEqual(tries.map(s => s.reference_images), [['/tmp/refs/rani.jpg', '/tmp/refs/kopi.jpg', '/tmp/refs/bg.jpg'], ['/tmp/refs/rani.jpg', '/tmp/refs/kopi.jpg'], ['/tmp/refs/kopi.jpg'], undefined]);
+  assert.match(tries[2].prompt, /Hijab hitam/, 'the character photo was dropped: the presenter is described in words again');
+  assert.match(tries[2].prompt, /PRODUCT REFERENCE: the FIRST/);
+  assert.deepEqual(none.references, { character: false, product: false, background: false });
 });

@@ -183,17 +183,21 @@ export function createRenderer(options = {}) {
         ...(scene.reference_images?.length ? { reference_images: scene.reference_images } : {}),
         technique: scene.technique, on_screen_text: false, prompt: scene.prompt,
       })) });
-      // The product photo and the active background's photo are references (files on this machine). A pilot that
-      // cannot take them, before any credit is spent, renders again without the background photo, then without both
-      // photos (the scenes are planned again, so the prompt never speaks of an image Flow did not get). The written
-      // looks stay in the prompt, and the video is still checked against the product photo afterwards (held, never
-      // posted, if the product differs).
+      // The character's, the product's and the active background's photos are references (files on this machine).
+      // A pilot that cannot take them, before any credit is spent, renders again without the background photo, then
+      // without the character photo, then without any photo. The scenes are planned again each time, so the prompt
+      // never speaks of an image Flow did not get, and what a dropped photo showed is written out in words again.
+      // The video is still checked against the product photo afterwards (held, never posted, if the product differs).
       const brief = job.brief;
-      const fallbacks = [
-        brief.productReference && brief.backgroundReference ? { backgroundReference: undefined } : undefined,
-        brief.productReference || brief.backgroundReference ? { productReference: undefined, backgroundReference: undefined } : undefined,
-      ].filter(Boolean);
-      let used = { product: !!brief.productReference, background: !!brief.backgroundReference };
+      const fallbacks = [];
+      let dropped = {};
+      for (const key of ["backgroundReference", "characterReference", "productReference"]) {
+        if (!brief[key]) continue;
+        dropped = { ...dropped, [key]: undefined };
+        fallbacks.push(dropped);
+      }
+      const usedOf = value => ({ character: !!value.characterReference, product: !!value.productReference, background: !!value.backgroundReference });
+      let used = usedOf(brief);
       const attempt = async (step, error) => {
         const drop = fallbacks[step];
         if (!drop) return unspent(client, flow, error);
@@ -201,7 +205,7 @@ export function createRenderer(options = {}) {
         if (!Number.isFinite(flow?.credits_remaining) || now !== flow.credits_remaining) throw error;
         const lighter = { ...brief, ...drop };
         scenes = planFor({ ...job, brief: lighter }).scenes;
-        used = { product: !!lighter.productReference, background: !!lighter.backgroundReference };
+        used = usedOf(lighter);
         return generate(scenes).catch(again => attempt(step + 1, again));
       };
       const queued = await generate(scenes).catch(error => attempt(0, error));

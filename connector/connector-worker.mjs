@@ -120,11 +120,12 @@ export function createWorker(options = {}) {
     } finally { posting--; }
   }
 
-  // The product photo of a render job (or, with kind "background", the photo of the profile's active background),
+  // The product photo of a render job (or, with kind "background"/"character", the photo of the profile's active
+  // background or character),
   // written next to the pending deliveries for the Flow pilot to upload as a reference image.
   async function productReference(job, kind = "product") {
     try {
-      const response = await fetch(base() + "/api/connector/product-photo?id=" + encodeURIComponent(job.id) + (kind === "background" ? "&kind=background" : ""), {
+      const response = await fetch(base() + "/api/connector/product-photo?id=" + encodeURIComponent(job.id) + (kind === "product" ? "" : "&kind=" + kind), {
         headers: { authorization: basic() }, signal: AbortSignal.timeout(60_000), redirect: "error" });
       if (!response.ok) return undefined;
       const type = response.headers.get("content-type") ?? "";
@@ -132,7 +133,7 @@ export function createWorker(options = {}) {
       if (!bytes.length) return undefined;
       const dir = config.pendingDir ? join(config.pendingDir, "..", "product-refs") : join(tmpdir(), "asko-product-refs");
       await mkdir(dir, { recursive: true });
-      const file = join(dir, job.id + (kind === "background" ? "-background" : "") + (/png/.test(type) ? ".png" : /webp/.test(type) ? ".webp" : ".jpg"));
+      const file = join(dir, job.id + (kind === "product" ? "" : "-" + kind) + (/png/.test(type) ? ".png" : /webp/.test(type) ? ".webp" : ".jpg"));
       await writeFile(file, bytes);
       return file;
     } catch { return undefined; }
@@ -312,9 +313,12 @@ export function createWorker(options = {}) {
         // of the profile is filmed in the same place, whatever the product.
         const reference = job.brief?.product?.photo ? await productReference(job) : undefined;
         const place = job.brief?.background ? await productReference(job, "background") : undefined;
+        // The active character's photo (Karakter): the face of the presenter comes from it.
+        const person = job.brief?.characterPhoto ? await productReference(job, "character") : undefined;
         if (reference) job.brief = { ...job.brief, productReference: reference };
         if (place) job.brief = { ...job.brief, backgroundReference: place };
-        const dropReference = () => Promise.all([reference, place].filter(Boolean).map(file => rm(file, { force: true }).catch(() => {})));
+        if (person) job.brief = { ...job.brief, characterReference: person };
+        const dropReference = () => Promise.all([reference, place, person].filter(Boolean).map(file => rm(file, { force: true }).catch(() => {})));
         let rendered;
         try { rendered = await rendering(job, profile); }
         catch (error) { await dropReference(); throw error; }

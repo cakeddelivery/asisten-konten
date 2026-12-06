@@ -101,11 +101,20 @@ function castFor(profile: { id?: string; voice?: string; characterName?: string 
   const place = placeFor(profile);
   const settingLook = place && place.look.length >= 20 ? place.look : undefined;
   const background = place ? true : undefined;
-  if (made) return { voice: made.gender, character: made.name, characterLook: made.look, settingLook, background };
+  // A character made in Asiko has a photo: the connector fetches it (?kind=character) as Flow's reference of the face.
+  if (made) return { voice: made.gender, character: made.name, characterLook: made.look, settingLook, background, characterPhoto: true };
   return { voice: profile?.voice === 'male' ? 'male' : 'female', character: profile?.characterName || undefined, settingLook, background };
 }
 function placeFor(profile: { id?: string } | undefined) {
   try { return activeBackground(ADMIN_SPACE, profile?.id ?? 'main'); } catch { return undefined; }
+}
+// The photo of the active character of the draft's business profile (Karakter), if it has one.
+export function characterPhotoForDraft(draftId: string) {
+  try {
+    const profile = (readWorkspace(draftId)?.profile as { id?: string } | undefined)?.id ?? 'main';
+    const made = activeCharacter(ADMIN_SPACE, profile);
+    return made ? characterImage(ADMIN_SPACE, made.id) : undefined;
+  } catch { return undefined; }
 }
 // The photo of the active background of the draft's business profile (Background konten), if it has one.
 export function backgroundPhotoForDraft(draftId: string) {

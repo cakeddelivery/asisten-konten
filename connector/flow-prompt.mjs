@@ -363,7 +363,15 @@ export function colourLocks(look) {
 // `wears`: the part of the outfit a worn fashion product replaces (then only that part may differ from the reference).
 // `characterImage` false: no reference image shows the presenter (they are described in words only), so the rules
 // speak of the description and never point Flow at a reference image of a product or a place for the face.
+// `characterImage` "FIRST"/"SECOND"/…: the presenter's own photo is that reference image (among the product and place).
 export function criticalRules(look, extra = "", wears = "", characterImage = true) {
+  if (typeof characterImage === "string") return ["CRITICAL, NON-NEGOTIABLE for the whole clip:",
+    `the presenter's FACE is identical to the person in the ${characterImage} reference image (highest priority);`,
+    wears ? `the presenter wears the product being sold as ${wears.replace("as described", `as in the ${characterImage} image`)}, and keeps every other part of that person's outfit, nothing else added or removed;`
+      : "the presenter has the same hair or hijab, clothes and accessories as that person, nothing added or removed;",
+    "no invented readable text: no captions, no words on signs or packaging (a logo or print that is part of the clothes stays as it is);",
+    "no cartoon, CGI or plastic skin look; hands have five fingers.",
+    extra].filter(Boolean).join(" ");
   return ["CRITICAL, NON-NEGOTIABLE for the whole clip:",
     characterImage ? "the presenter's FACE is identical to the reference (highest priority);" : "the presenter is the same person with the same face in every clip (highest priority);",
     wears ? `the presenter wears the product being sold as ${wears}, and keeps every other part of ${characterImage ? "the reference" : "the described"} outfit, nothing else added or removed;`
@@ -377,7 +385,9 @@ export function criticalRules(look, extra = "", wears = "", characterImage = tru
 // WHO is filmed. The FACE comes from the reference with the highest accuracy; the clothes are the reference's, the
 // same in every clip, except a worn fashion product, which the presenter wears instead of that part of the outfit.
 // `characterImage` false: the presenter is described in words only (no reference image shows them).
+// `characterImage` "FIRST"/…: the presenter's photo is that reference image: nothing about them is written out.
 function who(member, look, worn, product, productLook, characterImage = true) {
+  if (typeof characterImage === 'string') return whoFromPhoto(member, worn, product, characterImage);
   if (!characterImage) return whoInWords(member, look, worn, product, productLook);
   const face = `The face must match the reference exactly: the same face shape, eyes, eyebrows, nose, lips, skin tone and age; this matters more than anything else in the shot.`;
   if (!look && !worn) return `Who: the same ${member.person} as the reference image, the only person on screen. ${face} ${indonesianRule}`;
@@ -386,6 +396,16 @@ function who(member, look, worn, product, productLook, characterImage = true) {
     `WARDROBE: in this video ${member.subject} WEARS ${product}, the product being sold, as ${worn.replaces}${productLook ? '; it looks like this: ' + productLook.replace(/[.\s]*$/, '') : ''}.`,
     productLook ? `The reference image only gives the face${worn.slot === 'full' ? '' : ' and the rest of the outfit'}: the ${worn.slot === 'full' ? 'clothes' : 'part replaced by the product'} in the reference are NOT worn; the product's colours, pattern and cut follow the description above, never the reference.` : '',
     `Everything else (${worn.slot === 'hijab' ? 'the rest of the outfit' : 'the hijab or hair, and the rest of the outfit'}) stays as in the reference.`,
+    `The worn product is identical in every clip. The only person on screen. ${indonesianRule}`].filter(Boolean).join(' ');
+}
+
+// WHO is filmed when the presenter's own photo is attached: the person in that image, nothing described in words
+// (a written look could disagree with the photo and pull the face away from it).
+function whoFromPhoto(member, worn, product, nth) {
+  const person = `Who: the presenter is exactly the person in the ${nth} reference image: the same face, face shape, eyes, nose, lips, skin tone, age and hair or hijab; this matters more than anything else in the shot.`;
+  if (!worn) return `${person} The same clothes and accessories as in that image, identical in every clip. The only person on screen. ${indonesianRule}`;
+  return [person, `WARDROBE: in this video ${member.subject} WEARS ${product}, the product being sold, as ${worn.replaces.replace('as described', `as in the ${nth} image`)}, instead of ${worn.slot === 'full' ? 'the clothes' : 'that part of the outfit'} in the ${nth} image.`,
+    worn.slot === 'full' ? '' : `Everything else of the outfit stays as in the ${nth} image.`,
     `The worn product is identical in every clip. The only person on screen. ${indonesianRule}`].filter(Boolean).join(' ');
 }
 
@@ -403,12 +423,14 @@ function whoInWords(member, look, worn, product, productLook) {
 // The reference images given to Flow, in order, and what each one is for. Flow is told which image is which, so
 // the product is copied from the product photo, the place from the background photo, and never the other way.
 const ordinals = ['FIRST', 'SECOND', 'THIRD'];
-export function referenceImages({ character, productPhoto, backgroundPhoto }) {
-  return [character ? `asset:${character}` : '', productPhoto, backgroundPhoto].filter(Boolean);
+// `characterPhoto`: the presenter's own photo (Karakter), first; it takes the place of a Flow character asset.
+export function referenceImages({ character, characterPhoto, productPhoto, backgroundPhoto }) {
+  return [characterPhoto || (character ? `asset:${character}` : ''), productPhoto, backgroundPhoto].filter(Boolean);
 }
-function referenceLines(references, { productPhoto, backgroundPhoto, product, worn, characterImage }) {
+function referenceLines(references, { characterPhoto, productPhoto, backgroundPhoto, product, worn, characterImage }) {
   const nth = file => ordinals[references.indexOf(file)] ?? 'LAST';
   return [
+    characterPhoto ? `CHARACTER REFERENCE: the ${nth(characterPhoto)} reference image is the presenter. Only the person is taken from it (not the background in it).` : '',
     productPhoto ? `PRODUCT REFERENCE: the ${nth(productPhoto)} reference image is the real photo of ${product}. ${worn ? 'What the presenter wears' : 'The product shown'} must be exactly that product: the same colours, pattern, print, cut and details as in that photo, in every clip; never another product. Only the product is taken from it (not the person, pose or background in it).` : '',
     backgroundPhoto ? `LOCATION REFERENCE: the ${nth(backgroundPhoto)} reference image is the real place where every clip is filmed: the same room or backdrop, furniture, wall, colours and light as in that photo, in every clip. Only the place is taken from it (never a person or product in it).` : '',
     !characterImage && references.length ? 'No reference image shows the presenter: the presenter is never a person, model or mannequin seen in a reference image.' : '',
@@ -491,8 +513,15 @@ export function buildScenes(brief, options = {}) {
   const backgroundPhoto = typeof brief.backgroundReference === 'string' && brief.backgroundReference.trim() ? brief.backgroundReference.trim() : '';
   // The Flow character asset is referenced unless the renderer turns it off (production: the asset picker is not
   // reliable in every project, so the presenter is described in words and only the photos are references).
-  const characterImage = options.characterAsset !== false;
-  const references = referenceImages({ character: characterImage ? member.name : '', productPhoto, backgroundPhoto });
+  // The presenter's own photo (the active character in Karakter, saved on the connector machine) is the first
+  // reference when there is one: then the face, the product and the place all come from photos, and the prompt only
+  // says what happens in the video, never what the photos already show.
+  const characterPhoto = typeof brief.characterReference === 'string' && brief.characterReference.trim() ? brief.characterReference.trim() : '';
+  const references = referenceImages({ character: options.characterAsset !== false ? member.name : '', characterPhoto, productPhoto, backgroundPhoto });
+  const characterImage = characterPhoto ? ordinals[references.indexOf(characterPhoto)] : options.characterAsset !== false;
+  // What a photo shows is not written out as well: words that disagree with the photo pull the video away from it.
+  const shownLook = characterPhoto ? '' : look;
+  const shownProduct = productPhoto ? '' : productLook;
   // From 15 s the call to action asks for a comment itself (below), so a writer's line that asks too is not used.
   const ask = brief.commentAsk !== false && duration >= 15 ? commentAsk(brief.product?.name ?? product, brief.product?.knowledge, seed) : undefined;
   const usedLines = new Set(ask ? aiLines.filter(line => /\bkomen/i.test(line)) : []);
@@ -544,13 +573,14 @@ export function buildScenes(brief, options = {}) {
       prompt: [
         `Scene ${clipIndex + 1} of ${clips.length}. One continuous shot.`,
         'SECOND-BY-SECOND TIMELINE, in exactly this order:', timeline(clip.durations, clipBeats, c),
-        who(member, look, worn, product, productLook || aiProduct || clean(brief.product?.knowledge).slice(0, 240), characterImage),
-        referenceLines(references, { productPhoto, backgroundPhoto, product, worn, characterImage }),
+        who(member, shownLook, worn, product, productPhoto ? '' : productLook || aiProduct || clean(brief.product?.knowledge).slice(0, 240), characterImage),
+        referenceLines(references, { characterPhoto, productPhoto, backgroundPhoto, product, worn, characterImage }),
         // A product that is held or shown (not worn) looks like its photo in Menu Produk, in every clip.
-        !worn && productLook ? `THE PRODUCT: ${product} looks exactly like this, the same in every clip: ${productLook.replace(/[.\s]*$/, '')}. Its colours, shape and pattern never change and are never swapped for another product.` : '',
-        criticalRules(worn ? '' : look, productLook ? `the product being sold has exactly the colours and pattern ${productPhoto ? 'of its photo and ' : ''}described for it, never the colours of ${characterImage ? "the reference image's clothes" : 'other clothes'};` : '', worn ? worn.replaces : '', characterImage),
+        !worn && shownProduct ? `THE PRODUCT: ${product} looks exactly like this, the same in every clip: ${productLook.replace(/[.\s]*$/, '')}. Its colours, shape and pattern never change and are never swapped for another product.` : '',
+        criticalRules(worn ? '' : shownLook, productPhoto ? "the product being sold looks exactly like its photo, never like other clothes or products;"
+          : productLook ? `the product being sold has exactly the colours and pattern described for it, never the colours of ${characterImage ? "the reference image's clothes" : 'other clothes'};` : '', worn ? worn.replaces : '', characterImage),
         `Voice: ${member.subject === 'she' ? 'a woman' : 'a man'} speaking Indonesian, ${pace}.`,
-        `Location: ${setting || (backgroundPhoto ? 'exactly the place in the location reference image.' : settingsByPersona[persona] + '.')} Mood: ${mood}.`, realism,
+        `Location: ${backgroundPhoto ? 'exactly the place in the location reference image.' : setting || settingsByPersona[persona] + '.'} Mood: ${mood}.`, realism,
         `Sound: ${member.possessive} real voice and the real sound of the action (the slap, the click, the pour), no music, no narrator.`,
         speechRule(c),
         motionRule(c, product),
