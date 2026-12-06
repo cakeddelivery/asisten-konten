@@ -233,6 +233,11 @@ export function browserPostVideo(id: string) {
   if (!row?.media) return undefined;
   return Buffer.from((JSON.parse(unseal(row.media).toString('utf8')) as { video: string }).video, 'base64');
 }
+// The draft of a post the connector has claimed (for its cover photo).
+export function browserPostDraftId(id: string) {
+  const row = dbWork(db => db.prepare(`SELECT draft_id FROM direct_job WHERE id=? AND state='posting' AND account LIKE 'browser:%'`).get(id)) as { draft_id: string | null } | undefined;
+  return row?.draft_id ?? undefined;
+}
 export function finishBrowserPost(id: string, result: { ok: true; url?: string; scheduled?: boolean } | { ok: false; code: string; retry?: boolean }, now = Date.now()) {
   return dbWork(db => {
     const job = db.prepare(`SELECT attempts, due FROM direct_job WHERE id=? AND state='posting' AND account LIKE 'browser:%'`).get(id) as { attempts: number | null; due: number } | undefined;

@@ -15,7 +15,8 @@ const host = (url: string) => { try { return new URL(url).hostname.replace(/^www
 // "Layar connector": the connector machine's Chrome window, live. Watching is always allowed (a render's progress);
 // clicking and typing only while nothing renders or posts there, and the connector holds new work meanwhile.
 // `guide`: opened from Pengaturan to sign in to TikTok or add a Flow account: the steps are shown first.
-export function RemoteScreen({ initialMachine, guide }: { initialMachine?: string; guide?: 'tiktok' | 'flow' }) {
+// `embedded`: shown inside the dashboard (side menu and page title come from there).
+export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachine?: string; guide?: 'tiktok' | 'flow'; embedded?: boolean }) {
   const [machines, setMachines] = useState<Machine[] | null>(null);
   const [machine, setMachine] = useState(initialMachine ?? '');
   const [frame, setFrame] = useState<Frame>();
@@ -113,10 +114,11 @@ export function RemoteScreen({ initialMachine, guide }: { initialMachine?: strin
     : held || frame.controlling ? 'Anda sedang memakai jendela ini. Render dan posting baru ditahan sampai Anda menekan Selesai (atau 3 menit tanpa aktivitas).'
     : 'Langsung. Klik gambar untuk mengendalikan jendela.';
 
-  return <div className="screen-page">
+  return <div className={'screen-page' + (embedded ? ' screen-embedded' : '')}>
     <div className="screen-head">
-      <Link href="/dashboard" className="text-link"><ArrowLeft size={16}/> Dashboard</Link>
-      <h1>Layar connector{machines?.length === 1 && machine ? <small> · {machine}</small> : null}</h1>
+      {!embedded && <Link href="/dashboard" className="text-link"><ArrowLeft size={16}/> Dashboard</Link>}
+      {embedded ? (machine ? <span className="compact-help">Mesin: <b>{machine}</b></span> : null)
+        : <h1>Layar connector{machines?.length === 1 && machine ? <small> · {machine}</small> : null}</h1>}
       {machines && machines.length > 1 && <select value={machine} onChange={event => setMachine(event.target.value)} aria-label="Mesin connector">
         {machines.map(item => <option key={item.machine} value={item.machine}>{item.machine}{item.busy ? ' · merender' : ''}</option>)}
       </select>}

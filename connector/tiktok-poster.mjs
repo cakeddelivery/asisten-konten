@@ -39,10 +39,31 @@ export const SELECTORS = Object.freeze({
   addLink: [{ xpath: "//div[@data-e2e='anchor_container']//button[contains(@class, 'Button__root') and contains(., 'Add')]" },
     { xpath: "//button[contains(@class, 'Button__root') and contains(., 'Add')]" }, { text: "Add link" }, { text: "Tambahkan tautan" }, { text: "Tambah tautan" }],
   productSearch: [{ xpath: "//input[@placeholder='Search products']" }, { xpath: "//input[contains(@placeholder, 'Search product')]" }, { xpath: "//input[contains(@placeholder, 'Cari produk')]" }],
-  next: [{ xpath: "//button[contains(@class, 'TUXButton--primary') and .//div[text()='Next']]" }, { text: "Next" }, { text: "Berikutnya" }, { text: "Selanjutnya" }],
-  add: [{ xpath: "//button[contains(@class, 'TUXButton--primary') and .//div[text()='Add']]" }, { text: "Add" }, { text: "Tambahkan" }],
+  // Next and Add of the product dialog: only the buttons of the open popup that are really on top. The form's own
+  // "+ Add" (behind the popup) once took the click, and the post hung on the product list (December 2026).
+  next: [{ xpath: "//*[@role='dialog' or @aria-modal='true' or contains(@class,'TUXModal') or contains(@class,'Modal') or contains(@class,'modal')]//button[normalize-space(.)='Next' or normalize-space(.)='Berikutnya' or normalize-space(.)='Selanjutnya']", top: true },
+    { xpath: "//button[contains(@class, 'TUXButton--primary') and .//div[text()='Next']]", top: true }, { text: "Next", top: true }, { text: "Berikutnya", top: true }, { text: "Selanjutnya", top: true }],
+  add: [{ xpath: "//*[@role='dialog' or @aria-modal='true' or contains(@class,'TUXModal') or contains(@class,'Modal') or contains(@class,'modal')]//button[normalize-space(.)='Add' or normalize-space(.)='Tambahkan' or normalize-space(.)='Tambah']", top: true },
+    { xpath: "//button[contains(@class, 'TUXButton--primary') and .//div[text()='Add']]", top: true }],
+  // "Allow your video to be saved for scheduled posting?" after choosing Schedule: Allow.
+  scheduleAllow: [{ xpath: "//*[@role='dialog' or @aria-modal='true' or contains(@class,'TUXModal') or contains(@class,'Modal') or contains(@class,'modal')][contains(., 'scheduled posting') or contains(., 'dijadwalkan') or contains(., 'penjadwalan')]//button[normalize-space(.)='Allow' or normalize-space(.)='Izinkan']", top: true }],
+  // "Show more" in Settings, where the "AI-generated content" switch is.
+  showMore: [{ xpath: "//*[(self::div or self::button or self::span) and (normalize-space(.)='Show more' or normalize-space(.)='Tampilkan lebih banyak' or normalize-space(.)='Lihat selengkapnya')]", top: true }],
+  // "Labeling AI-generated content" after the switch: Turn on. Only in that dialog: the content-checks dialog's
+  // "Turn on" changes the account's settings and is never pressed.
+  aiLabelTurnOn: [{ xpath: "//*[@role='dialog' or @aria-modal='true' or contains(@class,'TUXModal') or contains(@class,'Modal') or contains(@class,'modal')][contains(., 'AI-generated') or contains(., 'buatan AI') or contains(., 'dibuat AI') or contains(., 'konten AI')][not(contains(., 'automatic content checks'))]//button[normalize-space(.)='Turn on' or normalize-space(.)='Aktifkan' or normalize-space(.)='Nyalakan']", top: true }],
   productChip: [{ css: '[data-e2e="anchor_container"] .anchor-tag' }, { css: '[data-e2e="anchor_container"] [class*="anchor-tag"]' },
     { css: '[data-e2e="anchor_container"] [class*="product-item"]' }, { css: '[data-e2e="anchor_container"] [class*="AnchorTag"]' }],
+  // The video's cover: "Edit cover" under the preview, the "Upload cover" tab of its dialog, the image field there,
+  // and the dialog's Confirm. Read from TikTok Studio as of December 2026; any of it missing keeps TikTok's own cover.
+  editCover: [{ xpath: "//*[@data-e2e='cover_container' or contains(@class,'cover-container') or contains(@class,'cover-edit')]//*[self::button or @role='button' or self::div][normalize-space(.)='Edit cover' or normalize-space(.)='Edit sampul' or normalize-space(.)='Ubah sampul']" },
+    { text: "Edit cover" }, { text: "Edit sampul" }, { text: "Ubah sampul" }],
+  coverDialog: [{ xpath: "//div[(@role='dialog' or @aria-modal='true' or contains(@class,'TUXModal')) and (.//*[contains(., 'Upload cover') or contains(., 'Unggah sampul') or contains(., 'Select cover') or contains(., 'Pilih sampul') or contains(., 'Edit cover') or contains(., 'Edit sampul')])]" }],
+  coverUploadTab: [{ xpath: "//div[@role='dialog' or @aria-modal='true' or contains(@class,'TUXModal')]//*[(@role='tab' or self::button or self::div or self::span) and (normalize-space(.)='Upload cover' or normalize-space(.)='Unggah sampul' or normalize-space(.)='Upload image' or normalize-space(.)='Unggah gambar')]" }],
+  coverFileInput: [{ css: '[role="dialog"] input[type="file"]', hidden: true }, { css: '[aria-modal="true"] input[type="file"]', hidden: true },
+    { css: 'input[type="file"][accept*="image"]', hidden: true }],
+  coverConfirm: [{ xpath: "//div[@role='dialog' or @aria-modal='true' or contains(@class,'TUXModal')]//button[normalize-space(.)='Confirm' or normalize-space(.)='Konfirmasi' or normalize-space(.)='Save' or normalize-space(.)='Simpan' or normalize-space(.)='Done' or normalize-space(.)='Selesai']" }],
+  coverCancel: [{ xpath: "//div[@role='dialog' or @aria-modal='true' or contains(@class,'TUXModal')]//button[normalize-space(.)='Cancel' or normalize-space(.)='Batal' or @aria-label='Close' or @aria-label='Tutup']" }],
   post: [{ xpath: "//button[@data-e2e='post_video_button']" }],
   postNow: [{ xpath: "//button[.//div[text()='Post now']]" }, { text: "Post now" }, { text: "Posting sekarang" }],
   // "When to post": the Schedule choice, then its date and time fields (TikTok Studio's own scheduler).
@@ -87,9 +108,13 @@ export const FINDER = `((specs, token) => {
   for (const spec of specs) {
     let list = [];
     try { list = spec.xpath ? byXpath(spec.xpath) : spec.css ? [...document.querySelectorAll(spec.css)] : spec.text ? byText(spec.text, spec.exact) : []; } catch { list = []; }
-    const found = list.find(e => spec.hidden ? e.isConnected : shown(e));
+    // spec.top: only an element that is really on top where it would be clicked (not one behind an open popup,
+    // e.g. the form's "+ Add" under the product dialog's own "Add").
+    const onTop = e => { const r = e.getBoundingClientRect(); const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !!hit && (e === hit || e.contains(hit)); };
+    const lift = e => spec.text ? (e.closest('button,[role=button],[role=option],[role=tab],[role=menuitem],[role=switch],a,label') || e) : e;
+    const found = list.find(e => { if (spec.hidden ? !e.isConnected : !shown(e)) return false; if (!spec.top) return true; lift(e).scrollIntoView({ block: 'center', inline: 'center' }); return onTop(lift(e)); });
     if (!found) continue;
-    const target = spec.text ? (found.closest('button,[role=button],[role=option],[role=tab],[role=menuitem],a,label') || found) : found;
+    const target = lift(found);
     if (!spec.hidden) target.scrollIntoView({ block: 'center', inline: 'center' });
     if (token) target.setAttribute('data-asiko-pick', token);
     const r = target.getBoundingClientRect();
@@ -375,8 +400,16 @@ export async function attachProduct(page, product) {
   }
   if (!picked) throw new PostError("product_not_found", { step: "product_pick" });
   await pause(page, 800, 1800);
-  await click(page, SELECTORS.next, { timeoutMs: 10_000, step: "product_next", retry: false });
-  await pause(page, 800, 1800);
+  // Next of the product list, once it can be pressed (it stays grey until the product's circle is ticked); then the
+  // "Product name" step must appear. Pressed again (and the circle ticked again) if the list is still there.
+  for (let i = 0; ; i++) {
+    let next = await waitFor(page, SELECTORS.next, { timeoutMs: 10_000, step: "product_next", retry: false });
+    for (let k = 0; k < 6 && next.disabled; k++) { await page.sleep(800); next = await waitFor(page, SELECTORS.next, { timeoutMs: 5000, step: "product_next", retry: false }); }
+    if (next.disabled) { if (i >= 2) throw new PostError("ui_changed_product_next", { step: "product_next", retry: false }); await clickFound(page, picked); await pause(page, 600, 1200); continue; }
+    await clickFound(page, next);
+    await pause(page, 1200, 2000);
+    if (await page.evaluate(PRODUCT_TITLE).catch(() => null) || await page.find(SELECTORS.add).catch(() => null) || i >= 2) break;
+  }
   // TikTok fills the name shown on the video with the product's full title; one over its limit is shortened first.
   const title = await page.evaluate(PRODUCT_TITLE).catch(() => null);
   if (title?.x && title.length > title.limit) {
@@ -469,6 +502,8 @@ export async function setSchedule(page, at) {
     if (!option || option.disabled) throw unavailable("schedule_option");
     await clickFound(page, option);
     await pause(page, 900, 1600);
+    // "Allow your video to be saved for scheduled posting?": Allow (TikTok keeps the video until its time).
+    if (await clickIfVisible(page, SELECTORS.scheduleAllow, 4000)) await pause(page, 900, 1600);
     await clickIfVisible(page, SELECTORS.gotIt, 2000);
     // The date: open the calendar, go to the month, pick the day.
     const date = await page.find(SELECTORS.datePicker, true).catch(() => null);
@@ -513,11 +548,74 @@ export async function setSchedule(page, at) {
 
 // The whole post. Returns { url? } once TikTok confirms it; throws PostError otherwise.
 // With `scheduleAt` (ms) it is scheduled in TikTok Studio for that time instead, and returns { scheduled: true }.
+// "AI-generated content" (Settings → Show more) is ALWAYS turned on: every Asiko video is made with AI, and TikTok
+// may take down realistic AI videos without the label. Without the label a video is never posted.
+export const AI_LABEL = `(() => {
+  const norm = t => String(t || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+  const shown = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const label = [...document.querySelectorAll('div,span,label,p')].find(e => shown(e) && !e.closest('[role=dialog],[aria-modal=true]')
+    && /^(ai-generated content|konten (buatan|yang dibuat( oleh)?) ai|konten ai)$/.test(norm(e.innerText)));
+  if (!label) return null;
+  let box = label, sw = null;
+  for (let i = 0; i < 5 && box && !sw; i++, box = box.parentElement) sw = box.querySelector('[role=switch],input[type=checkbox],[class*=switch],[class*=Switch]');
+  if (!sw || !shown(sw)) return null;
+  const input = sw.matches('input') ? sw : sw.querySelector('input[type=checkbox]');
+  const on = sw.getAttribute('aria-checked') === 'true' || (input && input.checked) || /(^|[-_ ])(checked|on|active)([-_ ]|$)/i.test(String(sw.className));
+  sw.scrollIntoView({ block: 'center' });
+  const r = sw.getBoundingClientRect();
+  return { on: !!on, x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height };
+})()`;
+export async function setAiLabel(page) {
+  let state = await page.evaluate(AI_LABEL).catch(() => null);
+  if (!state) { await clickIfVisible(page, SELECTORS.showMore, 5000); await pause(page, 800, 1500); state = await page.evaluate(AI_LABEL).catch(() => null); }
+  for (let i = 0; i < 3 && state && !state.on; i++) {
+    await clickFound(page, state);
+    await pause(page, 900, 1600);
+    // "Labeling AI-generated content": Turn on.
+    if (await clickIfVisible(page, SELECTORS.aiLabelTurnOn, 4000)) await pause(page, 900, 1600);
+    state = await page.evaluate(AI_LABEL).catch(() => null);
+  }
+  if (!state?.on) throw new PostError("ai_label_not_set", { retry: true, step: "ai_label" });
+}
+
+// THE COVER: the product photo (Menu Produk) uploaded as the video's cover in TikTok Studio. It never stops a post:
+// if a step is not found, the dialog is closed again and TikTok's own cover (a frame of the video) stays.
+// Returns "set", or the step where it stopped.
+export async function setCover(page, coverPath) {
+  try {
+    if (!await clickIfVisible(page, SELECTORS.editCover, 8000)) return "edit_cover";
+    await pause(page, 1500, 2500);
+    if (!await page.find(SELECTORS.coverDialog).catch(() => null)) return "cover_dialog";
+    await clickIfVisible(page, SELECTORS.coverUploadTab, 5000);
+    await pause(page, 800, 1500);
+    let set = false;
+    for (let i = 0; i < 10 && !set; i++) { set = await page.setFile(SELECTORS.coverFileInput, coverPath).catch(() => false); if (!set) await page.sleep(1000); }
+    if (!set) return await closeCover(page, "cover_file");
+    await pause(page, 3000, 4500);
+    let button = await page.find(SELECTORS.coverConfirm, true).catch(() => null);
+    for (let i = 0; i < 20 && (!button || button.disabled); i++) { await page.sleep(1000); button = await page.find(SELECTORS.coverConfirm, true).catch(() => null); }
+    if (!button || button.disabled) return await closeCover(page, "cover_confirm");
+    await clickFound(page, button);
+    for (let i = 0; i < 20; i++) {
+      await page.sleep(1000);
+      if (!await page.find(SELECTORS.coverDialog).catch(() => null)) return "set";
+    }
+    return await closeCover(page, "cover_saved");
+  } catch { return await closeCover(page, "cover_error").catch(() => "cover_error"); }
+}
+async function closeCover(page, step) {
+  if (await page.find(SELECTORS.coverDialog).catch(() => null)) {
+    if (!await clickIfVisible(page, SELECTORS.coverCancel, 2000)) await page.press("Escape").catch(() => {});
+    await pause(page, 800, 1500);
+  }
+  return step;
+}
+
 /**
  * @param {any} page
- * @param {{ videoPath: string, caption: string, privacy?: string, product?: { id?: string, name?: string }, scheduleAt?: number, onStep?: (step: string) => unknown }} options
+ * @param {{ videoPath: string, caption: string, coverPath?: string, onCover?: (result: string) => unknown, privacy?: string, product?: { id?: string, name?: string }, scheduleAt?: number, onStep?: (step: string) => unknown }} options
  */
-export async function runPost(page, { videoPath, caption, privacy = "public", product, scheduleAt, onStep = () => {} }) {
+export async function runPost(page, { videoPath, caption, coverPath, onCover = () => {}, privacy = "public", product, scheduleAt, onStep = () => {} }) {
   let step = "open";
   const mark = async name => { step = name; await onStep(name); };
   try {
@@ -540,6 +638,7 @@ export async function runPost(page, { videoPath, caption, privacy = "public", pr
     await clickIfVisible(page, SELECTORS.joyrideSkip, 3000);
     await clickIfVisible(page, SELECTORS.gotIt, 3000);
     await pause(page, 500, 1200);
+    if (coverPath) { await mark("cover"); await onCover(await setCover(page, coverPath)); await pause(page, 500, 1200); }
     await mark("caption");
     await typeCaption(page, caption);
     await pause(page, 800, 1800);
@@ -548,6 +647,9 @@ export async function runPost(page, { videoPath, caption, privacy = "public", pr
     await pause(page, 800, 1800);
     if (product?.id || product?.name) { await mark("product"); await attachProduct(page, product); await pause(page, 1000, 2500); }
     if (scheduleAt) { await mark("schedule"); await setSchedule(page, scheduleAt); await pause(page, 800, 1600); }
+    await mark("ai_label");
+    await setAiLabel(page);
+    await pause(page, 600, 1200);
     await guard(page, "before_post");
     await mark("post");
     let button = await waitFor(page, SELECTORS.post, { timeoutMs: 15_000, step: "post" });
@@ -607,7 +709,7 @@ async function keepDebug(dir, name, bytes) {
 }
 
 // Opens a new tab in the window on `port`, posts, and closes the tab again (Flow's tab is left as it was).
-export async function postToTikTok({ port, videoPath, caption, privacy, product, scheduleAt, jobId = "post", debugDir, log = () => {} }) {
+export async function postToTikTok({ port, videoPath, caption, privacy, product, scheduleAt, coverPath, jobId = "post", debugDir, log = () => {} }) {
   const tab = await openTab(port, UPLOAD_URL);
   let cdp;
   try {
@@ -617,7 +719,13 @@ export async function postToTikTok({ port, videoPath, caption, privacy, product,
     await cdp.call("Page.bringToFront").catch(() => {});
     const page = cdpPage(cdp);
     try {
-      return await runPost(page, { videoPath, caption, privacy, product, scheduleAt, onStep: step => log("TikTok: " + step) });
+      // A cover that could not be set is logged with a screenshot; the post goes on with TikTok's own cover.
+      const onCover = async result => {
+        if (result === "set") return log("TikTok: cover = foto produk");
+        log("TikTok: cover foto produk tidak terpasang (" + result + "), memakai cover bawaan TikTok");
+        if (debugDir) await keepDebug(debugDir, `${jobId.slice(0, 8)}-${result}.png`, await page.screenshot().catch(() => Buffer.alloc(0)));
+      };
+      return await runPost(page, { videoPath, caption, coverPath, onCover, privacy, product, scheduleAt, onStep: step => log("TikTok: " + step) });
     } catch (error) {
       if (debugDir) await keepDebug(debugDir, `${jobId.slice(0, 8)}-${error?.step ?? "error"}.png`, await page.screenshot().catch(() => Buffer.alloc(0)));
       throw error;

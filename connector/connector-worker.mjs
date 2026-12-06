@@ -99,7 +99,13 @@ export function createWorker(options = {}) {
         headers: { authorization: basic() }, signal: AbortSignal.timeout(180_000), redirect: "error" });
       if (!response.ok) throw Object.assign(new Error("video_unavailable"), { retry: true });
       const bytes = Buffer.from(await response.arrayBuffer());
-      const result = await config.postVideo(job, bytes);
+      // The cover: the photo of the product in the video's yellow cart (Menu Produk). Without it TikTok keeps its
+      // own cover (a frame of the video); a missing cover never stops the post.
+      const cover = job.cover ? await fetch(base() + "/api/connector/post-cover?id=" + encodeURIComponent(job.id), {
+        headers: { authorization: basic() }, signal: AbortSignal.timeout(60_000), redirect: "error" })
+        .then(async reply => reply.ok ? { bytes: Buffer.from(await reply.arrayBuffer()), mime: reply.headers.get("content-type") ?? "" } : undefined)
+        .catch(() => undefined) : undefined;
+      const result = await config.postVideo(job, bytes, cover?.bytes?.length ? cover : undefined);
       await call("/api/connector/jobs", { action: "finish_post", id: job.id, ok: true, ...(result?.url ? { url: result.url } : {}), ...(result?.scheduled ? { scheduled: true } : {}) }).catch(() => {});
       state.posted++;
       state.lastError = null;

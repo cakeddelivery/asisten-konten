@@ -380,8 +380,9 @@ function who(member, look, worn, product, productLook) {
   if (!worn) return `Who: one Indonesian ${member.woman}, exactly as described: ${look} ${face} The clothes are exactly those of the reference and the description, identical in every clip. The only person on screen. ${indonesianRule}`;
   return [`Who: one Indonesian ${member.woman}, the same person as the reference${look ? ' (' + look.replace(/[.\s]*$/, '') + ')' : ''}.`, face,
     `WARDROBE: in this video ${member.subject} WEARS ${product}, the product being sold, as ${worn.replaces}${productLook ? '; it looks like this: ' + productLook.replace(/[.\s]*$/, '') : ''}.`,
+    productLook ? `The reference image only gives the face${worn.slot === 'full' ? '' : ' and the rest of the outfit'}: the ${worn.slot === 'full' ? 'clothes' : 'part replaced by the product'} in the reference are NOT worn; the product's colours, pattern and cut follow the description above, never the reference.` : '',
     `Everything else (${worn.slot === 'hijab' ? 'the rest of the outfit' : 'the hijab or hair, and the rest of the outfit'}) stays as in the reference.`,
-    `The worn product is identical in every clip. The only person on screen. ${indonesianRule}`].join(' ');
+    `The worn product is identical in every clip. The only person on screen. ${indonesianRule}`].filter(Boolean).join(' ');
 }
 
 // The rule that keeps speech whole, added to every clip.
@@ -453,6 +454,8 @@ export function buildScenes(brief, options = {}) {
   const direction = brief.direction && typeof brief.direction === 'object' ? brief.direction : null;
   const aiLines = direction && Array.isArray(direction.lines) ? direction.lines.map(line => clean(String(line ?? '')).slice(0, 160)).filter(Boolean) : [];
   const aiProduct = direction && typeof direction.product_notes === 'string' ? unquote(clean(direction.product_notes)).slice(0, 300) : '';
+  // What the product looks like, read from its first photo in Menu Produk (the photo itself never reaches Flow).
+  const productLook = clean(brief.product?.look).slice(0, 400);
   // From 15 s the call to action asks for a comment itself (below), so a writer's line that asks too is not used.
   const ask = brief.commentAsk !== false && duration >= 15 ? commentAsk(brief.product?.name ?? product, brief.product?.knowledge, seed) : undefined;
   const usedLines = new Set(ask ? aiLines.filter(line => /\bkomen/i.test(line)) : []);
@@ -502,8 +505,10 @@ export function buildScenes(brief, options = {}) {
       prompt: [
         `Scene ${clipIndex + 1} of ${clips.length}. One continuous shot.`,
         'SECOND-BY-SECOND TIMELINE, in exactly this order:', timeline(clip.durations, clipBeats, c),
-        who(member, look, worn, product, aiProduct || clean(brief.product?.knowledge).slice(0, 240)),
-        criticalRules(worn ? '' : look, '', worn ? worn.replaces : ''),
+        who(member, look, worn, product, productLook || aiProduct || clean(brief.product?.knowledge).slice(0, 240)),
+        // A product that is held or shown (not worn) looks like its photo in Menu Produk, in every clip.
+        !worn && productLook ? `THE PRODUCT: ${product} looks exactly like this, the same in every clip: ${productLook.replace(/[.\s]*$/, '')}. Its colours, shape and pattern never change and are never swapped for another product.` : '',
+        criticalRules(worn ? '' : look, productLook ? "the product being sold has exactly the colours and pattern described for it, never the colours of the reference image's clothes;" : '', worn ? worn.replaces : ''),
         `Voice: ${member.subject === 'she' ? 'a woman' : 'a man'} speaking Indonesian, ${pace}.`,
         `Location: ${setting || settingsByPersona[persona] + '.'} Mood: ${mood}.`, realism,
         `Sound: ${member.possessive} real voice and the real sound of the action (the slap, the click, the pour), no music, no narrator.`,

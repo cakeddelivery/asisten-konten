@@ -304,17 +304,20 @@ setTimeout(function tiktokLoop() {
 }, 90_000).unref();
 const tiktokWindows = () => profiles.filter(p => typeof p.cdpPort === "number" && p.tiktok?.username && p.tiktok.loggedIn !== false && p.status !== "DISCONNECTED");
 // Posts one claimed video in the window of its TikTok account, then puts Flow's tab in front again.
-async function postVideo(job, bytes) {
+async function postVideo(job, bytes, cover) {
   const profile = tiktokWindows().find(p => p.tiktok.username.toLowerCase() === String(job.username).toLowerCase());
   if (!profile) throw Object.assign(new Error("tiktok_window_missing"), { retry: true });
   const dir = join(root, "posts"); mkdirSync(dir, { recursive: true });
   const videoPath = join(dir, job.id + ".mp4");
   await writeFile(videoPath, bytes);
+  // The product photo for the video's cover (TikTok Studio "Edit cover" → upload).
+  const coverPath = cover ? join(dir, job.id + "-cover." + (/png/.test(cover.mime) ? "png" : /webp/.test(cover.mime) ? "webp" : "jpg")) : undefined;
+  if (coverPath) await writeFile(coverPath, cover.bytes);
   // `scheduleAt`: the server asks for the post to be scheduled in TikTok Studio for that time (TikTok publishes it).
   const scheduleAt = Number.isFinite(job.scheduleAt) && job.scheduleAt > Date.now() ? job.scheduleAt : undefined;
   console.log(`${scheduleAt ? "Menjadwalkan di TikTok" : "Memposting ke TikTok"} @${profile.tiktok.username}: ${job.title ?? job.id}${scheduleAt ? " untuk " + new Date(scheduleAt).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" }) + " WIB" : ""}`);
   try {
-    const result = await postToTikTok({ port: profile.cdpPort, videoPath, caption: job.caption, privacy: job.privacy, product: job.product, scheduleAt,
+    const result = await postToTikTok({ port: profile.cdpPort, videoPath, caption: job.caption, privacy: job.privacy, product: job.product, scheduleAt, coverPath,
       jobId: job.id, debugDir: join(root, "post-debug"), log: line => console.log(line) });
     console.log(result?.scheduled ? `Terjadwal di TikTok @${profile.tiktok.username}` : `Terposting di @${profile.tiktok.username}${result?.url ? ": " + result.url : ""}`);
     return result;
@@ -324,6 +327,7 @@ async function postVideo(job, bytes) {
     throw error;
   } finally {
     await rm(videoPath, { force: true }).catch(() => {});
+    if (coverPath) await rm(coverPath, { force: true }).catch(() => {});
     await activateFlow(profile.cdpPort);
   }
 }

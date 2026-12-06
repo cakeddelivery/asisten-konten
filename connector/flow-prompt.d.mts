@@ -18,7 +18,7 @@ export type BriefInput = { title?: string; goal?: string; audience?: string; ton
   restrictions?: string; cta?: string; duration?: string | number; voice?: 'female' | 'male';
   direction?: { lines?: string[]; product_notes?: string }; kind?: string; seed?: string; category?: string;
   greeting?: string; commentAsk?: boolean;
-  product?: { name?: string; knowledge?: string; category?: string } };
+  product?: { name?: string; knowledge?: string; category?: string; look?: string } };
 export const indonesianRule: string;
 export const videoDurations: number[];
 export const minClipSeconds: number;

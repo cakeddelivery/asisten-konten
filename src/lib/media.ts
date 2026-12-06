@@ -81,6 +81,15 @@ export function updateBackground(space: string, id: string, change: { look?: str
     return true;
   });
 }
+// THE PRODUCT'S COVER: its first photo, with the written look Asiko keeps for it (what the product looks like, for
+// the video model). Used as the TikTok cover of its videos and to describe the product in Flow's prompt.
+export function productCover(space: string, productId: string) {
+  const row = table(db => db.prepare(`SELECT id, look FROM asiko_media WHERE space=? AND kind='product' AND target=? ORDER BY created_at LIMIT 1`).get(space, productId)) as { id: string; look: string } | undefined;
+  return row ? { id: String(row.id), look: String(row.look ?? '') } : undefined;
+}
+export function setProductLook(space: string, id: string, look: string) {
+  table(db => db.prepare("UPDATE asiko_media SET look=? WHERE space=? AND id=? AND kind='product'").run(cleanLook(look), space, id));
+}
 export function deleteMedia(space: string, id: string) {
   return table(db => Number(db.prepare('DELETE FROM asiko_media WHERE space=? AND id=?').run(space, id).changes) > 0);
 }

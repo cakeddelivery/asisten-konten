@@ -1,3 +1,4 @@
+import { ensureProductLook } from '@/lib/product-look';
 import { accountRequest, geminiFailure, reply } from '@/lib/account-request';
 import { settingPrompt } from '@/lib/ai-prompts';
 import { browserMode, geminiConnected, geminiText, spaceOf } from '@/lib/gemini';
@@ -38,6 +39,8 @@ export async function POST(request: Request) {
     const message = saved.error === 'limit' ? (kind === 'product' ? `Maksimal ${MAX_PRODUCT_PHOTOS} foto per produk.` : `Maksimal ${MAX_BACKGROUNDS} background per profil.`) : errors[saved.error!];
     return reply({ code: saved.error, message }, 422);
   }
+  // The first photo of a product is read once by Gemini (in the background) so the videos show this product.
+  if (kind === 'product') void ensureProductLook(text('product', 40), space).catch(() => '');
   return reply(kind === 'product' ? { id: saved.id, photos: productPhotos(space, text('product', 40)) } : { id: saved.id, backgrounds: backgrounds(space, profile) });
 }
 

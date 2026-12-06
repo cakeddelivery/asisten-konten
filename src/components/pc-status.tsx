@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { Bell, BellOff, CalendarClock, Download, Monitor, Power, RotateCcw, X } from 'lucide-react';
-import { disablePush, enablePush, pushState, sendTestPush, standalone, type PushState } from '@/lib/push-client';
+import { disablePush, enablePush, pushDeviceList, pushState, sendTestPush, standalone, type PushDevice, type PushState } from '@/lib/push-client';
 import type { Blocker } from '@/lib/production-health';
 import { failCode, failName } from '@/lib/fail-code';
 import { RENDER_AHEAD_MS } from '@/lib/render-ahead';
@@ -286,13 +286,21 @@ const pushText: Record<PushState, string> = {
   unsupported: 'Browser ini tidak mendukung notifikasi push. Pakai Chrome (Android/PC) atau aplikasi Asiko di Layar Utama (iPhone).',
   no_server: 'Server belum siap mengirim notifikasi. Coba lagi sebentar lagi.',
 };
+// What the push service answered for a device, in plain words.
+const pushResult = (status: string) => status === 'ok' ? 'terkirim'
+  : status === 'gone' ? 'langganan kedaluwarsa, buka Asiko di perangkat itu lalu aktifkan lagi'
+  : status === 'network' ? 'server tidak bisa menghubungi layanan notifikasi'
+  : status === 'none' ? 'perangkat ini belum terdaftar, tekan Aktifkan notifikasi lagi'
+  : status ? `ditolak layanan notifikasi (kode ${status})` : 'belum pernah dites';
 export function PushSetup() {
   const [state, setState] = useState<PushState | 'wait'>('wait');
+  const [devices, setDevices] = useState<PushDevice[]>([]);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState('');
   const [installable, setInstallable] = useState(false);
   useEffect(() => {
     void pushState().then(setState).catch(() => setState('unsupported'));
+    void pushDeviceList().then(setDevices);
     setInstallable(!!installPrompt && !standalone());
     const ready = () => setInstallable(!standalone());
     window.addEventListener('beforeinstallprompt', ready);
@@ -305,11 +313,19 @@ export function PushSetup() {
     <p className="compact-help">{pushText[state]}{state === 'on' ? ' Anda dikabari saat video ditahan cek visual (diingatkan tiap 6 jam), posting gagal, atau PC mati menjelang jadwal.' : ''}</p>
     <div className="pc-push-actions">
       {(state === 'off' || state === 'no_server') && <button type="button" className="btn btn-primary btn-small" disabled={busy} onClick={() => act(enablePush)}>{busy ? 'Mengaktifkan…' : 'Aktifkan notifikasi'}</button>}
-      {state === 'on' && <button type="button" className="btn btn-outline btn-small" disabled={busy} onClick={() => act(async () => { setNote((await sendTestPush()) ? 'Tes terkirim. Notifikasi muncul dalam beberapa detik.' : 'Tes belum terkirim.'); })}>Kirim tes</button>}
+      {state === 'on' && <button type="button" className="btn btn-outline btn-small" disabled={busy} onClick={() => act(async () => {
+        const result = await sendTestPush();
+        setNote(result.sent ? 'Tes terkirim ke perangkat ini. Kalau dalam 1 menit tidak muncul, cek pengaturan notifikasi HP: izinkan notifikasi untuk Chrome/aplikasi Asiko dan matikan mode hemat baterai atau Jangan Ganggu.'
+          : `Tes belum sampai: ${pushResult(result.status)}.`);
+        setDevices(await pushDeviceList());
+        if (result.status === 'gone' || result.status === 'none') return 'off';
+      })}>Kirim tes ke perangkat ini</button>}
       {state === 'on' && <button type="button" className="text-link" disabled={busy} onClick={() => act(async () => { await disablePush(); return 'off'; })}>Matikan di perangkat ini</button>}
       {installable && <button type="button" className="btn btn-outline btn-small" onClick={() => { void installPrompt?.prompt(); installPrompt = undefined; setInstallable(false); }}><Download size={15}/> Pasang aplikasi Asiko</button>}
     </div>
     {note && <p className="compact-help">{note}</p>}
+    {devices.length > 0 && <ul className="pc-push-devices">{devices.map((device, index) => <li key={index}>
+      <b>{device.name}{device.mine ? ' (perangkat ini)' : ''}</b> · {pushResult(device.status)}</li>)}</ul>}
   </div>;
 }
 

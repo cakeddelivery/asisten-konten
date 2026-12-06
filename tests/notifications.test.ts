@@ -60,3 +60,12 @@ test('a notice is remembered until its cause is gone', t => {
   forgetNotified([]);
   assert.equal(lastNotified('held:a'), undefined, 'approved: forgotten, so a new hold is told again');
 });
+
+test('a phone subscribed to notifications is named so the owner can tell which device got the test', async () => {
+  const { deviceName } = await import('../src/lib/push-notifications');
+  assert.equal(deviceName('Mozilla/5.0 (Linux; Android 14; SM-A546E) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36'), 'HP Android · Chrome');
+  assert.equal(deviceName('Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 SamsungBrowser/26.0 Chrome/122.0 Mobile Safari/537.36'), 'HP Android · Samsung Internet');
+  assert.equal(deviceName('Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 Version/18.1 Mobile/15E148 Safari/604.1'), 'iPhone · Safari');
+  assert.equal(deviceName('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36 Edg/131.0'), 'PC Windows · Edge');
+  assert.equal(deviceName(''), 'Perangkat · Browser');
+});
