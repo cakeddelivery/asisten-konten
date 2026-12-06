@@ -238,3 +238,12 @@ test('the product photo is Flow\'s second reference; a pilot that refuses it (no
   assert.equal(generated, 1);
   assert.equal(rendered.clips.length, 1);
 });
+
+test('the maintenance check says which part of Flow is not ready', async t => {
+  const outside = fakePilot(t, { flow_status: { flow: { signedIn: true, inProject: false, credits_remaining: 50 } } });
+  assert.deepEqual(await createRenderer({ connect: outside.connect }).check(profile), { ok: false, code: 'flow_not_ready', signedIn: true, inProject: false });
+  const out = fakePilot(t, { flow_status: { flow: { signedIn: false, inProject: false } } });
+  assert.deepEqual(await createRenderer({ connect: out.connect }).check(profile), { ok: false, code: 'flow_not_ready', signedIn: false, inProject: false });
+  const ready = fakePilot(t, { flow_status: { flow: { signedIn: true, inProject: true, credits_remaining: 50 } } });
+  assert.deepEqual(await createRenderer({ connect: ready.connect }).check(profile), { ok: true, credits: 50 });
+});
