@@ -1,3 +1,4 @@
+import { RENDER_AHEAD_MS } from './render-ahead';
 import { randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -98,9 +99,9 @@ export function ensureScheduledConnectorJob(draftId:string,duration:number,resol
 // A job goes `running` with its first heartbeat, which the connector sends right before Flow may spend credits. One
 // that stops heartbeating while running (PC switched off, connector restarted mid-render) may already have cost
 // credits, so it is NOT rendered again by itself: it fails as render_interrupted and waits for "Coba lagi".
-// A video is rendered at most this long before it is posted: drafts written ahead (Autopilot writes tomorrow's) can
-// still be changed until then, and each day's videos are paid from that day's Flow credits. The soonest post goes first.
-export const RENDER_AHEAD_MS = 12 * 3600_000;
+// A video is rendered as soon as a Flow account can pay for it, up to RENDER_AHEAD_MS before it is posted; the
+// soonest post goes first.
+export { RENDER_AHEAD_MS };
 export function claimConnectorJob(now = Date.now()) {
   const row = dbWork(db => {
     const lost = db.prepare(`UPDATE connector_job SET state='failed', finished_at=?, claim_expires=NULL WHERE state='running' AND claim_expires<=? RETURNING id`).all(now, now) as { id: string }[];
@@ -194,6 +195,8 @@ export function readConnectorStatus(now = Date.now()) {
     ok: true, online: true,
     machines: reports.map(item => ({ machine: item.machine, profiles: item.report.profiles?.length ?? 0, renderer: !!item.report.worker?.renderer, busy: !!item.report.worker?.busy, screen: item.report.screen === true })),
     profiles: reports.flatMap(item => (item.report.profiles ?? []).map(profile => ({ ...profile, id: reports.length > 1 ? `${item.machine}/${String(profile.id)}` : profile.id }))),
+    // Accounts signed out of a window, each with the machine it was on.
+    signedOut: reports.flatMap(item => (Array.isArray(item.report.signedOut) ? item.report.signedOut : []).map(entry => ({ ...(entry as object), machine: item.machine }))),
     worker: workers.length ? {
       running: workers.some(w => w.running), configured: workers.some(w => w.configured), renderer: workers.some(w => w.renderer),
       busy: workers.some(w => w.busy), lastError: (able ?? workers[0]).lastError ?? null,

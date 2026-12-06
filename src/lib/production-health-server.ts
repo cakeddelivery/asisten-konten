@@ -1,13 +1,34 @@
 import { productionBlockers, type Blocker } from './production-health';
-import { productionQueue, schedulerState, workspaceFacts, type QueueItem } from './production-scheduler';
+import { WINDOW_FRESH_MS, productionQueue, schedulerState, workspaceFacts, type QueueItem } from './production-scheduler';
 import { readConnectorStatus } from './connector-jobs';
 import { autopilotState } from './autopilot';
 import { listShopConnections } from './tiktok-shop';
 import { latestBackup } from './db-backup';
 import { plans } from './plans';
+import { browserAccount, browserAccountId } from './browser-tiktok';
 
 type Profile = { credits?: number | null; account?: string | null; accounts?: { credits?: number | null }[] };
-type Status = { profiles?: Profile[]; worker?: { lastError?: string | null } };
+type Signed = { kind?: unknown; account?: unknown; machine?: unknown; since?: unknown };
+type Status = { profiles?: Profile[]; worker?: { lastError?: string | null }; signedOut?: Signed[] };
+const SIGNED_OUT_FORGET_MS = 3 * 24 * 3600_000;
+// The accounts a connector says were signed out of a window, without those still signed in somewhere else (the same
+// TikTok account in another machine's window, the same Google account in another Flow window) and without old ones.
+export function signedOutOf(status: Status | undefined, now: number, tiktokSeen: (username: string) => boolean) {
+  const flowHere = new Set((status?.profiles ?? []).flatMap(profile => [profile.account, ...(profile.accounts ?? []).map(item => (item as { account?: string | null }).account)])
+    .filter((value): value is string => typeof value === 'string').map(value => value.toLowerCase()));
+  const seen = new Set<string>();
+  return (Array.isArray(status?.signedOut) ? status.signedOut : []).flatMap(item => {
+    const kind: 'tiktok' | 'flow' | undefined = item.kind === 'tiktok' || item.kind === 'flow' ? item.kind : undefined;
+    const account = typeof item.account === 'string' ? item.account.replace(/^@/, '').trim().slice(0, 120) : '';
+    if (!kind || !account || !/^[\w.@+-]+$/.test(account)) return [];
+    const since = typeof item.since === 'string' ? item.since : undefined;
+    if (since && now - Date.parse(since) > SIGNED_OUT_FORGET_MS) return [];
+    if (kind === 'flow' ? flowHere.has(account.toLowerCase()) : tiktokSeen(account)) return [];
+    if (seen.has(kind + account.toLowerCase())) return [];
+    seen.add(kind + account.toLowerCase());
+    return [{ kind, account, since, machine: typeof item.machine === 'string' ? item.machine.slice(0, 60) : undefined }];
+  });
+}
 // Every Google Flow account in a connector status, with its balance (null when not read).
 export function creditsOf(status: Status | undefined) {
   if (!status?.profiles) return undefined;
@@ -42,5 +63,8 @@ export function serverBlockers(now = Date.now(), options: { live?: Status; queue
     cartless: facts?.cartless,
     backupAt: (() => { try { return latestBackup()?.at ?? null; } catch { return undefined; } })(),
     upSince: Date.now() - process.uptime() * 1000,
+    signedOut: signedOutOf(status, now, username => {
+      try { const seen = browserAccount(browserAccountId(username)); return !!seen && now - seen.seenAt <= WINDOW_FRESH_MS; } catch { return false; }
+    }),
   });
 }

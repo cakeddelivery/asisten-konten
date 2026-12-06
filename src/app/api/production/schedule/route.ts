@@ -7,6 +7,7 @@ import { autoEnqueueScheduledDrafts } from '@/lib/production-scheduler';
 import { ensureScheduledConnectorJob } from '@/lib/connector-jobs';
 import { productionConfigForDraft } from '@/lib/connector-deliver';
 import { approveHeldPost, retryPost } from '@/lib/tiktok-direct-queue';
+import { rescheduleMissedPost } from '@/lib/production-scheduler';
 
 function gate(request: Request) {
   if (accessMode() !== 'private') return denied(503);
@@ -27,6 +28,12 @@ export async function POST(request: Request) {
   // "Setujui & posting": a culinary review held by its quality check is posted after the owner watched it.
   if (body?.approvePost === true) {
     try { return approveHeldPost(draftId) ? Response.json({ ok: true }, {headers: privateHeaders}) : Response.json({code: 'post_not_held'}, {status: 409, headers: privateHeaders}); }
+    catch { return Response.json({code: 'production_schedule_unavailable'}, {status: 503, headers: privateHeaders}); }
+  }
+  // "Jadwalkan ulang": a finished video that missed its time is posted at a new time (one Asiko suggested).
+  if (body?.reschedulePost === true) {
+    const at = typeof body.at === 'string' ? body.at : '';
+    try { return rescheduleMissedPost(draftId, at) ? Response.json({ ok: true, scheduledAt: new Date(Date.parse(at)).toISOString() }, {headers: privateHeaders}) : Response.json({code: 'post_not_reschedulable'}, {status: 409, headers: privateHeaders}); }
     catch { return Response.json({code: 'production_schedule_unavailable'}, {status: 503, headers: privateHeaders}); }
   }
   if (body?.retryPost === true) {

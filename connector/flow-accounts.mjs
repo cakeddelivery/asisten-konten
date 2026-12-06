@@ -124,9 +124,12 @@ export const READ_PANEL = `(async () => {
   for (let i = 0; i < 16 && !link; i++) { await wait(300); link = ${CREDIT_LINK}; }
   const panel = link ? link.closest('[role=dialog],[role=menu],cdk-overlay-container,mat-mdc-menu-panel') : null;
   const text = panel ? (panel.innerText || '').replace(/\\s+/g, ' ') : '';
-  const close = panel ? [...panel.querySelectorAll('button,[role=button]')].find(e => /^(close|tutup)$/i.test(name(e))) : null;
+  // English pages name the button "Close account panel", Indonesian ones "Tutup". Left open, the panel hides the rest
+  // of the page from the pilot (its buttons are found by role), so Escape closes it when no button matched.
+  const close = panel ? [...panel.querySelectorAll('button,[role=button]')].find(e => /^(close( account panel)?|tutup( panel akun)?)$/i.test(name(e))) : null;
   if (close) close.click();
-  if (close) await wait(300);
+  else document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+  await wait(300);
   if (!link) return JSON.stringify({ state: 'NO_CREDIT_LINK' });
   const n = Number(link.innerText.replace(/[^0-9]/g, ''));
   // The refill time is worded "Credits refresh daily at 11:21 AM" while credits remain and "Resets Dec 1 at 3:49 PM"
@@ -143,6 +146,35 @@ export const READ_PANEL = `(async () => {
 export function authUserOf(url) {
   const match = /\/u\/(\d+)\//.exec(url ?? '');
   return match ? Number(match[1]) : /flow\.google\.com\/(?:project\/|\?|$)/.test(url ?? '') ? 0 : null;
+}
+
+// Closes what sits over a Flow page: the account panel (opened to read the balance) and an open menu. While the
+// account panel shows, Flow hides the rest of the page from screen readers, so the pilot cannot find its own buttons
+// ("Settings trigger") and the render fails before anything is generated. Returns true when something was closed.
+export const CLOSE_OVERLAYS = `(() => {
+  const label = e => (e.getAttribute('aria-label') ?? e.innerText ?? '').replace(/\\s+/g, ' ').trim();
+  // Flow's free bonus ("Claim 20 Flow credits" after a streak) is taken, not closed: closing it may forfeit it.
+  const claim = [...document.querySelectorAll('[role=dialog] button,[role=dialog] [role=button],.cdk-overlay-container button')]
+    .find(e => /^(claim|klaim)\\b.*(credit|kredit)/i.test(label(e)));
+  if (claim) { claim.click(); return true; }
+  const button = [...document.querySelectorAll('[role=dialog] button,[role=dialog] [role=button],[role=menu] button,[role=menu] [role=button],.cdk-overlay-container button')]
+    .find(e => /^(close account panel|close|tutup|tutup panel akun)$/i.test(label(e)));
+  if (button) { button.click(); return true; }
+  const backdrop = document.querySelector('.cdk-overlay-backdrop.cdk-overlay-backdrop-showing');
+  if (backdrop) { backdrop.click(); return true; }
+  if (document.querySelector('[role=dialog],[role=menu]')) { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true })); return true; }
+  return false;
+})()`;
+export async function closeOverlays(port) {
+  let closed = false;
+  for (const { tab } of await flowTabs(port)) {
+    for (let i = 0; i < 4; i++) {
+      if (!(await onTab(tab, cdp => cdp.eval(CLOSE_OVERLAYS)).catch(() => false))) break;
+      closed = true;
+      await sleep(1000);
+    }
+  }
+  return closed;
 }
 
 // Every Flow tab in the window, each with the account number its address says.
@@ -192,7 +224,7 @@ const flowUrl = authUser => 'https://flow.google.com' + (authUser ? `/u/${authUs
 // switch landed there. An account with projects has its first one opened; an account without one gets a new
 // project (creating a project is free: nothing is generated here). Returns true once the tab is in the account's
 // own project, with the "What's new" dialog dismissed.
-export async function openFirstProject(port, authUser) {
+export async function openFirstProject(port, authUser, { create = true } = {}) {
   const first = (await flowTabs(port))[0];
   if (!first) return false;
   // The account number of the address (u/0 is written without a number), so the project is opened FOR that account
@@ -231,7 +263,8 @@ export async function openFirstProject(port, authUser) {
     const url = `https://flow.google.com/u/${account}/project/${projectId}`;
     await onTab(first.tab, cdp => cdp.call('Page.navigate', { url })).catch(() => {});
   } else {
-    // No project yet for this account: create one.
+    // No project yet for this account: create one (not while only reading balances).
+    if (!create) return false;
     if (!(await onTab(first.tab, cdp => cdp.eval(NEW_PROJECT)).catch(() => false))) return false;
     await sleep(1500);
   }
@@ -275,6 +308,19 @@ export async function discoverAccounts(port, { limit = 30, balance } = {}) {
     // The account of the page just opened, read from its panel, must agree with the number in its address.
     if (seen.has(state.account)) break;
     seen.add(state.account);
+    // Flow's home page no longer shows the balance; a project page still does. So an account whose balance the
+    // home page hid is read again inside its first project (no project is created for this).
+    if (!Number.isFinite(state.credits) && await openFirstProject(port, authUser, { create: false }).catch(() => false)) {
+      await closeOverlays(port).catch(() => false);
+      for (let i = 0; i < 8; i++) {
+        const inside = await readActiveAccount(port).catch(() => undefined);
+        if (inside?.account === state.account && Number.isFinite(inside.credits)) {
+          Object.assign(state, { credits: inside.credits, refresh: inside.refresh ?? state.refresh, refreshKind: inside.refreshKind ?? state.refreshKind });
+          break;
+        }
+        await sleep(1000);
+      }
+    }
     if (!Number.isFinite(state.credits) && balance) {
       const credits = await balance().catch(() => undefined);
       if (Number.isFinite(credits)) state.credits = credits;
@@ -310,6 +356,11 @@ export async function switchAccount(port, authUser, known) {
   }
   // An account's address is its home page; a job can only be rendered inside a project, so one is opened now.
   await openFirstProject(port, authUser);
+  // The home page hides the balance; inside the project it shows, so it is read there right after the switch.
+  if (!Number.isFinite(state.credits)) {
+    const inside = await readActiveAccount(port).catch(() => undefined);
+    if (inside?.account === state.account && Number.isFinite(inside.credits)) Object.assign(state, { credits: inside.credits, refresh: inside.refresh ?? state.refresh, refreshKind: inside.refreshKind ?? state.refreshKind });
+  }
   // The address changed (home -> project): re-read so the number in it is the account's again.
   return { ...state, href: ((await flowTabs(port))[0]?.tab.url ?? state?.href) };
 }

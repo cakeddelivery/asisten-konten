@@ -9,7 +9,7 @@ import { createWorker } from '../connector/connector-worker.mjs';
 import { browserAccountId, listBrowserAccounts, recordBrowserAccounts } from '../src/lib/browser-tiktok';
 import { activeTikTokAccountId, listTikTokAccounts, tiktokAccountId, tiktokAccountIds, tiktokStatus } from '../src/lib/tiktok';
 import {
-  BROWSER_POST_GAP_MS, BROWSER_POST_LEASE_MS, claimBrowserPost, enqueueDirectJob, finishBrowserPost, listDirectJobs, retryBrowserPost,
+  BROWSER_POST_GAP_MS, BROWSER_POST_LEASE_MS, claimBrowserPost, enqueueDirectJob, finishBrowserPost, listDirectJobs, reschedulePost, retryBrowserPost, unpostedDraftIds,
 } from '../src/lib/tiktok-direct-queue';
 
 const VIDEO = Buffer.from('00000020ftypisom' + 'x'.repeat(64));
@@ -140,4 +140,26 @@ test('the connector worker claims a due post, downloads the video, posts it and 
   assert.equal(failed.error, 'captcha');
   assert.equal(stateOf('ffffffff-ffff-4fff-8fff-ffffffffffff')?.state, 'review');
   assert.equal(failing.state.lastError, 'posting: captcha');
+});
+
+test('a finished video that missed its time is moved to a new time and posted then, never earlier', t => {
+  env(t);
+  const account = browserAccountId('diana.livina');
+  const now = Date.parse('2026-12-06T03:28:00Z');
+  const id = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+  enqueueDirectJob(id, account, 'Caption', now - 90 * 60_000, 10, VIDEO, DRAFT, account);
+  // Nothing could post it at 09:00: it is listed as finished but not posted.
+  assert.ok(unpostedDraftIds(now).has(DRAFT));
+  const later = now + 4 * 3600_000;
+  assert.ok(reschedulePost(DRAFT, later));
+  assert.equal(stateOf(id)?.state, 'scheduled');
+  assert.ok(!unpostedDraftIds(now).has(DRAFT), 'waiting for its new time');
+  assert.equal(claimBrowserPost([account], now), undefined, 'not before the new time');
+  assert.equal(claimBrowserPost([account], later)?.id, id);
+  // A post that stopped (in review) can be moved too, and its reason is cleared.
+  assert.ok(finishBrowserPost(id, { ok: false, code: 'product_not_attached', retry: false }, later + 1000));
+  assert.ok(unpostedDraftIds(later + 2000).has(DRAFT));
+  assert.ok(reschedulePost(DRAFT, later + 86_400_000));
+  assert.equal(stateOf(id)?.error_code ?? null, null);
+  assert.equal(reschedulePost('99999999-9999-4999-8999-999999999999', later), false, 'no video for that draft');
 });

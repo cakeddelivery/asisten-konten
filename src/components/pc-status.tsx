@@ -1,12 +1,13 @@
 'use client';
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
-import { Bell, BellOff, Download, Monitor, Power, RotateCcw, X } from 'lucide-react';
+import { Bell, BellOff, CalendarClock, Download, Monitor, Power, RotateCcw, X } from 'lucide-react';
 import { disablePush, enablePush, pushState, sendTestPush, standalone, type PushState } from '@/lib/push-client';
 import type { Blocker } from '@/lib/production-health';
 import { failCode, failName } from '@/lib/fail-code';
+import { RENDER_AHEAD_MS } from '@/lib/render-ahead';
 
-export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued'; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string };
+export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued'; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; suggest?: string[] };
 export type FlowStatus = {
   code?: string; online?: boolean;
   production?: { requiresPcOn: boolean; message: string };
@@ -131,8 +132,8 @@ export function queueLabel(item: QueueItem | undefined, pc: PcState, refill = ''
   if (item.state === 'ready' && item.reason) return { tone: 'warn', text: 'Posting diulang sebentar lagi: ' + postName(item.reason) };
   if (item.state === 'ready') return { tone: 'ok', text: 'Video siap' };
   if (item.state === 'rendering') return { tone: 'busy', text: 'Sedang dirender' };
-  // Rendering starts 12 hours before the post (server: RENDER_AHEAD_MS); until then the video simply waits its turn.
-  const renderFrom = Date.parse(item.scheduledAt) - 12 * 3_600_000;
+  // Rendering may start RENDER_AHEAD_MS before the post (a week); a post further away simply waits its turn.
+  const renderFrom = Date.parse(item.scheduledAt) - RENDER_AHEAD_MS;
   if (item.state === 'queued' && renderFrom > Date.now()) return { tone: 'ok', text: 'Dirender mulai ' + new Date(renderFrom).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) + ' WIB' };
   if (item.state === 'queued') return pc === 'off' ? { tone: 'bad', text: 'Menunggu connector menyala' } : pc === 'warn' ? { tone: 'warn', text: 'Menunggu Flow siap' } : { tone: 'warn', text: 'Antre render' };
   if (item.state === 'failed') return { tone: 'bad', text: 'Gagal: ' + failName(item.reason) + (item.retry ? ' · tekan “Coba lagi”' : '') };
@@ -320,7 +321,8 @@ export function FixButton({ ids }: { ids: string[] }) {
 // `post`: the video is made, only its post stopped; posting it again costs no credits, but it may already be on
 // TikTok when the post stopped after "Post" was pressed, so the owner checks the account first.
 // `approve`: a culinary review held by its visual check (karakter berubah) is posted once the owner watched it.
-export function RetryButton({ id, title, post = false, approve = false, strong = false }: { id: string; title: string; post?: boolean; approve?: boolean; strong?: boolean }) {
+// `quiet`: the short label of `strong`, in the outline style (a second button next to the main one).
+export function RetryButton({ id, title, post = false, approve = false, strong = false, quiet = false }: { id: string; title: string; post?: boolean; approve?: boolean; strong?: boolean; quiet?: boolean }) {
   const [state, setState] = useState<'idle' | 'busy' | 'done' | 'error'>('idle');
   async function retry() {
     if (!confirm(approve ? `Posting "${title}"? Pastikan videonya sudah Anda tonton dan layak tayang.` : post ? `Posting ulang "${title}" sekarang? Pastikan video ini belum muncul di akun TikTok, supaya tidak tayang dua kali.` : `Render ulang "${title}"? Ini memakai kredit Flow lagi.`)) return;
@@ -329,9 +331,35 @@ export function RetryButton({ id, title, post = false, approve = false, strong =
     setState(response?.ok ? 'done' : 'error');
   }
   // `strong`: shown right under the failed video, so the button says only what it does, in the primary colour.
-  return <button type="button" className={`btn ${strong ? 'btn-primary' : 'btn-outline'} btn-small retry-btn`} disabled={state === 'busy' || state === 'done'} onClick={retry}>
+  return <button type="button" className={`btn ${strong && !quiet ? 'btn-primary' : 'btn-outline'} btn-small retry-btn`} disabled={state === 'busy' || state === 'done'} onClick={retry}>
     {state !== 'done' && state !== 'busy' && <RotateCcw size={15}/>}
     {state === 'done' ? (post || approve ? 'Diposting sebentar lagi' : 'Masuk antrean lagi') : state === 'busy' ? 'Memproses…' : state === 'error' ? 'Gagal, coba lagi' : approve ? 'Setujui & posting' : strong ? (post ? 'Coba posting lagi' : 'Coba lagi') : `${post ? 'Coba posting lagi' : 'Coba lagi'}: ${title}`}</button>;
+}
+
+// "Jadwalkan ulang" for a finished video that missed its time: Asiko's next free posting time is offered first, the
+// following ones in the list. The video is posted then, with its caption and product, without rendering it again.
+const slotText = (iso: string) => new Date(iso).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) + ' WIB';
+export function RescheduleButton({ id, title, suggest, onDone }: { id: string; title: string; suggest: string[]; onDone?: () => void }) {
+  const [at, setAt] = useState(suggest[0] ?? '');
+  const [state, setState] = useState<'idle' | 'busy' | 'done' | 'error'>('idle');
+  if (!suggest.length) return null;
+  async function move() {
+    if (!confirm(`Jadwalkan ulang "${title}" ke ${slotText(at)}? Pastikan video ini belum muncul di akun TikTok, supaya tidak tayang dua kali.`)) return;
+    setState('busy');
+    const response = await fetch('/api/production/schedule', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ draftId: id, reschedulePost: true, at }) }).catch(() => undefined);
+    setState(response?.ok ? 'done' : 'error');
+    if (response?.ok) onDone?.();
+  }
+  if (state === 'done') return <p className="compact-help">Dijadwalkan ulang ke <b>{slotText(at)}</b>.</p>;
+  return <div className="reschedule">
+    <label className="compact-help">Jadwal baru (saran Asiko)
+      <select value={at} onChange={event => setAt(event.target.value)} disabled={state === 'busy'}>
+        {suggest.map((slot, index) => <option key={slot} value={slot}>{slotText(slot)}{index === 0 ? ' · paling cepat' : ''}</option>)}
+      </select>
+    </label>
+    <button type="button" className="btn btn-primary btn-small retry-btn" disabled={state === 'busy'} onClick={move}>
+      <CalendarClock size={15}/> {state === 'busy' ? 'Memproses…' : state === 'error' ? 'Gagal, coba lagi' : 'Jadwalkan ulang'}</button>
+  </div>;
 }
 
 // "Pasang di VPS (Linux)": one command for the VPS terminal, so production runs while the PC is off.

@@ -247,3 +247,25 @@ export function retryPost(draftId: string, now = Date.now()) {
   });
 }
 export const retryBrowserPost = retryPost;
+
+// "Jadwalkan ulang": a finished video that missed its time (its post stopped, or nothing could post it) is posted at
+// a new time instead. Its credits were spent already, so it is never left behind. Not for a video held by its quality
+// check: that one waits for "Setujui & posting" after the owner watched it.
+export function reschedulePost(draftId: string, due: number) {
+  return dbWork(db => {
+    const row = db.prepare(`SELECT j.id, j.account FROM direct_job j LEFT JOIN direct_job_error e ON e.id=j.id WHERE j.draft_id=?
+      AND j.state IN ('review','FAILED','scheduled') AND j.media IS NOT NULL AND COALESCE(e.code,'')<>'qc_failed' ORDER BY j.due DESC LIMIT 1`).get(draftId) as { id: string; account: string } | undefined;
+    if (!row) return false;
+    const browser = row.account.startsWith('browser:');
+    db.prepare(`UPDATE direct_job SET state='scheduled', due=?, attempts=0, next_check=0${browser ? '' : ', publish_id=NULL, sent_at=NULL'} WHERE id=?`).run(due, row.id);
+    db.prepare('DELETE FROM direct_job_error WHERE id=?').run(row.id);
+    return true;
+  });
+}
+// Drafts whose video is finished but not posted (stopped, or still waiting after its time), however old.
+export function unpostedDraftIds(now = Date.now()) {
+  try {
+    return new Set(dbWork(db => (db.prepare(`SELECT draft_id FROM direct_job WHERE draft_id IS NOT NULL AND media IS NOT NULL
+      AND (state IN ('review','FAILED') OR (state='scheduled' AND due < ?))`).all(now) as { draft_id: string }[]).map(row => row.draft_id)));
+  } catch { return new Set<string>(); }
+}

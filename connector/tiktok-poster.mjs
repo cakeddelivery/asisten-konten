@@ -278,6 +278,34 @@ export const PICK_PRODUCT = `((id, name, byId) => {
   return { rows: rows.length, x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height };
 })`;
 
+// The "product name" box of the add-product dialog (shown on the video, with a character limit such as 30): its
+// place, the length of what TikTok filled in and the limit. A longer name keeps "Add" from working, so the product
+// was never attached (product_not_attached) for products with long names.
+export const PRODUCT_TITLE = `(() => {
+  const shown = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const inputs = [...document.querySelectorAll('input:not([type]),input[type=text],textarea')]
+    .filter(e => shown(e) && e.closest('[role=dialog],[aria-modal=true],[class*=Modal],[class*=modal]') && !/search|cari/i.test(e.placeholder || ''));
+  for (const e of inputs) {
+    let box = e.parentElement, counter = null;
+    for (let i = 0; i < 4 && box && !counter; i++, box = box.parentElement) counter = /(\\d+)\\s*\\/\\s*(\\d+)/.exec(box.innerText || '');
+    const limit = e.maxLength > 0 && e.maxLength < 500 ? e.maxLength : Number(counter?.[2] ?? 0);
+    if (!limit) continue;
+    const r = e.getBoundingClientRect();
+    return { length: e.value.length, limit, x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height };
+  }
+  return null;
+})()`;
+// A product name cut to `limit` characters at a word boundary ("AG - Jisoo Blazer [Tanpa Inner] Wanita ..." -> "AG - Jisoo Blazer").
+export function shortProductName(name, limit) {
+  const clean = String(name ?? "").replace(/\s+/g, " ").trim();
+  if (clean.length <= limit) return clean;
+  let cut = "";
+  for (const word of clean.split(" ")) { const next = cut ? cut + " " + word : word; if (next.length > limit) break; cut = next; }
+  // A bracket left open by the cut ("Blazer [Tanpa") is dropped with what follows it.
+  if (/[[(][^\])]*$/.test(cut)) cut = cut.replace(/\s*[[(][^\])]*$/, "");
+  return (cut || clean.slice(0, limit)).replace(/[\s,.;:\-–|(\[]+$/, "");
+}
+
 export async function attachProduct(page, product) {
   // "Add link" only exists for accounts that may tag products (TikTok Shop affiliate / seller).
   const add = await waitFor(page, SELECTORS.addLink, { timeoutMs: 12_000, step: "add_link" })
@@ -301,6 +329,14 @@ export async function attachProduct(page, product) {
   await pause(page, 800, 1800);
   await click(page, SELECTORS.next, { timeoutMs: 10_000, step: "product_next", retry: false });
   await pause(page, 800, 1800);
+  // TikTok fills the name shown on the video with the product's full title; one over its limit is shortened first.
+  const title = await page.evaluate(PRODUCT_TITLE).catch(() => null);
+  if (title?.x && title.length > title.limit) {
+    await clickFound(page, title);
+    await page.selectAll(); await page.press("Backspace");
+    for (const ch of shortProductName(product.name || "Produk", title.limit)) { await page.typeChar(ch); await page.sleep(humanDelay(30, 90, page.rand)); }
+    await pause(page, 600, 1200);
+  }
   await click(page, SELECTORS.add, { timeoutMs: 10_000, step: "product_add", retry: false });
   for (let i = 0; i < 15; i++) { if (await page.find(SELECTORS.productChip).catch(() => null)) return; await page.sleep(1000); }
   throw new PostError("product_not_attached", { step: "product_verify" });

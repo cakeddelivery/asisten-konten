@@ -3,6 +3,7 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { ensureScheduledConnectorJob, listConnectorJobs } from './connector-jobs';
+import { reschedulePost, unpostedDraftIds } from './tiktok-direct-queue';
 import { nextRecommendedSlot } from './domain';
 import type { z } from 'zod';
 import { workspaceSchema, type productionProfile } from './workspace-data';
@@ -55,10 +56,10 @@ export function spentFailures(jobs: JobLite[]) {
 }
 
 // A failure that spent nothing is tried again by itself, but not every 5 seconds: after the second failure in a row
-// the wait doubles (30 s, 1 min, 2 min, … at most 15 min), so a fault that keeps coming back (Flow changed its page,
+// the wait doubles (30 s, 1 min, 2 min, … at most 5 min), so a fault that keeps coming back (Flow changed its page,
 // a window stays signed out) does not hammer Flow. flow_ui_changed waits from the first failure, since an immediate
 // retry would meet the same page.
-const RETRY_CAP_MS = 15 * 60_000;
+const RETRY_CAP_MS = 5 * 60_000;
 export function retryAt(jobs: (JobLite & { finishedAt?: number | null })[], draftId: string) {
   const own = jobs.filter(job => job.draftId === draftId).sort((a, b) => b.createdAt - a.createdAt);
   let failures = 0;
@@ -141,8 +142,26 @@ function postStates(draftIds: string[]) {
 }
 // `detail`: what the quality check found in a video it held (reason qc_failed), e.g. "Shot 3: jaket jadi biru".
 // `profileId`: the business profile the video belongs to; the dashboard only shows the open profile's videos.
-export type QueueItem = { draftId: string; scheduledAt: string; state: QueueState; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string };
+// `suggest`: for a finished video that missed its time, the next free posting times of its profile (Asiko's advice
+// for "Jadwalkan ulang").
+export type QueueItem = { draftId: string; scheduledAt: string; state: QueueState; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; suggest?: string[] };
+// The next `count` free posting times of a profile after `now` (times already taken by other videos are skipped).
+export function suggestSlots(now: number, times: string[], taken: string[], count = 3) {
+  const out: string[] = [];
+  const used = [...taken];
+  for (let i = 0; i < count; i++) { const next = nextRecommendedSlot(now, times, used); out.push(next); used.push(next); }
+  return out;
+}
+// Moves a finished video that missed its time to `at` (a future time): the draft and its post together.
+export function rescheduleMissedPost(draftId: string, at: string, now = Date.now(), move = reschedulePost) {
+  const due = Date.parse(at);
+  if (!Number.isFinite(due) || due < now + 60_000 || due > now + 60 * 86_400_000) return false;
+  const iso = new Date(due).toISOString();
+  if (!rescheduleDraft(draftId, iso)) return false;
+  return move(draftId, due);
+}
 // `profile`: only that business profile's videos (the dashboard); all of them otherwise (push, scheduler).
+type Draft = z.infer<typeof workspaceSchema>['drafts'][number];
 export function productionQueue(now = Date.now(), profile?: string): QueueItem[] {
   const data = readWorkspace();
   if (!data) return [];
@@ -150,10 +169,23 @@ export function productionQueue(now = Date.now(), profile?: string): QueueItem[]
   const profiles = data.productionProfiles ?? [];
   const connected = tiktokAccountIds();
   const held = heldDraftIds();
-  const upcoming = data.drafts.filter(draft => (!profile || (draft.profileId ?? 'main') === profile) && draft.scheduledAt && (Date.parse(draft.scheduledAt) > now - 24 * 3600_000 || held.has(draft.id)))
+  // A finished video that was never posted stays listed however old it is: its credits were spent.
+  const unposted = unpostedDraftIds(now);
+  const upcoming = data.drafts.filter(draft => (!profile || (draft.profileId ?? 'main') === profile) && draft.scheduledAt && (Date.parse(draft.scheduledAt) > now - 24 * 3600_000 || held.has(draft.id) || unposted.has(draft.id)))
     .sort((a, b) => Date.parse(a.scheduledAt!) - Date.parse(b.scheduledAt!)).slice(0, 30);
   const posts = postStates(upcoming.map(draft => draft.id));
-  return upcoming.map(draft => {
+  const taken = data.drafts.flatMap(draft => draft.scheduledAt && Date.parse(draft.scheduledAt) > now ? [draft.scheduledAt] : []);
+  const timesOf = (draft: Draft) => profiles.find(item => item.accountId === draft.tiktokAccountId)?.recommendedTimes ?? profiles.find(item => item.enabled)?.recommendedTimes ?? ['19:00'];
+  return upcoming.map(draft => withSuggestions(draft, itemOf(draft)));
+  function withSuggestions(draft: Draft, item: QueueItem): QueueItem {
+    const missed = item.state === 'post_failed' && item.reason !== 'qc_failed' || item.state === 'ready' && Date.parse(item.scheduledAt) < now - LATE_GRACE_MS;
+    if (!missed) return item;
+    // Each missed video is offered a different first time.
+    const suggest = suggestSlots(now, timesOf(draft), taken);
+    taken.push(suggest[0]);
+    return { ...item, suggest };
+  }
+  function itemOf(draft: Draft): QueueItem {
       const own = jobs.filter(job => job.draftId === draft.id);
       const live = own.find(job => job.state !== 'failed');
       const base = { draftId: draft.id, scheduledAt: draft.scheduledAt!, title: draft.brief.title, profileId: draft.profileId ?? 'main' };
@@ -172,7 +204,7 @@ export function productionQueue(now = Date.now(), profile?: string): QueueItem[]
       const gone = !!draft.tiktokAccountId && !connected.includes(draft.tiktokAccountId);
       const reason = gone ? 'tiktok_disconnected' : !draft.tiktokAccountId && !profile ? 'no_tiktok' : !profile ? 'no_production' : !profile.enabled ? 'production_off' : 'waiting_scheduler';
       return { ...base, state: 'not_queued', reason } as QueueItem;
-    });
+  }
 }
 
 // Facts about the stored workspace for the production health check (lib/production-health): how many drafts it
@@ -191,11 +223,21 @@ export function workspaceFacts(now = Date.now(), profileId?: string) {
     return !!profile?.enabled && !!profile.shopAnchor;
   });
   // A product with neither an ID nor a link that holds one (a share link is looked up when it is posted).
-  const cartGaps = soon.filter(draft => draft.product && !shopIdFrom(draft.product.shopId) && !shopIdFrom(draft.product.target ?? ''))
-    .map(draft => draft.brief.title);
+  // Named once per product (not once per video), as Produk is where it is fixed.
+  const cartGaps = [...new Set(soon.map(draft => liveProduct(data, draft))
+    .flatMap(product => product && !shopIdFrom(product.shopId) && !shopIdFrom(product.target ?? '') ? [product.name] : []))];
   // A brief written by hand without a product: it is posted without a yellow cart, which may be what the owner wants.
   const cartless = soon.filter(draft => !draft.product).map(draft => draft.brief.title);
   return { draftCount: data.drafts.length, shopCreators, cartGaps, cartless };
+}
+
+// A draft keeps a copy of its product from the day it was written. The product as it is NOW in Produk is used for
+// the yellow cart, so an ID or link filled in later counts (the copy is the fallback for a deleted product).
+type ProductRef = NonNullable<z.infer<typeof workspaceSchema>['drafts'][number]['product']>;
+export function liveProduct(data: { products?: ProductRef[] } | null | undefined, draft: { product?: ProductRef } | undefined): ProductRef | undefined {
+  if (!draft?.product) return undefined;
+  const current = (data?.products ?? []).find(item => item.id === draft.product!.id);
+  return current ? { ...draft.product, ...current } : draft.product;
 }
 
 // What the posting worker needs to know about a draft: whether its profile posts it with a TikTok Shop product
@@ -210,9 +252,10 @@ export async function shoppablePlan(draftId: string, connected: string[], fetche
   const profile = (data.productionProfiles ?? []).find(item => item.accountId === draft.tiktokAccountId);
   if (!profile?.shopAnchor) return undefined;
   if (!profile.shopCreatorId || !connected.includes(profile.shopCreatorId)) return { hold: 'shop_creator_disconnected' };
-  const productId = await productShopId(draft.product, fetcher);
+  const product = liveProduct(data, draft)!;
+  const productId = await productShopId(product, fetcher);
   if (!productId) return { hold: 'cart_unavailable' };
-  return { creator: profile.shopCreatorId, productId, productName: draft.product.name };
+  return { creator: profile.shopCreatorId, productId, productName: product.name };
 }
 
 // A video that finished rendering long after its posting time (PC was off, credits ran out) is not posted at
@@ -264,8 +307,9 @@ export async function browserPostPlan(draftId: string | null | undefined, fetche
   const draft = draftId ? data?.drafts.find(item => item.id === draftId) : undefined;
   const profile = (data?.productionProfiles ?? []).find(item => item.accountId === draft?.tiktokAccountId);
   // The ID is taken from the product's link (or the page its share link opens) when it was not typed in.
-  const productId = profile?.shopAnchor && draft?.product ? await productShopId(draft.product, fetcher) : '';
-  const product = profile?.shopAnchor && draft?.product ? { id: productId || undefined, name: draft.product.name } : undefined;
+  const current = profile?.shopAnchor ? liveProduct(data, draft) : undefined;
+  const productId = current ? await productShopId(current, fetcher) : '';
+  const product = current ? { id: productId || undefined, name: current.name } : undefined;
   // A video scheduled by hand without a draft (Pengaturan lanjutan) is a test: only the owner sees it.
   return { privacy: !draft ? 'private' as const : profile?.browserPrivacy ?? 'public', product, title: draft?.brief.title };
 }

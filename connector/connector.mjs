@@ -15,7 +15,7 @@ import { createScreen, isControlling } from "./remote-screen.mjs";
 import { createGeminiRelay } from "./gemini-relay.mjs";
 // Several Google accounts live in ONE Chrome window (the user signs in to each of them once); this module moves
 // the window from account to account, so a few windows can serve many accounts.
-import { authUserOf, closeGateTabs, discoverAccounts, flowTabs, readActiveAccount, signInPending, switchAccount } from "./flow-accounts.mjs";
+import { authUserOf, closeGateTabs, closeOverlays, discoverAccounts, flowTabs, readActiveAccount, signInPending, switchAccount } from "./flow-accounts.mjs";
 import { connectorHome, chromePath, stopChrome } from "./platform.mjs";
 
 const port = Number(process.env.ASKO_CONNECTOR_PORT || 8787);
@@ -99,7 +99,11 @@ function candidates(credits) {
 async function useAccount(profile, account) {
   if (!Number.isInteger(account?.authUser)) return false;
   const known = (profile.accounts ?? []).find(a => a.authUser === account.authUser);
-  try { await switchAccount(profile.cdpPort, account.authUser, account.account); if (known) delete known.problem; return true; }
+  try {
+    const state = await switchAccount(profile.cdpPort, account.authUser, account.account);
+    if (known) { delete known.problem; if (Number.isFinite(state?.credits)) known.credits = state.credits; }
+    return true;
+  }
   catch (error) {
     // Why this account could not be used is shown in the dashboard (e.g. signed out of this Chrome window).
     if (known) known.problem = String(error.message).slice(0, 60);
@@ -141,6 +145,30 @@ async function pilotBalance(profile) {
     return await Promise.race([renderer.balance(profile), new Promise(resolve => setTimeout(resolve, 45_000))]);
   } catch { return undefined; }
 }
+// SIGNED OUT: an account that was signed in to a window and is no longer, so the owner's phone is told (see
+// statusPayload `signedOut`). A Flow account counts once two scans in a row missed it (one scan can miss an account
+// whose page did not load); it is forgotten 3 days after it was last seen, as it may have been removed on purpose.
+const FLOW_FORGET_MS = 3 * 24 * 3600_000;
+function noteFlowAccounts(profile) {
+  const now = Date.now();
+  const seen = profile.flowSeen && typeof profile.flowSeen === "object" ? profile.flowSeen : {};
+  const found = new Set((profile.accounts ?? []).map(a => String(a.account ?? "").toLowerCase()).filter(Boolean));
+  for (const email of found) seen[email] = { at: new Date(now).toISOString(), missed: 0 };
+  for (const [email, entry] of Object.entries(seen)) {
+    if (found.has(email)) continue;
+    if (now - Date.parse(entry.at) > FLOW_FORGET_MS) { delete seen[email]; continue; }
+    seen[email] = { ...entry, missed: (entry.missed ?? 0) + 1, outSince: entry.outSince ?? new Date(now).toISOString() };
+  }
+  profile.flowSeen = seen;
+  save();
+}
+function signedOutList() {
+  return profiles.flatMap(p => [
+    ...Object.entries(p.flowSeen ?? {}).filter(([, entry]) => (entry.missed ?? 0) >= 2)
+      .map(([account, entry]) => ({ kind: "flow", profileId: p.id, account, since: entry.outSince ?? entry.at })),
+    ...(p.tiktok?.loggedIn === false && p.tiktok.lastUsername ? [{ kind: "tiktok", profileId: p.id, account: p.tiktok.lastUsername, since: p.tiktok.outSince ?? p.tiktok.checkedAt }] : []),
+  ]);
+}
 async function inspect(profile) {
   try {
     const port = profile.cdpPort;
@@ -160,6 +188,7 @@ async function inspect(profile) {
     // account's balance is refreshed, which is quick and leaves the window where it is.
     if (!Array.isArray(profile.accounts) || !profile.accounts.length) {
       profile.accounts = await discoverAccounts(port, { balance: () => pilotBalance(profile) });
+      noteFlowAccounts(profile);
       if (!profile.accounts.length) { profile.status = "NO_ACCOUNT_BUTTON"; return; }
       profile.account = profile.accounts[0].account;
     }
@@ -218,9 +247,10 @@ async function scanNow() {
 }
 
 // The Google accounts signed in to each Flow window are found by themselves: once shortly after the connector starts
-// (that is, when the PC is switched on) and again every 6 hours, never while a video is rendering. A new account
-// signed in to the window, or one signed out, shows up without anyone pressing "Pindai akun".
-const RESCAN_MS = Number(process.env.ASKO_CONNECTOR_RESCAN_MS || 6 * 3600_000);
+// (that is, when the PC is switched on), every hour, and right after the owner finishes with the window in "Layar
+// connector" (where accounts are signed in), never while a video is rendering. A new account signed in to the
+// window, or one signed out, shows up with its balance without anyone pressing "Pindai akun".
+const RESCAN_MS = Number(process.env.ASKO_CONNECTOR_RESCAN_MS || 3600_000);
 let lastScan = 0;
 async function rescan() {
   if (isRendering() || isPosting() || isControlling() || cycle) return false;
@@ -231,14 +261,27 @@ async function rescan() {
   if (run) await run.catch(() => {});
   return true;
 }
+// Scans the windows once the owner has finished in "Layar connector"; waits for a render or a post to end first.
+function afterRelease(tries = 0) {
+  setTimeout(() => {
+    (async () => {
+      if (cycle) await cycle.catch(() => {});
+      if (!(await rescan()) && tries < 20) return afterRelease(tries + 1);
+      // The TikTok sign-in is read again too: the owner may have just signed in (or verified) there.
+      await checkTikTok().catch(() => {});
+      await worker.report().catch(() => {});
+    })().catch(() => {});
+  }, tries ? 30_000 : 2_000).unref();
+}
 setTimeout(function scanLoop() {
   const due = !lastScan || Date.now() - lastScan >= RESCAN_MS;
   (due ? rescan() : Promise.resolve(false)).catch(() => {}).finally(() => setTimeout(scanLoop, due && !lastScan ? 60_000 : 5 * 60_000).unref());
 }, 45_000).unref();
 // The TikTok account signed in to each window, so Asiko can post to it there (TikTok Studio, see tiktok-poster.mjs).
-// Read shortly after start and every 6 hours, never during a render or a post. profiles.json may name the account
+// Read shortly after start, every hour and right after the owner leaves "Layar connector", never during a render or
+// a post. A sign-out is seen within the hour and the owner's phone is told (statusPayload `signedOut`). profiles.json may name the account
 // by hand (`tiktokUsername`) when it cannot be read; ASKO_TIKTOK_USERNAME does the same for the first window.
-const TIKTOK_CHECK_MS = 6 * 3600_000;
+const TIKTOK_CHECK_MS = Number(process.env.ASKO_TIKTOK_CHECK_MS || 3600_000);
 async function checkTikTok(force = false) {
   for (const [index, p] of profiles.entries()) {
     if (typeof p.cdpPort !== "number" || p.status === "DISCONNECTED" || isRendering() || isPosting() || (isControlling() && !force)) continue;
@@ -247,7 +290,11 @@ async function checkTikTok(force = false) {
     enterPost();
     const read = await readTikTokAccount(p.cdpPort).catch(() => ({ loggedIn: null })).finally(() => { exitPost(); return activateFlow(p.cdpPort); });
     const username = read.username ?? (read.loggedIn !== false && manual ? String(manual).replace(/^@/, "") : undefined);
-    p.tiktok = { loggedIn: username ? true : read.loggedIn, username, displayName: read.displayName, checkedAt: new Date().toISOString() };
+    const before = p.tiktok?.username ?? p.tiktok?.lastUsername;
+    const out = !username && read.loggedIn === false;
+    p.tiktok = { loggedIn: username ? true : read.loggedIn, username, displayName: read.displayName, checkedAt: new Date().toISOString(),
+      // Who was signed in before it signed out (or TikTok asked to verify again), so the owner is told which account.
+      ...(out && before ? { lastUsername: before, outSince: p.tiktok?.outSince ?? new Date().toISOString() } : {}) };
     if (username) console.log(`TikTok di jendela ${p.id}: @${username}`);
   }
   save();
@@ -271,7 +318,7 @@ async function postVideo(job, bytes) {
     return result;
   } catch (error) {
     console.error(`Posting gagal (${error?.step ?? "?"}): ${error?.message}`);
-    if (error?.message === "tiktok_login_required") { profile.tiktok = { ...profile.tiktok, loggedIn: false }; save(); }
+    if (error?.message === "tiktok_login_required") { profile.tiktok = { ...profile.tiktok, loggedIn: false, lastUsername: profile.tiktok?.username, outSince: new Date().toISOString() }; save(); }
     throw error;
   } finally {
     await rm(videoPath, { force: true }).catch(() => {});
@@ -301,6 +348,8 @@ function statusPayload() {
       accounts: Array.isArray(p.accounts) ? p.accounts.map(a => ({ ...a, refreshAt: refreshAtOf(a.refresh, a.refreshKind) })) : p.accounts })),
     // TikTok accounts signed in to this machine's windows: Asiko posts to them here (only the public username).
     tiktok: tiktokWindows().map(p => ({ profileId: p.id, username: p.tiktok.username, displayName: p.tiktok.displayName })),
+    // Accounts that were signed in to a window and are no longer (Flow: missed by two scans; TikTok: signed out).
+    signedOut: signedOutList(),
     // This connector can show its window in the dashboard ("Layar connector").
     screen: true,
     worker: { running: worker.state.running, configured: !!startupWorkerSettings.server, renderer: !!renderer.settings.pilot,
@@ -328,6 +377,8 @@ async function renderJob(job, profile) {
   let current = profile;
   for (let tries = 0; ; tries++) {
     try {
+      // An account panel or menu left open over Flow hides the page's buttons from the pilot: closed first.
+      await closeOverlays(current.cdpPort).catch(() => false);
       const result = await renderer.render(job, current);
       // Which Flow account paid, and the Flow project the clips are in, so the dashboard can link straight to them.
       const projectUrl = await flowTabs(current.cdpPort).then(tabs => tabs[0]?.tab?.url ?? null).catch(() => null);
@@ -407,7 +458,8 @@ const screen = createScreen({
   busy: () => isPosting() ? "post" : isRendering() ? "render" : null,
   commands: { scan: () => scanNow(), tiktok: () => checkTikTok(true) },
   // The owner is done: Flow's tab goes back in front, since Flow ignores clicks in a hidden tab.
-  onRelease: async () => { for (const p of profiles) if (typeof p.cdpPort === "number") await activateFlow(p.cdpPort); },
+  // The window is scanned again right away, so an account just signed in there is used (with its balance) at once.
+  onRelease: async () => { for (const p of profiles) if (typeof p.cdpPort === "number") await activateFlow(p.cdpPort); afterRelease(); },
   log: line => console.log(line),
 });
 if (process.env.ASKO_SCREEN !== "0") screen.start();
