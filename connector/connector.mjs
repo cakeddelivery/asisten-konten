@@ -403,7 +403,7 @@ async function renderJob(job, profile) {
       await closeOverlays(current.cdpPort).catch(() => false);
       const result = await renderer.render(job, current);
       // Which photos Flow got as references (a pilot that could not take them rendered without them).
-      if (result?.references) console.log(`[render] ${job.id.slice(0, 8)} referensi ke Flow: foto produk ${result.references.product ? "ya" : "tidak"}, foto background ${result.references.background ? "ya" : "tidak"}`);
+      if (result?.references) console.log(`[render] ${job.id.slice(0, 8)} referensi ke Flow: foto karakter ${result.references.character ? "ya" : "tidak"}, foto produk ${result.references.product ? "ya" : "tidak"}, foto background ${result.references.background ? "ya" : "tidak"}`);
       // A finished video proves Flow works in this window: an earlier "Flow not ready" from the maintenance agent is over.
       maintenance.resolve("flow:", `Flow di jendela ${current.id} bisa dipakai: video baru saja berhasil dirender.`);
       flowFailed = false;
@@ -642,11 +642,11 @@ if (process.env.ASKO_MAINTENANCE !== "0") setInterval(() => {
 const canClaim = () => !!renderer.settings.pilot && profiles.length > 0 && !isPosting() && !isControlling() && !maintenanceBusy;
 const worker = createWorker({ pendingDir: join(root, "pending-deliveries"), drawCharacter, canClaim, pickProfile: credits => takeAccount(credits), retake: (job, profile, shots) => renderer.retake(job, profile, shots), limit: Number(process.env.ASKO_WORKER_LIMIT || 0), report: () => statusPayload(),
   postAccounts: () => isControlling() || maintenanceBusy ? [] : tiktokWindows().map(p => p.tiktok.username), postVideo });
-// Production keeps the character in the prompt (words only): the Flow media picker for character assets is
-// unreliable in some projects, and a picker timeout would block an entire scheduled video. The product photo and the
-// profile's active background photo ARE given to Flow as reference images (uploaded from this machine), so the video
-// shows the real product in the same place; a pilot that cannot take them, before any credit is spent, renders
-// without them (connector/flow-renderer.mjs).
+// Production never uses a Flow character asset: the Flow media picker for assets is unreliable in some projects, and
+// a picker timeout would block an entire scheduled video. The active character's photo (Karakter), the product photo
+// and the profile's active background photo ARE given to Flow as reference images (uploaded from this machine), so
+// the video shows that person with the real product in the same place; a pilot that cannot take them, before any
+// credit is spent, renders without them (connector/flow-renderer.mjs).
 const renderer = createRenderer({ characterAsset: false });
 // The renderer is configured once at startup so /worker reports truthfully whether rendering is possible.
 await readRenderSettings(join(root, "renderer.json")).then(settings => renderer.configure(settings));

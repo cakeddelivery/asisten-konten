@@ -233,14 +233,18 @@ test('the product photo and the active background photo are saved for Flow befor
   const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
   assert.ok('id' in addMedia('admin', { kind: 'product', profile: 'main', target: productId, image: png }));
   assert.ok('id' in addMedia('admin', { kind: 'background', profile: 'main', look: 'Ruang tamu minimalis, dinding krem, tanaman hijau', image: jpeg }));
+  const { addCharacter } = await import('../src/lib/characters');
+  const face = Buffer.concat([jpeg, Buffer.from([7, 7, 7])]);
+  assert.ok('id' in addCharacter('admin', { name: 'Rani', gender: 'female', look: 'Hijab hitam, kulit sawo matang, senyum ramah', source: 'upload', image: face, profile: 'main' }));
 
   const pending = mkdtempSync(join(tmpdir(), 'asko-pending-'));
   t.after(() => rmSync(pending, { recursive: true, force: true }));
   const { existsSync, readFileSync } = await import('node:fs');
-  let seen: { product?: string; background?: string; productBytes?: Buffer; backgroundBytes?: Buffer } = {};
+  let seen: { product?: string; background?: string; character?: string; productBytes?: Buffer; backgroundBytes?: Buffer; characterBytes?: Buffer } = {};
   const worker = createWorker({ pendingDir: join(pending, 'pending-deliveries'), pickProfile: () => ({ id: 'sesi-a', credits: 50 }) });
-  worker.configure(origin, password, async (job: { brief: { productReference?: string; backgroundReference?: string } }) => {
-    seen = { product: job.brief.productReference, background: job.brief.backgroundReference,
+  worker.configure(origin, password, async (job: { brief: { productReference?: string; backgroundReference?: string; characterReference?: string } }) => {
+    seen = { product: job.brief.productReference, background: job.brief.backgroundReference, character: job.brief.characterReference,
+      characterBytes: job.brief.characterReference ? readFileSync(job.brief.characterReference) : undefined,
       productBytes: job.brief.productReference ? readFileSync(job.brief.productReference) : undefined,
       backgroundBytes: job.brief.backgroundReference ? readFileSync(job.brief.backgroundReference) : undefined };
     throw Object.assign(new Error('flow_not_ready'), { fail: true });
@@ -251,5 +255,7 @@ test('the product photo and the active background photo are saved for Flow befor
   assert.deepEqual(seen.productBytes, png, 'the product photo reached the renderer');
   assert.deepEqual(seen.backgroundBytes, jpeg, 'the background photo reached the renderer');
   assert.match(String(seen.background), /-background\.jpg$/);
-  assert.ok(!existsSync(seen.product!) && !existsSync(seen.background!), 'both photos are removed after the render');
+  assert.deepEqual(seen.characterBytes, face, 'the character photo reached the renderer');
+  assert.match(String(seen.character), /-character\.jpg$/);
+  assert.ok(!existsSync(seen.product!) && !existsSync(seen.background!) && !existsSync(seen.character!), 'the photos are removed after the render');
 });

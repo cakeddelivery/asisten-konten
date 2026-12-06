@@ -273,6 +273,16 @@ test('a product video whose product differs from its photo after the retake is h
   assert.equal(place.status, 200);
   assert.equal(place.headers.get('content-type'), 'image/jpeg');
   assert.deepEqual(Buffer.from(await place.arrayBuffer()), jpeg, 'the background photo, not the product photo');
+  // The active character (Karakter) has a photo: Flow's reference of the presenter's face.
+  assert.equal(briefForDraft(draftId)?.characterPhoto, undefined);
+  assert.equal((await productPhoto(new Request(origin + '/api/connector/product-photo?kind=character&id=' + jobId, { headers: auth }))).status, 404);
+  const { addCharacter } = await import('../src/lib/characters');
+  const face = Buffer.concat([jpeg, Buffer.from([7, 7, 7])]);
+  assert.ok('id' in addCharacter('admin', { name: 'Rani', gender: 'female', look: 'Hijab hitam, kulit sawo matang, senyum ramah', source: 'upload', image: face, profile: 'main' }));
+  assert.equal(briefForDraft(draftId)?.characterPhoto, true, 'the connector is told to fetch the character photo');
+  const person = await productPhoto(new Request(origin + '/api/connector/product-photo?kind=character&id=' + jobId, { headers: auth }));
+  assert.equal(person.status, 200);
+  assert.deepEqual(Buffer.from(await person.arrayBuffer()), face, 'the character photo');
 
   const bytes = Buffer.from(await clip(dir, 'p.mp4').arrayBuffer());
   let prompt = '';
