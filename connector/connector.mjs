@@ -99,7 +99,11 @@ function candidates(credits) {
 async function useAccount(profile, account) {
   if (!Number.isInteger(account?.authUser)) return false;
   const known = (profile.accounts ?? []).find(a => a.authUser === account.authUser);
-  try { await switchAccount(profile.cdpPort, account.authUser, account.account); if (known) delete known.problem; return true; }
+  try {
+    const state = await switchAccount(profile.cdpPort, account.authUser, account.account);
+    if (known) { delete known.problem; if (Number.isFinite(state?.credits)) known.credits = state.credits; }
+    return true;
+  }
   catch (error) {
     // Why this account could not be used is shown in the dashboard (e.g. signed out of this Chrome window).
     if (known) known.problem = String(error.message).slice(0, 60);
@@ -218,9 +222,10 @@ async function scanNow() {
 }
 
 // The Google accounts signed in to each Flow window are found by themselves: once shortly after the connector starts
-// (that is, when the PC is switched on) and again every 6 hours, never while a video is rendering. A new account
-// signed in to the window, or one signed out, shows up without anyone pressing "Pindai akun".
-const RESCAN_MS = Number(process.env.ASKO_CONNECTOR_RESCAN_MS || 6 * 3600_000);
+// (that is, when the PC is switched on), every hour, and right after the owner finishes with the window in "Layar
+// connector" (where accounts are signed in), never while a video is rendering. A new account signed in to the
+// window, or one signed out, shows up with its balance without anyone pressing "Pindai akun".
+const RESCAN_MS = Number(process.env.ASKO_CONNECTOR_RESCAN_MS || 3600_000);
 let lastScan = 0;
 async function rescan() {
   if (isRendering() || isPosting() || isControlling() || cycle) return false;
@@ -230,6 +235,16 @@ async function rescan() {
   const run = refresh();
   if (run) await run.catch(() => {});
   return true;
+}
+// Scans the windows once the owner has finished in "Layar connector"; waits for a render or a post to end first.
+function afterRelease(tries = 0) {
+  setTimeout(() => {
+    (async () => {
+      if (cycle) await cycle.catch(() => {});
+      if (!(await rescan()) && tries < 20) afterRelease(tries + 1);
+      else await worker.report().catch(() => {});
+    })().catch(() => {});
+  }, tries ? 30_000 : 2_000).unref();
 }
 setTimeout(function scanLoop() {
   const due = !lastScan || Date.now() - lastScan >= RESCAN_MS;
@@ -409,7 +424,8 @@ const screen = createScreen({
   busy: () => isPosting() ? "post" : isRendering() ? "render" : null,
   commands: { scan: () => scanNow(), tiktok: () => checkTikTok(true) },
   // The owner is done: Flow's tab goes back in front, since Flow ignores clicks in a hidden tab.
-  onRelease: async () => { for (const p of profiles) if (typeof p.cdpPort === "number") await activateFlow(p.cdpPort); },
+  // The window is scanned again right away, so an account just signed in there is used (with its balance) at once.
+  onRelease: async () => { for (const p of profiles) if (typeof p.cdpPort === "number") await activateFlow(p.cdpPort); afterRelease(); },
   log: line => console.log(line),
 });
 if (process.env.ASKO_SCREEN !== "0") screen.start();

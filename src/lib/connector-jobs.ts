@@ -1,3 +1,4 @@
+import { RENDER_AHEAD_MS } from './render-ahead';
 import { randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -98,9 +99,9 @@ export function ensureScheduledConnectorJob(draftId:string,duration:number,resol
 // A job goes `running` with its first heartbeat, which the connector sends right before Flow may spend credits. One
 // that stops heartbeating while running (PC switched off, connector restarted mid-render) may already have cost
 // credits, so it is NOT rendered again by itself: it fails as render_interrupted and waits for "Coba lagi".
-// A video is rendered at most this long before it is posted: drafts written ahead (Autopilot writes tomorrow's) can
-// still be changed until then, and each day's videos are paid from that day's Flow credits. The soonest post goes first.
-export const RENDER_AHEAD_MS = 12 * 3600_000;
+// A video is rendered as soon as a Flow account can pay for it, up to RENDER_AHEAD_MS before it is posted; the
+// soonest post goes first.
+export { RENDER_AHEAD_MS };
 export function claimConnectorJob(now = Date.now()) {
   const row = dbWork(db => {
     const lost = db.prepare(`UPDATE connector_job SET state='failed', finished_at=?, claim_expires=NULL WHERE state='running' AND claim_expires<=? RETURNING id`).all(now, now) as { id: string }[];

@@ -220,7 +220,7 @@ const flowUrl = authUser => 'https://flow.google.com' + (authUser ? `/u/${authUs
 // switch landed there. An account with projects has its first one opened; an account without one gets a new
 // project (creating a project is free: nothing is generated here). Returns true once the tab is in the account's
 // own project, with the "What's new" dialog dismissed.
-export async function openFirstProject(port, authUser) {
+export async function openFirstProject(port, authUser, { create = true } = {}) {
   const first = (await flowTabs(port))[0];
   if (!first) return false;
   // The account number of the address (u/0 is written without a number), so the project is opened FOR that account
@@ -259,7 +259,8 @@ export async function openFirstProject(port, authUser) {
     const url = `https://flow.google.com/u/${account}/project/${projectId}`;
     await onTab(first.tab, cdp => cdp.call('Page.navigate', { url })).catch(() => {});
   } else {
-    // No project yet for this account: create one.
+    // No project yet for this account: create one (not while only reading balances).
+    if (!create) return false;
     if (!(await onTab(first.tab, cdp => cdp.eval(NEW_PROJECT)).catch(() => false))) return false;
     await sleep(1500);
   }
@@ -303,6 +304,18 @@ export async function discoverAccounts(port, { limit = 30, balance } = {}) {
     // The account of the page just opened, read from its panel, must agree with the number in its address.
     if (seen.has(state.account)) break;
     seen.add(state.account);
+    // Flow's home page no longer shows the balance; a project page still does. So an account whose balance the
+    // home page hid is read again inside its first project (no project is created for this).
+    if (!Number.isFinite(state.credits) && await openFirstProject(port, authUser, { create: false }).catch(() => false)) {
+      for (let i = 0; i < 8; i++) {
+        const inside = await readActiveAccount(port).catch(() => undefined);
+        if (inside?.account === state.account && Number.isFinite(inside.credits)) {
+          Object.assign(state, { credits: inside.credits, refresh: inside.refresh ?? state.refresh, refreshKind: inside.refreshKind ?? state.refreshKind });
+          break;
+        }
+        await sleep(1000);
+      }
+    }
     if (!Number.isFinite(state.credits) && balance) {
       const credits = await balance().catch(() => undefined);
       if (Number.isFinite(credits)) state.credits = credits;
@@ -338,6 +351,11 @@ export async function switchAccount(port, authUser, known) {
   }
   // An account's address is its home page; a job can only be rendered inside a project, so one is opened now.
   await openFirstProject(port, authUser);
+  // The home page hides the balance; inside the project it shows, so it is read there right after the switch.
+  if (!Number.isFinite(state.credits)) {
+    const inside = await readActiveAccount(port).catch(() => undefined);
+    if (inside?.account === state.account && Number.isFinite(inside.credits)) Object.assign(state, { credits: inside.credits, refresh: inside.refresh ?? state.refresh, refreshKind: inside.refreshKind ?? state.refreshKind });
+  }
   // The address changed (home -> project): re-read so the number in it is the account's again.
   return { ...state, href: ((await flowTabs(port))[0]?.tab.url ?? state?.href) };
 }

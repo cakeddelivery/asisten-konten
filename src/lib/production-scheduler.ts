@@ -55,10 +55,10 @@ export function spentFailures(jobs: JobLite[]) {
 }
 
 // A failure that spent nothing is tried again by itself, but not every 5 seconds: after the second failure in a row
-// the wait doubles (30 s, 1 min, 2 min, … at most 15 min), so a fault that keeps coming back (Flow changed its page,
+// the wait doubles (30 s, 1 min, 2 min, … at most 5 min), so a fault that keeps coming back (Flow changed its page,
 // a window stays signed out) does not hammer Flow. flow_ui_changed waits from the first failure, since an immediate
 // retry would meet the same page.
-const RETRY_CAP_MS = 15 * 60_000;
+const RETRY_CAP_MS = 5 * 60_000;
 export function retryAt(jobs: (JobLite & { finishedAt?: number | null })[], draftId: string) {
   const own = jobs.filter(job => job.draftId === draftId).sort((a, b) => b.createdAt - a.createdAt);
   let failures = 0;

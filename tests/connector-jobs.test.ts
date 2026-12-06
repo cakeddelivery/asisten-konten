@@ -194,7 +194,7 @@ test('failures that spent nothing are retried with a growing wait, not every 5 s
   assert.equal(retryAt([job(1, 'no_profile'), job(2, 'no_profile')], 'd'), 2500 + 30_000);
   assert.equal(retryAt([job(1, 'no_profile'), job(2, 'no_profile'), job(3, 'no_profile')], 'd'), 3500 + 60_000);
   assert.equal(retryAt([job(1, 'flow_ui_changed')], 'd'), 1500 + 120_000, 'a changed Flow page waits from the first failure');
-  assert.equal(retryAt(Array.from({ length: 12 }, (_, n) => job(n + 1, 'no_profile')), 'd'), 12_500 + 15 * 60_000, 'never more than 15 minutes');
+  assert.equal(retryAt(Array.from({ length: 12 }, (_, n) => job(n + 1, 'no_profile')), 'd'), 12_500 + 5 * 60_000, 'never more than 5 minutes');
   assert.equal(retryAt([job(1, 'no_profile'), job(2, 'no_profile'), job(3, '', 'done')], 'd'), 0, 'a finished render resets the count');
 });
 
