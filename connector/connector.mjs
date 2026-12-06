@@ -399,6 +399,9 @@ async function renderJob(job, profile) {
       // An account panel or menu left open over Flow hides the page's buttons from the pilot: closed first.
       await closeOverlays(current.cdpPort).catch(() => false);
       const result = await renderer.render(job, current);
+      // A finished video proves Flow works in this window: an earlier "Flow not ready" from the maintenance agent is over.
+      maintenance.resolve("flow:", `Flow di jendela ${current.id} bisa dipakai: video baru saja berhasil dirender.`);
+      flowFailed = false;
       // Which Flow account paid, and the Flow project the clips are in, so the dashboard can link straight to them.
       const projectUrl = await flowTabs(current.cdpPort).then(tabs => tabs[0]?.tab?.url ?? null).catch(() => null);
       if (result && !Array.isArray(result)) result.billing = { ...(result.billing ?? {}), account: current.account ?? null, projectUrl };

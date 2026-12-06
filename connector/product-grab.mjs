@@ -49,10 +49,15 @@ export const GRAB = `(() => {
   const ids = [location.href, ...[...counts].sort((a, b) => b[1] - a[1]).map(x => x[0])].slice(0, 4);
   const top = innerHeight * 1.6;
   const images = [];
+  // Pictures over the page (a verification puzzle, a fixed header) are not the product's: anything inside an element
+  // that stays fixed on the screen, or that names a captcha, is left out.
+  const overlay = img => { for (let e = img.parentElement; e && e !== document.body; e = e.parentElement) {
+    if (/captcha|verify|secsdk/i.test((e.id || '') + ' ' + (typeof e.className === 'string' ? e.className : ''))) return true;
+    if (getComputedStyle(e).position === 'fixed') return true; } return false; };
   for (const img of document.querySelectorAll('img')) {
     const r = img.getBoundingClientRect(), src = img.currentSrc || img.src || img.getAttribute('data-src') || '';
     const ratio = r.width / Math.max(1, r.height);
-    if (/^https:/.test(src) && r.top + scrollY < top && r.width >= 56 && r.height >= 56 && ratio > 0.5 && ratio < 2 && !images.includes(src)) images.push(src);
+    if (/^https:/.test(src) && !/captcha|verify/i.test(src) && r.top + scrollY < top && r.width >= 56 && r.height >= 56 && ratio > 0.5 && ratio < 2 && !images.includes(src) && !overlay(img)) images.push(src);
   }
   const body = (document.body && document.body.innerText) || '';
   const lower = body.toLowerCase();
@@ -88,7 +93,7 @@ export function photoCandidates(page) {
   const add = value => {
     for (const item of [value].flat()) {
       const link = typeof item === "string" ? item : item && typeof item === "object" ? item.url ?? item.contentUrl : undefined;
-      if (typeof link === "string" && photoAllowed(link)) list.push(link);
+      if (typeof link === "string" && photoAllowed(link) && !/captcha|verify/i.test(link)) list.push(link);
     }
   };
   const products = [];
