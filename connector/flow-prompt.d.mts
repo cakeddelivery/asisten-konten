@@ -2,7 +2,7 @@
 export type CastMember = { name: string; label: string; subject: string; possessive: string; woman: string; person: string };
 export type Scene = {
   type: 'video'; model: string; aspect_ratio: '9:16'; resolution: '360p' | '720p'; duration: number; variants: number;
-  reference_images: string[]; technique: string; on_screen_text: boolean; prompt: string;
+  reference_images?: string[]; technique: string; on_screen_text: boolean; prompt: string;
 };
 export type Plan = {
   scenes: Scene[]; duration?: number; error?: 'invalid_duration'; plan: string; character: string; voice: string;
@@ -18,7 +18,7 @@ export type BriefInput = { title?: string; goal?: string; audience?: string; ton
   restrictions?: string; cta?: string; duration?: string | number; voice?: 'female' | 'male';
   direction?: { lines?: string[]; product_notes?: string }; kind?: string; seed?: string; category?: string;
   greeting?: string; commentAsk?: boolean;
-  product?: { name?: string; knowledge?: string; category?: string; look?: string; photo?: boolean }; productReference?: string };
+  product?: { name?: string; knowledge?: string; category?: string; look?: string; photo?: boolean }; productReference?: string; backgroundReference?: string; background?: boolean };
 export const indonesianRule: string;
 export const videoDurations: number[];
 export const minClipSeconds: number;
@@ -28,9 +28,10 @@ export const cast: Record<'female' | 'male', CastMember>;
 export function castFor(value: unknown): CastMember;
 export function flowCredits(seconds: number, resolution: '360p' | '720p'): number;
 export function colourLocks(look: string): string;
-export function criticalRules(look: string, extra?: string, wears?: string): string;
+export function criticalRules(look: string, extra?: string, wears?: string, characterImage?: boolean): string;
+export function referenceImages(input: { character?: string; productPhoto?: string; backgroundPhoto?: string }): string[];
 export function speechSeconds(line: string): number;
 export type Beat = { weight?: number; text: string; line?: string; sayFirst?: boolean };
 export function planVideo(beats: Beat[], seconds: number, maxClips?: number): { seconds: number; beats: { beat: Beat; seconds: number }[]; durations: number[] }[] | null;
 export function speechWindows(durations: number[], beats: Beat[]): SpeechWindow[];
-export function buildScenes(brief: BriefInput, options?: { duration?: number; resolution?: '360p' | '720p'; character?: string; voice?: 'female' | 'male'; look?: string; setting?: string }): Plan;
+export function buildScenes(brief: BriefInput, options?: { duration?: number; resolution?: '360p' | '720p'; character?: string; voice?: 'female' | 'male'; look?: string; setting?: string; characterAsset?: boolean }): Plan;

@@ -262,6 +262,17 @@ test('a product video whose product differs from its photo after the retake is h
   const photo = await productPhoto(new Request(origin + '/api/connector/product-photo?id=' + jobId, { headers: auth }));
   assert.equal(photo.status, 200);
   assert.equal(photo.headers.get('content-type'), 'image/png');
+  // No active background yet: the connector is not told to fetch one, and asking for it finds nothing.
+  assert.equal(briefForDraft(draftId)?.background, undefined);
+  assert.equal((await productPhoto(new Request(origin + '/api/connector/product-photo?kind=background&id=' + jobId, { headers: auth }))).status, 404);
+  // The profile's background (Background konten; the first one is active straight away) is Flow's place reference.
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
+  assert.ok('id' in addMedia('admin', { kind: 'background', profile: 'main', look: 'Ruang tamu minimalis, dinding krem, tanaman hijau', image: jpeg }));
+  assert.equal(briefForDraft(draftId)?.background, true, 'the connector is told to fetch the background photo');
+  const place = await productPhoto(new Request(origin + '/api/connector/product-photo?kind=background&id=' + jobId, { headers: auth }));
+  assert.equal(place.status, 200);
+  assert.equal(place.headers.get('content-type'), 'image/jpeg');
+  assert.deepEqual(Buffer.from(await place.arrayBuffer()), jpeg, 'the background photo, not the product photo');
 
   const bytes = Buffer.from(await clip(dir, 'p.mp4').arrayBuffer());
   let prompt = '';

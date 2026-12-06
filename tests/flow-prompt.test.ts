@@ -149,7 +149,7 @@ test('the voice follows the character: a female character is a woman who speaks 
   assert.equal(namedMan.character, 'AsKO Pilot Rani', 'the named Flow character is used');
   assert.equal(namedMan.voice, 'Laki-laki', 'but the voice is still the one chosen on the profile');
   assert.match(namedMan.scenes[0].prompt, /Voice: a man speaking Indonesian/);
-  assert.equal(namedMan.scenes[0].reference_images[0], 'asset:AsKO Pilot Rani');
+  assert.equal(namedMan.scenes[0].reference_images?.[0], 'asset:AsKO Pilot Rani');
 });
 
 test('the speaking pace follows the kind of product', () => {
@@ -358,4 +358,28 @@ test('clothing the presenter wears is revealed on the body, never turned over in
   assert.match(reveal?.visual ?? '', /Berputar pelan di tempat/);
   assert.match(plan.scenes.map(scene => scene.prompt).join(' '), /turns slowly on the spot so the whole Gamis Katun Diana she is wearing is seen/);
   assert.doesNotMatch(plan.scenes.map(scene => scene.prompt).join(' '), /turns Gamis Katun Diana over slowly/);
+});
+
+test('reference images: with the character asset the photos come after it; without it, the product photo is first and the face is never taken from a photo', () => {
+  const brief = { title: 'Gamis Jasmine', persona: 'SELLER', cta: 'Keranjang kuning', product: { name: 'Gamis Jasmine Dress Casual Rayon Premium', knowledge: 'Bahan rayon premium', photo: true },
+    productReference: '/refs/gamis.jpg', backgroundReference: '/refs/gamis-background.jpg' };
+  const withAsset = buildScenes(brief, { duration: 15, character: 'AsKO Pilot Rani' });
+  for (const scene of withAsset.scenes) {
+    assert.deepEqual(scene.reference_images, ['asset:AsKO Pilot Rani', '/refs/gamis.jpg', '/refs/gamis-background.jpg']);
+    assert.match(scene.prompt, /PRODUCT REFERENCE: the SECOND reference image/);
+    assert.match(scene.prompt, /LOCATION REFERENCE: the THIRD reference image is the real place/);
+    assert.match(scene.prompt, /Location: exactly the place in the location reference image\./, 'no written look of the place: the photo decides it');
+  }
+  const words = buildScenes({ ...brief, persona: 'SELLER' }, { duration: 15, characterAsset: false, look: 'Rambut hitam sebahu, kulit sawo matang, kemeja putih.', setting: 'Ruang tamu minimalis dengan dinding krem dan tanaman hijau' });
+  for (const scene of words.scenes) {
+    assert.deepEqual(scene.reference_images, ['/refs/gamis.jpg', '/refs/gamis-background.jpg']);
+    assert.match(scene.prompt, /PRODUCT REFERENCE: the FIRST reference image/);
+    assert.match(scene.prompt, /LOCATION REFERENCE: the SECOND reference image/);
+    assert.match(scene.prompt, /Location: Ruang tamu minimalis/, 'the written look of the place stays');
+    assert.match(scene.prompt, /No reference image shows the presenter/);
+    assert.doesNotMatch(scene.prompt, /the reference(?! image is)| reference outfit|as the reference/, 'no rule points at "the reference" for the presenter');
+  }
+  // No photo and no asset: no reference image at all, and no reference line.
+  const plain = buildScenes({ title: 'Kopi', persona: 'SELLER', cta: 'Keranjang kuning' }, { duration: 10, characterAsset: false });
+  assert.ok(plain.scenes.every(scene => scene.reference_images === undefined && !/REFERENCE/.test(scene.prompt)));
 });
