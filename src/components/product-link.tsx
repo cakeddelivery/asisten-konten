@@ -1,5 +1,6 @@
 'use client';
 import { useState } from 'react';
+import Link from 'next/link';
 import { Check, Link2 } from 'lucide-react';
 import { rupiah } from '@/lib/food';
 
@@ -8,7 +9,7 @@ export type LinkFound = { grab: string; name: string; description: string; price
 const messages: Record<string, string> = {
   not_shop_link: 'Tempel link produk dari TikTok Shop atau Tokopedia (misalnya https://vt.tokopedia.com/t/… dari tombol Bagikan).',
   no_connector: 'Connector (Chrome di VPS/PC) sedang tidak tersambung, dan halaman produk tidak bisa dibuka dari server Asiko. Nyalakan connector, lalu coba lagi.',
-  captcha: 'Halaman produk meminta verifikasi (captcha) di Chrome connector. Buka Layar connector, selesaikan verifikasinya, lalu coba lagi.',
+  captcha: 'Tokopedia/TikTok meminta verifikasi (puzzle/captcha) sebelum menampilkan produk. Tab-nya dibiarkan terbuka di Chrome connector: buka Layar connector, pilih tab Tokopedia/TikTok di atas gambar layar, selesaikan verifikasinya, tekan Selesai, lalu tekan Ambil info lagi.',
   not_product: 'Halaman ini tidak terbaca sebagai halaman produk. Pastikan link-nya membuka satu produk (bukan halaman toko atau etalase).',
   not_read: 'Halaman produk belum bisa dibaca. Coba lagi sebentar lagi, atau isi produk secara manual di bawah.',
   expired: 'Hasil pembacaan sudah kedaluwarsa. Tempel link-nya lagi.',
@@ -21,19 +22,20 @@ export function ProductLink({ onFound }: { onFound: (found: LinkFound) => void }
   const [link, setLink] = useState('');
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  const [code, setCode] = useState('');
   async function read() {
-    setError(''); setBusy('Membuka halaman produk…');
+    setError(''); setCode(''); setBusy('Membuka halaman produk…');
     try {
       const start = await fetch('/api/catalog/grab', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ link }) });
       const started = await start.json().catch(() => ({})) as { grab?: string; code?: string };
-      if (!start.ok || !started.grab) throw Error(messages[started.code ?? ''] ?? messages.not_read);
+      if (!start.ok || !started.grab) { setCode(started.code ?? ''); throw Error(messages[started.code ?? ''] ?? messages.not_read); }
       const until = Date.now() + 180_000;
       for (let round = 0; Date.now() < until; round++) {
         await sleep(2000);
         if (round === 5) setBusy('Membaca nama, deskripsi, dan foto produk… (bisa sampai 1 menit)');
         const answer = await fetch('/api/catalog/grab?grab=' + encodeURIComponent(started.grab), { cache: 'no-store' }).then(r => r.json()).catch(() => undefined) as (LinkFound & { state?: string; code?: string }) | undefined;
         if (!answer || answer.state === 'reading') continue;
-        if (answer.state === 'failed' || answer.code) throw Error(messages[answer.code ?? ''] ?? messages.not_read);
+        if (answer.state === 'failed' || answer.code) { setCode(answer.code ?? ''); throw Error(messages[answer.code ?? ''] ?? messages.not_read); }
         onFound({ ...answer, grab: started.grab });
         setLink('');
         return;
@@ -53,7 +55,8 @@ export function ProductLink({ onFound }: { onFound: (found: LinkFound) => void }
     </label>
     <span className="compact-help">Asiko membuka link itu di Chrome connector, lalu mengisi nama, deskripsi dari penjual, ID produk, dan fotonya. Periksa dulu hasilnya sebelum disimpan.</span>
     {busy && <p className="compact-help" role="status">{busy}</p>}
-    {error && <p className="work-notice" role="alert">{error}</p>}
+    {error && <div className="work-notice product-link-error" role="alert"><p>{error}</p>
+      {['captcha', 'no_connector'].includes(code) && <Link className="btn btn-dark btn-small" href="/dashboard/layar">Buka Layar connector</Link>}</div>}
   </div>;
 }
 

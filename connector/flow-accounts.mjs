@@ -224,9 +224,21 @@ const flowUrl = authUser => 'https://flow.google.com' + (authUser ? `/u/${authUs
 // switch landed there. An account with projects has its first one opened; an account without one gets a new
 // project (creating a project is free: nothing is generated here). Returns true once the tab is in the account's
 // own project, with the "What's new" dialog dismissed.
-export async function openFirstProject(port, authUser, { create = true } = {}) {
+// What the last call did, in words, for the maintenance report: where the tab was, which project it tried and
+// where the tab ended up (Flow may send a project address back to the home page).
+export const lastOpen = { steps: [] };
+const short = url => String(url ?? '').replace(/^https:\/\//, '').replace(/[?#].*$/, '').replace(/\/project\/([0-9a-f]{8})[0-9a-f-]+/i, '/project/$1…');
+export async function openFirstProject(port, authUser, options = {}) {
+  lastOpen.steps = [];
+  const done = await openProject(port, authUser, options).catch(error => { lastOpen.steps.push('error ' + String(error?.message ?? error).slice(0, 40)); return false; });
+  const end = (await flowTabs(port).catch(() => []))[0]?.tab.url;
+  lastOpen.steps.push((done ? 'ok di ' : 'berakhir di ') + (end ? short(end) : 'tanpa tab Flow'));
+  return done;
+}
+async function openProject(port, authUser, { create = true } = {}) {
   const first = (await flowTabs(port))[0];
-  if (!first) return false;
+  if (!first) { lastOpen.steps.push('tidak ada tab Flow'); return false; }
+  lastOpen.steps.push('dari ' + short(first.tab.url));
   // The account number of the address (u/0 is written without a number), so the project is opened FOR that account
   // and never for the window's default one.
   const account = Number.isInteger(authUser) ? authUser : first.authUser ?? 0;
@@ -259,13 +271,15 @@ export async function openFirstProject(port, authUser, { create = true } = {}) {
     // A project link is written "/project/<id>" (and "/u/N/project/<id>" for the other accounts). The account's own
     // number is always put in, so the project opens under the account that was switched to.
     const projectId = /\/project\/([0-9a-f-]{36})/i.exec(href)?.[1];
-    if (!projectId) return false;
+    if (!projectId) { lastOpen.steps.push('link proyek tidak terbaca'); return false; }
     const url = `https://flow.google.com/u/${account}/project/${projectId}`;
+    lastOpen.steps.push('buka ' + short(url));
     await onTab(first.tab, cdp => cdp.call('Page.navigate', { url })).catch(() => {});
   } else {
     // No project yet for this account: create one (not while only reading balances).
-    if (!create) return false;
-    if (!(await onTab(first.tab, cdp => cdp.eval(NEW_PROJECT)).catch(() => false))) return false;
+    if (!create) { lastOpen.steps.push('belum ada proyek'); return false; }
+    if (!(await onTab(first.tab, cdp => cdp.eval(NEW_PROJECT)).catch(() => false))) { lastOpen.steps.push('tombol New project tidak ada'); return false; }
+    lastOpen.steps.push('buat proyek baru');
     await sleep(1500);
   }
   for (let i = 0; i < 30; i++) {

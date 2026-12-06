@@ -18,7 +18,7 @@ import { createGeminiRelay } from "./gemini-relay.mjs";
 import { createProductGrab } from "./product-grab.mjs";
 // Several Google accounts live in ONE Chrome window (the user signs in to each of them once); this module moves
 // the window from account to account, so a few windows can serve many accounts.
-import { authUserOf, closeGateTabs, closeOverlays, discoverAccounts, flowTabs, openFirstProject, readActiveAccount, signInPending, switchAccount } from "./flow-accounts.mjs";
+import { authUserOf, closeGateTabs, closeOverlays, discoverAccounts, flowTabs, lastOpen, openFirstProject, readActiveAccount, signInPending, switchAccount } from "./flow-accounts.mjs";
 import { connectorHome, chromePath, stopChrome } from "./platform.mjs";
 
 const port = Number(process.env.ASKO_CONNECTOR_PORT || 8787);
@@ -463,7 +463,7 @@ async function waitAnswer(port, ms = 45_000) { for (const until = Date.now() + m
 const serverAuth = () => String(screenSettings.password ?? "").startsWith("asikoc_") ? "Bearer " + screenSettings.password : "Basic " + Buffer.from("owner:" + (screenSettings.password ?? "")).toString("base64");
 // Only the Linux service updates itself: systemd starts the new version after the old one exits.
 const autoUpdate = process.platform === "linux" && !!process.env.INVOCATION_ID && process.env.ASKO_AUTO_UPDATE !== "0";
-let lastTikTokProbe = 0, lastFlowCheck = 0;
+let lastTikTokProbe = 0, lastFlowCheck = 0, flowFailed = false;
 // Steps of a TikTok post as the owner knows them.
 const STEP_NAMES = { open: "halaman TikTok Studio", upload: "kolom unggah video", processing: "tanda video selesai diproses", caption: "kolom caption",
   privacy: "pilihan siapa yang bisa menonton", privacy_option: "pilihan siapa yang bisa menonton", add_link: "tombol Add link (keranjang kuning)",
@@ -526,7 +526,8 @@ const maintenanceChecks = [
   } },
   { id: "flow", label: "Google Flow", run: async trigger => {
     if (!renderer.settings.pilot) return null;
-    if (!trigger.includes("flow") && Date.now() - lastFlowCheck < 3 * 3600_000) return null;
+    // While Flow failed, it is checked again at every run (30 minutes), so a fixed window shows as fixed soon.
+    if (!trigger.includes("flow") && !flowFailed && Date.now() - lastFlowCheck < 3 * 3600_000) return null;
     lastFlowCheck = Date.now();
     const out = [];
     for (const p of profiles.filter(item => typeof item.cdpPort === "number" && item.status !== "DISCONNECTED")) {
@@ -555,13 +556,15 @@ const maintenanceChecks = [
       } else if (!seen.ok && seen.code === "flow_not_ready") {
         // What Flow showed, so the owner (and the developer) know which part is missing.
         const tab = (await flowTabs(p.cdpPort).catch(() => []))[0]?.tab.url ?? "tidak ada tab Flow";
+        const trace = opened === undefined ? "" : ` Langkah: ${lastOpen.steps.join(" → ").slice(0, 160)}.`;
         const why = seen.signedIn === false ? "Flow tidak membaca akun Google yang login"
           : seen.inProject === false ? (opened ? "proyek Flow sudah dibuka tapi Flow belum menganggapnya siap" : "proyek Flow tidak bisa dibuka") : "Flow belum siap";
-        out.push({ id, state: "failed", note: `Flow di jendela ${p.id} belum bisa dipakai: ${why} (tab: ${String(tab).replace(/^https:\/\//, "").slice(0, 70)}). Buka Lihat layar → Flow: pastikan akun Google masih login dan sebuah proyek terbuka.` });
+        out.push({ id, state: "failed", note: `Flow di jendela ${p.id} belum bisa dipakai: ${why} (tab: ${String(tab).replace(/^https:\/\//, "").slice(0, 70)}). Buka Lihat layar → Flow: pastikan akun Google masih login dan sebuah proyek terbuka.${trace}` });
       }
       else if (!seen.ok) out.push({ id, state: "failed", note: `Flow di jendela ${p.id} belum bisa dipakai (${seen.code}).` });
       else out.push({ id, state: "ok", note: `Flow di jendela ${p.id} siap${Number.isFinite(seen.credits) ? ` (${seen.credits} kredit)` : ""}.` });
     }
+    flowFailed = out.some(item => item.state === "failed");
     return out;
   } },
   { id: "disk", label: "Ruang disk connector", run: async () => {
