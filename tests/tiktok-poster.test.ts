@@ -6,7 +6,7 @@ type Spec = { xpath?: string; css?: string; text?: string };
 const names = new Map<unknown, string>(Object.entries(SELECTORS).map(([name, specs]) => [specs, name]));
 
 // A TikTok Studio upload page as the posting steps see it: what is on screen, what was typed, what was clicked.
-function studio(options: { aiLabel?: 'off' | 'missing'; absent?: string[]; processedAfter?: number; loginPage?: boolean; mentionBox?: boolean; productRows?: number; titleLength?: number } = {}) {
+function studio(options: { aiLabel?: 'off' | 'missing'; absent?: string[]; processedAfter?: number; loginPage?: boolean; mentionBox?: boolean; productRows?: number; titleLength?: number; dropKeysAfter?: number; noPaste?: boolean } = {}) {
   let clock = 0;
   let typed = '';
   let caption = '';
@@ -44,7 +44,9 @@ function studio(options: { aiLabel?: 'off' | 'missing'; absent?: string[]; proce
     async clickAt() { clicks.push(last); if (last === 'aiLabelTurnOn') aiOn = true; },
     async press(key: string) { keys.push(key); if (key === 'Backspace' && selected) { typed = ''; selected = false; } if (key === 'Enter') typed += '\n'; },
     async selectAll() { selected = true; },
-    async typeChar(ch: string) { typed += ch; },
+    // dropKeysAfter: keys typed one by one stop arriving after that many letters (the focus moved away).
+    async typeChar(ch: string) { if (options.dropKeysAfter === undefined || typed.length < options.dropKeysAfter) typed += ch; },
+    async insertText(text: string) { if (!options.noPaste) typed += text; },
     async setFile(_specs: Spec[], path: string) { files.push(path); return true; },
     async screenshot() { return Buffer.alloc(0); },
     url: async () => clock > 0 ? 'https://www.tiktok.com/tiktokstudio/content' : 'https://www.tiktok.com/tiktokstudio/upload',
@@ -359,4 +361,19 @@ test('every step that can adapt names what it looks for and how its label is che
   // The Post button is matched exactly: "Discard", "Save draft" or "Post now?" never pass.
   assert.ok(!(ADAPT.post as { loose?: boolean }).loose);
   assert.ok(ADAPT.product_next.dialog && ADAPT.product_add.dialog);
+});
+
+test('a long caption that loses letters while typed key by key is put in again line by line, and checked', async () => {
+  const run = studio({ dropKeysAfter: 20 });
+  await runPost(run.page, { videoPath: '/tmp/v.mp4', caption: CAPTION, privacy: 'public' });
+  assert.equal(run.caption().replace(/\s+$/, ''), CAPTION, 'the whole caption, with its line breaks');
+  assert.equal(run.clicks.filter(name => name === 'caption').length, 2, 'the caption box is clicked again for the second try');
+  assert.equal(run.clicks.at(-1), 'post');
+});
+
+test('a caption that still does not arrive stops the post before Post, says how much arrived, and may be tried again', async () => {
+  const run = studio({ dropKeysAfter: 5, noPaste: true });
+  await assert.rejects(runPost(run.page, { videoPath: '/tmp/v.mp4', caption: CAPTION }),
+    (error: unknown) => error instanceof PostError && error.code === 'caption_not_set' && error.retry && /caption terbaca \d+ dari \d+ huruf/.test(String((error as PostError & { detail?: string }).detail)));
+  assert.ok(!run.clicks.includes('post'));
 });
