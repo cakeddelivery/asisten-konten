@@ -176,6 +176,20 @@ export function recordConnectorStatus(status: unknown, now = Date.now()) {
   });
 }
 type Report = { profiles?: Record<string, unknown>[]; worker?: { running?: boolean; configured?: boolean; renderer?: boolean; busy?: boolean; lastError?: string | null; handled?: number; failed?: number } } & Record<string, unknown>;
+// Every machine's last report, fresh or stale, for per-machine status views: a dead connector must stay visible
+// as dead instead of being hidden by another machine that is still reporting.
+export function readConnectorMachineStatuses(now = Date.now()) {
+  const rows = dbWork(db => {
+    db.exec('CREATE TABLE IF NOT EXISTS connector_machine_status(machine TEXT PRIMARY KEY, payload TEXT NOT NULL, reported_at INTEGER NOT NULL)');
+    return db.prepare('SELECT machine, payload, reported_at FROM connector_machine_status ORDER BY reported_at DESC').all() as { machine: string; payload: string; reported_at: number }[];
+  });
+  return rows.map(row => {
+    let report: Report = {};
+    try { report = JSON.parse(row.payload) as Report; } catch { /* a damaged report shows as an empty, stale machine */ }
+    return { machine: row.machine, reportedAt: row.reported_at, fresh: now - row.reported_at <= CONNECTOR_REPORT_FRESH_MS,
+      profiles: report.profiles ?? [], worker: report.worker };
+  });
+}
 // Every machine that reported within the freshness window, merged into one view: online when any machine is, busy
 // when any machine renders, and every machine's Flow windows listed (each labelled with its machine).
 export function readConnectorStatus(now = Date.now()) {
