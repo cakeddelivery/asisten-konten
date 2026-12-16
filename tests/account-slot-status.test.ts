@@ -12,7 +12,7 @@ const slot = (over: Partial<AccountSlot>): AccountSlot => ({
 const report = (over: Record<string, unknown> = {}) => ({
   machine: 'VM-18-187-ubuntu', reportedAt: Date.parse(now), fresh: true,
   profiles: [{ id: 'sesi-a', account: 'a@example.com', credits: 42,
-    accounts: [{ account: 'a@example.com', credits: 42 }, { account: 'b@example.com', credits: null }] }],
+    accounts: [{ account: 'a@example.com', credits: 42, creditsReadAt: now }, { account: 'b@example.com', credits: null }] }],
   worker: { renderer: true, busy: false }, ...over,
 });
 
@@ -20,7 +20,7 @@ test('combined status: live Flow credits win, unreadable and missing accounts ar
   const view = combinedSlotStatus({
     slots: [slot({}), slot({ id: 'slot:2', label: 'Flow cadangan', accountRef: 'b@example.com', active: false }),
       slot({ id: 'slot:3', label: 'Flow hilang', accountRef: 'c@example.com', active: false })],
-    planId: 'PRO', reports: [report()],
+    planId: 'PRO', reports: [report()], now: Date.parse(now),
   });
   assert.equal(view.slots[0].status, 'siap');
   assert.equal(view.slots[0].credits, 42);
@@ -44,7 +44,7 @@ test('empty slot needs login; TikTok status follows the known account', () => {
   const view = combinedSlotStatus({
     slots: [slot({ accountRef: undefined, credits: undefined }),
       slot({ id: 'slot:t', platform: 'tiktok', label: 'TikTok toko', accountRef: 'open-1', credits: undefined })],
-    planId: 'BASIC', reports: [report()],
+    planId: 'BASIC', reports: [report()], now: Date.parse(now),
     tiktokAccounts: [{ openId: 'open-1', username: 'toko', status: 'expired' }],
   });
   assert.equal(view.slots[0].status, 'perlu_login');
@@ -56,7 +56,7 @@ test('create/patch enforce plan limits, one active, and Flow-only fallback', () 
   const created = createEmptySlot([], { platform: 'flow', label: 'Flow utama', businessProfileId: 'main' }, 'FREE', 'slot:new', now);
   assert.equal(created.ok, true);
   if (!created.ok) return;
-  assert.equal(created.slots[0].active, true);
+  assert.equal(created.slots[0].active, false, 'empty slot never auto-activates without a bound account');
   assert.deepEqual(createEmptySlot(created.slots, { platform: 'flow', label: 'Lagi', businessProfileId: 'main' }, 'FREE', 'slot:2', now),
     { ok: false, code: 'slot_limit' });
   const patched = patchSlot([slot({}), slot({ id: 'slot:2', accountRef: 'b@example.com', active: false })],
@@ -75,20 +75,25 @@ test('request bodies refuse cookie/session/token fields', () => {
   assert.equal(patchSlotBody.safeParse({ id: 'slot:1' }).success, false);
 });
 
-test('zero and low Flow balances are never siap; live read time comes from the report', () => {
+test('zero and low Flow balances are never siap; live read time is when the balance was read', () => {
   const reportedAt = Date.parse('2026-12-16T05:00:00.000Z');
   const view = combinedSlotStatus({
     slots: [slot({ credits: 999, creditsReadAt: now }),
       slot({ id: 'slot:2', accountRef: 'b@example.com', active: false }),
       slot({ id: 'slot:3', accountRef: 'c@example.com', active: false })],
     planId: 'BUSINESS',
-    reports: [{ machine: 'VM-1', reportedAt, fresh: true, screen: true, profiles: [{ id: 'sesi-a', status: 'READY', account: 'a@example.com',
-      accounts: [{ account: 'a@example.com', credits: 0 }, { account: 'b@example.com', credits: 10 }, { account: 'c@example.com', credits: 24 }] }] }],
+    now: reportedAt,
+    reports: [{ machine: 'VM-1', reportedAt, fresh: true, screen: true,
+      worker: { renderer: true, busy: false },
+      profiles: [{ id: 'sesi-a', status: 'READY', account: 'a@example.com',
+      accounts: [{ account: 'a@example.com', credits: 0, creditsReadAt: new Date(reportedAt).toISOString() },
+        { account: 'b@example.com', credits: 10, creditsReadAt: new Date(reportedAt).toISOString() },
+        { account: 'c@example.com', credits: 24, creditsReadAt: new Date(reportedAt).toISOString() }] }] }],
   });
   assert.equal(view.slots[0].status, 'saldo_habis');
   assert.equal(view.slots[0].credits, 0);
   assert.equal(view.slots[0].creditsReadAt, '2026-12-16T05:00:00.000Z',
-    'live balance is paired with the report time, not the stored read time');
+    'live balance is paired with when it was read, not the stored read time');
   assert.equal(view.slots[1].status, 'saldo_menipis');
   assert.equal(view.slots[2].status, 'siap', 'one full clip of credits is ready');
   assert.equal(view.machines[0].screen, true);
@@ -97,7 +102,7 @@ test('zero and low Flow balances are never siap; live read time comes from the r
 test('unreadable credits stay null live; problem codes are translated, never raw', () => {
   const view = combinedSlotStatus({
     slots: [slot({}), slot({ id: 'slot:2', accountRef: 'b@example.com', active: false })],
-    planId: 'PRO',
+    planId: 'PRO', now: Date.parse(now),
     reports: [{ machine: 'VM-1', reportedAt: Date.parse(now), fresh: true, profiles: [{ id: 'sesi-a', status: 'READY', account: 'a@example.com',
       accounts: [{ account: 'a@example.com', credits: null }, { account: 'b@example.com', credits: 90, gate: 'AGE_RESTRICTED' }] }] }],
   });
@@ -112,12 +117,16 @@ test('unreadable credits stay null live; problem codes are translated, never raw
 
 test('same account on several machines: fresh report wins over a stale first report', () => {
   const view = combinedSlotStatus({
-    slots: [slot({})], planId: 'FREE',
+    slots: [slot({})], planId: 'FREE', now: Date.parse(now),
     reports: [
       { machine: 'VM-lama', reportedAt: Date.parse(now) - 3_600_000, fresh: false,
-        profiles: [{ id: 'sesi-a', account: 'a@example.com', credits: 5 }] },
+        profiles: [{ id: 'sesi-a', account: 'a@example.com', credits: 5,
+          accounts: [{ account: 'a@example.com', credits: 5,
+            creditsReadAt: new Date(Date.parse(now) - 3_600_000).toISOString() }] }] },
       { machine: 'VM-baru', reportedAt: Date.parse(now), fresh: true,
-        profiles: [{ id: 'sesi-b', account: 'a@example.com', credits: 80 }] },
+        worker: { renderer: true, busy: false },
+        profiles: [{ id: 'sesi-b', account: 'a@example.com', credits: 80,
+          accounts: [{ account: 'a@example.com', credits: 80, creditsReadAt: now }] }] },
     ],
   });
   assert.equal(view.slots[0].status, 'siap');
@@ -129,7 +138,7 @@ test('TikTok connected without publish permission is not siap and cannot bind', 
   const accounts = [{ openId: 'open-1', username: 'toko', status: 'connected' as const, canPublish: false }];
   const view = combinedSlotStatus({
     slots: [slot({ id: 'slot:t', platform: 'tiktok', accountRef: 'open-1', credits: undefined })],
-    planId: 'BASIC', reports: [report()], tiktokAccounts: accounts,
+    planId: 'BASIC', reports: [report()], now: Date.parse(now), tiktokAccounts: accounts,
   });
   assert.equal(view.slots[0].status, 'tidak_bisa_posting');
   assert.equal(view.liveTikTokAccounts[0].canPublish, false);

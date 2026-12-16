@@ -10,6 +10,7 @@ import { workspaceSchema, type productionProfile } from './workspace-data';
 import { activeTikTokAccountId, tiktokAccountIds } from './tiktok';
 import { browserAccount, browserUsername, isBrowserAccount } from './browser-tiktok';
 import { activeProfileId, profilesOf } from './profiles';
+import { activeTikTokSlotAccount, resolveTikTokDeliverTarget } from './account-slots';
 import { shopIdFrom } from './catalog';
 import { productShopId } from './shop-link';
 
@@ -77,6 +78,34 @@ export function retryAt(jobs: (JobLite & { finishedAt?: number | null })[], draf
 const holder = globalThis as typeof globalThis & { __asikoScheduler?: { lastRun: number | null; error: string | null } };
 export const schedulerState = holder.__asikoScheduler ??= { lastRun: null, error: null };
 
+/**
+ * The TikTok account a draft is produced for: its business profile's
+ * ACTIVE TikTok slot when one is stored (the account deliver will post
+ * to), else the account the draft was made for. New drafts therefore
+ * follow the slot, not a stale draft/global account.
+ */
+export function draftTikTokAccountId(
+  data: { accountSlots?: Parameters<typeof activeTikTokSlotAccount>[0];
+    accountSlotTombstones?: readonly string[];
+    profiles?: { id: string }[]; [key: string]: unknown },
+  draft: { profileId?: string; tiktokAccountId?: string },
+  globalAccountRef: string | undefined = activeTikTokAccountId(),
+): string | undefined {
+  // The same resolution deliver uses, global account included: a revoked
+  // or held slot/target resolves to no account at all, never to the
+  // draft's stale account, so the scheduler cannot burn a render deliver
+  // would refuse to post.
+  const target = resolveTikTokDeliverTarget({
+    accountSlots: data.accountSlots,
+    accountSlotTombstones: data.accountSlotTombstones,
+    businessProfileId: draft.profileId ?? 'main',
+    businessProfileIds: (data.profiles ?? []).map(profile => profile.id),
+    draftAccountRef: draft.tiktokAccountId,
+    globalAccountRef,
+  });
+  return target.ok ? target.accountRef : undefined;
+}
+
 export function autoEnqueueScheduledDrafts(now = Date.now()) {
   schedulerState.lastRun = now;
   const data = readWorkspace();
@@ -93,9 +122,33 @@ export function autoEnqueueScheduledDrafts(now = Date.now()) {
   const taken = data.drafts.flatMap(draft => draft.scheduledAt ? [draft.scheduledAt] : []);
   let created = 0;
   for (const draft of data.drafts) {
-    const profile = draft.tiktokAccountId
-      ? profiles.find(item => item.accountId === draft.tiktokAccountId && item.enabled)
-      : profiles.find(item => item.enabled);
+    // A revoked TikTok slot/target: no render is queued at all. Deliver
+    // would refuse the finished video, so rendering it only burns credits.
+    const target = resolveTikTokDeliverTarget({
+      accountSlots: data.accountSlots,
+      accountSlotTombstones: data.accountSlotTombstones,
+      businessProfileId: draft.profileId ?? 'main',
+      businessProfileIds: (data.profiles ?? []).map(profile => profile.id),
+      draftAccountRef: draft.tiktokAccountId,
+      // The global account is part of the target: a draft without its own
+      // account whose global account was revoked (or whose profile slot
+      // is held) must not burn a render deliver would refuse.
+      globalAccountRef: activeTikTokAccountId(),
+    });
+    if (!target.ok) continue;
+    // No posting account at all (no slot, no draft account, no global):
+    // rendering now only burns credits for a video with nowhere to post.
+    if (!target.accountRef) continue;
+    // Production settings follow the resolved posting account only. The
+    // draft's old account settings are never a fallback for duration/
+    // resolution when the slot account has none: rendering at the old
+    // account's quality for the slot account would spend against a
+    // profile the user stopped choosing. No settings for the target
+    // account means no render is queued until they exist.
+    const accountId = draftTikTokAccountId(data, draft);
+    const profile = accountId
+      ? profiles.find(item => item.accountId === accountId && item.enabled)
+      : undefined;
     if (!profile) continue;
     if (!draft.scheduledAt) continue;
     if (queued.has(draft.id)) continue;
@@ -253,7 +306,10 @@ export async function shoppablePlan(draftId: string, connected: string[], fetche
   const data = readWorkspace();
   const draft = data?.drafts.find(item => item.id === draftId);
   if (!data || !draft?.product) return undefined;
-  const profile = (data.productionProfiles ?? []).find(item => item.accountId === draft.tiktokAccountId);
+  // The production profile of the account the video will actually post
+  // to (the active TikTok slot), not the account the draft was made for.
+  const accountId = draftTikTokAccountId(data, draft);
+  const profile = (data.productionProfiles ?? []).find(item => item.accountId === accountId);
   if (!profile?.shopAnchor) return undefined;
   if (!profile.shopCreatorId || !connected.includes(profile.shopCreatorId)) return { hold: 'shop_creator_disconnected' };
   const product = liveProduct(data, draft)!;
@@ -309,7 +365,11 @@ function rescheduleDraft(draftId: string, scheduledAt: string) {
 export async function browserPostPlan(draftId: string | null | undefined, fetcher?: typeof fetch) {
   const data = readWorkspace();
   const draft = draftId ? data?.drafts.find(item => item.id === draftId) : undefined;
-  const profile = (data?.productionProfiles ?? []).find(item => item.accountId === draft?.tiktokAccountId);
+  // Privacy/yellow-cart settings follow the posting account deliver
+  // resolved (the business profile's active TikTok slot), so a draft made
+  // for another account does not post with that account's privacy/cart.
+  const accountId = data && draft ? draftTikTokAccountId(data, draft) : undefined;
+  const profile = (data?.productionProfiles ?? []).find(item => item.accountId === accountId);
   // The ID is taken from the product's link (or the page its share link opens) when it was not typed in.
   const current = profile?.shopAnchor ? liveProduct(data, draft) : undefined;
   const productId = current ? await productShopId(current, fetcher) : '';
@@ -332,7 +392,21 @@ export function postingStatus(profileId?: string, now = Date.now()): PostingStat
   const id = profileId ?? activeProfileId(data);
   const profile = profilesOf(data).find(item => item.id === id);
   const latest = data.drafts.filter(draft => (draft.profileId ?? 'main') === id && draft.tiktokAccountId).sort((a, b) => Date.parse(b.scheduledAt ?? '') - Date.parse(a.scheduledAt ?? ''))[0];
-  const accountId = profile?.tiktokAccountId ?? latest?.tiktokAccountId ?? activeTikTokAccountId();
+  // A new draft for this profile follows its ACTIVE TikTok slot (the same
+  // account deliver will post to), ahead of the profile link, the newest
+  // draft's account, and the global active account.
+  const heldTarget = resolveTikTokDeliverTarget({
+    accountSlots: data.accountSlots,
+    accountSlotTombstones: data.accountSlotTombstones,
+    businessProfileId: id,
+    businessProfileIds: (data.profiles ?? []).map(profile => profile.id),
+    draftAccountRef: profile?.tiktokAccountId ?? latest?.tiktokAccountId,
+    globalAccountRef: activeTikTokAccountId() });
+  if (!heldTarget.ok) return { ready: false, via: 'none',
+    text: heldTarget.code === 'tiktok_slot_revoked'
+      ? 'Akun TikTok profil ini sudah dicabut, jadi posting berhenti. Aktifkan slot TikTok lain di Akun Terhubung, atau pilih kembali akun lama secara eksplisit di sana.'
+      : 'Belum ada slot TikTok aktif untuk profil ini, jadi posting berhenti dan tidak dialihkan ke akun lama. Aktifkan slot TikTok di Akun Terhubung, atau pilih kembali akun lama secara eksplisit di sana.' };
+  const accountId = heldTarget.accountRef;
   if (!accountId) return { ready: false, via: 'none', text: 'Belum ada akun TikTok. Buka “Lihat layar”, login TikTok di jendela Chrome connector, lalu tunggu sebentar sampai akunnya terdeteksi.' };
   if (isBrowserAccount(accountId)) {
     const username = browserUsername(accountId);

@@ -33,7 +33,9 @@ export const SELECTORS = Object.freeze({
   gotIt: [{ text: "Got it" }, { text: "Mengerti" }],
   splitWindowNotNow: [{ xpath: "//button[./div[text()='Not now']]" }, { text: "Not now" }, { text: "Lain kali" }],
   cookieBanner: [{ css: "tiktok-cookie-banner div.button-wrapper button" }],
-  caption: [{ css: '[data-e2e="caption_container"] [contenteditable="true"]' }, { xpath: "//div[@contenteditable='true']" }],
+  // Only the caption container itself: a generic first-contenteditable
+  // fallback can type into / verify some other field as the caption.
+  caption: [{ css: '[data-e2e="caption_container"] [contenteditable="true"]' }],
   mentionBox: [{ xpath: "//div[contains(@class, 'mention-list-popover')]" }],
   visibility: [{ xpath: "//div[@data-e2e='video_visibility_container']//button[@role='combobox']" }, { xpath: "//div[contains(@class,'tiktok-select-selector')]" }],
   addLink: [{ xpath: "//div[@data-e2e='anchor_container']//button[contains(@class, 'Button__root') and contains(., 'Add')]" },
@@ -343,16 +345,94 @@ async function guard(page, step) {
   if (await page.evaluate(CHECK_CAPTCHA).catch(() => false)) throw new PostError("captcha", { step });
 }
 
-export const READ_CAPTION = `(() => { const e = document.querySelector('[data-e2e="caption_container"] [contenteditable="true"]') || document.querySelector('[contenteditable="true"]'); return e ? e.innerText : ''; })()`;
+export const READ_CAPTION = `(() => { const e = document.querySelector('[data-e2e="caption_container"] [contenteditable="true"]'); return e ? e.innerText : ''; })()`;
 // Types the caption into the editor and checks that it arrived. A long caption typed key by key can lose letters
 // (TikTok moves the focus while it finishes the upload, seen 2026-12-06 with a 500-letter caption): then the box is
 // cleared and the caption is put in line by line at once, and checked again.
+// How much of the caption must be readable in the editor before Post:
+// content, not just length. Grapheme length within 90%..105% (a family
+// emoji or combining accent counts once), at least 90% of the wanted
+// words present, every hashtag/mention present, and word order mostly
+// preserved (LCS >= 85%) — a wrong text of the same length, a missing
+// hashtag/CTA, or a rearranged caption must be retyped, never posted.
+export const captionCharCount = value => {
+  const text = String(value ?? "").replace(/\s+/g, "");
+  try {
+    return [...new Intl.Segmenter("id", { granularity: "grapheme" }).segment(text)].length;
+  } catch { return [...text].length; }
+};
+const captionWords = text => String(text ?? "").toLowerCase()
+  .normalize("NFC").match(/#[\p{L}\p{N}_]+|@[\p{L}\p{N}._]+|[\p{L}\p{N}]+/gu) ?? [];
+// Words that decide the caption's meaning: negation, prices/numbers
+// (digits and spelled-out), and the call to action. Losing "tidak" or
+// changing 15000 to 99000 must fail even inside the 90% word tolerance.
+const CAPTION_MANDATORY = new Set([
+  "tidak", "bukan", "jangan", "belum", "tanpa", "nggak", "ngga", "gak",
+  "enggak", "ndak", "ora", "mboten", "no", "not", "never",
+  "satu", "dua", "tiga", "empat", "lima", "enam", "tujuh", "delapan",
+  "sembilan", "sepuluh", "sebelas", "belas", "puluh", "ratus", "seratus",
+  "ribu", "seribu", "juta", "sejuta", "miliar", "rp", "rupiah", "gratis",
+  "beli", "order", "pesan", "checkout", "klik", "keranjang", "promo",
+  "diskon", "sale",
+]);
+const captionMandatory = words => {
+  const counts = new Map();
+  for (const word of words) {
+    if (CAPTION_MANDATORY.has(word) || /\d/.test(word))
+      counts.set(word, (counts.get(word) ?? 0) + 1);
+  }
+  return counts;
+};
+export function captionMatches(gotText, wantText) {
+  const want = captionCharCount(wantText);
+  const got = captionCharCount(gotText);
+  if (!want) return got === 0;
+  if (got < Math.ceil(want * 0.9) ||
+      got > want + Math.max(5, Math.ceil(want * 0.05))) return false;
+  const wantWords = captionWords(wantText);
+  const gotWords = captionWords(gotText);
+  const wantMandatory = captionMandatory(wantWords);
+  const gotMandatory = captionMandatory(gotWords);
+  if (wantMandatory.size !== gotMandatory.size) return false;
+  for (const [word, count] of wantMandatory)
+    if (gotMandatory.get(word) !== count) return false;
+  if (!wantWords.length) return true;
+  const counts = new Map();
+  for (const word of gotWords) counts.set(word, (counts.get(word) ?? 0) + 1);
+  let present = 0;
+  for (const word of wantWords) {
+    const left = counts.get(word) ?? 0;
+    if (left > 0) { present++; counts.set(word, left - 1); }
+    else if (word.startsWith("#") || word.startsWith("@")) return false;
+  }
+  if (present / wantWords.length < 0.9) return false;
+  const a = wantWords.slice(0, 400), b = gotWords.slice(0, 400);
+  let previous = new Array(b.length + 1).fill(0);
+  for (let i = 1; i <= a.length; i++) {
+    const row = [0];
+    for (let j = 1; j <= b.length; j++) {
+      row[j] = a[i - 1] === b[j - 1] ? previous[j - 1] + 1
+        : Math.max(previous[j], row[j - 1]);
+    }
+    previous = row;
+  }
+  return previous[b.length] / a.length >= 0.85;
+}
+export function captionArrived(got, want, gotText, wantText) {
+  if (gotText !== undefined && wantText !== undefined)
+    return captionMatches(gotText, wantText);
+  if (!want) return got === 0;
+  return got >= Math.ceil(want * 0.9) && got <= want + Math.max(5, Math.ceil(want * 0.05));
+}
+
 export async function typeCaption(page, caption) {
-  const plain = s => String(s).replace(/\s+/g, "");
-  const want = plain(caption).length;
-  const arrived = async () => plain(await page.evaluate(READ_CAPTION).catch(() => "")).length;
+  const want = captionCharCount(caption);
+  const arrivedText = async () => {
+    const text = await page.evaluate(READ_CAPTION).catch(() => "");
+    return typeof text === "string" ? text : "";
+  };
   await typeByKeys(page, caption);
-  if (await arrived() >= want * 0.7) return;
+  if (captionMatches(await arrivedText(), caption)) return;
   await click(page, SELECTORS.caption, { timeoutMs: 30_000, step: "caption" });
   await page.sleep(humanDelay(300, 700, page.rand));
   await page.selectAll();
@@ -368,8 +448,9 @@ export async function typeCaption(page, caption) {
   await page.typeChar(" ");
   await page.sleep(600);
   if (await page.find(SELECTORS.mentionBox).catch(() => null)) await page.press("Escape");
-  const got = await arrived();
-  if (got < want * 0.7) throw new PostError("caption_not_set", { retry: true, step: "caption", detail: `caption terbaca ${got} dari ${want} huruf` });
+  const gotText = await arrivedText();
+  const got = captionCharCount(gotText);
+  if (!captionMatches(gotText, caption)) throw new PostError("caption_not_set", { retry: true, step: "caption", detail: `caption terbaca ${got} dari ${want} karakter` });
 }
 async function typeByKeys(page, caption) {
   await click(page, SELECTORS.caption, { timeoutMs: 30_000, step: "caption" });

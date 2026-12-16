@@ -1,13 +1,17 @@
-import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
+import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { assembleVideo } from './assemble-video';
-import { completeConnectorJob, getConnectorJob, recordBilling, recordSlotUse, reviveInterruptedJob } from './connector-jobs';
+import {
+  beginConnectorDelivery, connectorLeaseTokenMatches, endConnectorDelivery,
+  getConnectorJob, recordBilling, recordSlotUse, reviveInterruptedJob, verifyConnectorLease,
+} from './connector-jobs';
 import { editStyle } from './edit-style';
 import { cleanCaption } from './content-caption';
 import { maxTikTokVideoBytes } from './tiktok-video';
 import { directPostCreator } from './tiktok-direct-post';
-import { enqueueDirectJob } from './tiktok-direct-queue';
+import { ensureDirectJobTables, insertDirectJobRow } from './tiktok-direct-queue';
+import { flowAccountRevoked, readWorkspaceSlotState, tiktokAccountRevoked } from './revoked-accounts';
 import { moveLateDraft } from './production-scheduler';
 import { workspaceSchema } from './workspace-data';
 import { nextRecommendedSlot, type FlowDuration } from './domain';
@@ -23,6 +27,7 @@ import { buildScenes } from '../../connector/flow-prompt.mjs';
 import { ADMIN_SPACE, GeminiError, browserMode, geminiConnected, geminiText } from './gemini';
 import { isBrowserAccount } from './browser-tiktok';
 import { activeTikTokAccountId } from './tiktok';
+import { excludedAccountsFromTombstones, resolveTikTokDeliverTarget, type ExcludedAccountEntry } from './account-slots';
 import { productKind, wornSlot } from '../../connector/product-lexicon.mjs';
 
 export class DeliveryError extends Error {
@@ -80,6 +85,22 @@ export function slotSourceForDraft(draftId: string) {
         activeProfileId: value.activeProfileId, flowAccounts: value.flowAccounts,
       },
     };
+  } catch { return undefined; }
+}
+
+/**
+ * The production workspace's authoritative revoked-account list for a
+ * connector claim/report answer (hash tombstones only, never plaintext).
+ * Undefined when the workspace cannot be read: the caller then omits the
+ * field ("no news") instead of authoritatively clearing the connector's
+ * exclusion list on a guess.
+ */
+export function productionExcludedAccounts(): ExcludedAccountEntry[] | undefined {
+  try {
+    const value = readWorkspace('');
+    if (!value) return undefined;
+    return excludedAccountsFromTombstones(value.accountSlotTombstones,
+      (value.profiles ?? []).map(profile => profile.id));
   } catch { return undefined; }
 }
 
@@ -198,7 +219,15 @@ export async function readyProductLook(draftId: string, timeoutMs = 10_000) {
 }
 // Produksi akun's script options for the draft's TikTok account: the greeting and the comment question.
 function scriptOptions(value: ReturnType<typeof readWorkspace>) {
-  const production = value?.draft ? value.productionProfiles.find(item => item.accountId === value.draft!.tiktokAccountId) : undefined;
+  const target = value?.draft ? resolveTikTokDeliverTarget({
+    accountSlots: value.accountSlots, accountSlotTombstones: value.accountSlotTombstones,
+    businessProfileId: value.draft.profileId ?? 'main',
+    businessProfileIds: (value.profiles ?? []).map(profile => profile.id),
+    draftAccountRef: value.draft.tiktokAccountId,
+    globalAccountRef: activeTikTokAccountId(),
+  }) : undefined;
+  const production = value?.draft && target?.ok && target.accountRef
+    ? value.productionProfiles.find(item => item.accountId === target.accountRef) : undefined;
   return { ...(production?.greeting ? { greeting: production.greeting } : {}), ...(production?.commentAsk === false ? { commentAsk: false } : {}) };
 }
 
@@ -211,7 +240,16 @@ function qualityForDraft(draftId: string) {
     const value = readWorkspace(draftId);
     const draft = value?.draft;
     if (!draft) return undefined;
-    const production = draft.qualityOverride ? undefined : value.productionProfiles.find(item => item.accountId === draft.tiktokAccountId);
+    const target = resolveTikTokDeliverTarget({
+      accountSlots: value.accountSlots, accountSlotTombstones: value.accountSlotTombstones,
+      businessProfileId: draft.profileId ?? 'main',
+      businessProfileIds: (value.profiles ?? []).map(profile => profile.id),
+      draftAccountRef: draft.tiktokAccountId,
+      globalAccountRef: activeTikTokAccountId(),
+    });
+    const production = draft.qualityOverride || !target.ok || !target.accountRef
+      ? undefined
+      : value.productionProfiles.find(item => item.accountId === target.accountRef);
     return { duration: production?.duration ?? draft.brief.duration, resolution: production?.resolution ?? draft.brief.resolution };
   } catch { return undefined; }
 }
@@ -227,7 +265,16 @@ export function subtitlesForDraft(draftId: string) {
   try {
     const value = readWorkspace(draftId);
     const draft = value?.draft;
-    return !!draft && !!value.productionProfiles.find(item => item.accountId === draft.tiktokAccountId)?.subtitles;
+    if (!draft) return false;
+  const target = resolveTikTokDeliverTarget({
+    accountSlots: value.accountSlots, accountSlotTombstones: value.accountSlotTombstones,
+    businessProfileId: draft.profileId ?? 'main',
+    businessProfileIds: (value.profiles ?? []).map(profile => profile.id),
+    draftAccountRef: draft.tiktokAccountId,
+    globalAccountRef: activeTikTokAccountId(),
+  });
+  return !!target.ok && !!target.accountRef &&
+    !!value.productionProfiles.find(item => item.accountId === target.accountRef)?.subtitles;
   } catch { return false; }
 }
 // Each clip's spoken lines and their planned moments: the same plan the connector filmed (same brief and length).
@@ -253,10 +300,16 @@ function foodInserts(draft: NonNullable<ReturnType<typeof readDraft>>): FoodInse
 // QC of a culinary review's shots (see lib/food-qc), asked by the connector before it delivers, so it can render a
 // rejected shot again while the Flow project is still open. Shots replaced by the owner's photos are not judged.
 // Without Gemini, or when Gemini fails, nothing is checked and the video goes on as before.
-export async function qualityCheckJob(jobId: string, clips: { index: number; bytes: Buffer }[], ask?: QcAsk): Promise<QcResult> {
+export async function qualityCheckJob(jobId: string, clips: { index: number; bytes: Buffer }[], ask?: QcAsk,
+  leaseToken?: string | null): Promise<QcResult> {
   const job = getConnectorJob(jobId);
   if (!job) throw new DeliveryError('not_found', 404);
   if (job.state !== 'claimed' && job.state !== 'running') throw new DeliveryError('job_not_claimed', 409);
+  // When the caller presents a lease token (the connector QC route), only
+  // the current lease owner may have its clips judged/retaken.
+  if (leaseToken !== undefined && !verifyConnectorLease(jobId, leaseToken)) {
+    throw new DeliveryError('lease_lost', 409);
+  }
   const draft = readDraft(job.draftId);
   if (!draft) throw new DeliveryError('draft_not_found', 404);
   const brief = briefForDraft(job.draftId);
@@ -286,6 +339,10 @@ export async function qualityCheckJob(jobId: string, clips: { index: number; byt
 
 export type DeliverFinalUse = {
   slotId?: string | null; accountRef?: string | null; usedFallback?: boolean;
+  // The lease token of the delivering claim. Present (even null) on every
+  // connector delivery: only the current lease owner may deliver, and only
+  // one delivery of the job runs at a time.
+  leaseToken?: string | null;
   // The billing the connector forwards with the clips; its used_*/account
   // fields name the account that really rendered when no explicit final
   // account is given. Stored allowlisted via recordBilling.
@@ -293,16 +350,58 @@ export type DeliverFinalUse = {
 };
 
 export async function deliverConnectorJob(jobId: string, clips: Clip[], qc?: QcSummary, finalUse?: DeliverFinalUse) {
-  // Clips sent again after the job was marked interrupted: the video is already paid for, so it is taken back.
-  if (getConnectorJob(jobId)?.error === 'render_interrupted') reviveInterruptedJob(jobId);
+  const guard = finalUse && 'leaseToken' in finalUse ? { leaseToken: finalUse.leaseToken ?? null } : undefined;
+  // A delivery repeated after it already succeeded (the answer was lost) is
+  // idempotent for the owner that delivered it: same post, no second enqueue.
+  const before = getConnectorJob(jobId);
+  if (before?.state === 'done' && guard && connectorLeaseTokenMatches(jobId, guard.leaseToken)) {
+    return { id: jobId, due: 0, duration: before.duration, held: false, usedRecorded: true,
+      alreadyDelivered: true, completed: true };
+  }
+  // Clips sent again after the job was marked interrupted: the video is already paid for, so it is taken back
+  // from the connector whose claim was interrupted (its token still matches).
+  if (before?.error === 'render_interrupted') reviveInterruptedJob(jobId, Date.now(), guard);
   const job = getConnectorJob(jobId);
   if (!job) throw new DeliveryError('not_found', 404);
   if (job.state !== 'claimed' && job.state !== 'running') throw new DeliveryError('job_not_claimed', 409);
+  // Claim the delivery atomically before assembling anything: a previous
+  // owner (reclaimed) and a concurrent second delivery are both refused.
+  if (guard) {
+    const begun = beginConnectorDelivery(jobId, guard);
+    if (begun === 'lease_lost') throw new DeliveryError('lease_lost', 409);
+    if (begun === 'busy') throw new DeliveryError('delivery_in_progress', 409);
+  }
+  try {
+    return await deliverClaimedJob(jobId, job, clips, qc, finalUse, guard);
+  } catch (error) {
+    if (guard) endConnectorDelivery(jobId, guard);
+    throw error;
+  }
+}
+
+async function deliverClaimedJob(jobId: string, job: NonNullable<ReturnType<typeof getConnectorJob>>,
+  clips: Clip[], qc: QcSummary | undefined, finalUse: DeliverFinalUse | undefined,
+  guard: { leaseToken: string | null } | undefined) {
   // A video is made of at most 4 clips (3 joins), a culinary review of 9 (one per shot).
   if (clips.length < 1 || clips.length > 9) throw new DeliveryError('invalid_clips', 422);
-  const draft = readDraft(job.draftId);
+  const workspace = readWorkspace(job.draftId);
+  const draft = workspace?.draft;
   if (!draft) throw new DeliveryError('draft_not_found', 404);
   if (!draft.scheduledAt) throw new DeliveryError('draft_not_scheduled', 409);
+  // The posting target is the draft business profile's ACTIVE TikTok slot
+  // when one is stored — not the account the draft was made for and not the
+  // global active account. A revoked active slot, or no usable slot with a
+  // revoked draft target, refuses delivery before anything is assembled or
+  // enqueued: the video is never silently re-aimed at another account.
+  const target = resolveTikTokDeliverTarget({
+    accountSlots: workspace?.accountSlots,
+    accountSlotTombstones: workspace?.accountSlotTombstones,
+    businessProfileId: draft.profileId ?? 'main',
+    businessProfileIds: (workspace?.profiles ?? []).map(profile => profile.id),
+    draftAccountRef: draft.tiktokAccountId,
+    globalAccountRef: activeTikTokAccountId(),
+  });
+  if (!target.ok) throw new DeliveryError(target.code, 409);
 
   const plain = () => assembleVideo(clips.map(clip => new Blob([new Uint8Array(clip.bytes)], { type: 'video/mp4' })),
     editStyle(draft.brief.persona, draft.brief.tone).fade);
@@ -327,12 +426,29 @@ export async function deliverConnectorJob(jobId: string, clips: Clip[], qc?: QcS
   }
   // Ready long after its time: posted at the profile's next posting time instead of right now.
   const moved = moveLateDraft(job.draftId);
-  const due = Date.parse(moved ?? draft.scheduledAt);
+  // Assemble took time: the draft, its caption/schedule, and the posting
+  // target are read again now, not trusted from before the assemble. A
+  // slot revoked or switched meanwhile is decided here, and once more
+  // atomically in finalizeDelivery right before the enqueue.
+  const fresh = readWorkspace(job.draftId);
+  const freshDraft = fresh?.draft;
+  if (!freshDraft) throw new DeliveryError('draft_not_found', 404);
+  const due = Date.parse(moved ?? freshDraft.scheduledAt ?? draft.scheduledAt!);
+  const globalAccountRef = activeTikTokAccountId();
+  const freshTarget = resolveTikTokDeliverTarget({
+    accountSlots: fresh?.accountSlots,
+    accountSlotTombstones: fresh?.accountSlotTombstones,
+    businessProfileId: freshDraft.profileId ?? 'main',
+    businessProfileIds: (fresh?.profiles ?? []).map(profile => profile.id),
+    draftAccountRef: freshDraft.tiktokAccountId,
+    globalAccountRef,
+  });
+  if (!freshTarget.ok) throw new DeliveryError(freshTarget.code, 409);
   // A culinary review whose shots still failed QC after the connector's retake is held for the owner: it is stored
   // with the reason and posted only when the owner says so ("Setujui & posting" in the PC status).
   // The same for an ordinary video whose product did not match its photo (Menu Produk) after the retake.
   const held = qc?.checked && qc.failed.length ? (food ? qcNote(qc) : productQcNote(qc)) : undefined;
-  const caption = cleanCaption(draft.caption);
+  const caption = cleanCaption(freshDraft.caption);
   if (!caption.trim() || caption.length > 2200) throw new DeliveryError('invalid_caption', 422);
   // The account that really rendered is recorded now, while the job is
   // still claimed/running: recordSlotUse validates it against the slot
@@ -341,7 +457,7 @@ export async function deliverConnectorJob(jobId: string, clips: Clip[], qc?: QcS
   // final account never blocks delivery of the paid video; it is simply not
   // recorded over the heartbeat's account.
   let usedRecorded = false;
-  if (finalUse?.billing !== undefined) recordBilling(jobId, finalUse.billing);
+  if (finalUse?.billing !== undefined) recordBilling(jobId, finalUse.billing, guard);
   const billing = finalUse?.billing && typeof finalUse.billing === 'object'
     ? finalUse.billing as { usedSlotId?: string; usedAccountRef?: string; account?: string; usedFallback?: boolean }
     : undefined;
@@ -351,21 +467,170 @@ export async function deliverConnectorJob(jobId: string, clips: Clip[], qc?: QcS
     usedRecorded = recordSlotUse(jobId, {
       slotId: finalSlotId, accountRef: finalAccountRef,
       usedFallback: finalUse?.usedFallback ?? billing?.usedFallback,
-    });
+    }, guard);
   }
-  const id = randomUUID();
+  // The post's id IS the connector job's id, and the enqueue is atomic
+  // with the lease/tombstone re-check and the job completion
+  // (finalizeDelivery): a revoke or lease loss during assemble can no
+  // longer leave a scheduled post behind.
+  const id = jobId;
+  const accountRef = freshTarget.accountRef;
+  const finalize = (directAccount: string) => finalizeDelivery({
+    jobId, draftId: job.draftId, guard, globalAccountRef,
+    expectedAccountRef: accountRef, directAccount, caption, due, duration,
+    video: Buffer.from(video), held,
+    flowAccountRefs: [finalAccountRef, billing?.account],
+  });
   // An account signed in to a connector's Chrome window: the connector posts it there through TikTok Studio at `due`.
-  const target = draft.tiktokAccountId ?? activeTikTokAccountId();
-  if (isBrowserAccount(target)) {
-    if (!enqueueDirectJob(id, target, caption, due, duration, Buffer.from(video), job.draftId, target, held)) throw new DeliveryError('schedule_conflict', 409);
-    completeConnectorJob(jobId);
-    return { id, due, duration, held: !!held, usedRecorded };
+  if (isBrowserAccount(accountRef)) {
+    finalize(accountRef);
+    return { id, due, duration, held: !!held, usedRecorded, completed: true };
   }
-  const creator = await directPostCreator(draft.tiktokAccountId).catch(() => undefined);
+  const creator = await directPostCreator(accountRef).catch(() => undefined);
   if (!creator) throw new DeliveryError('creator_unavailable', 409);
   if (!creator.allowPrivate || duration > creator.maxDuration) throw new DeliveryError('creator_options_changed', 409);
-  const stored = enqueueDirectJob(id, creator.account.accountId, caption, due, duration, Buffer.from(video),job.draftId,draft.tiktokAccountId, held);
-  if (!stored) throw new DeliveryError('schedule_conflict', 409);
-  completeConnectorJob(jobId);
-  return { id, due, duration, held: !!held, usedRecorded };
+  finalize(creator.account.accountId);
+  return { id, due, duration, held: !!held, usedRecorded, completed: true };
+}
+
+/**
+ * The last step of a delivery, in ONE SQLite transaction on the shared
+ * database (workspace + connector_job + direct_job live in the same
+ * file): re-verify the lease, the job state, the draft, the posting
+ * target and every tombstone, complete the render job, and enqueue the
+ * post. BEGIN IMMEDIATE takes the write lock first, so a revocation
+ * cannot interleave: if its tombstone/job update committed before this
+ * transaction, it is seen here and nothing is enqueued (the job fails
+ * for review and any direct row is parked in review, never scheduled);
+ * if this transaction commits first, the revocation's own direct-job
+ * update parks the just-enqueued post in review afterwards. A target
+ * that merely changed (slot switched, not revoked) refuses retryably so
+ * the connector re-delivers against the new target instead of posting
+ * to the stale one.
+ */
+function finalizeDelivery(input: {
+  jobId: string; draftId: string;
+  guard: { leaseToken: string | null } | undefined;
+  globalAccountRef?: string;
+  expectedAccountRef?: string; directAccount: string;
+  caption: string; due: number; duration: number; video: Buffer;
+  held?: string; flowAccountRefs: (string | null | undefined)[];
+}) {
+  const path = process.env.ASKO_DB_PATH;
+  if (!path || !isAbsolute(path)) throw new DeliveryError('workspace_unavailable', 503);
+  const db = new DatabaseSync(path);
+  const now = Date.now();
+  try {
+    db.exec('PRAGMA busy_timeout=5000');
+    ensureDirectJobTables(db);
+    db.exec('BEGIN IMMEDIATE');
+    const parkDirect = () => {
+      const changed = db.prepare(`UPDATE direct_job SET state='review', lease_token=NULL
+        WHERE id=? AND state IN ('scheduled','posting','sending','processing')`)
+        .run(input.jobId).changes === 1;
+      if (changed) db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)')
+        .run(input.jobId, 'account_slot_revoked', null);
+    };
+    const failJob = (code: string) => {
+      db.prepare(`UPDATE connector_job SET state='failed', finished_at=?,
+        claim_expires=NULL, lease_token=NULL, lease_owner=NULL,
+        delivery_started_at=NULL, slot_wait_since=NULL
+        WHERE id=? AND state IN ('claimed','running')`).run(now, input.jobId);
+      db.prepare('INSERT OR REPLACE INTO connector_job_error VALUES(?,?)')
+        .run(input.jobId, code);
+      parkDirect();
+    };
+    try {
+      const row = db.prepare(`SELECT j.state, j.lease_token, j.claim_expires,
+          j.slot_account_ref, j.used_account_ref, e.code AS error_code
+        FROM connector_job j LEFT JOIN connector_job_error e ON e.id=j.id
+        WHERE j.id=?`).get(input.jobId) as {
+          state: string; lease_token: string | null; claim_expires: number | null;
+          slot_account_ref: string | null; used_account_ref: string | null;
+          error_code: string | null } | undefined;
+      if (!row) throw new DeliveryError('not_found', 404);
+      // Idempotent repeat by the owner that already delivered it.
+      if (row.state === 'done' && input.guard &&
+          row.lease_token && row.lease_token === input.guard.leaseToken) {
+        db.exec('COMMIT');
+        return;
+      }
+      if (row.state !== 'claimed' && row.state !== 'running') {
+        // A stale delivery arriving after the job already completed under
+        // another owner must not touch that owner's direct post: refusing
+        // the wrong token is all that happens here.
+        if (row.state === 'done') {
+          throw new DeliveryError('lease_lost', 409);
+        }
+        // Revoke/sweep won during assemble: no enqueue, and a direct row
+        // from any earlier attempt is parked in review, never scheduled.
+        parkDirect();
+        db.exec('COMMIT');
+        throw new DeliveryError(
+          row.error_code === 'account_slot_revoked' ? 'account_slot_revoked' : 'lease_lost', 409);
+      }
+      if (input.guard && (typeof input.guard.leaseToken !== 'string' ||
+          !input.guard.leaseToken || row.lease_token !== input.guard.leaseToken ||
+          (row.claim_expires ?? 0) <= now)) {
+        throw new DeliveryError('lease_lost', 409);
+      }
+      const state = readWorkspaceSlotState(db);
+      if (!state) throw new DeliveryError('workspace_unavailable', 503);
+      const draft = state.drafts.find(item => item.id === input.draftId);
+      if (!draft) {
+        failJob('draft_not_found');
+        db.exec('COMMIT');
+        throw new DeliveryError('draft_not_found', 404);
+      }
+      const target = resolveTikTokDeliverTarget({
+        accountSlots: state.accountSlots,
+        accountSlotTombstones: state.accountSlotTombstones,
+        businessProfileId: draft.profileId ?? 'main',
+        businessProfileIds: state.businessProfileIds,
+        draftAccountRef: draft.tiktokAccountId,
+        globalAccountRef: input.globalAccountRef,
+      });
+      const flowRevoked = [row.slot_account_ref, row.used_account_ref,
+        ...input.flowAccountRefs].some(accountRef =>
+          flowAccountRevoked(state, accountRef));
+      const tiktokRevoked = tiktokAccountRevoked(state, input.expectedAccountRef) ||
+        tiktokAccountRevoked(state, input.directAccount);
+      if (!target.ok || flowRevoked || tiktokRevoked) {
+        failJob('account_slot_revoked');
+        db.exec('COMMIT');
+        throw new DeliveryError(
+          !target.ok ? target.code : 'account_slot_revoked', 409);
+      }
+      if (target.accountRef !== input.expectedAccountRef) {
+        throw new DeliveryError('delivery_target_changed', 409);
+      }
+      const completed = db.prepare(`UPDATE connector_job SET state='done',
+          finished_at=?, claim_expires=NULL, delivery_started_at=NULL
+        WHERE id=? AND state IN ('claimed','running')
+          ${input.guard ? 'AND lease_token IS NOT NULL AND lease_token=? AND claim_expires>?' : ''}`)
+        .run(now, input.jobId,
+          ...(input.guard ? [input.guard.leaseToken ?? '', now] : [])).changes === 1;
+      if (!completed) throw new DeliveryError('lease_lost', 409);
+      const inserted = insertDirectJobRow(db, input.jobId, input.directAccount,
+        input.caption, input.due, input.duration, input.video, input.draftId,
+        input.expectedAccountRef, input.held, draft.profileId ?? 'main');
+      if (!inserted) {
+        // A direct row already exists for this job. Only a row that will
+        // actually post (scheduled/in flight/published, same account) is
+        // an idempotent repeat; a row parked in review must not be
+        // reported as a completed delivery with nothing scheduled.
+        const existing = db.prepare(
+          'SELECT state, account FROM direct_job WHERE id=?')
+          .get(input.jobId) as { state: string; account: string } | undefined;
+        const postable = existing && existing.account === input.directAccount &&
+          ['scheduled', 'posting', 'sending', 'processing',
+            'PUBLISH_COMPLETE', 'TIKTOK_SCHEDULED'].includes(existing.state);
+        if (!postable) throw new DeliveryError('delivery_direct_review', 409);
+      }
+      db.exec('COMMIT');
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch { /* already committed */ }
+      throw error;
+    }
+  } finally { db.close(); }
 }

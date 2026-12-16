@@ -62,7 +62,8 @@ export function tarGz(files: { path: string; bytes: Buffer }[], now = Date.now()
 }
 
 // The bundle's version: a short hash of its files, line endings ignored (a Windows checkout has CRLF). The connector
-// hashes its own folder the same way (connector/maintenance.mjs bundleVersion) and updates itself when they differ.
+// hashes its own folder the same way (connector/maintenance.mjs bundleVersion); it updates itself only when the
+// server bundle's release (connectorRelease below) is newer than its own, never on hash difference alone.
 export function connectorVersion(files: { path: string; bytes: Buffer }[]) {
   const hash = createHash('sha256');
   for (const file of files) {
@@ -71,4 +72,19 @@ export function connectorVersion(files: { path: string; bytes: Buffer }[]) {
     hash.update('\0');
   }
   return hash.digest('hex').slice(0, 16);
+}
+
+/**
+ * The connector release (monotonic integer in connector/VERSION, bumped on
+ * every connector change), read from the bundle files. The hash above only
+ * says "different"; the release says which side is newer, so a connector
+ * installed manually ahead of the web deploy is never downgraded by the
+ * old server's bundle. A bundle without VERSION is release 0. The bundle
+ * route should answer { version, release } so the connector can compare
+ * before downloading; selfUpdate also re-checks the downloaded bundle.
+ */
+export function connectorRelease(files: { path: string; bytes: Buffer }[]): number {
+  const file = files.find(item => item.path === 'VERSION');
+  const value = file ? Number(file.bytes.toString('utf8').trim()) : NaN;
+  return Number.isInteger(value) && value > 0 ? value : 0;
 }

@@ -1,6 +1,7 @@
 import { RENDER_AHEAD_MS } from './render-ahead';
-import { normalizeConnectorResources } from './connector-resources';
-import { randomUUID } from 'node:crypto';
+import { KNOWN_FAIL_CODES, normalizeConnectorResources, opaqueUsername, plausibleAccountEmail, safeFailCode, safeMachineName, sanitizeFlowProjectUrl, sanitizeFreeText, sanitizeSecretBearingValue } from './connector-resources';
+import { failCode } from './fail-code';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -27,8 +28,36 @@ export type ConnectorJob = {
   // drives the insufficient-balance backoff and the draft-gone bound.
   slotWaitAttempts?: number; slotWaitSince?: number | null;
   usedSlotId?: string | null; usedAccountRef?: string | null; usedFallback?: boolean;
+  // Lease ownership token, present ONLY on the object a claim returns (and
+  // therefore only in the claim response). Reads (get/list/GET) never carry
+  // it: whoever holds the token is the one connector allowed to mutate the
+  // job until the lease expires or another claim rotates it.
+  leaseToken?: string;
 };
+// A connector mutation must prove it still owns the lease: the token issued
+// at claim time, presented before the lease expires. Passing a guard (even
+// with a null/absent token, as the connector routes do for a request that
+// carried none) enforces the check atomically in the UPDATE's WHERE clause,
+// so a previous owner whose claim expired and was reclaimed can no longer
+// heartbeat, wait, fail, complete, deliver, or record billing/slot use.
+// Omitting the guard is reserved for internal server paths (sweep,
+// reconcile, release-waiting, the claim route's own park/release of a job it
+// just claimed for nobody); no connector request can reach those.
+export type LeaseGuard = { leaseToken?: string | null };
+const leaseSql = (guard: LeaseGuard | undefined, now: number) =>
+  guard === undefined ? { sql: '', params: [] as (string | number)[] }
+    : { sql: ' AND lease_token IS NOT NULL AND lease_token=? AND claim_expires>?',
+        params: [typeof guard.leaseToken === 'string' ? guard.leaseToken : '', now] as (string | number)[] };
+const leaseMatches = (row: { lease_token?: string | null; claim_expires?: number | null },
+  guard: LeaseGuard | undefined, now: number) =>
+  guard === undefined || (typeof guard.leaseToken === 'string' && guard.leaseToken.length > 0 &&
+    row.lease_token === guard.leaseToken && (row.claim_expires ?? 0) > now);
 export const CLAIM_MS = 90_000;
+// Every failure code stored on a job passes the safe shape: a connector
+// sending free text (or a secret) as its fail code stores only the mapped
+// known code or the generic fallback, never the raw value. Reads apply
+// the same shape to rows written before this existed.
+const storedFailCode = (code: string) => safeFailCode(failCode(code));
 
 function dbWork<T>(work: (db: DatabaseSync) => T) {
   const path = process.env.ASKO_DB_PATH;
@@ -42,7 +71,8 @@ function dbWork<T>(work: (db: DatabaseSync) => T) {
         credits_charged INTEGER, credits_estimated INTEGER, billing TEXT, slot_id TEXT, slot_account_ref TEXT,
         slot_business_profile_id TEXT, slot_allow_fallback INTEGER, slot_fallbacks TEXT,
         slot_machine TEXT, slot_profile_ref TEXT, slot_wait_attempts INTEGER, slot_wait_since INTEGER,
-        used_slot_id TEXT, used_account_ref TEXT, used_fallback INTEGER);
+        used_slot_id TEXT, used_account_ref TEXT, used_fallback INTEGER,
+        lease_token TEXT, lease_owner TEXT, delivery_started_at INTEGER);
       CREATE TABLE IF NOT EXISTS connector_job_error(id TEXT PRIMARY KEY, code TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS connector_status(id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL, reported_at INTEGER NOT NULL);`);
     // A database created before billing existed lacks the billing columns. ALTER fails when a column is already
@@ -52,8 +82,13 @@ function dbWork<T>(work: (db: DatabaseSync) => T) {
       'slot_id TEXT', 'slot_account_ref TEXT', 'slot_business_profile_id TEXT', 'slot_allow_fallback INTEGER',
       'slot_fallbacks TEXT', 'slot_machine TEXT', 'slot_profile_ref TEXT',
       'slot_wait_attempts INTEGER', 'slot_wait_since INTEGER',
-      'used_slot_id TEXT', 'used_account_ref TEXT', 'used_fallback INTEGER']) {
-      if (!present.has(column.split(' ')[0])) db.exec('ALTER TABLE connector_job ADD COLUMN ' + column);
+      'used_slot_id TEXT', 'used_account_ref TEXT', 'used_fallback INTEGER',
+      'lease_token TEXT', 'lease_owner TEXT', 'delivery_started_at INTEGER']) {
+      if (present.has(column.split(' ')[0])) continue;
+      // Two server processes migrating at once: the loser of the race sees
+      // "duplicate column" and must carry on, not fail every later call.
+      try { db.exec('ALTER TABLE connector_job ADD COLUMN ' + column); }
+      catch (error) { if (!/duplicate column/i.test(String((error as Error)?.message ?? error))) throw error; }
     }
     return work(db);
   } finally { db.close(); }
@@ -94,7 +129,8 @@ function toJob(row: Row): ConnectorJob {
   }
   return {
     id: row.id, draftId: row.draft_id, duration: row.duration, resolution: row.resolution,
-    profileIds: JSON.parse(row.profile_ids) as string[], state: row.state as ConnectorJobState, error: row.code ?? null,
+    profileIds: JSON.parse(row.profile_ids) as string[], state: row.state as ConnectorJobState,
+    error: row.code ? storedFailCode(row.code) : null,
     createdAt: row.created_at, startedAt: row.started_at, finishedAt: row.finished_at,dueAt:row.due_at??null,
     creditsCharged: row.credits_charged ?? null, creditsEstimated: row.credits_estimated ?? null, billing,
     slotId: row.slot_id ?? null, slotAccountRef: row.slot_account_ref ?? null,
@@ -119,11 +155,29 @@ const select = `SELECT j.id,j.draft_id,j.duration,j.resolution,j.profile_ids,j.s
 // may sit in the column, in the billing JSON, or both, so every guard below
 // checks both. This invariant lives here, in the server library, so no
 // route or caller can park a charged job by forgetting to check.
-const CHARGED_SQL = `(COALESCE(credits_charged,0)>0 OR (billing IS NOT NULL AND json_valid(billing)
-  AND COALESCE(CAST(json_extract(billing,'$.charged') AS REAL),0)>0))`;
+// The CASE guards every json_extract: SQLite does not promise AND
+// short-circuit order, and json_extract on a damaged billing blob throws.
+const SAFE_BILLING_SQL = `(CASE WHEN billing IS NOT NULL AND json_valid(billing) THEN billing ELSE '{}' END)`;
+const CHARGED_SQL = `(COALESCE(credits_charged,0)>0
+  OR COALESCE(CAST(json_extract(${SAFE_BILLING_SQL},'$.charged') AS REAL),0)>0
+  OR EXISTS (SELECT 1 FROM json_each(CASE WHEN json_type(${SAFE_BILLING_SQL},'$.scenes')='array'
+      THEN json_extract(${SAFE_BILLING_SQL},'$.scenes') ELSE '[]' END)
+    WHERE type='object' AND COALESCE(CAST(json_extract(value,'$.charged') AS REAL),0)>0))`;
+/** What a billing payload says Flow charged: the total, or the per-scene sum when that is larger. */
+export function billingCreditsCharged(billing: unknown): number {
+  if (!billing || typeof billing !== 'object' || Array.isArray(billing)) return 0;
+  const value = billing as { charged?: unknown; scenes?: unknown };
+  const total = Number(value.charged);
+  const scenes = Array.isArray(value.scenes)
+    ? value.scenes.reduce((sum, scene) => {
+        const charged = Number((scene as { charged?: unknown } | null)?.charged);
+        return sum + (Number.isFinite(charged) && charged > 0 ? charged : 0);
+      }, 0)
+    : 0;
+  return Math.max(Number.isFinite(total) && total > 0 ? total : 0, scenes);
+}
 export function jobCreditsCharged(job: Pick<ConnectorJob, 'creditsCharged' | 'billing'>): number {
-  const fromBilling = Number((job.billing as { charged?: unknown } | null)?.charged);
-  return Math.max(Number(job.creditsCharged ?? 0) || 0, Number.isFinite(fromBilling) ? fromBilling : 0);
+  return Math.max(Number(job.creditsCharged ?? 0) || 0, billingCreditsCharged(job.billing));
 }
 function rowCharged(row: { credits_charged?: number | null; billing?: string | null }): boolean {
   let billing: unknown = null;
@@ -136,8 +190,8 @@ function rowCharged(row: { credits_charged?: number | null; billing?: string | n
 // reconciliation would render again by itself.
 function failJobRow(db: DatabaseSync, id: string, code: string, now: number) {
   db.prepare(`UPDATE connector_job SET state='failed', finished_at=?, claim_expires=NULL,
-    slot_wait_since=NULL WHERE id=?`).run(now, id);
-  db.prepare('INSERT OR REPLACE INTO connector_job_error VALUES(?,?)').run(id, code);
+    delivery_started_at=NULL, slot_wait_since=NULL WHERE id=?`).run(now, id);
+  db.prepare('INSERT OR REPLACE INTO connector_job_error VALUES(?,?)').run(id, storedFailCode(code));
 }
 
 /**
@@ -165,6 +219,41 @@ export function sweepExpiredConnectorJobs(now = Date.now()): number {
   });
 }
 
+/**
+ * Revoking a Flow slot stops its in-flight renders from ever posting: a
+ * claimed/running job bound to the slot/account (or already recorded as
+ * rendering on it) is marked failed for review (`account_slot_revoked`)
+ * with its lease token cleared, so the connector's late heartbeat, wait,
+ * fail, complete, and deliver are all refused and the finished video is
+ * never enqueued. The physical render is not killed — it may finish in
+ * the connector window — but its result cannot land. Queued/waiting jobs
+ * are left for reconcile: they can still render on a newly bound active
+ * slot, and a charged one is swept by the charged guard. Returns how many
+ * jobs were stopped.
+ */
+export function revokeConnectorJobsForSlot(
+  slot: { slotId?: string; accountRef?: string }, now = Date.now()): number {
+  const accountRef = slot.accountRef?.trim().toLowerCase() || null;
+  const slotId = slot.slotId?.trim() || null;
+  if (!accountRef && !slotId) return 0;
+  return dbWork(db => {
+    const rows = db.prepare(`SELECT id FROM connector_job
+      WHERE state IN ('claimed','running') AND (
+        (? IS NOT NULL AND slot_id=?)
+        OR (? IS NOT NULL AND (LOWER(slot_account_ref)=? OR LOWER(used_account_ref)=?))
+      )`).all(slotId, slotId, accountRef, accountRef, accountRef) as { id: string }[];
+    for (const { id } of rows) {
+      db.prepare(`UPDATE connector_job SET state='failed', finished_at=?,
+        claim_expires=NULL, lease_token=NULL, lease_owner=NULL,
+        delivery_started_at=NULL, slot_wait_since=NULL
+        WHERE id=? AND state IN ('claimed','running')`).run(now, id);
+      db.prepare('INSERT OR REPLACE INTO connector_job_error VALUES(?,?)')
+        .run(id, 'account_slot_revoked');
+    }
+    return rows.length;
+  });
+}
+
 // ---- Connector payload allowlists ----
 // Reports and billing arrive from a connector holding the shared token, so a
 // compromised or buggy connector must not be able to park a cookie/session/
@@ -173,18 +262,106 @@ export function sweepExpiredConnectorJobs(now = Date.now()): number {
 // again on read, so rows written before this existed are cleaned on the way
 // out. Free-text fields are capped and stripped of control characters; the
 // only URL kept is a Flow project link on flow.google.com without credentials.
-const cleanText = (value: unknown, max: number): string | undefined => {
-  if (typeof value !== 'string') return undefined;
-  const text = value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
-  return text || undefined;
-};
+// Free text is secret-scrubbed, not just capped: a cookie/session/token
+// pasted into problem/note/lastError/label/trigger/... is redacted here, on
+// store and again on read of rows written before this existed.
+const cleanText = (value: unknown, max: number): string | undefined =>
+  sanitizeFreeText(value, max) ?? undefined;
 const cleanCode = (value: unknown, max = 80): string | undefined => {
   const text = cleanText(value, max);
-  return text && /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/.test(text) ? text : undefined;
+  if (!text || !/^[A-Za-z0-9][A-Za-z0-9_.:-]*$/.test(text)) return undefined;
+  // A code/id is words, numbers, a UUID, or a short hex hash — never a
+  // long letters+digits chunk (a token chunked by _ . : - included).
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(text)) return text;
+  const segments = text.split(/[_.:-]+/).filter(Boolean);
+  const ok = segments.every(segment =>
+    segment.length <= 20 &&
+    (/^[A-Za-z]+$/.test(segment) || /^\d+$/.test(segment) ||
+      /^[0-9a-f]{12,16}$/i.test(segment) ||
+      // A short hostname-like label only (vm1, sesi2): a mixed chunk
+      // like abc12345 is a token chunk, never a code/id/trigger.
+      /^[A-Za-z]{1,6}\d{1,2}$/.test(segment) ||
+      /^\d{1,2}[A-Za-z]{1,6}$/.test(segment)));
+  return ok ? text : undefined;
 };
-const cleanAccountRef = (value: unknown): string | undefined => {
-  const text = cleanText(value, 254)?.toLowerCase();
-  return text && /^[^\s@]+@[^\s@]+$/.test(text) ? text : undefined;
+// Dates in a report are timestamps, not free text: only a parseable ISO
+// date survives, re-emitted canonically.
+const cleanIsoDate = (value: unknown): string | undefined => {
+  // Shape-validated, not free-text scrubbed: the chunk scrubber would
+  // redact an ISO timestamp's digit groups.
+  if (typeof value !== 'string' ||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:?\d{2})$/.test(value.trim())) {
+    return undefined;
+  }
+  const ms = Date.parse(value.trim());
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined;
+};
+// Account problem/gate is a code from a known set, never free text.
+const PROBLEM_CODES = new Set(['AGE_RESTRICTED', 'account_age_restricted',
+  'flow_not_ready', 'flow_usage_limit', 'usage_limit', 'resting',
+  'reauth_required', 'account_not_in_window', 'account_mismatch',
+  'account_not_detected', 'account_switch_failed', 'unavailable']);
+const cleanProblem = (value: unknown): string | undefined => {
+  const text = cleanText(value, 60);
+  if (!text) return undefined;
+  return PROBLEM_CODES.has(text) ? text : 'problem';
+};
+// Worker lastError is a template: a known code, optionally posting:-prefixed.
+const cleanLastError = (value: unknown): string | undefined => {
+  const text = cleanText(value, 120);
+  if (!text) return undefined;
+  const posting = /^posting: ([a-z][a-z0-9_]{0,63})$/.exec(text);
+  if (posting) return KNOWN_FAIL_CODES.has(posting[1]) ? text : 'posting: browser_post_failed';
+  const bare = /^([a-z][a-z0-9_]{0,63})$/.exec(text);
+  if (bare && KNOWN_FAIL_CODES.has(bare[1])) return text;
+  const character = /^character: ([a-z][a-z0-9_]{0,63})$/.exec(text);
+  if (character) return KNOWN_FAIL_CODES.has(character[1]) ? text : 'character: character_failed';
+  return 'connector_error';
+};
+const cleanAccountRef = (value: unknown): string | undefined =>
+  plausibleAccountEmail(cleanText(value, 254));
+// A TikTok username that may be stored: the platform shape, and never an
+// opaque value wearing a username's clothes (digits interspersed with
+// letters, or a very long bare run — see opaqueUsername).
+const cleanUsername = (value: unknown): string | undefined => {
+  const text = cleanText(value, 30)?.replace(/^@/, '');
+  if (!text || !/^[A-Za-z0-9._]{2,24}$/.test(text)) return undefined;
+  return opaqueUsername(text) ? undefined : text;
+};
+// Flow credit-refresh words are a template, not free text: a time
+// ("11:21 AM", optionally "daily at …") or a short date ("Dec 1 at
+// 3:49 PM"), exactly as Flow's panel phrases it. Anything else is dropped
+// (refreshAt, the parsed instant, is the field the dashboard prefers).
+const cleanRefresh = (value: unknown): string | undefined => {
+  if (typeof value !== 'string') return undefined;
+  const text = value.trim().replace(/\s+/g, ' ');
+  return /^(?:daily at )?\d{1,2}:\d{2}\s?(?:AM|PM)?$/i.test(text) ||
+    /^[A-Z][a-z]{2} \d{1,2} at \d{1,2}:\d{2}\s?(?:AM|PM)?$/.test(text)
+    ? text : undefined;
+};
+const cleanRefreshKind = (value: unknown): string | undefined =>
+  value === 'daily' || value === 'date' ? value : undefined;
+// Maintenance item labels are canonical per check id, never supplied free
+// text; the note stays owner-facing free text, secret-scrubbed.
+const MAINTENANCE_LABELS: Record<string, string> = {
+  chrome: 'Jendela Chrome connector',
+  tiktok: 'Halaman upload TikTok Studio',
+  flow: 'Google Flow',
+  disk: 'Ruang disk connector',
+  update: 'Versi connector',
+};
+const cleanMaintenanceLabel = (id: string): string => {
+  if (id.startsWith('tiktok-page:')) return 'Halaman upload TikTok Studio';
+  if (id.startsWith('tiktok:')) return 'Tampilan TikTok Studio';
+  if (id.startsWith('flow:')) return 'Google Flow';
+  return MAINTENANCE_LABELS[id] ?? 'Perawatan connector';
+};
+// Maintenance triggers are a known set, never free text/code-shaped.
+const MAINTENANCE_TRIGGERS = new Set(['jadwal', 'resource-held', 'tiktok',
+  'flow', 'tiktok+flow', 'flow+tiktok', 'manual']);
+const cleanTrigger = (value: unknown): string | undefined => {
+  const text = cleanText(value, 40);
+  return text && MAINTENANCE_TRIGGERS.has(text) ? text : undefined;
 };
 const cleanNumber = (value: unknown, max = 10_000_000): number | undefined =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= max ? value : undefined;
@@ -206,17 +383,13 @@ export type SanitizedBilling = {
 };
 
 /** Allowlist for connector billing; foreign/secret fields are dropped. */
-export function sanitizeConnectorBilling(value: unknown): SanitizedBilling | undefined {
-  if (!isRecord(value)) return undefined;
-  const projectUrl = (() => {
-    const text = cleanText(value.projectUrl, 500);
-    if (!text) return undefined;
-    try {
-      const url = new URL(text);
-      return url.protocol === 'https:' && url.hostname === 'flow.google.com' && !url.username && !url.password
-        ? url.toString() : undefined;
-    } catch { return undefined; }
-  })();
+export function sanitizeConnectorBilling(input: unknown): SanitizedBilling | undefined {
+  if (!isRecord(input)) return undefined;
+  // Deep-scrub first (secret-named keys dropped at any depth, every string
+  // free-text scrubbed, projectUrl reduced to origin+path), then rebuild
+  // from the allowlist below. Runs on store and on read alike.
+  const value = sanitizeSecretBearingValue(input) as Record<string, unknown>;
+  const projectUrl = sanitizeFlowProjectUrl(value.projectUrl);
   const scenes = Array.isArray(value.scenes)
     ? value.scenes.slice(0, 20).flatMap(item => isRecord(item) ? [pick([
         ['charged', cleanNumber(item.charged)], ['estimated', cleanNumber(item.estimated)],
@@ -254,7 +427,11 @@ export type SanitizedConnectorReport = Record<string, unknown> & {
 
 /** Allowlist for a connector status report; foreign/secret fields are dropped. */
 export function sanitizeConnectorReport(value: unknown): SanitizedConnectorReport {
-  const raw = isRecord(value) ? value : {};
+  // Deep-scrub first, allowlist second: secret free-text (problem, note,
+  // lastError, label, displayName, trigger, reason, ...) and any URL query
+  // are redacted/stripped on store and on read of older rows alike.
+  const raw = (isRecord(value)
+    ? sanitizeSecretBearingValue(value) : {}) as Record<string, unknown>;
   const profiles = (Array.isArray(raw.profiles) ? raw.profiles.slice(0, 50) : []).flatMap(item => {
     if (!isRecord(item)) return [];
     const accounts = (Array.isArray(item.accounts) ? item.accounts.slice(0, 100) : []).flatMap(entry => {
@@ -265,17 +442,18 @@ export function sanitizeConnectorReport(value: unknown): SanitizedConnectorRepor
         ['authUser', cleanInt(entry.authUser, 1000)],
         ['account', account],
         ['credits', entry.credits === null ? null : cleanNumber(entry.credits)],
-        ['refresh', cleanText(entry.refresh, 80)],
-        ['refreshKind', cleanCode(entry.refreshKind, 40)],
-        ['refreshAt', cleanText(entry.refreshAt, 40)],
-        ['gate', cleanCode(entry.gate, 60)],
-        ['problem', cleanText(entry.problem, 120)],
+        ['creditsReadAt', cleanIsoDate(entry.creditsReadAt)],
+        ['refresh', cleanRefresh(entry.refresh)],
+        ['refreshKind', cleanRefreshKind(entry.refreshKind)],
+        ['refreshAt', cleanIsoDate(entry.refreshAt)],
+        ['gate', cleanProblem(entry.gate)],
+        ['problem', cleanProblem(entry.problem)],
         ['resting', typeof entry.resting === 'boolean' ? entry.resting : undefined],
         ['restingUntil', cleanInt(entry.restingUntil, Number.MAX_SAFE_INTEGER)],
       ])];
     });
     const tiktok = isRecord(item.tiktok) ? pick([
-      ['username', cleanCode(item.tiktok.username, 60)],
+      ['username', cleanUsername(item.tiktok.username)],
       ['displayName', cleanText(item.tiktok.displayName, 80)],
       ['loggedIn', typeof item.tiktok.loggedIn === 'boolean' ? item.tiktok.loggedIn : undefined],
     ]) : item.tiktok === null ? null : undefined;
@@ -284,7 +462,7 @@ export function sanitizeConnectorReport(value: unknown): SanitizedConnectorRepor
       ['status', cleanCode(item.status, 40)],
       ['credits', item.credits === null ? null : cleanNumber(item.credits)],
       ['account', cleanAccountRef(item.account) ?? (item.account === null ? null : undefined)],
-      ['lastSeen', cleanText(item.lastSeen, 40)],
+      ['lastSeen', cleanIsoDate(item.lastSeen)],
       ['accounts', accounts.length ? accounts : undefined],
       ['tiktok', tiktok && (tiktok === null || Object.keys(tiktok).length) ? tiktok : undefined],
     ])];
@@ -292,33 +470,34 @@ export function sanitizeConnectorReport(value: unknown): SanitizedConnectorRepor
   const tiktok = (Array.isArray(raw.tiktok) ? raw.tiktok.slice(0, 50) : []).flatMap(item => {
     if (!isRecord(item)) return [];
     const profileId = cleanCode(item.profileId, 80);
-    const username = cleanCode(item.username, 60);
+    const username = cleanUsername(item.username);
     if (!profileId || !username) return [];
     return [{ profileId, username, ...(cleanText(item.displayName, 80)
       ? { displayName: cleanText(item.displayName, 80) } : {}) }];
   });
   const signedOut = (Array.isArray(raw.signedOut) ? raw.signedOut.slice(0, 100) : []).flatMap(item => {
     if (!isRecord(item) || (item.kind !== 'flow' && item.kind !== 'tiktok')) return [];
-    const account = item.kind === 'flow' ? cleanAccountRef(item.account) : cleanCode(item.account, 60);
+    const account = item.kind === 'flow' ? cleanAccountRef(item.account) : cleanUsername(item.account);
     if (!account) return [];
     return [pick([
       ['kind', item.kind], ['profileId', cleanCode(item.profileId, 80)],
-      ['account', account], ['since', cleanText(item.since, 40)],
+      ['account', account], ['since', cleanIsoDate(item.since)],
     ])];
   });
   const maintenanceItems = (list: unknown) => (Array.isArray(list) ? list.slice(0, 50) : []).flatMap(item => {
     if (!isRecord(item)) return [];
     const id = cleanCode(item.id, 80);
-    const state = cleanCode(item.state, 20);
+    const state = ['ok', 'repaired', 'adapted', 'failed'].includes(String(item.state))
+      ? String(item.state) : undefined;
     if (!id || !state) return [];
     return [pick([
-      ['id', id], ['label', cleanText(item.label, 80)], ['state', state],
-      ['note', cleanText(item.note, 300)], ['at', cleanText(item.at, 40)],
+      ['id', id], ['label', cleanMaintenanceLabel(id)], ['state', state],
+      ['note', cleanText(item.note, 300)], ['at', cleanIsoDate(item.at)],
     ])];
   });
   const maintenance = isRecord(raw.maintenance) ? pick([
-    ['at', raw.maintenance.at === null ? null : cleanText(raw.maintenance.at, 40)],
-    ['trigger', raw.maintenance.trigger === null ? null : cleanText(raw.maintenance.trigger, 40)],
+    ['at', raw.maintenance.at === null ? null : cleanIsoDate(raw.maintenance.at)],
+    ['trigger', raw.maintenance.trigger === null ? null : cleanTrigger(raw.maintenance.trigger)],
     ['items', maintenanceItems(raw.maintenance.items)],
     ['events', maintenanceItems(raw.maintenance.events).slice(0, 30)],
   ]) : undefined;
@@ -329,7 +508,7 @@ export function sanitizeConnectorReport(value: unknown): SanitizedConnectorRepor
     ['busy', typeof raw.worker.busy === 'boolean' ? raw.worker.busy : undefined],
     ['posting', typeof raw.worker.posting === 'boolean' ? raw.worker.posting : undefined],
     ['controlling', typeof raw.worker.controlling === 'boolean' ? raw.worker.controlling : undefined],
-    ['lastError', raw.worker.lastError === null ? null : cleanText(raw.worker.lastError, 200)],
+    ['lastError', raw.worker.lastError === null ? null : cleanLastError(raw.worker.lastError)],
     ['handled', cleanInt(raw.worker.handled)],
     ['failed', cleanInt(raw.worker.failed)],
     ['posted', cleanInt(raw.worker.posted)],
@@ -338,7 +517,12 @@ export function sanitizeConnectorReport(value: unknown): SanitizedConnectorRepor
   return pick([
     ['ok', typeof raw.ok === 'boolean' ? raw.ok : undefined],
     ['online', typeof raw.online === 'boolean' ? raw.online : undefined],
-    ['machine', cleanText(raw.machine, 80)],
+    // Machine name from the RAW value, not the deep-scrubbed one: a
+    // token-shaped name scrubs to the redaction label, which would then
+    // sanitise into a plausible-looking shared machine name.
+    ['machine', safeMachineName(isRecord(value) ? value.machine : undefined)],
+    ['version', cleanCode(raw.version, 40)],
+    ['release', cleanInt(raw.release, 999_999_999)],
     ['screen', typeof raw.screen === 'boolean' ? raw.screen : undefined],
     ['profiles', profiles],
     ['tiktok', tiktok],
@@ -354,19 +538,95 @@ export function sanitizeConnectorReport(value: unknown): SanitizedConnectorRepor
 // were spent the moment the video rendered. The recorded charge never goes
 // down: a later billing report without a charge must not erase the proof
 // that credits were spent (the charged guards above rely on it).
-export function recordBilling(id: string, billing: unknown) {
+type SlotConstraintRow = { slot_id: string | null; slot_account_ref: string | null;
+  slot_allow_fallback: number | null; slot_fallbacks: string | null };
+/**
+ * Validates a reported final account against the job's own constraint: it
+ * must be the active slot, or a listed fallback while fallback was allowed;
+ * the derived used_fallback comes from that match, never from the caller.
+ * Legacy jobs without a constraint keep recording the pool account. Returns
+ * false for an account the constraint does not allow.
+ */
+function validateUsedSlot(row: SlotConstraintRow, slotId: string | undefined,
+  accountRef: string | undefined, usedFallback: boolean | undefined):
+  { slotId: string | null; accountRef: string | null; fallback: boolean } | false {
+  if (!row.slot_id && !row.slot_account_ref) {
+    return { slotId: slotId ?? null, accountRef: accountRef ?? null, fallback: usedFallback === true };
+  }
+  const matches = (candidateSlot: string | null, candidateAccount: string | null) =>
+    (!slotId || slotId === candidateSlot) && (!accountRef || accountRef === candidateAccount?.toLowerCase()) &&
+    (slotId === candidateSlot || accountRef === candidateAccount?.toLowerCase());
+  if (matches(row.slot_id, row.slot_account_ref)) {
+    return { slotId: row.slot_id, accountRef: row.slot_account_ref?.toLowerCase() ?? null, fallback: false };
+  }
+  let fallbacks: { slotId?: unknown; accountRef?: unknown }[] = [];
+  try {
+    const parsed = row.slot_fallbacks ? JSON.parse(row.slot_fallbacks) as unknown : [];
+    if (Array.isArray(parsed)) fallbacks = parsed as typeof fallbacks;
+  } catch { fallbacks = []; }
+  const fallback = row.slot_allow_fallback === 1 ? fallbacks.find(item =>
+    typeof item?.slotId === 'string' && typeof item?.accountRef === 'string' &&
+    matches(item.slotId, item.accountRef)) : undefined;
+  if (!fallback) return false;
+  return { slotId: fallback.slotId as string,
+    accountRef: (fallback.accountRef as string).toLowerCase(), fallback: true };
+}
+
+export function recordBilling(id: string, billing: unknown, guard?: LeaseGuard, now = Date.now()) {
   // Only the allowlisted shape is ever stored, whoever the caller is: a
   // cookie/session/token riding along in the payload is dropped here, not
   // trusted to have been stripped by the route.
   const clean = sanitizeConnectorBilling(billing);
   if (!clean) return false;
-  const charged = typeof clean.charged === 'number' ? clean.charged : null;
+  // The charge is the total or the per-scene sum, whichever is larger: a
+  // billing of {charged:0, scenes:[{charged:48}]} has spent 48 credits.
+  const charged = billingCreditsCharged(clean);
   const estimated = typeof clean.estimated === 'number' ? clean.estimated : null;
-  return dbWork(db => db.prepare(`UPDATE connector_job SET
-    credits_charged=CASE WHEN COALESCE(credits_charged,0)>=COALESCE(?,0) THEN credits_charged ELSE ? END,
-    credits_estimated=COALESCE(?, credits_estimated),
-    billing=CASE WHEN COALESCE(credits_charged,0)>COALESCE(?,0) THEN billing ELSE ? END WHERE id=?`)
-    .run(charged, charged, estimated, charged, JSON.stringify(clean), id).changes === 1);
+  return dbWork(db => {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = db.prepare(`SELECT state, credits_charged, billing, slot_id, slot_account_ref,
+        slot_allow_fallback, slot_fallbacks, lease_token, claim_expires
+        FROM connector_job WHERE id=?`).get(id) as (SlotConstraintRow & {
+          state: string; credits_charged: number | null; billing: string | null;
+          lease_token: string | null; claim_expires: number | null }) | undefined;
+      // A terminal job's billing is history: it is never rewritten, and the
+      // charge never goes down, so the charged guards cannot be erased.
+      if (!row || row.state === 'done' || row.state === 'failed' ||
+          (guard !== undefined && ((row.state !== 'claimed' && row.state !== 'running') ||
+            !leaseMatches(row, guard, now)))) {
+        db.exec('ROLLBACK'); return false;
+      }
+      // A final account the slot constraint refuses must not ride into the
+      // stored billing either, or the audit JSON would contradict the
+      // used_* columns recordSlotUse validated.
+      const stored: SanitizedBilling = { ...clean };
+      if (stored.usedSlotId || stored.usedAccountRef) {
+        const validated = validateUsedSlot(row, cleanCode(stored.usedSlotId, 160),
+          cleanAccountRef(stored.usedAccountRef), stored.usedFallback);
+        if (!validated) {
+          delete stored.usedSlotId; delete stored.usedAccountRef; delete stored.usedFallback;
+        } else if (row.slot_id || row.slot_account_ref) {
+          stored.usedSlotId = validated.slotId ?? undefined;
+          stored.usedAccountRef = validated.accountRef ?? undefined;
+          stored.usedFallback = validated.fallback;
+        }
+      }
+      let previousBilling: unknown = null;
+      try { previousBilling = row.billing ? JSON.parse(row.billing) : null; } catch { /* damaged blob */ }
+      const previous = jobCreditsCharged({ creditsCharged: row.credits_charged, billing: previousBilling });
+      const lease = leaseSql(guard, now);
+      const changed = db.prepare(`UPDATE connector_job SET
+        credits_charged=CASE WHEN COALESCE(credits_charged,0)>=? THEN credits_charged ELSE ? END,
+        credits_estimated=COALESCE(?, credits_estimated),
+        billing=CASE WHEN ? THEN billing ELSE ? END
+        WHERE id=? AND state NOT IN ('done','failed')${lease.sql}`)
+        .run(charged, charged, estimated, previous > charged ? 1 : 0,
+          JSON.stringify(stored), id, ...lease.params).changes === 1;
+      db.exec(changed ? 'COMMIT' : 'ROLLBACK');
+      return changed;
+    } catch (error) { try { db.exec('ROLLBACK'); } catch { /* already closed */ } throw error; }
+  });
 }
 
 export function createConnectorJob(draftId: string, duration: number, resolution: string, profileIds: string[]) {
@@ -403,39 +663,98 @@ export function ensureScheduledConnectorJob(draftId:string,duration:number,resol
 // A video is rendered as soon as a Flow account can pay for it, up to RENDER_AHEAD_MS before it is posted; the
 // soonest post goes first.
 export { RENDER_AHEAD_MS };
-export function claimConnectorJob(now = Date.now()) {
+// One random token per claim, rotated on every (re)claim: the previous
+// owner's token stops matching the row the moment another connector takes
+// the job, so its late heartbeat/wait/fail/deliver are all refused.
+const newLeaseToken = () => randomBytes(32).toString('base64url');
+export function claimConnectorJob(now = Date.now(), owner?: string) {
   sweepExpiredConnectorJobs(now);
-  const row = dbWork(db => db.prepare(`UPDATE connector_job SET state='claimed', started_at=COALESCE(started_at,?), claim_expires=?
+  const leaseToken = newLeaseToken();
+  const row = dbWork(db => db.prepare(`UPDATE connector_job SET state='claimed', started_at=COALESCE(started_at,?), claim_expires=?,
+      lease_token=?, lease_owner=?, delivery_started_at=NULL
     WHERE id=(SELECT id FROM connector_job WHERE (state='queued' OR (state='claimed' AND claim_expires<=?))
       AND (due_at IS NULL OR due_at<=?) AND NOT ${CHARGED_SQL}
-    ORDER BY COALESCE(due_at, created_at), created_at LIMIT 1) RETURNING *`).get(now, now + CLAIM_MS, now, now + RENDER_AHEAD_MS) as Row | undefined);
-  return row ? toJob(row) : undefined;
+    ORDER BY COALESCE(due_at, created_at), created_at LIMIT 1) RETURNING *`)
+    .get(now, now + CLAIM_MS, leaseToken, safeMachineName(owner) ?? null, now, now + RENDER_AHEAD_MS) as Row | undefined);
+  return row ? { ...toJob(row), leaseToken } : undefined;
+}
+
+/** Whether this token currently owns the job's lease (claimed/running, unexpired). */
+export function verifyConnectorLease(id: string, leaseToken: string | null | undefined, now = Date.now()) {
+  if (typeof leaseToken !== 'string' || !leaseToken) return false;
+  return dbWork(db => !!db.prepare(`SELECT 1 FROM connector_job WHERE id=? AND state IN ('claimed','running')
+    AND lease_token IS NOT NULL AND lease_token=? AND claim_expires>?`).get(id, leaseToken, now));
+}
+/** Whether this token is the one the job's last claim issued, whatever the state/expiry (idempotent deliver). */
+export function connectorLeaseTokenMatches(id: string, leaseToken: string | null | undefined) {
+  if (typeof leaseToken !== 'string' || !leaseToken) return false;
+  return dbWork(db => !!db.prepare(`SELECT 1 FROM connector_job WHERE id=?
+    AND lease_token IS NOT NULL AND lease_token=?`).get(id, leaseToken));
 }
 
 // Keeps a running job alive: without this the claim expires and another connector may take the job over.
-export function heartbeatConnectorJob(id: string, now = Date.now()) {
-  return dbWork(db => db.prepare(`UPDATE connector_job SET state='running', claim_expires=? WHERE id=? AND state IN ('claimed','running')`)
-    .run(now + CLAIM_MS, id).changes === 1);
+export function heartbeatConnectorJob(id: string, now = Date.now(), guard?: LeaseGuard) {
+  const lease = leaseSql(guard, now);
+  return dbWork(db => db.prepare(`UPDATE connector_job SET state='running', claim_expires=?
+      WHERE id=? AND state IN ('claimed','running')${lease.sql}`)
+    .run(now + CLAIM_MS, id, ...lease.params).changes === 1);
 }
 
-export function completeConnectorJob(id: string, now = Date.now()) {
-  return dbWork(db => db.prepare(`UPDATE connector_job SET state='done', finished_at=?, claim_expires=NULL WHERE id=? AND state IN ('claimed','running')`)
-    .run(now, id).changes === 1);
+export function completeConnectorJob(id: string, now = Date.now(), guard?: LeaseGuard) {
+  const lease = leaseSql(guard, now);
+  return dbWork(db => db.prepare(`UPDATE connector_job SET state='done', finished_at=?, claim_expires=NULL,
+      delivery_started_at=NULL WHERE id=? AND state IN ('claimed','running')${lease.sql}`)
+    .run(now, id, ...lease.params).changes === 1);
+}
+
+// Delivering is claimed atomically too: only the lease owner may start, and
+// only one delivery of a job runs at a time. The marker (and a lease long
+// enough for assembling) is taken in one UPDATE; a marker older than the
+// stale bound belongs to a delivery that died with its server process, so
+// the owner may start again. Combined with the deterministic direct-job id
+// in connector-deliver, a concurrent or repeated deliver cannot enqueue the
+// post twice.
+export const DELIVERY_STALE_MS = 15 * 60_000;
+export function beginConnectorDelivery(id: string, guard: LeaseGuard, now = Date.now()):
+  'started' | 'busy' | 'lease_lost' {
+  const lease = leaseSql(guard, now);
+  return dbWork(db => {
+    const changed = db.prepare(`UPDATE connector_job SET delivery_started_at=?,
+        claim_expires=MAX(COALESCE(claim_expires,0), ?)
+      WHERE id=? AND state IN ('claimed','running')
+        AND (delivery_started_at IS NULL OR delivery_started_at<=?)${lease.sql}`)
+      .run(now, now + DELIVERY_STALE_MS, id, now - DELIVERY_STALE_MS, ...lease.params).changes === 1;
+    if (changed) return 'started';
+    return verifyConnectorLease(id, guard.leaseToken, now) ? 'busy' : 'lease_lost';
+  });
+}
+/** Releases the delivery marker after a failed delivery, so the owner can retry. */
+export function endConnectorDelivery(id: string, guard?: LeaseGuard) {
+  return dbWork(db => db.prepare(`UPDATE connector_job SET delivery_started_at=NULL WHERE id=?
+      AND state IN ('claimed','running')${guard === undefined ? '' : ' AND lease_token IS NOT NULL AND lease_token=?'}`)
+    .run(id, ...(guard === undefined ? [] : [typeof guard.leaseToken === 'string' ? guard.leaseToken : ''])).changes === 1);
 }
 
 // A job failed as render_interrupted (its connector restarted, or could not reach the server for a while) may still
 // have its paid clips on the connector, which sends them again by itself. When they arrive the job is taken back,
 // unless the owner already asked for a new render of the same draft ("Coba lagi"): then the late clips are refused.
-export function reviveInterruptedJob(id: string, now = Date.now()) {
+export function reviveInterruptedJob(id: string, now = Date.now(), guard?: LeaseGuard) {
   return dbWork(db => {
     db.exec('BEGIN IMMEDIATE');
     try {
-      const job = db.prepare(`SELECT j.draft_id FROM connector_job j JOIN connector_job_error e ON e.id=j.id
-        WHERE j.id=? AND j.state='failed' AND e.code='render_interrupted'`).get(id) as { draft_id: string } | undefined;
+      const job = db.prepare(`SELECT j.draft_id, j.lease_token FROM connector_job j JOIN connector_job_error e ON e.id=j.id
+        WHERE j.id=? AND j.state='failed' AND e.code='render_interrupted'`).get(id) as
+        { draft_id: string; lease_token: string | null } | undefined;
+      // Late paid clips are taken back only from the connector whose claim
+      // was interrupted: its token still matches (expiry does not matter
+      // here), a reclaimed job's old token does not.
+      if (guard !== undefined && (typeof guard.leaseToken !== 'string' || !guard.leaseToken ||
+          job?.lease_token !== guard.leaseToken)) { db.exec('ROLLBACK'); return false; }
       const other = job && db.prepare(`SELECT 1 FROM connector_job WHERE draft_id=? AND id<>? AND state IN ('queued','claimed','running','waiting','done') LIMIT 1`)
         .get(job.draft_id, id);
       if (!job || other) { db.exec('ROLLBACK'); return false; }
-      db.prepare(`UPDATE connector_job SET state='running', finished_at=NULL, claim_expires=? WHERE id=?`).run(now + CLAIM_MS, id);
+      db.prepare(`UPDATE connector_job SET state='running', finished_at=NULL, claim_expires=?,
+        delivery_started_at=NULL WHERE id=?`).run(now + CLAIM_MS, id);
       db.prepare('DELETE FROM connector_job_error WHERE id=?').run(id);
       db.exec('COMMIT');
       return true;
@@ -443,11 +762,13 @@ export function reviveInterruptedJob(id: string, now = Date.now()) {
   });
 }
 
-export function failConnectorJob(id: string, code: string, now = Date.now()) {
+export function failConnectorJob(id: string, code: string, now = Date.now(), guard?: LeaseGuard) {
+  const lease = leaseSql(guard, now);
   return dbWork(db => {
-    if (db.prepare(`UPDATE connector_job SET state='failed', finished_at=?, claim_expires=NULL WHERE id=? AND state IN ('claimed','running')`)
-      .run(now, id).changes !== 1) return false;
-    db.prepare('INSERT OR REPLACE INTO connector_job_error VALUES(?,?)').run(id, code);
+    if (db.prepare(`UPDATE connector_job SET state='failed', finished_at=?, claim_expires=NULL,
+        delivery_started_at=NULL WHERE id=? AND state IN ('claimed','running')${lease.sql}`)
+      .run(now, id, ...lease.params).changes !== 1) return false;
+    db.prepare('INSERT OR REPLACE INTO connector_job_error VALUES(?,?)').run(id, storedFailCode(code));
     return true;
   });
 }
@@ -480,15 +801,16 @@ export type JobSlotConstraint = {
 };
 
 /** Attaches the active-slot constraint chosen at claim time to a claimed job. */
-export function attachSlotConstraint(id: string, constraint: JobSlotConstraint) {
+export function attachSlotConstraint(id: string, constraint: JobSlotConstraint, guard?: LeaseGuard, now = Date.now()) {
+  const lease = leaseSql(guard, now);
   return dbWork(db => db.prepare(`UPDATE connector_job SET slot_id=?, slot_account_ref=?,
     slot_business_profile_id=?, slot_machine=?, slot_profile_ref=?,
     slot_allow_fallback=?, slot_fallbacks=?,
     used_slot_id=NULL, used_account_ref=NULL, used_fallback=NULL
-    WHERE id=? AND state='claimed'`).run(constraint.slotId, constraint.accountRef,
+    WHERE id=? AND state='claimed'${lease.sql}`).run(constraint.slotId, constraint.accountRef,
     constraint.businessProfileId, constraint.machine ?? null, constraint.profileRef ?? null,
     constraint.allowFallback ? 1 : 0,
-    JSON.stringify(constraint.fallbackSlots), id).changes === 1);
+    JSON.stringify(constraint.fallbackSlots), id, ...lease.params).changes === 1);
 }
 
 /**
@@ -518,7 +840,10 @@ export function slotWaitRetryMs(code: string, attempts: number): number {
   }
   return SLOT_WAIT_BACKOFF_MS[Math.min(Math.max(attempts, 1), SLOT_WAIT_BACKOFF_MS.length) - 1];
 }
-export type WaitAttestation = { charged?: unknown; billing?: unknown };
+export type WaitAttestation = { charged?: unknown; billing?: unknown;
+  // Present (even null) on a connector wait: the lease token must match and
+  // be unexpired. Absent only on internal server parks.
+  leaseToken?: string | null };
 export function waitOrFailChargedConnectorJob(
   id: string, code: string, constraint?: JobSlotConstraint, businessProfileId?: string, now = Date.now(),
   attestation?: WaitAttestation,
@@ -526,17 +851,31 @@ export function waitOrFailChargedConnectorJob(
   return dbWork(db => {
     db.exec('BEGIN IMMEDIATE');
     try {
-      const row = db.prepare(`SELECT state, credits_charged, billing, slot_wait_attempts
+      const row = db.prepare(`SELECT state, credits_charged, billing, slot_wait_attempts,
+          lease_token, claim_expires
         FROM connector_job WHERE id=?`).get(id) as
-        { state: string; credits_charged: number | null; billing: string | null; slot_wait_attempts: number | null } | undefined;
+        { state: string; credits_charged: number | null; billing: string | null; slot_wait_attempts: number | null;
+          lease_token: string | null; claim_expires: number | null } | undefined;
       if (!row || (row.state !== 'claimed' && row.state !== 'running')) { db.exec('ROLLBACK'); return false; }
+      // Only the current lease owner may park its job: a previous owner
+      // whose claim expired and was reclaimed is refused, whatever it attests.
+      if ('leaseToken' in (attestation ?? {}) &&
+          !leaseMatches(row, { leaseToken: attestation?.leaseToken }, now)) {
+        db.exec('ROLLBACK'); return false;
+      }
       // Billing forwarded with the wait is recorded (allowlisted) in the same
       // transaction, so a charge the server had not seen yet can never be
       // parked past: it makes the job terminal/review below.
       const forwarded = attestation?.billing !== undefined
         ? sanitizeConnectorBilling(attestation.billing) : undefined;
+      // What the connector itself attests it spent, from whichever field
+      // carries it: the explicit figure, the billing total, or the scenes.
+      const attestedCharged = Math.max(
+        typeof attestation?.charged === 'number' && Number.isFinite(attestation.charged)
+          ? attestation.charged : 0,
+        billingCreditsCharged(forwarded));
       if (forwarded) {
-        const charged = typeof forwarded.charged === 'number' ? forwarded.charged : null;
+        const charged = billingCreditsCharged(forwarded);
         const previousCharged = jobCreditsCharged({
           creditsCharged: row.credits_charged,
           billing: (() => { try { return row.billing ? JSON.parse(row.billing) : null; } catch { return null; } })(),
@@ -549,8 +888,18 @@ export function waitOrFailChargedConnectorJob(
             typeof forwarded.estimated === 'number' ? forwarded.estimated : null,
             previousCharged > (charged ?? 0) ? 1 : 0,
             JSON.stringify(forwarded), id);
-        row.credits_charged = Math.max(row.credits_charged ?? 0, charged ?? 0) || row.credits_charged;
-        if (previousCharged <= (charged ?? 0)) row.billing = JSON.stringify(forwarded);
+        row.credits_charged = Math.max(row.credits_charged ?? 0, charged) || row.credits_charged;
+        if (previousCharged <= charged) row.billing = JSON.stringify(forwarded);
+      }
+      // A positive attestation from ANY state is terminal/review, even
+      // without a billing object and even from `claimed`: credits may have
+      // left the account, so the job must never park and render again.
+      if (attestedCharged > 0 && !forwarded) {
+        db.prepare(`UPDATE connector_job SET
+          credits_charged=CASE WHEN COALESCE(credits_charged,0)>=? THEN credits_charged ELSE ? END,
+          billing=CASE WHEN billing IS NULL THEN ? ELSE billing END WHERE id=?`)
+          .run(attestedCharged, attestedCharged, JSON.stringify({ charged: attestedCharged }), id);
+        row.credits_charged = Math.max(row.credits_charged ?? 0, attestedCharged);
       }
       if (rowCharged(row)) { failJobRow(db, id, 'render_interrupted', now); db.exec('COMMIT'); return 'failed'; }
       // A `running` job may already have spent credits the server has not
@@ -558,15 +907,27 @@ export function waitOrFailChargedConnectorJob(
       // AND the billing forwarded with it; without both it fails terminally
       // for review instead of waiting to render (and spend) again. A merely
       // `claimed` job has not started rendering, so it parks as before.
-      const attestedZero = forwarded?.charged === 0 &&
-        (attestation?.charged === undefined || attestation.charged === 0);
+      // An explicit charged:0 from the lease owner is enough on its own
+      // (flow_not_ready / usage-limit after the heartbeat spent nothing and
+      // usually has no billing to forward); a forwarded billing that itself
+      // attests zero counts too. Anything else from `running` may already
+      // have spent credits the server has not recorded.
+      const attestedZero = attestedCharged === 0 &&
+        (attestation?.charged === 0 || forwarded?.charged === 0);
       if (row.state === 'running' && !attestedZero) {
         failJobRow(db, id, 'render_interrupted', now); db.exec('COMMIT'); return 'failed';
+      }
+      // Keep the zero attestation on the row when no billing was forwarded,
+      // so the parked job itself proves nothing was spent.
+      if (attestedZero && !forwarded && !row.billing) {
+        db.prepare('UPDATE connector_job SET billing=? WHERE id=? AND billing IS NULL')
+          .run(JSON.stringify({ charged: 0 }), id);
       }
       const attempts = (row.slot_wait_attempts ?? 0) + 1;
       const retryAt = now + slotWaitRetryMs(code, attempts);
       if (constraint) {
-        db.prepare(`UPDATE connector_job SET state='waiting', claim_expires=?, slot_id=?,
+        db.prepare(`UPDATE connector_job SET state='waiting', claim_expires=?, lease_token=NULL,
+          lease_owner=NULL, delivery_started_at=NULL, slot_id=?,
           slot_account_ref=?, slot_business_profile_id=?, slot_machine=?, slot_profile_ref=?,
           slot_allow_fallback=?, slot_fallbacks=?, slot_wait_attempts=?,
           slot_wait_since=COALESCE(slot_wait_since,?)
@@ -574,12 +935,13 @@ export function waitOrFailChargedConnectorJob(
           constraint.businessProfileId, constraint.machine ?? null, constraint.profileRef ?? null,
           constraint.allowFallback ? 1 : 0, JSON.stringify(constraint.fallbackSlots), attempts, now, id);
       } else {
-        db.prepare(`UPDATE connector_job SET state='waiting', claim_expires=?,
+        db.prepare(`UPDATE connector_job SET state='waiting', claim_expires=?, lease_token=NULL,
+          lease_owner=NULL, delivery_started_at=NULL,
           slot_business_profile_id=COALESCE(?, slot_business_profile_id),
           slot_wait_attempts=?, slot_wait_since=COALESCE(slot_wait_since,?)
           WHERE id=?`).run(retryAt, businessProfileId ?? null, attempts, now, id);
       }
-      db.prepare('INSERT OR REPLACE INTO connector_job_error VALUES(?,?)').run(id, code);
+      db.prepare('INSERT OR REPLACE INTO connector_job_error VALUES(?,?)').run(id, storedFailCode(code));
       db.exec('COMMIT');
       return 'waiting';
     } catch (error) { try { db.exec('ROLLBACK'); } catch { /* already closed */ } throw error; }
@@ -604,6 +966,7 @@ export function resumeWaitingSlotJobs(constraint: JobSlotConstraint, now = Date.
         AND slot_business_profile_id=?`).all(constraint.businessProfileId) as
         { id: string; credits_charged: number | null; billing: string | null }[];
       const update = db.prepare(`UPDATE connector_job SET state='queued', claim_expires=NULL,
+        lease_token=NULL, lease_owner=NULL, delivery_started_at=NULL,
         slot_id=?, slot_account_ref=?, slot_machine=?, slot_profile_ref=?,
         slot_allow_fallback=?, slot_fallbacks=?, slot_wait_attempts=0, slot_wait_since=NULL,
         used_slot_id=NULL, used_account_ref=NULL, used_fallback=NULL WHERE id=? AND state='waiting'`);
@@ -634,20 +997,22 @@ export function listClaimableConnectorJobs(now = Date.now(), limit = 20): Connec
   sweepExpiredConnectorJobs(now);
   return (dbWork(db => db.prepare(select + ` WHERE (j.state='queued' OR (j.state='claimed' AND j.claim_expires<=?))
     AND (j.due_at IS NULL OR j.due_at<=?)
-    AND NOT (COALESCE(j.credits_charged,0)>0 OR (j.billing IS NOT NULL AND json_valid(j.billing)
-      AND COALESCE(CAST(json_extract(j.billing,'$.charged') AS REAL),0)>0))
+    AND NOT ${CHARGED_SQL}
     ORDER BY COALESCE(j.due_at, j.created_at), j.created_at LIMIT ?`).all(now, now + RENDER_AHEAD_MS, limit)) as Row[]).map(toJob);
 }
 
 /** Atomically claims one specific job; false when another connector won it. */
-export function claimConnectorJobById(id: string, now = Date.now()): ConnectorJob | undefined {
+export function claimConnectorJobById(id: string, now = Date.now(), owner?: string): ConnectorJob | undefined {
+  const leaseToken = newLeaseToken();
   const row = dbWork(db => db.prepare(`UPDATE connector_job SET state='claimed',
-    started_at=COALESCE(started_at,?), claim_expires=?
+    started_at=COALESCE(started_at,?), claim_expires=?, lease_token=?, lease_owner=?,
+    delivery_started_at=NULL
     WHERE id=? AND (state='queued' OR (state='claimed' AND claim_expires<=?))
     AND (due_at IS NULL OR due_at<=?)
     AND NOT ${CHARGED_SQL}
-    RETURNING *`).get(now, now + CLAIM_MS, id, now, now + RENDER_AHEAD_MS) as Row | undefined);
-  return row ? toJob(row) : undefined;
+    RETURNING *`).get(now, now + CLAIM_MS, leaseToken, safeMachineName(owner) ?? null,
+      id, now, now + RENDER_AHEAD_MS) as Row | undefined);
+  return row ? { ...toJob(row), leaseToken } : undefined;
 }
 
 /**
@@ -656,15 +1021,20 @@ export function claimConnectorJobById(id: string, now = Date.now()): ConnectorJo
  * must be offered the same job instead of it parking here. A charged job is
  * never released to the queue; it fails terminally for review instead.
  */
-export function releaseConnectorJob(id: string, now = Date.now()) {
+export function releaseConnectorJob(id: string, now = Date.now(), guard?: LeaseGuard) {
   return dbWork(db => {
     db.exec('BEGIN IMMEDIATE');
     try {
-      const row = db.prepare(`SELECT state, credits_charged, billing FROM connector_job WHERE id=?`).get(id) as
-        { state: string; credits_charged: number | null; billing: string | null } | undefined;
-      if (!row || row.state !== 'claimed') { db.exec('ROLLBACK'); return false; }
+      const row = db.prepare(`SELECT state, credits_charged, billing, lease_token, claim_expires
+        FROM connector_job WHERE id=?`).get(id) as
+        { state: string; credits_charged: number | null; billing: string | null;
+          lease_token: string | null; claim_expires: number | null } | undefined;
+      if (!row || row.state !== 'claimed' || !leaseMatches(row, guard, now)) {
+        db.exec('ROLLBACK'); return false;
+      }
       if (rowCharged(row)) { failJobRow(db, id, 'render_interrupted', now); db.exec('COMMIT'); return false; }
       db.prepare(`UPDATE connector_job SET state='queued', claim_expires=NULL,
+        lease_token=NULL, lease_owner=NULL, delivery_started_at=NULL,
         slot_id=NULL, slot_account_ref=NULL, slot_business_profile_id=NULL,
         slot_machine=NULL, slot_profile_ref=NULL,
         slot_allow_fallback=NULL, slot_fallbacks=NULL,
@@ -710,6 +1080,7 @@ export function releaseWaitingSlotJobs(now = Date.now()) {
       const rows = db.prepare(`SELECT id, credits_charged, billing FROM connector_job WHERE state='waiting'`).all() as
         { id: string; credits_charged: number | null; billing: string | null }[];
       const update = db.prepare(`UPDATE connector_job SET state='queued', claim_expires=NULL,
+        lease_token=NULL, lease_owner=NULL, delivery_started_at=NULL,
         slot_id=NULL, slot_account_ref=NULL, slot_business_profile_id=NULL,
         slot_machine=NULL, slot_profile_ref=NULL,
         slot_allow_fallback=NULL, slot_fallbacks=NULL, slot_wait_attempts=0, slot_wait_since=NULL,
@@ -745,7 +1116,7 @@ export function reparkWaitingSlotJob(id: string, code: string, businessProfileId
         slot_business_profile_id=COALESCE(?, slot_business_profile_id),
         slot_wait_attempts=?, slot_wait_since=COALESCE(slot_wait_since,?)
         WHERE id=?`).run(now + slotWaitRetryMs(code, attempts), businessProfileId ?? null, attempts, now, id);
-      db.prepare('INSERT OR REPLACE INTO connector_job_error VALUES(?,?)').run(id, code);
+      db.prepare('INSERT OR REPLACE INTO connector_job_error VALUES(?,?)').run(id, storedFailCode(code));
       db.exec('COMMIT');
       return true;
     } catch (error) { try { db.exec('ROLLBACK'); } catch { /* already closed */ } throw error; }
@@ -768,6 +1139,7 @@ export function resumeWaitingSlotJob(id: string, constraint: JobSlotConstraint, 
       if (!row || row.state !== 'waiting') { db.exec('ROLLBACK'); return false; }
       if (rowCharged(row)) { failJobRow(db, id, 'render_interrupted', now); db.exec('COMMIT'); return false; }
       db.prepare(`UPDATE connector_job SET state='queued', claim_expires=NULL,
+        lease_token=NULL, lease_owner=NULL, delivery_started_at=NULL,
         slot_id=?, slot_account_ref=?, slot_business_profile_id=?, slot_machine=?, slot_profile_ref=?,
         slot_allow_fallback=?, slot_fallbacks=?, slot_wait_since=NULL,
         used_slot_id=NULL, used_account_ref=NULL, used_fallback=NULL
@@ -808,47 +1180,26 @@ export function failWaitingSlotJob(id: string, code: string, now = Date.now()) {
  * final account must be recorded before complete/fail. Legacy jobs without
  * a constraint keep recording the pool account as before.
  */
-export function recordSlotUse(id: string, used: { slotId?: string | null; accountRef?: string | null; usedFallback?: boolean }) {
+export function recordSlotUse(id: string, used: { slotId?: string | null; accountRef?: string | null; usedFallback?: boolean },
+  guard?: LeaseGuard, now = Date.now()) {
   const slotId = cleanCode(used.slotId, 160);
   const accountRef = cleanAccountRef(used.accountRef);
   if (!slotId && !accountRef) return false;
   return dbWork(db => {
     db.exec('BEGIN IMMEDIATE');
     try {
-      const row = db.prepare(`SELECT state, slot_id, slot_account_ref, slot_allow_fallback, slot_fallbacks
-        FROM connector_job WHERE id=?`).get(id) as {
-          state: string; slot_id: string | null; slot_account_ref: string | null;
-          slot_allow_fallback: number | null; slot_fallbacks: string | null;
-        } | undefined;
-      if (!row || (row.state !== 'claimed' && row.state !== 'running')) { db.exec('ROLLBACK'); return false; }
-      let finalSlotId: string | null = slotId ?? null;
-      let finalAccountRef: string | null = accountRef ?? null;
-      let finalFallback = used.usedFallback === true;
-      if (row.slot_id || row.slot_account_ref) {
-        const matches = (candidateSlot: string | null, candidateAccount: string | null) =>
-          (!slotId || slotId === candidateSlot) && (!accountRef || accountRef === candidateAccount?.toLowerCase()) &&
-          (slotId === candidateSlot || accountRef === candidateAccount?.toLowerCase());
-        if (matches(row.slot_id, row.slot_account_ref)) {
-          finalSlotId = row.slot_id; finalAccountRef = row.slot_account_ref?.toLowerCase() ?? null;
-          finalFallback = false;
-        } else {
-          let fallbacks: { slotId?: unknown; accountRef?: unknown }[] = [];
-          try {
-            const parsed = row.slot_fallbacks ? JSON.parse(row.slot_fallbacks) as unknown : [];
-            if (Array.isArray(parsed)) fallbacks = parsed as typeof fallbacks;
-          } catch { fallbacks = []; }
-          const fallback = row.slot_allow_fallback === 1 ? fallbacks.find(item =>
-            typeof item?.slotId === 'string' && typeof item?.accountRef === 'string' &&
-            matches(item.slotId, item.accountRef)) : undefined;
-          if (!fallback) { db.exec('ROLLBACK'); return false; }
-          finalSlotId = fallback.slotId as string;
-          finalAccountRef = (fallback.accountRef as string).toLowerCase();
-          finalFallback = true;
-        }
-      }
+      const row = db.prepare(`SELECT state, slot_id, slot_account_ref, slot_allow_fallback, slot_fallbacks,
+          lease_token, claim_expires
+        FROM connector_job WHERE id=?`).get(id) as (SlotConstraintRow & {
+          state: string; lease_token: string | null; claim_expires: number | null }) | undefined;
+      if (!row || (row.state !== 'claimed' && row.state !== 'running') ||
+          !leaseMatches(row, guard, now)) { db.exec('ROLLBACK'); return false; }
+      const validated = validateUsedSlot(row, slotId, accountRef, used.usedFallback);
+      if (!validated) { db.exec('ROLLBACK'); return false; }
+      const lease = leaseSql(guard, now);
       const changed = db.prepare(`UPDATE connector_job SET used_slot_id=?, used_account_ref=?, used_fallback=?
-        WHERE id=? AND state IN ('claimed','running')`).run(
-        finalSlotId, finalAccountRef, finalFallback ? 1 : 0, id).changes === 1;
+        WHERE id=? AND state IN ('claimed','running')${lease.sql}`).run(
+        validated.slotId, validated.accountRef, validated.fallback ? 1 : 0, id, ...lease.params).changes === 1;
       db.exec(changed ? 'COMMIT' : 'ROLLBACK');
       return changed;
     } catch (error) { try { db.exec('ROLLBACK'); } catch { /* already closed */ } throw error; }
@@ -879,7 +1230,18 @@ export function recordConnectorStatus(status: unknown, now = Date.now()): Saniti
   // Only the allowlisted shape is stored; the sanitized report is returned
   // so callers (TikTok adoption) also work from cleaned data, never raw.
   const clean = sanitizeConnectorReport(status);
-  // Each machine (the owner's PC, a VPS) keeps its own report; the dashboard shows them together.
+  // Each machine (the owner's PC, a VPS) keeps its own report; the
+  // dashboard shows them together. A report whose machine name does not
+  // sanitise is refused explicitly (the route answers machine_name_invalid)
+  // instead of landing in a shared "default" bucket another invalid
+  // machine would collide with. A report with no machine field at all
+  // (a connector from before machine names) keeps the legacy bucket.
+  const rawMachine = status && typeof status === 'object'
+    ? (status as Record<string, unknown>).machine : undefined;
+  if (rawMachine !== undefined && rawMachine !== null && !clean.machine) {
+    throw Object.assign(new Error('machine_name_invalid'),
+      { code: 'machine_name_invalid' });
+  }
   const machine = clean.machine ?? 'default';
   dbWork(db => {
     db.exec('CREATE TABLE IF NOT EXISTS connector_machine_status(machine TEXT PRIMARY KEY, payload TEXT NOT NULL, reported_at INTEGER NOT NULL)');
@@ -901,7 +1263,7 @@ export function readConnectorMachineStatuses(now = Date.now()) {
     // Sanitized on read as well: a report stored before the allowlist (or by
     // a buggy connector) never hands foreign/secret fields back out.
     try { report = sanitizeConnectorReport(JSON.parse(row.payload)) as Report; } catch { /* a damaged report shows as an empty, stale machine */ }
-    return { machine: row.machine, reportedAt: row.reported_at, fresh: now - row.reported_at <= CONNECTOR_REPORT_FRESH_MS,
+    return { machine: safeMachineName(row.machine) ?? 'nama-mesin-ditolak', reportedAt: row.reported_at, fresh: now - row.reported_at <= CONNECTOR_REPORT_FRESH_MS,
       profiles: report.profiles ?? [], worker: report.worker, resources: normalizeConnectorResources(report.resources) };
   });
 }
@@ -918,14 +1280,28 @@ export function readConnectorStatus(now = Date.now()) {
   const parse = (payload: string): Report => {
     try { return sanitizeConnectorReport(JSON.parse(payload)) as Report; } catch { return {}; }
   };
-  if (!fresh.length) return { status: parse(rows[0].payload) as Record<string, unknown>, reportedAt: latest, fresh: false };
-  const reports = fresh.map(row => ({ machine: row.machine, report: parse(row.payload) }));
+  if (!fresh.length) {
+    // Stale machines stay visible as stale, with their report time: a
+    // screen link or "siap" claim must never ride on an old report.
+    const status = { ...(parse(rows[0].payload) as Record<string, unknown>),
+      machines: rows.map(row => {
+        const report = parse(row.payload);
+        return { machine: row.machine, profiles: report.profiles?.length ?? 0,
+          renderer: !!report.worker?.renderer, busy: !!report.worker?.busy,
+          screen: report.screen === true, fresh: false, reportedAt: row.reported_at,
+          resources: normalizeConnectorResources(report.resources) };
+      }) };
+    return { status: status as Record<string, unknown>, reportedAt: latest, fresh: false };
+  }
+  const reports = fresh.map(row => ({ machine: row.machine, reportedAt: row.reported_at, report: parse(row.payload) }));
   const workers = reports.map(item => item.report.worker).filter(Boolean) as NonNullable<Report['worker']>[];
   // A machine that can render (has a renderer and Flow windows) speaks for the worker state first.
   const able = reports.find(item => item.report.worker?.renderer && (item.report.profiles?.length ?? 0) > 0)?.report.worker;
   const status = {
     ok: true, online: true,
-    machines: reports.map(item => ({ machine: item.machine, profiles: item.report.profiles?.length ?? 0, renderer: !!item.report.worker?.renderer, busy: !!item.report.worker?.busy, screen: item.report.screen === true, resources: normalizeConnectorResources(item.report.resources) })),
+    // fresh + reportedAt per machine, so no consumer has to guess whether
+    // this machine's screen/status may be trusted right now.
+    machines: reports.map(item => ({ machine: item.machine, profiles: item.report.profiles?.length ?? 0, renderer: !!item.report.worker?.renderer, busy: !!item.report.worker?.busy, screen: item.report.screen === true, fresh: now - item.reportedAt <= CONNECTOR_REPORT_FRESH_MS, reportedAt: item.reportedAt, resources: normalizeConnectorResources(item.report.resources) })),
     profiles: reports.flatMap(item => (item.report.profiles ?? []).map(profile => ({ ...profile, id: reports.length > 1 ? `${item.machine}/${String(profile.id)}` : profile.id }))),
     // Accounts signed out of a window, each with the machine it was on.
     signedOut: reports.flatMap(item => (Array.isArray(item.report.signedOut) ? item.report.signedOut : []).map(entry => ({ ...(entry as object), machine: item.machine }))),

@@ -5,6 +5,11 @@ import {
   retentionValid, slotTombstonesFor, slotsOf, type AccountSlot,
 } from '../src/lib/account-slots';
 import { bindSlot, resolveBind, type ConnectorMachineReport } from '../src/lib/account-slot-status';
+import { revokedAccountTombstone } from '../src/lib/account-slots';
+import {
+  cleanRevokedTargets, initialWorkspace, parseWorkspacePayload, stripSlotFields,
+  tryParseWorkspacePayload, workspaceSchema, type WorkspaceData,
+} from '../src/lib/workspace-data';
 
 const now = '2026-12-16T03:35:00.000Z';
 const slot = (id: string, accountRef: string, extra: Partial<AccountSlot> = {}): AccountSlot => ({
@@ -13,8 +18,10 @@ const slot = (id: string, accountRef: string, extra: Partial<AccountSlot> = {}):
 });
 const report = (machine: string, profileRef: string, account: string,
   extra: { fresh?: boolean; problem?: string } = {}): ConnectorMachineReport => ({
-  machine, reportedAt: Date.parse(now), fresh: extra.fresh ?? true,
-  profiles: [{ id: profileRef, account, accounts: [{ account, credits: 50, problem: extra.problem }] }],
+  machine, reportedAt: Date.now(), fresh: extra.fresh ?? true,
+  profiles: [{ id: profileRef, status: 'READY', account,
+    accounts: [{ account, credits: 50, creditsReadAt: new Date().toISOString(), problem: extra.problem }] }],
+  worker: { renderer: true, busy: false },
 });
 
 test('PUT bypass: client slot/tombstone/plan fields are ignored, stored/server values win', () => {
@@ -56,7 +63,7 @@ test('PUT bypass: client slot/tombstone/plan fields are ignored, stored/server v
 });
 
 test('bind: cross-platform, ambiguous multi-machine, stale/dead/problem profiles refused', () => {
-  const tiktok = [{ openId: 'open-1', username: 'toko', status: 'connected' as const }];
+  const tiktok = [{ openId: 'open-1', username: 'toko', status: 'connected' as const, canPublish: true }];
   // Flow slot + TikTok account, and the reverse.
   assert.deepEqual(resolveBind('flow', { accountRef: 'open-1' }, [], tiktok),
     { ok: false, code: 'bind_platform_mismatch' });
@@ -209,4 +216,97 @@ test('same account across profiles is not duplicated or doubly active', () => {
     accountSlots: [slot('slot-1', 'a@example.com', { active: true })],
   });
   assert.deepEqual(merged.map(item => item.id), ['slot-1']);
+});
+
+
+// --- Rollback/downgrade payload tolerance (review PR #59, Sedang 9) ---
+
+test('workspace payload: old, new, and newer-than-this-build all load; corrupt core still rejected', () => {
+  // Old payload: no slot fields at all.
+  const old = parseWorkspacePayload(initialWorkspace);
+  assert.equal(old.accountSlots, undefined);
+  // New payload with valid slot metadata round-trips.
+  const withSlots = {
+    ...initialWorkspace,
+    accountSlots: [slot('slot-1', 'a@example.com', { active: true })],
+    accountSlotTombstones: ['revoked:flow:abc'],
+  };
+  assert.equal(parseWorkspacePayload(withSlots).accountSlots?.length, 1);
+  // Newer payload: unknown fields (top-level and nested) are stripped, not fatal.
+  const newer = {
+    ...initialWorkspace,
+    futureField: { anything: true },
+    profile: { ...initialWorkspace.profile, futureProfileField: 'x' },
+  };
+  const loaded = parseWorkspacePayload(newer);
+  assert.equal('futureField' in loaded, false);
+  assert.equal(loaded.profile.name, initialWorkspace.profile.name);
+  // Slot metadata this build cannot parse (future platform/shape): stripped,
+  // core workspace still loads instead of becoming unreadable.
+  const futureSlots = {
+    ...initialWorkspace,
+    accountSlots: [{ id: 'slot-x', platform: 'youtube', label: 'Y', businessProfileId: 'main',
+      active: true, createdAt: now, updatedAt: now }],
+    accountSlotTombstones: ['tombstone format masa depan!!'],
+  };
+  const downgraded = parseWorkspacePayload(futureSlots);
+  assert.equal(downgraded.accountSlots, undefined);
+  assert.equal(downgraded.accountSlotTombstones, undefined);
+  assert.equal(downgraded.profile.name, initialWorkspace.profile.name);
+  // Corrupt core data is still rejected, slot stripping or not.
+  assert.equal(tryParseWorkspacePayload({ profile: null, drafts: [] }), null);
+  assert.equal(tryParseWorkspacePayload({ ...futureSlots, profile: null }), null);
+  assert.equal(workspaceSchema.safeParse(initialWorkspace).success, true);
+});
+
+test('stripSlotFields removes only slot metadata, for a deliberate downgrade', () => {
+  const data = {
+    ...initialWorkspace,
+    accountSlots: [slot('slot-1', 'a@example.com')],
+    accountSlotTombstones: ['revoked:flow:abc'],
+    flowAccounts: [{ email: 'a@example.com', credits: 5, updatedAt: now }],
+  };
+  const stripped = stripSlotFields(data);
+  assert.equal('accountSlots' in stripped, false);
+  assert.equal('accountSlotTombstones' in stripped, false);
+  assert.deepEqual(stripped.flowAccounts, data.flowAccounts, 'legacy pool survives the strip');
+  assert.equal(data.accountSlots.length, 1, 'original untouched');
+});
+
+test('PUT cannot aim drafts/profiles/pool back at a revoked account', () => {
+  const tombstones = [
+    revokedAccountTombstone('tiktok', 'toko', 'open-toko'),
+    revokedAccountTombstone('flow', 'main', 'rich@example.com'),
+  ];
+  const draft = {
+    id: '11111111-1111-4111-8111-111111111111',
+    brief: { title: 'T', persona: 'SELLER' as const, goal: 'G', audience: 'A', tone: 'ramah',
+      duration: '15' as const, restrictions: 'tidak ada', cadence: 'harian', cta: 'Beli sekarang' },
+    caption: 'halo', tiktokAccountId: 'open-toko', profileId: 'toko',
+    scheduledAt: '2026-12-20T04:00:00.000Z', automatedAt: 123,
+  };
+  const data: WorkspaceData = {
+    ...initialWorkspace,
+    drafts: [draft, { ...draft, id: '22222222-2222-4222-8222-222222222222',
+      tiktokAccountId: 'open-lain', profileId: 'toko' }],
+    profiles: [{ id: 'toko', name: 'Toko', persona: 'SELLER', category: 'Kuliner',
+      address: '', hours: '', tiktokAccountId: 'open-toko' }],
+    flowAccounts: [
+      { email: 'rich@example.com', credits: 500, updatedAt: now },
+      { email: 'lain@example.com', credits: 5, updatedAt: now },
+    ],
+  };
+  const cleaned = cleanRevokedTargets(data, tombstones);
+  assert.deepEqual(
+    [cleaned.draftsParked, cleaned.profilesUnlinked, cleaned.flowAccountsRemoved], [1, 1, 1]);
+  const parked = cleaned.data.drafts[0];
+  assert.equal(parked.tiktokAccountId, undefined);
+  assert.equal(parked.scheduledAt, undefined, 'parked, not silently re-aimed at another account');
+  assert.equal(parked.automatedAt, undefined);
+  assert.equal(cleaned.data.drafts[1].tiktokAccountId, 'open-lain', 'other account untouched');
+  assert.equal(cleaned.data.profiles?.[0].tiktokAccountId, undefined);
+  assert.deepEqual(cleaned.data.flowAccounts?.map(item => item.email), ['lain@example.com']);
+  // No tombstones: nothing changes.
+  assert.equal(cleanRevokedTargets(data, undefined).data, data);
+  assert.equal(cleanRevokedTargets(data, []).data, data);
 });

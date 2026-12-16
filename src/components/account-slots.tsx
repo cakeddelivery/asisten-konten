@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Monitor, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import {
-  canAddSlot, fallbackControlVisible, limitText, slotCreditView, slotScreenHref, slotScreenLabel,
+  canAddSlot, fallbackControlVisible, fallbackLimitText, fallbackPromiseText, limitText,
+  revokeLimitText, slotCreditView, slotScreenHref, slotScreenLabel,
   slotStatusLabel, slotStatusTone, type SlotLimitView, type SlotUiStatus,
 } from '@/lib/account-slot-ui';
 
@@ -11,10 +12,15 @@ import {
 // the connector Chrome profile. This page only talks to /api/account-slots; it
 // never receives or shows a Google/TikTok cookie, session, or token.
 // Control promised here, exactly: the active Flow slot controls the render
-// queue; the active TikTok slot is the posting target for new content of its
-// business profile (existing drafts keep their account). Revoking a slot
-// cleans Asiko's metadata and legacy links; it does not log the account out
-// of the connector Chrome profile.
+// queue (fallback same-machine only, on proven-insufficient balance); the
+// active TikTok slot is the posting account for its business profile —
+// new drafts and unposted old drafts alike deliver to it, and it syncs
+// the profile link (plus the global active account for the open profile).
+// A post already enqueued keeps its account unless that account is
+// revoked, which parks it in review. Revoking a slot cleans Asiko's
+// metadata and legacy links and stops in-flight results from landing
+// (render/post marked review, never posted); it does not log the account
+// out of the connector Chrome profile.
 
 type Platform = 'flow' | 'tiktok';
 type Slot = {
@@ -26,14 +32,17 @@ type Slot = {
   liveProfileRef?: string; note?: string;
 };
 type Machine = { machine: string; reportedAt: number; fresh: boolean; screen?: boolean; profiles: number; renderer: boolean; busy: boolean; held?: boolean; resourceReason?: string | null; resourceSummary?: string | null };
-type Revoked = { flowAccountsRemoved: number; profilesUnlinked: number; draftsParked: number };
+type Revoked = { flowAccountsRemoved: number; profilesUnlinked: number; draftsParked: number; productionProfilesDisabled?: number };
 type View = {
   mode?: string;
+  emergency?: boolean;
+  canControl?: boolean;
+  tiktokTargetHeld?: { profileId: string; code: string; legacyRevoked?: boolean }[];
   plan: string;
   productionVisible?: boolean;
   revoked?: Revoked;
-  liveFlowAccounts?: { machine: string; profileRef: string; account: string; credits: number | null; fresh: boolean; problem?: string; profileStatus?: string }[];
-  liveTikTokAccounts?: { openId: string; username?: string; status: string; canPublish?: boolean }[];
+  liveFlowAccounts?: { machine: string; profileRef: string; account: string; credits: number | null; fresh: boolean; problem?: string; profileStatus?: string; resting?: boolean; held?: boolean; busy?: boolean }[];
+  liveTikTokAccounts?: { openId: string; username?: string; status: string; canPublish?: boolean; browser?: boolean }[];
   profiles: { id: string; name: string; tiktokAccountId?: string }[];
   slots: Slot[];
   machines: Machine[];
@@ -72,6 +81,7 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [noticeHref, setNoticeHref] = useState('');
   const [platform, setPlatform] = useState<Platform>('flow');
   const [profileId, setProfileId] = useState('');
   const loadSeq = useRef(0);
@@ -110,7 +120,7 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
     done: string | ((next: View) => string),
   ): Promise<boolean> {
     if (busyRef.current) return false;
-    busyRef.current = key; setBusy(key); setError(''); setNotice('');
+    busyRef.current = key; setBusy(key); setError(''); setNotice(''); setNoticeHref('');
     loadSeq.current++; // an in-flight load must not overwrite this result
     try {
       const next = await readView(await run());
@@ -146,7 +156,17 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
   function bind(slot: Slot, select: HTMLSelectElement) {
     const value = select.value;
     if (!value) return;
-    const [accountRef, machine, profileRef] = value.split('|');
+    if (!window.confirm(`Hubungkan slot “${slot.label}” ke akun terdeteksi ini? Bila akun ini pernah dicabut, menghubungkannya lagi mengaktifkan kembali akun itu di Asiko.`)) {
+      select.value = '';
+      return;
+    }
+    let accountRef = value, machine: string | undefined, profileRef: string | undefined;
+    try {
+      const parsed = JSON.parse(value) as unknown;
+      if (Array.isArray(parsed)) {
+        [accountRef, machine, profileRef] = parsed as [string, string?, string?];
+      }
+    } catch { /* a bare accountRef (TikTok) */ }
     void patch(slot, { bind: { accountRef, ...(machine ? { machine } : {}), ...(profileRef ? { profileRef } : {}) } },
       `Slot “${slot.label}” terhubung ke akun terdeteksi.`)
       .then(ok => { if (!ok) select.value = ''; });
@@ -157,6 +177,10 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
       item.platform === slot.platform && item.businessProfileId === slot.businessProfileId && item.active);
     if (current && current.id !== slot.id &&
       !window.confirm(`Aktifkan “${slot.label}” menggantikan “${current.label}” sebagai akun ${platformLabel[slot.platform]} aktif profil ini?`)) return;
+    if (!slot.accountRef && slot.platform === 'flow' &&
+      !window.confirm(`Slot “${slot.label}” belum terhubung ke akun Flow. Mengaktifkannya membuat pekerjaan render profil ini menunggu sampai slot ini dihubungkan. Lanjutkan?`)) return;
+    if (slot.accountRef && slot.status !== 'siap' &&
+      !window.confirm(`Slot “${slot.label}” berstatus ${slotStatusLabel[slot.status]}. Mengaktifkannya tetap bisa, tetapi pekerjaan menunggu sampai akun ini siap. Lanjutkan?`)) return;
     if (slot.platform === 'tiktok' && !slot.accountRef &&
       !window.confirm(`Slot “${slot.label}” belum terhubung ke akun TikTok. Mengaktifkannya melepas tautan TikTok profil ini, jadi konten baru tidak ditujukan ke akun mana pun sampai slot ini dihubungkan. Lanjutkan?`)) return;
     if (slot.overPlanLimit && slot.planRetained !== true) {
@@ -169,32 +193,64 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
       return;
     }
     void patch(slot, { active: true }, slot.platform === 'tiktok'
-      ? `Slot “${slot.label}” sekarang aktif: konten baru profil ini ditujukan ke akun TikTok ini. Draft lama tetap ke akun semula.`
+      ? slot.accountRef
+        ? `Slot “${slot.label}” sekarang aktif: tautan TikTok profil ini mengikuti akun ini, dan bila profil ini sedang terbuka akun global juga diarahkan ke sini. Draft profil ini yang belum terposting, termasuk draft lama, akan diposting ke akun ini.`
+        : `Slot “${slot.label}” sekarang aktif tetapi belum terhubung: posting profil ini berhenti dan tidak dialihkan ke akun lama sampai slot ini dihubungkan ke akun.`
       : `Slot “${slot.label}” sekarang aktif.`);
   }
 
   function remove(slot: Slot) {
+    const href = view ? slotScreenHref(slot, canOpenScreen, view.machines) : undefined;
     const lines = [
       `Cabut slot “${slot.label}”?`,
       slot.active
         ? 'Ini slot aktif: sesudah dicabut tidak ada akun aktif untuk profil ini sampai Anda mengaktifkan slot lain.'
         : '',
-      slot.platform === 'flow'
-        ? 'Akun ini juga dikeluarkan dari daftar pool Flow lama agar tidak dipakai lagi.'
-        : 'Tautan TikTok profil bisnis ini dilepas, dan draft profil ini yang ditujukan ke akun ini dihentikan jadwalnya (tidak dihapus, tidak dialihkan ke akun lain).',
-      'Ini tidak logout dari Chrome connector: akun tetap login di sana. Logout manual lewat Layar connector bila memang diinginkan.',
+      revokeLimitText,
+      href
+        ? 'Sesudah dicabut, tautan Layar mesin akun ini ditampilkan untuk logout manual.'
+        : 'Layar mesin akun ini tidak tersedia sekarang (mesin terputus/tanpa layar/tidak diketahui), jadi logout manual menunggu mesin itu melapor lagi.',
     ].filter(Boolean).join('\n');
     if (!window.confirm(lines)) return;
     void mutate(slot.id,
       () => fetch(`/api/account-slots?id=${encodeURIComponent(slot.id)}`, { method: 'DELETE' }),
       next => {
         const cleaned = [
-          next.revoked?.flowAccountsRemoved ? 'dikeluarkan dari pool Flow lama' : '',
+          next.revoked?.flowAccountsRemoved ? 'dikeluarkan dari daftar pool Flow lama Asiko' : '',
           next.revoked?.profilesUnlinked ? 'tautan TikTok profil dilepas' : '',
           next.revoked?.draftsParked ? `${next.revoked.draftsParked} draft dihentikan jadwalnya` : '',
+          next.revoked?.productionProfilesDisabled ? 'pengaturan produksi akun dinonaktifkan' : '',
         ].filter(Boolean).join(' · ');
-        return `Slot dicabut dari Asiko${cleaned ? ` (${cleaned})` : ''}. Akun tidak logout dari Chrome connector.`;
+        if (href) setNoticeHref(href);
+        return `Slot dicabut dari Asiko${cleaned ? ` (${cleaned})` : ''}. Pekerjaan render/posting akun ini ditandai berhenti untuk ditinjau dan hasilnya tidak diposting; proses yang terlanjur jalan di Chrome connector mungkin selesai di sana, jadi periksa akunnya. Akun tidak logout dari Chrome connector; logout manual lewat Layar mesinnya bila diinginkan.`;
       });
+  }
+
+  function deactivate(slot: Slot, restoreLegacy = false) {
+    const lines = slot.platform === 'tiktok'
+      ? restoreLegacy
+        ? `Nonaktifkan slot “${slot.label}” dan pilih kembali akun lama (draft/akun global) sebagai tujuan posting profil ini? Ini keputusan eksplisit: posting kembali ke akun lama, kecuali akun lama itu sendiri sudah dicabut.`
+        : `Nonaktifkan slot “${slot.label}”? Posting profil ini berhenti dan tidak dialihkan ke akun lama sampai slot terhubung lain diaktifkan, atau akun lama dipilih kembali secara eksplisit. Posting yang sudah terantre dan yang sedang berjalan ditandai berhenti untuk ditinjau; proses yang terlanjur jalan di Chrome connector mungkin selesai di sana, jadi periksa akunnya.`
+      : view?.emergency
+        ? `Nonaktifkan slot “${slot.label}”? Fitur slot sedang mati (flag off): render pool Flow lama masih bisa berjalan pada akun lain di pool, jadi menonaktifkan slot ini saja tidak menghentikan render. Untuk menghentikan akun ini dipakai, cabut slotnya (akun dikeluarkan dari pool) atau nyalakan flag slot.`
+        : `Nonaktifkan slot “${slot.label}”? Pekerjaan render profil ini menunggu sampai slot Flow lain diaktifkan.`;
+    if (!window.confirm(lines)) return;
+    void patch(slot, { active: false, ...(restoreLegacy ? { restoreLegacyTarget: true } : {}) },
+      restoreLegacy
+        ? 'Slot dinonaktifkan dan akun lama dipilih kembali sebagai tujuan posting profil ini.'
+        : slot.platform === 'tiktok'
+          ? 'Slot dinonaktifkan. Posting profil ini berhenti, tidak dialihkan ke akun lama, dan posting terantre/berjalan ditandai untuk ditinjau.'
+          : view?.emergency
+            ? 'Slot dinonaktifkan. Selama flag mati, render pool Flow lama masih bisa berjalan pada akun lain; cabut slot untuk mengeluarkan akun ini dari pool.'
+            : 'Slot dinonaktifkan.');
+  }
+
+  function restoreLegacy(profileId: string) {
+    if (!window.confirm('Pilih kembali akun lama (draft/akun global) sebagai tujuan posting profil ini? Ini keputusan eksplisit: posting kembali ke akun lama, kecuali akun lama itu sendiri sudah dicabut.')) return;
+    void mutate('restore-legacy', () => fetch('/api/account-slots', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ restoreLegacyTarget: true, businessProfileId: profileId }),
+    }), 'Akun lama dipilih kembali sebagai tujuan posting profil ini.');
   }
 
   if (loading && !view) {
@@ -205,9 +261,12 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
   }
 
   if (!view) {
+    const disabled = /belum diaktifkan/.test(error);
     return <section className="work-card" aria-labelledby="account-slots-heading">
       <h2 id="account-slots-heading">Akun Terhubung</h2>
-      <p role="alert">{error || 'Data akun belum bisa dimuat.'}</p>
+      {disabled
+        ? <p className="compact-help">Fitur slot akun belum diaktifkan (flag mati) dan belum ada slot tersimpan, jadi akun lama (pool Flow dan akun TikTok draft/global) berjalan seperti sebelumnya. Bila nanti slot pernah dibuat lalu flag dimatikan, halaman ini tetap membuka jalur darurat cabut/nonaktifkan/pilih-kembali-akun-lama.</p>
+        : <p role="alert">{error || 'Data akun belum bisa dimuat.'}</p>}
       <button type="button" className="btn btn-outline btn-small" onClick={() => void load()}>
         <RefreshCw size={15}/> Coba lagi
       </button>
@@ -216,19 +275,25 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
 
   const profileName = (id: string) => view.profiles.find(profile => profile.id === id)?.name ?? id;
   const addLimit = view.limits[platform];
+  const canControl = view.canControl === true;
   const tiktokOccupied = platform === 'tiktok' && view.slots.some(slot =>
     slot.platform === 'tiktok' && slot.businessProfileId === profileId);
-  const firstSlotOfProfile = !view.slots.some(slot =>
-    slot.platform === platform && slot.businessProfileId === profileId);
 
   return <section className="work-card account-slots" aria-labelledby="account-slots-heading">
     <div className="section-title-row">
       <div>
         <h2 id="account-slots-heading">Akun Terhubung</h2>
         <p className="compact-help">
-          Slot Flow aktif mengendalikan antrean render. Slot TikTok aktif adalah tujuan posting
-          konten baru profil bisnisnya; draft lama tetap ke akun semula. Sesi login tetap di profil
-          Chrome connector; Asiko hanya menyimpan nama slot, akun terdeteksi, status, dan saldo terakhir terbaca.
+          Slot Flow aktif mengendalikan antrean render; akun cadangan hanya di mesin yang sama
+          bila saldo akun aktif terbukti tidak cukup. Slot TikTok aktif adalah akun posting
+          profil bisnisnya (dan akun global bila profil itu sedang terbuka): draft baru dan
+          draft lama yang belum terposting sama-sama diposting ke akun slot aktif. Posting yang
+          sudah terantre tetap ke akunnya bila slot diganti ke akun terhubung lain; tetapi bila
+          slotnya dinonaktifkan, dikosongkan, atau dicabut tanpa memilih akun lama secara
+          eksplisit, posting terantre dan yang sedang berjalan berhenti untuk ditinjau dan tidak
+          dihitung terposting — proses yang terlanjur jalan di Chrome connector mungkin selesai
+          di sana, jadi periksa akunnya. Sesi login tetap di profil
+          Chrome connector; Asiko tidak meminta cookie/sesi dan tidak menyimpannya sebagai field — yang disimpan nama slot, akun terdeteksi, status, dan saldo terakhir terbaca. Laporan connector hanya diterima lewat daftar field/kode/templat yang dikenal dan teks bebas lain disaring sebelum disimpan; pemegang token connector yang jahat tetap bisa menyamarkan teks ke field identifier/teks yang sah, jadi jaga token connector seperti kata sandi.
         </p>
       </div>
       <button type="button" className="btn btn-outline btn-small" disabled={loading || !!busy} onClick={() => void load()}>
@@ -241,6 +306,23 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
       Produksi lewat VPS bisa jalan saat PC Anda mati, tetapi jumlah jendela Chrome yang aktif bersamaan
       bergantung kapasitas RAM VPS.
     </p>
+    {view.emergency && <p className="compact-help" role="status">
+      Fitur slot akun sedang mati (flag off), tetapi slot yang pernah dibuat tetap mengendalikan
+      tujuan posting secara aman: posting tidak dialihkan diam-diam ke akun lama. Di halaman ini
+      Anda tetap bisa mencabut/menonaktifkan slot dan memilih kembali akun lama secara eksplisit;
+      membuat, menghubungkan, atau mengaktifkan slot menunggu flag dinyalakan.
+    </p>}
+    {(view.tiktokTargetHeld ?? []).map(held => <p key={held.profileId} className="compact-help" role="status">
+      Posting TikTok profil {profileName(held.profileId)} berhenti: {held.code === 'tiktok_slot_revoked'
+        ? 'akun tujuannya sudah dicabut'
+        : 'belum ada slot TikTok aktif yang terhubung'} — dan tidak dialihkan ke akun lama.
+      Mengikat atau mengaktifkan slot di profil bisnis lain tidak membuka profil ini.
+      {held.legacyRevoked
+        ? ' Akun lama profil ini sendiri sudah dicabut, jadi tidak bisa dipilih kembali; hubungkan kembali akun itu secara eksplisit lewat slot kosong bila memang diinginkan, atau aktifkan slot terhubung lain untuk profil ini.'
+        : <> Aktifkan slot TikTok yang terhubung untuk profil ini, atau{' '}
+          <button type="button" className="btn btn-outline btn-small" disabled={!!busy}
+            onClick={() => restoreLegacy(held.profileId)}>pilih kembali akun lama</button></>}
+    </p>)}
     {view.productionVisible === false && <p className="compact-help" role="status">
       Status connector dan pengikatan akun hanya ditampilkan/dilakukan admin produksi.
       Slot Anda tetap tersimpan; status di bawah bukan berarti akun terputus.
@@ -267,10 +349,15 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
     </p>)}
 
     {error && <p role="alert">{error}</p>}
-    {notice && <p role="status">{notice}</p>}
+    {notice && <p role="status">{notice}{noticeHref && <> {' '}
+      <a className="text-link" href={noticeHref}>Buka Layar mesin untuk logout manual</a></>}</p>}
 
     {view.slots.length === 0
-      ? <p className="compact-help">Belum ada slot akun. Buat slot kosong di bawah, lalu hubungkan akunnya lewat layar connector.</p>
+      ? <p className="compact-help">{view.emergency
+          ? 'Tidak ada slot tersimpan; yang tersisa hanya catatan pencabutan/keputusan slot, dan jalur darurat di halaman ini tetap terbuka.'
+          : canControl
+            ? 'Belum ada slot akun. Buat slot kosong di bawah, lalu hubungkan akunnya lewat layar connector.'
+            : 'Belum ada slot akun. Pembuatan dan pengikatan slot dilakukan admin produksi.'}</p>
       : (['flow', 'tiktok'] as Platform[]).map(group => {
         const slots = view.slots.filter(slot => slot.platform === group);
         if (!slots.length) return null;
@@ -281,6 +368,7 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
               const href = slotScreenHref(slot, canOpenScreen, view.machines);
               const machineName = slot.liveMachine ?? slot.machine;
               const machineKnown = view.machines.find(item => item.machine === machineName);
+              const orphan = !view.profiles.some(profile => profile.id === slot.businessProfileId);
               return <li key={slot.id} className="account-slot-card">
                 <div className="account-slot-head">
                   <div>
@@ -293,11 +381,14 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
                   {slot.active ? <b>Akun aktif.</b> : 'Belum aktif.'}
                   {slot.platform === 'flow' && slot.accountRef ? ` ${creditText(slot)}` : ''}
                   {slot.platform === 'tiktok' && slot.active && slot.accountRef
-                    ? ' Tujuan posting konten baru profil ini.' : ''}
+                    ? ' Mengarahkan konten baru profil ini.' : ''}
+                  {orphan ? ' Profil bisnis slot ini sudah tidak ada: slot yatim tidak bisa diaktifkan/dihubungkan, hanya bisa dicabut.' : ''}
                 </p>
                 <div className="account-slot-actions">
-                  {!slot.active && <button type="button" className="btn btn-dark btn-small" disabled={!!busy}
+                  {!slot.active && canControl && <button type="button" className="btn btn-dark btn-small" disabled={!!busy || orphan}
                     onClick={() => activate(slot)}>Aktifkan</button>}
+                  {slot.active && <button type="button" className="btn btn-outline btn-small" disabled={!!busy}
+                    onClick={() => deactivate(slot)}>Nonaktifkan</button>}
                   {href
                     ? <a className="btn btn-outline btn-small" href={href}><Monitor size={15}/> {slotScreenLabel(slot.status)}</a>
                     : canOpenScreen && machineName && machineKnown && (!machineKnown.fresh || !machineKnown.screen)
@@ -316,15 +407,15 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
                     {machineName ? `Mesin ${machineName}. ` : 'Mesin connector belum diketahui. '}
                     {slot.note ?? ''}
                   </p>
-                  {fallbackControlVisible(slot) && <label className="account-slot-fallback">
+                  {fallbackControlVisible(slot) && canControl && <label className="account-slot-fallback">
                     <input type="checkbox" checked={slot.allowFallback === true} disabled={!!busy}
                       onChange={event => void patch(slot, { allowFallback: event.target.checked },
                         event.target.checked
-                          ? 'Akun Flow lain boleh dipakai hanya bila saldo terbaca akun aktif tidak cukup. Akun yang dipakai akan dicatat.'
+                          ? 'Akun Flow lain di mesin yang sama boleh dipakai hanya bila saldo terbaca akun aktif tidak cukup. Akun cadangan di mesin lain tidak dipakai. Akun yang dipakai akan dicatat.'
                           : 'Hanya akun Flow aktif yang boleh dipakai.')}/>
                     <span>
-                      Izinkan akun Flow lain hanya bila saldo terbaca akun aktif tidak cukup.
-                      <small>Bawaan mati. Pilihan ini tidak berlaku saat akun aktif tidak terdeteksi, perlu login, atau bermasalah: pekerjaan berhenti dan menunggu Anda. Asiko tidak berpindah akun diam-diam.</small>
+                      {fallbackPromiseText}
+                      <small>{fallbackLimitText}</small>
                     </span>
                   </label>}
                   {slot.platform === 'flow' && !slot.active && slot.allowFallback === true &&
@@ -333,28 +424,31 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
                     Slot {platformLabel[slot.platform]} melebihi batas paket sekarang.
                     {slot.planRetained === true ? ' Slot ini dipertahankan dalam batas paket.' : ' Slot ini belum dipertahankan; aktifkan untuk memilih slot yang dipertahankan.'}
                   </p>}
-                  {!slot.accountRef && canOpenScreen && <label className="account-slot-bind">
+                  {!slot.accountRef && canOpenScreen && !orphan && canControl && <label className="account-slot-bind">
                     Hubungkan ke akun terdeteksi
                     <select defaultValue="" disabled={!!busy} onChange={event => bind(slot, event.currentTarget)}>
                       <option value="">Pilih akun yang sudah login di connector…</option>
                       {slot.platform === 'flow'
                         ? (view.liveFlowAccounts ?? [])
-                          .filter(item => item.fresh && !item.problem &&
+                          .filter(item => item.fresh && !item.problem && !item.resting && !item.held &&
+                            item.credits !== null && item.credits >= 24 &&
                             (!item.profileStatus || item.profileStatus === 'READY'))
                           .map(item =>
-                            <option key={`${item.machine}|${item.profileRef}|${item.account}`}
-                              value={`${item.account}|${item.machine}|${item.profileRef}`}>
-                              {item.account} · {item.machine}{item.credits === null ? ' · kredit belum terbaca' : ` · ${item.credits} kredit`}
+                            <option key={JSON.stringify([item.account, item.machine, item.profileRef])}
+                              value={JSON.stringify([item.account, item.machine, item.profileRef])}>
+                              {item.account} · {item.machine} · {item.credits} kredit
                             </option>)
                         : (view.liveTikTokAccounts ?? [])
-                          .filter(item => item.status === 'connected' && item.canPublish !== false)
+                          .filter(item => item.status === 'connected' && item.canPublish === true)
                           .map(item =>
                             <option key={item.openId} value={item.openId}>@{item.username ?? item.openId}</option>)}
                     </select>
-                    <small>Login dilakukan di Layar connector. Asiko hanya menyimpan akun terdeteksi, bukan cookie/sesi. Akun bermasalah atau tanpa izin posting tidak ditawarkan.</small>
+                    <small>Login dilakukan di Layar connector. Asiko tidak meminta cookie/sesi dan tidak menyimpannya sebagai field; yang disimpan akun terdeteksi, dan laporan connector disaring lewat daftar field/kode/templat yang dikenal sebelum disimpan (token connector tetap harus dijaga seperti kata sandi). Akun bermasalah, diistirahatkan, saldo habis, atau tanpa izin posting yang jelas tidak ditawarkan. Slot yang baru dihubungkan menjadi aktif bila belum ada slot aktif di profil ini.</small>
                   </label>}
                   <div className="account-slot-actions">
-                    <details className="account-slot-edit">
+                    {slot.platform === 'tiktok' && slot.active && <button type="button" className="btn btn-ghost btn-small" disabled={!!busy}
+                      onClick={() => deactivate(slot, true)}>Nonaktifkan &amp; kembali ke akun lama</button>}
+                    {canControl && <details className="account-slot-edit">
                       <summary>Ubah nama</summary>
                       <form onSubmit={event => {
                         event.preventDefault();
@@ -364,7 +458,7 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
                         <label>Nama slot<input name="label" defaultValue={slot.label} maxLength={80} required/></label>
                         <button type="submit" className="btn btn-outline btn-small" disabled={!!busy}>Simpan nama</button>
                       </form>
-                    </details>
+                    </details>}
                     <button type="button" className="btn btn-ghost btn-small" disabled={!!busy} onClick={() => remove(slot)}>
                       <Trash2 size={15}/> Cabut
                     </button>
@@ -376,7 +470,7 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
         </div>;
       })}
 
-    <form className="form-grid account-slot-add" onSubmit={addSlot}>
+    {canControl && <form className="form-grid account-slot-add" onSubmit={addSlot}>
       <label>Platform
         <select value={platform} onChange={event => setPlatform(event.target.value as Platform)}>
           <option value="flow">Google Flow</option>
@@ -400,9 +494,9 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
             ? `Batas slot ${platformLabel[platform]} paket Anda sudah penuh.`
             : tiktokOccupied
               ? 'Profil bisnis ini sudah punya slot TikTok. Pilih profil bisnis lain.'
-              : `Slot kosong belum terhubung ke akun.${firstSlotOfProfile ? ' Slot pertama profil ini otomatis menjadi akun aktif.' : ''} Setelah dibuat, login dilakukan lewat layar connector.`}
+              : `Slot kosong belum terhubung ke akun dan tidak otomatis aktif. Setelah dibuat, hubungkan akunnya lewat layar connector; slot menjadi aktif saat dihubungkan bila belum ada slot aktif di profil ini.`}
         </p>
       </div>
-    </form>
+    </form>}
   </section>;
 }

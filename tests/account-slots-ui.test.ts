@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  canAddSlot, fallbackControlVisible, limitText, remainingSlots, slotCreditView,
-  slotScreenHref, slotScreenLabel, slotStatusLabel, slotStatusTone,
+  canAddSlot, fallbackControlVisible, fallbackLimitText, limitText, remainingSlots,
+  revokeLimitText, slotCreditView, slotScreenHref, slotScreenLabel, slotStatusLabel,
+  slotStatusTone,
 } from '../src/lib/account-slot-ui';
 
 test('slot limits show used, limit, and remaining in plain language', () => {
@@ -26,6 +27,10 @@ test('status wording and tones never hide a disconnected connector or an empty b
   assert.equal(slotStatusLabel.saldo_menipis, 'Saldo menipis');
   assert.equal(slotStatusLabel.tidak_bisa_posting, 'Belum bisa posting');
   assert.notEqual(slotStatusLabel.tidak_ditampilkan, 'Connector terputus');
+  assert.equal(slotStatusLabel.sedang_istirahat, 'Sedang diistirahatkan');
+  assert.equal(slotStatusLabel.pekerjaan_ditahan, 'Pekerjaan ditahan mesin');
+  assert.equal(slotStatusLabel.mesin_sibuk, 'Mesin sedang bekerja');
+  assert.notEqual(slotStatusTone.sedang_istirahat, 'ok');
 });
 
 test('screen links only exist for a fresh machine with a screen that the viewer may open', () => {
@@ -68,4 +73,12 @@ test('fallback control belongs to the active Flow slot only', () => {
   assert.equal(fallbackControlVisible({ platform: 'flow', active: true }), true);
   assert.equal(fallbackControlVisible({ platform: 'flow', active: false }), false);
   assert.equal(fallbackControlVisible({ platform: 'tiktok', active: true }), false);
+});
+
+test('fallback and revoke wording state their limits honestly', () => {
+  assert.match(fallbackLimitText, /mesin yang sama/);
+  assert.match(fallbackLimitText, /mesin lain tidak dipakai/);
+  assert.match(revokeLimitText, /tidak logout dari Chrome connector/);
+  assert.match(revokeLimitText, /ditandai berhenti untuk ditinjau/);
+  assert.match(revokeLimitText, /logout manual/);
 });

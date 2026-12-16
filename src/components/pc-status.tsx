@@ -16,7 +16,7 @@ export type FlowStatus = {
   profiles?: { id: string; status: string; credits: number | null; account?: string | null; accounts?: FlowAccount[] }[];
   queue?: QueueItem[];
   lastReportAt?: number | null;
-  machines?: { machine: string; profiles: number; renderer: boolean; busy: boolean; screen?: boolean; fresh?: boolean; resources?: MachineResources }[];
+  machines?: { machine: string; profiles: number; renderer: boolean; busy: boolean; screen?: boolean; fresh?: boolean; reportedAt?: number; resources?: MachineResources }[];
   resources?: MachineResources;
   autopilot?: { lastRun: number | null; created: number; lastCreatedAt: number | null; problems: Record<string, string> };
   // What stops production now (lib/production-health), worked out by the server.
@@ -107,6 +107,20 @@ export function pcStateOf(status: FlowStatus | undefined): PcState {
   if (worker && (!worker.running || !worker.configured || !worker.renderer)) return 'warn';
   if (status.profiles && !status.profiles.some(item => item.status === 'READY')) return 'warn';
   return 'ok';
+}
+/** Machines whose screen may be linked: screen present AND report fresh.
+ * Unknown freshness (fresh undefined, e.g. an older status payload) is not
+ * fresh and never gets a link (review PR #59, Sedang 6). The status payload
+ * must carry fresh + reportedAt per machine. */
+export function screenLinkMachines(status: FlowStatus | undefined) {
+  return (status?.machines ?? []).filter(item => item.screen === true && item.fresh === true);
+}
+export function machineFreshnessText(item: { fresh?: boolean; reportedAt?: number }, now = Date.now()) {
+  if (item.fresh === true) return 'laporan segar';
+  const age = typeof item.reportedAt === 'number' && Number.isFinite(item.reportedAt)
+    ? Math.max(0, Math.round((now - item.reportedAt) / 1000)) : null;
+  if (item.fresh === false) return age === null ? 'laporan basi' : `laporan basi (${age} detik lalu)`;
+  return 'kesegaran laporan tidak diketahui';
 }
 const chipText: Record<PcState, string> = { wait: 'Memeriksa PC…', off: 'Connector mati', warn: 'Flow belum siap', busy: 'Merender video', ok: 'PC siap' };
 
@@ -245,13 +259,15 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
       </>}
 
       {((status?.machines?.length ?? 0) > 1 || status?.machines?.some(item => item.resources?.held)) && <div className="pc-pop-list"><b>Mesin connector</b>
-        {status!.machines!.map(item => <p key={item.machine}><span>{item.machine}</span><small data-tone={item.renderer && item.profiles ? (item.busy ? 'busy' : 'ok') : 'bad'}>{item.resources?.held ? 'pekerjaan baru ditahan: ' + (item.resources.reason ?? 'sumber daya mesin menipis') : item.busy ? 'merender' : item.renderer && item.profiles ? 'siap merender' : 'belum bisa merender'} · {item.profiles} jendela Flow</small></p>)}
+        {status!.machines!.map(item => <p key={item.machine}><span>{item.machine}</span><small data-tone={item.renderer && item.profiles ? (item.busy ? 'busy' : 'ok') : 'bad'}>{item.resources?.held ? 'pekerjaan baru ditahan: ' + (item.resources.reason ?? 'sumber daya mesin menipis') : item.busy ? 'merender' : item.renderer && item.profiles ? 'siap merender' : 'belum bisa merender'} · {item.profiles} jendela Flow · {machineFreshnessText(item)}</small></p>)}
       </div>}
       {/* The connector's Chrome window, live: a render's progress, and signing in to another Flow account there. */}
-      {(status?.machines ?? []).some(item => item.screen && item.fresh !== false) && <div className="pc-pop-screens">
-        {status!.machines!.filter(item => item.screen && item.fresh !== false).map(item => <Link key={item.machine} href={'/dashboard/layar?machine=' + encodeURIComponent(item.machine)} className="btn btn-outline btn-small" onClick={() => setOpen(false)}>
+      {screenLinkMachines(status).length > 0 && <div className="pc-pop-screens">
+        {screenLinkMachines(status).map(item => <Link key={item.machine} href={'/dashboard/layar?machine=' + encodeURIComponent(item.machine)} className="btn btn-outline btn-small" onClick={() => setOpen(false)}>
           <Monitor size={15}/> {item.busy ? 'Lihat progres render' : 'Lihat layar (login Flow / TikTok)'}{(status?.machines?.length ?? 0) > 1 ? ' · ' + item.machine : ''}</Link>)}
       </div>}
+      {(status?.machines ?? []).some(item => item.screen) && screenLinkMachines(status).length === 0 &&
+        <p className="compact-help">Layar connector tidak dibuka: laporan mesin {(status?.machines ?? []).filter(item => item.screen).map(item => `${item.machine} (${machineFreshnessText(item)})`).join(', ')}. Tunggu connector melapor segar.</p>}
       {status?.autopilot?.lastRun && <div className="pc-pop-list"><b>Autopilot</b>
         <p><span>{status.autopilot.lastCreatedAt ? 'Terakhir menulis konten ' + new Date(status.autopilot.lastCreatedAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', dateStyle: 'short', timeStyle: 'short' }) + ' WIB' : 'Belum ada konten baru yang perlu ditulis'}</span><small>{status.autopilot.created} konten sejak server menyala</small></p>
         {Object.values(status.autopilot.problems ?? {}).map(code => <p key={code}><span>Tertahan</span><small data-tone="bad">{autopilotProblems[code] ?? code}</small></p>)}

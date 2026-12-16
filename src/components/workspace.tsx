@@ -151,7 +151,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
   const [showBriefForm, setShowBriefForm] = useState(false);
   const [briefSeed, setBriefSeed] = useState<Idea>();
   // Akun & koneksi: one view per part, chosen with the tabs or the sidebar (the address keeps the part, e.g. #gemini).
-  const settingsTabs: [string,string][] = [['akun','Identitas'],['gemini','AI Gemini'],['tiktok','TikTok'],...(ops?[['produksi','Produksi profil'],['tiktok-shop','TikTok Shop'],['flow','Google Flow']] as [string,string][]:[]),...(privateMode && (accountSlotMode==='on' || (accountSlotMode==='internal' && superAdmin))?[['slot','Akun Terhubung']] as [string,string][]:[]),['profil','Profil bisnis']];
+  const settingsTabs: [string,string][] = [['akun','Identitas'],['gemini','AI Gemini'],['tiktok','TikTok'],...(ops?[['produksi','Produksi profil'],['tiktok-shop','TikTok Shop'],['flow','Google Flow']] as [string,string][]:[]),...(privateMode && (accountSlotMode==='on' || superAdmin)?[['slot','Akun Terhubung']] as [string,string][]:[]),['profil','Profil bisnis']];
   const [settingsTab, setSettingsTab] = useState('akun');
   useEffect(() => {
     if (section !== 'settings') return;
@@ -746,7 +746,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
               <span className="integration-status">{({wait:'Memeriksa…',off:'Offline: nyalakan PC dan connector',warn:'Menyala, Flow belum siap',busy:'Sedang merender video',ok:'Siap'} as Record<string,string>)[pcState]}</span></div>
           </div><p className="compact-help">Akun Flow dipakai bersama oleh semua profil. Video hanya dibuat selama connector (PC atau VPS) menyala.</p></section>}</>}
         </>}
-        {settingsTab==='slot'&&privateMode&&(accountSlotMode==='on'||(accountSlotMode==='internal'&&superAdmin))&&<AccountSlots canOpenScreen={superAdmin}/>}
+        {settingsTab==='slot'&&privateMode&&(accountSlotMode==='on'||superAdmin)&&<AccountSlots canOpenScreen={superAdmin}/>}
         {settingsTab==='profil'&&privateMode&&<ProfilesManager tiktokNames={Object.fromEntries((tiktokAccounts ?? []).map(item => [item.openId, '@' + (item.username ?? item.displayName ?? 'tiktok')]))}/>}
         {settingsTab==='profil'&&<section className="work-card" aria-labelledby="profile-heading"><h2 id="profile-heading">Profil bisnis · {demo.profile.name}</h2>
           <p className="compact-help">Hanya untuk profil ini. Nama usaha dan jenisnya menentukan gaya caption dan ajakan di video.</p>

@@ -120,11 +120,19 @@ export function withValidRetention(
     const limit = slotLimit(planId, platform);
     if (platformSlots.length <= limit) return current;
     const retained = platformSlots.filter(slot => retentionValid(slot, planId));
-    if (retained.length > 0 && retained.length <= limit &&
-      platformSlots.every(slot => slot.planRetained === undefined || slot.planRetainedPlan === planId)) {
-      return current;
+    if (retained.length === 0 || retained.length > limit) {
+      // No choice valid under this plan/limit (staged downgrade, mixed stale
+      // stamps, or too many retained): every choice is void until the user
+      // picks again explicitly.
+      return current.map(slot => slot.platform === platform
+        ? { ...slot, planRetained: undefined, planRetainedPlan: undefined, planRetainedLimit: undefined }
+        : slot);
     }
-    return current.map(slot => slot.platform === platform
+    // A valid retained set stands, but a stale stamp beside it (retained
+    // under another plan/limit) must not keep reading as retained in the UI
+    // or queue: clear only the invalid stamps.
+    return current.map(slot => slot.platform === platform &&
+      slot.planRetained !== undefined && !retentionValid(slot, planId)
       ? { ...slot, planRetained: undefined, planRetainedPlan: undefined, planRetainedLimit: undefined }
       : slot);
   }, [...slots]);
@@ -216,6 +224,269 @@ export function slotTombstonesFor(
     tombstones.push(revokedAccountTombstone(slot.platform, slot.businessProfileId, slot.accountRef));
   }
   return [...new Set(tombstones)];
+}
+
+/**
+ * Whether this account identity was revoked (tombstoned). The one check
+ * every side path must use before aiming work at an account again:
+ * dashboard auto-link, PATCH /api/profiles {link}, profile switch, slot
+ * activation, and whole-workspace saves. Explicit re-bind through the slot
+ * API is the only deliberate way back; it clears the tombstone (see
+ * clearRevokedTombstones). Flow tombstones ignore the business profile
+ * (the pool is workspace-wide); TikTok tombstones are per business profile.
+ *
+ * Interface for the connector/legacy-pool path (flag off): the server can
+ * test a candidate pool account with isRevokedAccount(tombstones, 'flow',
+ * profileId, email) before handing work out, or ship the tombstone list to
+ * the connector, which recomputes revokedAccountTombstone('flow', '', email)
+ * (deterministic FNV-1a hash, no secret) and excludes matches from its
+ * local pool. Tombstones never contain the account itself.
+ */
+export function isRevokedAccount(
+  tombstones: readonly string[] | undefined,
+  platform: AccountSlotPlatform,
+  businessProfileId: string,
+  accountRef: string | undefined,
+): boolean {
+  if (!accountRef || !tombstones?.length) return false;
+  return tombstones.includes(revokedAccountTombstone(platform, businessProfileId, accountRef));
+}
+
+/**
+ * Tombstones left after an explicit re-bind of this account (deliberate
+ * act). TikTok revocation is account-wide, so re-binding must clear the
+ * tombstone recorded under EVERY business profile, not only the slot's
+ * own: otherwise re-binding the same account in another profile stays
+ * refused by the first profile's tombstone with no visible way out.
+ * Callers pass every known business profile id; the slot's own profile
+ * is always included.
+ */
+export function clearRevokedTombstones(
+  tombstones: readonly string[] | undefined,
+  platform: AccountSlotPlatform,
+  businessProfileId: string,
+  accountRef: string,
+  businessProfileIds: readonly string[] = [],
+): string[] {
+  const profiles = [...new Set([businessProfileId, ...businessProfileIds])];
+  const drop = new Set<string>();
+  for (const profileId of profiles) {
+    drop.add(revokedAccountTombstone(platform, profileId, accountRef));
+    drop.add(platform === 'flow'
+      ? legacySlotId('flow', accountRef)
+      : legacySlotId('tiktok', `${profileId}:${accountRef}`));
+  }
+  return (tombstones ?? []).filter(item => !drop.has(item));
+}
+
+/**
+ * Snapshot taken when a bind is verified, so a revocation that commits
+ * between verification and the workspace update wins over the bind —
+ * including a RE-revoke over a tombstone that already existed at
+ * verification (the tombstone string alone cannot tell old from new, but
+ * the bound slot that was revoked disappears). A tombstone already
+ * present at verification with its slot still present is the deliberate
+ * re-bind case and does not race.
+ */
+export type BindSnapshot = {
+  tombstones: ReadonlySet<string>;
+  boundSlots: readonly { id: string; platform: AccountSlotPlatform;
+    accountRef?: string }[];
+};
+export function bindSnapshot(
+  slots: readonly AccountSlot[],
+  tombstones: readonly string[] | undefined,
+): BindSnapshot {
+  return {
+    tombstones: new Set(tombstones ?? []),
+    boundSlots: slots.filter(slot => slot.accountRef)
+      .map(slot => ({ id: slot.id, platform: slot.platform,
+        accountRef: slot.accountRef })),
+  };
+}
+export function bindRevocationRace(
+  snapshot: BindSnapshot | undefined,
+  currentSlots: readonly AccountSlot[],
+  currentTombstones: readonly string[] | undefined,
+  platform: AccountSlotPlatform,
+  accountRef: string,
+  businessProfileIds: readonly string[],
+): boolean {
+  if (!snapshot) return false;
+  const relevant = businessProfileIds.flatMap(profileId => [
+    revokedAccountTombstone(platform, profileId, accountRef),
+    platform === 'flow'
+      ? legacySlotId('flow', accountRef)
+      : legacySlotId('tiktok', `${profileId}:${accountRef}`),
+  ]);
+  if (relevant.some(item => (currentTombstones ?? []).includes(item) &&
+      !snapshot.tombstones.has(item))) {
+    return true;
+  }
+  const sameAccount = (ref?: string) =>
+    !!ref && ref.toLowerCase() === accountRef.toLowerCase();
+  return snapshot.boundSlots.some(before =>
+    before.platform === platform && sameAccount(before.accountRef) &&
+    !currentSlots.some(now => now.id === before.id &&
+      now.platform === platform && sameAccount(now.accountRef)));
+}
+
+/**
+ * Per-profile TikTok target state markers, stored beside the tombstones
+ * (server-owned, same schema-safe shape):
+ * - hold: the active TikTok slot was revoked/deactivated, so posting for
+ *   this profile parks with a visible reason until a bound slot is
+ *   activated again. It must never silently fall back to the draft/global
+ *   account the user stopped choosing.
+ * - legacy-chosen: the user explicitly chose to return to the legacy
+ *   draft/global target (the emergency/rollback path, also while the
+ *   slot flag is off). Only that explicit act re-aims posting at the
+ *   old account; a revoked legacy account still refuses.
+ */
+export const tiktokTargetHoldMarker = (businessProfileId: string) =>
+  `tiktok-target-held:${businessProfileId}`;
+export const tiktokLegacyChosenMarker = (businessProfileId: string) =>
+  `tiktok-legacy-chosen:${businessProfileId}`;
+/** Markers after an explicit target decision for one business profile. */
+export function withTikTokTargetDecision(
+  tombstones: readonly string[] | undefined,
+  businessProfileId: string,
+  decision: 'hold' | 'legacy' | 'slot',
+): string[] {
+  const kept = (tombstones ?? []).filter(item =>
+    item !== tiktokTargetHoldMarker(businessProfileId) &&
+    item !== tiktokLegacyChosenMarker(businessProfileId));
+  if (decision === 'hold') kept.push(tiktokTargetHoldMarker(businessProfileId));
+  if (decision === 'legacy') kept.push(tiktokLegacyChosenMarker(businessProfileId));
+  return kept;
+}
+
+/**
+ * The authoritative revoked-account list for a connector claim/report
+ * answer, derived from the production workspace tombstones. Hash-only: an
+ * entry never carries the account itself (the tombstone list does not hold
+ * it), so no plaintext email/openId of a revoked account is sent. The
+ * connector recomputes revokedAccountTombstone for each account it holds
+ * locally and excludes matches (connector/account-pick.mjs, same FNV-1a).
+ * A TikTok tombstone hash mixes in the business profile, which the stored
+ * tombstone does not retain, so the workspace's profile ids ride along and
+ * the connector tries each one against the username it holds. Slot-id and
+ * legacy-id tombstones are not account identities and are not sent.
+ */
+export type ExcludedAccountEntry = {
+  platform: AccountSlotPlatform;
+  tombstone: string;
+  businessProfileIds?: string[];
+};
+export function excludedAccountsFromTombstones(
+  tombstones: readonly string[] | undefined,
+  businessProfileIds: readonly string[] = [],
+): ExcludedAccountEntry[] {
+  const profiles = [...new Set(businessProfileIds
+    .filter(id => /^[a-z0-9][a-z0-9-]{0,39}$/.test(id)))].slice(0, 50);
+  const seen = new Set<string>();
+  const out: ExcludedAccountEntry[] = [];
+  for (const tombstone of tombstones ?? []) {
+    const match = /^revoked:(flow|tiktok):[0-9a-f]{16}$/.exec(tombstone);
+    if (!match || seen.has(tombstone)) continue;
+    seen.add(tombstone);
+    const platform = match[1] as AccountSlotPlatform;
+    out.push({ platform, tombstone,
+      ...(platform === 'tiktok' && profiles.length
+        ? { businessProfileIds: profiles } : {}) });
+  }
+  return out;
+}
+
+/**
+ * The TikTok account a draft's finished video must be posted to, decided by
+ * the draft business profile's ACTIVE TikTok slot in the stored workspace
+ * slots — not by the account the draft was made for, and not by the global
+ * active account. Only stored slots count here: a legacy profile link is
+ * not a slot decision.
+ * Fail-closed states (never silently re-aimed at the draft/global account):
+ * - active slot bound but revoked: `tiktok_slot_revoked`;
+ * - active slot empty, a bound slot deactivated, or the hold marker left
+ *   by revoking/deactivating the active slot: `tiktok_no_active_slot`
+ *   until a bound slot is activated or the user explicitly chooses the
+ *   legacy target again (legacy-chosen marker);
+ * - no usable slot and the legacy target itself revoked (any profile):
+ *   `tiktok_slot_revoked`.
+ * Legacy stands only when no slot decision was ever made for the profile
+ * (an empty slot that was never activated does not park posting), or the
+ * user explicitly chose it back. This holds with the slot flag off too:
+ * a slot decision already made keeps controlling the target, and the
+ * emergency revoke/legacy path in the API/UI stays available flag-off.
+ */
+export type TikTokDeliverTarget =
+  | { ok: true; accountRef: string | undefined; via: 'slot' | 'legacy' }
+  | { ok: false; code: 'tiktok_slot_revoked' | 'tiktok_no_active_slot' };
+export function resolveTikTokDeliverTarget(input: {
+  accountSlots?: readonly AccountSlot[];
+  accountSlotTombstones?: readonly string[];
+  businessProfileId: string;
+  businessProfileIds?: readonly string[];
+  draftAccountRef?: string;
+  globalAccountRef?: string;
+}): TikTokDeliverTarget {
+  const tombstones = input.accountSlotTombstones;
+  const profiles = [...new Set([input.businessProfileId,
+    ...(input.businessProfileIds ?? [])])];
+  // Revoking a TikTok account is account-wide, not per business profile:
+  // cleanup parks drafts and revokes direct jobs of EVERY profile, so a
+  // tombstone recorded under another profile also refuses this profile's
+  // active slot and legacy target. One semantics everywhere.
+  const revokedAnywhere = (accountRef: string) => profiles.some(profileId =>
+    isRevokedAccount(tombstones, 'tiktok', profileId, accountRef));
+  const stored = normalizeSlots(input.accountSlots ?? []).filter(slot =>
+    slot.platform === 'tiktok' &&
+    slot.businessProfileId === input.businessProfileId);
+  const active = stored.find(slot => slot.active);
+  if (active?.accountRef) {
+    return revokedAnywhere(active.accountRef)
+      ? { ok: false, code: 'tiktok_slot_revoked' }
+      : { ok: true, accountRef: active.accountRef, via: 'slot' };
+  }
+  if (active) return { ok: false, code: 'tiktok_no_active_slot' };
+  const legacy = input.draftAccountRef ?? input.globalAccountRef;
+  const legacyChosen = (tombstones ?? []).includes(
+    tiktokLegacyChosenMarker(input.businessProfileId));
+  if (!legacyChosen) {
+    // A bound slot that is not active was deactivated (or lost activation
+    // to the same account in another profile): posting parks instead of
+    // returning to the old account. The hold marker covers the slot that
+    // was revoked/deleted outright, when no slot row remains to see.
+    if (stored.some(slot => slot.accountRef) ||
+      (tombstones ?? []).includes(tiktokTargetHoldMarker(input.businessProfileId))) {
+      return { ok: false, code: 'tiktok_no_active_slot' };
+    }
+  }
+  if (legacy && revokedAnywhere(legacy)) {
+    return { ok: false, code: 'tiktok_slot_revoked' };
+  }
+  return { ok: true, accountRef: legacy, via: 'legacy' };
+}
+
+/** The active stored TikTok slot account of a business profile, if any. */
+export function activeTikTokSlotAccount(
+  accountSlots: readonly AccountSlot[] | undefined,
+  tombstones: readonly string[] | undefined,
+  businessProfileId: string,
+  businessProfileIds?: readonly string[],
+): string | undefined {
+  const target = resolveTikTokDeliverTarget({
+    accountSlots, accountSlotTombstones: tombstones, businessProfileId,
+    businessProfileIds });
+  return target.ok && target.via === 'slot' ? target.accountRef : undefined;
+}
+
+/** Slots whose business profile no longer exists: shown, never activated/bound. */
+export function orphanSlotIds(
+  slots: readonly AccountSlot[],
+  businessProfileIds: readonly string[],
+): Set<string> {
+  const known = new Set(businessProfileIds);
+  return new Set(slots.filter(slot => !known.has(slot.businessProfileId)).map(slot => slot.id));
 }
 
 function legacyFlowSlots(data: LegacySlotSource, businessProfileId: string): AccountSlot[] {
@@ -458,12 +729,14 @@ export type RevocableWorkspace = {
     tiktokAccountId?: string; profileId?: string;
     scheduledAt?: string; automatedAt?: number;
   }[];
+  productionProfiles?: { accountId: string; enabled: boolean }[];
 };
 
 export type RevokeCleanup = {
   flowAccountsRemoved: number;
   profilesUnlinked: number;
   draftsParked: number;
+  productionProfilesDisabled: number;
 };
 
 /**
@@ -472,12 +745,13 @@ export type RevokeCleanup = {
  * - Flow: the account leaves flowAccounts, so the legacy pool cannot pick it
  *   again (a later connector rescan may re-list it there; the tombstone then
  *   keeps it out of the slot list, and the rescan itself is connector-side).
- * - TikTok: the business profile's link to this account is removed, and
- *   drafts of that profile aimed at this account are parked — target,
+ * - TikTok: every business profile's link to this account is removed,
+ *   production/autopilot settings for it are disabled, and drafts of any
+ *   profile aimed at this account are parked — target,
  *   schedule, and autopilot stamp cleared together. Clearing only the target
  *   would silently adopt the draft onto another account at render/post time;
- *   parking stops it until the user aims and schedules it again. Drafts of
- *   other profiles, and drafts aimed at other accounts, are untouched.
+ *   parking stops it until the user aims and schedules it again. Drafts
+ *   aimed at other accounts are untouched.
  * This never logs the account out of the connector Chrome profile: that
  * session stays until the user signs out on the connector screen.
  */
@@ -485,7 +759,7 @@ export function cleanLegacySourcesForRevokedSlot<T extends RevocableWorkspace>(
   data: T,
   slot: Pick<AccountSlot, 'platform' | 'businessProfileId' | 'accountRef'>,
 ): { data: T; cleanup: RevokeCleanup } {
-  const cleanup: RevokeCleanup = { flowAccountsRemoved: 0, profilesUnlinked: 0, draftsParked: 0 };
+  const cleanup: RevokeCleanup = { flowAccountsRemoved: 0, profilesUnlinked: 0, draftsParked: 0, productionProfilesDisabled: 0 };
   if (!slot.accountRef) return { data, cleanup };
   const accountRef = slot.accountRef;
   let next = data;
@@ -498,9 +772,9 @@ export function cleanLegacySourcesForRevokedSlot<T extends RevocableWorkspace>(
   if (slot.platform === 'tiktok') {
     if (data.profiles?.length) {
       const profiles = data.profiles.map(profile => {
-        if (profile.id !== slot.businessProfileId || profile.tiktokAccountId !== accountRef) {
-          return profile;
-        }
+        // Every profile linked to this account, not only the slot's own:
+        // another profile must not keep aiming new content at it.
+        if (profile.tiktokAccountId !== accountRef) return profile;
         cleanup.profilesUnlinked++;
         const copy = { ...profile };
         delete copy.tiktokAccountId;
@@ -510,8 +784,9 @@ export function cleanLegacySourcesForRevokedSlot<T extends RevocableWorkspace>(
     }
     if (data.drafts?.length) {
       const drafts = data.drafts.map(draft => {
-        if (draft.tiktokAccountId !== accountRef ||
-          (draft.profileId ?? 'main') !== slot.businessProfileId) return draft;
+        // Drafts of ANY profile aimed at this account park, not only the
+        // slot's profile: the account was revoked, full stop.
+        if (draft.tiktokAccountId !== accountRef) return draft;
         cleanup.draftsParked++;
         const copy = { ...draft };
         delete copy.tiktokAccountId;
@@ -521,6 +796,16 @@ export function cleanLegacySourcesForRevokedSlot<T extends RevocableWorkspace>(
       });
       if (cleanup.draftsParked) next = { ...next, drafts };
     }
+    if (data.productionProfiles?.length) {
+      // Autopilot/production settings for the revoked account stop too, or
+      // the scheduler would keep creating work aimed at it.
+      const productionProfiles = data.productionProfiles.map(item => {
+        if (item.accountId !== accountRef || !item.enabled) return item;
+        cleanup.productionProfilesDisabled++;
+        return { ...item, enabled: false };
+      });
+      if (cleanup.productionProfilesDisabled) next = { ...next, productionProfiles };
+    }
   }
   return { data: next, cleanup };
 }
@@ -528,8 +813,12 @@ export function cleanLegacySourcesForRevokedSlot<T extends RevocableWorkspace>(
 /**
  * Keeps a business profile's legacy TikTok link in step with its active
  * TikTok slot, so new content for that profile is aimed at the account the
- * user activated (the scheduler reads the profile link). Existing drafts
- * keep the account they were made for. `accountRef: undefined` clears the
+ * user activated (the scheduler reads the profile link). Drafts already
+ * made keep their stored target field, but deliver/scheduler resolve the
+ * posting account through the active slot, so an unposted draft of this
+ * profile is posted to the slot account, not the account it was made for;
+ * a post already enqueued keeps its account unless that account is
+ * revoked, which parks it in review. `accountRef: undefined` clears the
  * link (slot deactivated, or an empty slot activated). Profiles must already
  * be materialised by the caller; an absent profile list is left alone.
  */
@@ -592,6 +881,10 @@ export function chooseFlowSlot(
   if (active.allowFallback) {
     // A non-retained slot is never a fallback, however rich it is.
     const fallback = current.find(slot => slot.id !== active.id && usable(slot) &&
+      // Fallback is same-machine only: the active balance can only be
+      // proven insufficient live on the machine that holds both accounts.
+      // A fallback bound to another machine never qualifies.
+      !(active.machine && slot.machine && active.machine !== slot.machine) &&
       typeof liveCredits[slot.id] === 'number' && liveCredits[slot.id]! >= neededCredits);
     if (fallback) return { ok: true, slot: fallback, usedFallback: true };
   }
@@ -628,6 +921,11 @@ export type SlotGuardedWorkspace<F = unknown> = {
   accountSlots?: AccountSlot[];
   accountSlotTombstones?: string[];
   flowAccounts?: F;
+  profiles?: { id: string; tiktokAccountId?: string }[];
+  drafts?: {
+    tiktokAccountId?: string; profileId?: string;
+    scheduledAt?: string; automatedAt?: number;
+  }[];
 };
 
 export function guardWorkspaceSlotFields<T extends SlotGuardedWorkspace>(
@@ -636,8 +934,33 @@ export function guardWorkspaceSlotFields<T extends SlotGuardedWorkspace>(
   serverPlan: PlanId,
   options: { preserveLegacyFlowAccounts?: boolean } = {},
 ): T {
+  // A whole-workspace save must not re-aim work at a revoked account either:
+  // profile links and draft targets naming a tombstoned TikTok account are
+  // parked/unlinked here (stored tombstones are the authority), and a
+  // revoked Flow account cannot re-enter the legacy pool through the save.
+  const tombstones = stored?.accountSlotTombstones;
+  const profiles = incoming.profiles?.map(profile =>
+    isRevokedAccount(tombstones, 'tiktok', profile.id, profile.tiktokAccountId)
+      ? { ...profile, tiktokAccountId: undefined }
+      : profile);
+  const drafts = incoming.drafts?.map(draft =>
+    isRevokedAccount(tombstones, 'tiktok', draft.profileId ?? 'main', draft.tiktokAccountId) ||
+    // Drafts of another profile aimed at an account revoked for any profile
+    // it was linked to: check every known profile id too.
+    (incoming.profiles ?? []).some(profile =>
+      isRevokedAccount(tombstones, 'tiktok', profile.id, draft.tiktokAccountId))
+      ? { ...draft, tiktokAccountId: undefined, scheduledAt: undefined, automatedAt: undefined }
+      : draft);
+  const flowAccounts = Array.isArray(incoming.flowAccounts)
+    ? (incoming.flowAccounts as { email?: unknown }[]).filter(account =>
+        !(typeof account?.email === 'string' &&
+          isRevokedAccount(tombstones, 'flow', 'main', account.email)))
+    : incoming.flowAccounts;
   return {
     ...incoming,
+    ...(profiles ? { profiles } : {}),
+    ...(drafts ? { drafts } : {}),
+    ...(Array.isArray(incoming.flowAccounts) ? { flowAccounts } : {}),
     // Existing workspace: its stored plan stands (client cannot raise it).
     // First save: the account's effective plan is the only source.
     plan: stored?.plan ?? serverPlan,

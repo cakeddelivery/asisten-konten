@@ -116,3 +116,203 @@ atau tunnel SSH. Connector hanya menghubungi server Asiko (`/api/connector/scree
 - Hanya halaman yang sudah ditentukan yang bisa dibuka dari dashboard (Flow, tambah akun Google, TikTok Studio); alamat
   bebas tidak diteruskan. Gambar dan ketikan tidak disimpan di server.
 - `ASKO_SCREEN=0` mematikan fitur ini di connector.
+
+## Urutan deploy connector + web (lease token)
+
+Versi connector dan web yang membawa lease token per claim **tidak** boleh
+dicampur sembarangan. Urutan yang aman, berdasarkan perilaku tokennya:
+
+### 0. Siapkan paket connector baru SEBELUM web (out-of-band)
+
+Bundle yang disajikan `/api/connector/bundle` berasal dari web yang sedang
+jalan, jadi sebelum web baru terdeploy bundle itu masih versi lama —
+"connector baru dulu" tidak bisa diambil dari server lama. Paket dibuat
+dari checkout repo pada commit PR yang akan dideploy, di mesin operator:
+
+```bash
+git checkout <commit-pr>          # checkout utuh, bukan subset
+# Naikkan connector/VERSION (integer monotonik) pada SETIAP perubahan
+# connector sebelum membuat arsip: self-update hanya mengambil bundle
+# yang rilisnya LEBIH BARU dari connector terpasang, jadi bundle tanpa
+# kenaikan VERSION tidak akan pernah terpasang otomatis.
+cat connector/VERSION             # catat rilis ini, mis. 2026121601
+# Arsip manual dibuat SETARA bundle server: bundle melewatkan dotfile,
+# node_modules, *.log, *.tgz, *.bak, dan file > 5 MB — arsip polos
+# `tar -C connector .` TIDAK persis sama dan bisa membawa file basi.
+tar -czf asiko-connector-<commit>.tgz -C connector \
+  --exclude='.*' --exclude='node_modules' --exclude='*.log' \
+  --exclude='*.tgz' --exclude='*.bak' \
+  $(cd connector && find . -type f -size -5M \
+      ! -path './.*' ! -path './node_modules/*' \
+      ! -name '*.log' ! -name '*.tgz' ! -name '*.bak' | sort)
+sha256sum asiko-connector-<commit>.tgz   # catat hash ini
+tar -tzf asiko-connector-<commit>.tgz | sort   # periksa isi: VERSION ada, tanpa dotfile/node_modules
+```
+
+Arsip itu (isi folder `connector/` setara bundle server) dibawa
+ke tiap mesin connector lewat jalur operator yang sudah ada (scp/SSH
+untuk VPS, salin file untuk PC Windows) dan hash-nya dicocokkan
+(`sha256sum` di Linux, `Get-FileHash` di PowerShell) sebelum dipasang.
+Jangan mengambil paket dari server lama dan jangan memasang arsip yang
+hash-nya tidak cocok.
+
+Pasang manual per mesin (connector berhenti dulu, data di folder data
+connector tidak disentuh — profil Chrome, `worker.json`, dan pending
+deliveries tetap):
+
+- **Linux/VPS (systemd):** salin arsip ke VPS, lalu
+  `sudo systemctl stop asiko-connector`, backup folder app lama
+  (`cp -a ~/.asiko/app ~/.asiko/app.bak-<tanggal>`), lalu ekstrak ke
+  folder app yang BERSIH — jangan ekstrak di atas folder lama, file basi
+  dari versi lama akan tertinggal dan ikut ter-hash:
+  `rm -rf ~/.asiko/app && mkdir -p ~/.asiko/app && tar -xzf asiko-connector-<commit>.tgz -C ~/.asiko/app`.
+  **Selama jeda connector-dulu (web baru belum jalan dan belum
+  terverifikasi), set `ASKO_AUTO_UPDATE=0`** pada unit/environment
+  connector (mis. `sudo systemctl set-environment ASKO_AUTO_UPDATE=0`
+  atau `Environment=ASKO_AUTO_UPDATE=0` di unit, lalu
+  `sudo systemctl daemon-reload`), baru `sudo systemctl start asiko-connector`.
+  Tanpa itu, maintenance 30-menitan bisa mengunduh bundle lama dari
+  server lama dan menimpa connector manual yang lebih baru; connector
+  memang menolak bundle yang rilisnya tidak lebih baru (anti-downgrade),
+  tetapi `ASKO_AUTO_UPDATE=0` selama jeda adalah pengaman wajibnya.
+  Sesudah web baru jalan DAN terverifikasi (langkah 2), kembalikan
+  `ASKO_AUTO_UPDATE` seperti semula (hapus `0`-nya) dan restart service
+  agar self-update normal lagi. Self-update otomatis hanya ada di jalur
+  ini (Linux + systemd).
+- **Windows (manual, tidak ada self-update):** salin arsip ke PC, periksa
+  hash dengan `Get-FileHash`, hentikan connector (tutup proses node
+  connector / tunggu tidak sedang merender lewat `http://127.0.0.1:8787/worker`),
+  backup `%LOCALAPPDATA%\AsKO\app`, kosongkan folder app dulu
+  (`Remove-Item -Recurse -Force %LOCALAPPDATA%\AsKO\app; New-Item -ItemType Directory %LOCALAPPDATA%\AsKO\app`)
+  agar file basi versi lama tidak tertinggal, lalu ekstrak dengan tar
+  bawaan Windows
+  (`tar -xzf asiko-connector-<commit>.tgz -C %LOCALAPPDATA%\AsKO\app`),
+  lalu nyalakan lagi lewat shortcut Startup / `tools\start-connector.ps1`
+  di folder app. Installer `.cmd` dari dashboard baru berguna sesudah
+  web baru jalan (ia mengunduh bundle dari server); untuk deploy pertama
+  ini pakai arsip manual di atas.
+
+Verifikasi tiap mesin sebelum lanjut ke web — persis, bukan kira-kira:
+
+```bash
+# Linux/VPS:
+curl -s http://127.0.0.1:8787/health
+cat ~/.asiko/app/VERSION
+# Windows (PowerShell):
+Invoke-RestMethod http://127.0.0.1:8787/health
+Get-Content $env:LOCALAPPDATA\AsKO\app\VERSION
+```
+
+`/health` menjawab dengan `machine`, `version` (hash bundle folder app),
+dan `release` (isi `VERSION`); `release` harus sama dengan rilis arsip
+yang dicatat di langkah 0, laporan status mesin di dashboard segar
+dengan `version`/`release` yang sama, dan tidak ada render yang sedang
+berjalan. Mesin yang belum terverifikasi baru = jangan deploy web dulu.
+Selama jeda ini render berhenti (lihat langkah 1) dan posting/gambar
+karakter tetap jalan lewat bentuk legacy; jadwalkan jeda di luar jam
+produksi dan jangan memperpanjangnya tanpa alasan.
+
+### 1. Connector baru dulu, di semua mesin, baru web
+
+- Connector baru ke server lama: claim render dari server lama tidak
+  membawa `leaseToken`, jadi connector menolak render dan backoff
+  (`claim_server_too_old`) — render berhenti sementara, **nol kredit
+  terpakai**. Ini downtime render yang memang terjadi selama jeda;
+  jadwalkan jeda di luar jam produksi.
+- Posting TikTok dan gambar karakter tetap jalan selama jeda: claim
+  bentuk baru yang ditolak skema strict server lama (`400
+  invalid_action`) langsung dicoba ulang connector dalam bentuk legacy
+  (`claim_post`/`claim_character` tanpa field baru) tanpa backoff, dan
+  finish tanpa lease token diterima server lama. Bentuk legacy tidak
+  membawa capability, jadi sesudah web baru jalan dengan flag slot
+  menyala bentuk itu tetap tidak diberi pekerjaan — fallback ini tidak
+  bisa melewati kendali slot.
+- Verifikasi tiap mesin seperti di langkah 0 sebelum lanjut.
+
+### 2. Baru deploy web
+
+Setelah web baru jalan dan terverifikasi, render jalan lagi dengan
+lease token; kembalikan `ASKO_AUTO_UPDATE` seperti semula di tiap mesin
+Linux (hapus `0` dari jeda connector-dulu) dan restart service-nya,
+lalu periksa `/health` + laporan dashboard sekali lagi.
+`ASIKO_ACCOUNT_SLOTS` tetap tidak diset/`off` eksplisit sampai keputusan
+menyalakan flag diambil terpisah. Flag `off` bukan berarti slot yang
+pernah dibuat berhenti mengendalikan target TikTok: keputusan slot yang
+sudah ada tetap berlaku fail-closed (posting berhenti beralasan, tidak
+dialihkan ke akun lama), dan halaman Akun Terhubung tetap menyediakan
+jalur darurat cabut/nonaktifkan/pilih-kembali-akun-lama secara eksplisit
+selama flag mati. Workspace yang belum pernah membuat slot berjalan
+legacy seperti sebelumnya.
+
+### 3. Pantau jam pertama
+
+Claim backoff, posting masuk review, jendela yang ditutup penjaga sumber
+daya, dan laporan sanitasi.
+
+**Jangan web dulu.** Connector lama ke server baru: heartbeat/wait/fail/
+deliver/finish tanpa token ditolak fail-closed. Render lama yang
+mengabaikan hasil heartbeat bisa terlanjur merender lalu deliver-nya
+ditolak 409 (kredit terpakai, video tidak terposting), dan posting lama
+bisa sudah tayang lalu finish-nya ditolak sehingga masuk review dengan
+risiko posting ulang manual.
+
+Backup database sebelum deploy web, dan uji migrasi pada salinan
+database lama (termasuk job queued/running/waiting) di staging.
+Rollback yang aman adalah **flag tetap `off` di server baru** (jalur
+darurat cabut slot tetap terbuka di UI/API). Downgrade server ke versi
+lama hanya setelah job `waiting` nol terverifikasi dan metadata
+slot/tombstone di-strip atau database di-restore dari backup —
+downgrade begitu saja bisa membuang slot/tombstone pada simpan berikutnya
+dan meninggalkan job waiting yatim.
+
+Nama mesin (`ASKO_MACHINE_NAME`/hostname) harus berbentuk nama host:
+label pendek huruf/angka/strip/titik/garis bawah, spasi antar kata
+(mis. `VM-18-187-ubuntu`, `PC Toko`). Nama di luar bentuk itu (termasuk
+token panjang, utuh atau terpotong spasi) ditolak server sebagai pemilik
+lease/laporan.
+
+## Penjaga sumber daya: jendela ditutup dan dibuka lagi
+
+Saat mesin ditahan (held) karena RAM/swap, jendela Chrome idle di atas
+`ASKO_MAX_ACTIVE_WINDOWS` ditutup untuk meringankan mesin (jendela dengan
+login TikTok dan akun terbanyak dipertahankan) dan ditandai
+`guardClosed` di `profiles.json`. Begitu hold lepas, jendela itu dibuka
+lagi otomatis satu per satu (jeda antar pembukaan, coba lagi setelah
+cooldown bila gagal), termasuk setelah connector restart selama hold.
+Self-update tetap bisa jalan saat held dengan cooldown 6 jam — kecuali
+hold karena disk penuh — supaya mesin yang ditahan bug penjaga tetap
+bisa menerima perbaikannya. `ASKO_MAX_ACTIVE_WINDOWS=0` (atau
+`false`/`off`/`no`) berarti batas jendela aktif **nonaktif**, bukan nol
+jendela. `ASKO_RESOURCE_GUARD=0` mematikan penahanan seluruhnya (laporan
+tetap dikirim).
+
+## Keputusan risiko: secret di laporan connector (audit keempat PR #59)
+
+Asiko tidak meminta cookie/sesi dan tidak menyimpannya sebagai field.
+Laporan/billing connector hanya diterima lewat daftar field: kode dari
+daftar yang dikenal, `refresh` templat jam/tanggal, label maintenance dan
+alasan penjaga sumber daya dibangun ulang dari kode/templat kanonis di
+server (teks kiriman tidak disimpan), dan teks bebas yang memang perlu
+(catatan maintenance, nama tampilan TikTok, nama slot) disaring scrubber
+sebelum disimpan — termasuk secret terpotong chunk 4 karakter
+(`abc1 def2 …`, `abc1-def2-…`) dan chunk huruf-saja sama panjang
+(`abcde fghij …`). Identifier dibatasi bentuknya: email akun lokal pendek
+maksimal satu chunk berdigit, username TikTok opaque (digit terselip
+huruf / run sangat panjang) ditolak atau diganti di URL publish, dan URL
+proyek Flow hanya UUID berversi.
+
+**Risiko residual yang diterima secara eksplisit:** pemegang token
+connector (bukan user biasa) yang jahat masih bisa meng-encode teks ke
+field yang sah bentuknya — frasa kata biasa berakhir vokal, email/username
+pendek yang tampak wajar, UUID berversi yang dibuat khusus, atau angka
+billing. Scrubber pola pada dasarnya tidak bisa menutup encoding
+steganografis di identifier/teks sah tanpa merusak label/email asli.
+Karena itu klaim UI diturunkan apa adanya (tidak ada janji "tidak
+menyimpan cookie/sesi" mutlak end-to-end) dan **token connector dijaga
+seperti kata sandi**: siapa memegang token bisa melapor sebagai connector.
+Bila token bocor, cabut/ganti tokennya; jangan mengandalkan scrubber.
+
+Catatan nama mesin: nama yang berubah oleh sanitasi (mis. `PC O'Brien`,
+`Café-PC`) kini memakai suffix hash nama mentahnya agar tidak bertabrakan
+dengan mesin lain yang sanitasinya sama. Slot yang terikat ke nama lama
+tanpa suffix perlu diikat ulang sekali sesudah connector diperbarui.

@@ -256,8 +256,9 @@ test('Kritis 3: fail with a slot-wait code and charged billing is terminal, neve
   const auth = privateMode(t);
   process.env.ASIKO_ACCOUNT_SLOTS = 'internal';
   const job = createConnectorJob('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', 8, '720p', ['sesi-a']);
-  claimConnectorJob();
-  const res = await post({ action: 'fail', id: job.id, code: 'active_flow_slot_insufficient',
+  const claimedJob = claimConnectorJob();
+  const res = await post({ action: 'fail', id: job.id, leaseToken: claimedJob?.leaseToken,
+    code: 'active_flow_slot_insufficient',
     billing: { charged: 24, estimated: 24 } }, auth);
   assert.equal(res.status, 200);
   assert.deepEqual(await res.json(), { ok: true }, 'handled terminally');
@@ -272,16 +273,18 @@ test('Kritis 3: fail with a slot-wait code and charged billing is terminal, neve
 test('Kritis 3: wait action on a charged job is refused and terminal; uncharged slot fail still parks', async t => {
   const auth = privateMode(t);
   const charged = createConnectorJob('ffffffff-ffff-4fff-8fff-ffffffffffff', 8, '720p', ['sesi-a']);
-  claimConnectorJob();
+  const claimedCharged = claimConnectorJob();
   recordBilling(charged.id, { charged: 24, estimated: 24 });
-  const refused = await post({ action: 'wait', id: charged.id, code: 'active_flow_slot_not_ready' }, auth);
+  const refused = await post({ action: 'wait', id: charged.id, leaseToken: claimedCharged?.leaseToken,
+    code: 'active_flow_slot_not_ready' }, auth);
   assert.deepEqual(await refused.json(), { ok: false });
   assert.deepEqual([getConnectorJob(charged.id)?.state, getConnectorJob(charged.id)?.error],
     ['failed', 'render_interrupted']);
 
   const plain = createConnectorJob('12121212-1212-4121-8121-121212121212', 8, '720p', ['sesi-a']);
-  claimConnectorJob();
-  const parked = await post({ action: 'fail', id: plain.id, code: 'active_flow_slot_insufficient',
+  const claimedPlain = claimConnectorJob();
+  const parked = await post({ action: 'fail', id: plain.id, leaseToken: claimedPlain?.leaseToken,
+    code: 'active_flow_slot_insufficient',
     billing: { charged: 0, estimated: 24 } }, auth);
   assert.deepEqual(await parked.json(), { ok: true });
   assert.deepEqual([getConnectorJob(plain.id)?.state, getConnectorJob(plain.id)?.error],

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { attemptAccount, candidateMatchesSlot, chooseAccount, chooseSlotAccount, slotConstraintOf } from '../connector/account-pick.mjs';
+import { attemptAccount, candidateMatchesSlot, chooseAccount, chooseSlotAccount, isExcludedAccount, parseExcludedAccounts, slotConstraintOf } from '../connector/account-pick.mjs';
 
 const a = { profile: { id: 'sesi-a' }, account: 'a@example.com', authUser: 0, credits: 30 };
 const b = { profile: { id: 'sesi-a' }, account: 'b@example.com', authUser: 1, credits: 25 };
@@ -143,4 +143,62 @@ test('attemptAccount reports the reason, distinguishing insufficient from unusab
     readLive: async () => ({ account: a.account, credits: 99 }) })).status, 'unusable');
   assert.equal((await attemptAccount(a, 25, { ...base,
     readLive: async () => { throw new Error('panel'); } })).status, 'unreadable');
+});
+
+
+// --- Revoked accounts stop the legacy pool too (review PR #59, Tinggi 2) ---
+
+test('parseExcludedAccounts: shapes, envelopes, absent vs authoritatively empty', () => {
+  assert.equal(parseExcludedAccounts({}), null, 'no field = no news, keep previous list');
+  assert.equal(parseExcludedAccounts(null), null);
+  assert.deepEqual([...parseExcludedAccounts({ excludedAccounts: [] })!], [],
+    'empty list = authoritatively none (re-bind clears)');
+  const parsed = parseExcludedAccounts({ job: { revokedAccountRefs: [
+    'Rich@Example.com',
+    { platform: 'flow', accountRef: 'a@example.com' },
+    { platform: 'tiktok', username: '@toko' },
+    { nonsense: true }, 42, '',
+  ] } });
+  assert.deepEqual([...parsed!].sort(), ['flow:a@example.com', 'rich@example.com', 'tiktok:toko']);
+  assert.equal(isExcludedAccount('a@example.com', parsed, 'flow'), true);
+  assert.equal(isExcludedAccount('toko', parsed, 'tiktok'), true);
+  assert.equal(isExcludedAccount('other@example.com', parsed, 'flow'), false);
+});
+
+test('legacy pool never picks a revoked account, however rich', async () => {
+  const used: string[] = [];
+  const deps = {
+    use: async (c: typeof a) => { used.push(c.account); return true; },
+    readLive: async (c: typeof a) => ({ account: c.account, credits: c.credits }),
+    remember: () => {},
+  };
+  const chosen = await chooseAccount([a, b], 10,
+    { ...deps, excludedAccounts: [{ platform: 'flow', accountRef: 'a@example.com' }] });
+  assert.equal(chosen?.account, 'b@example.com');
+  assert.deepEqual(used, ['b@example.com'], 'revoked window never even moved onto');
+  const none = await chooseAccount([a, b], 10,
+    { ...deps, excludedAccounts: ['a@example.com', 'b@example.com'] });
+  assert.equal(none, undefined, 'all revoked = no profile, not the richest revoked one');
+  const flagged = await chooseAccount([{ ...a, revoked: true }, b], 10, deps);
+  assert.equal(flagged?.account, 'b@example.com', 'candidate flagged revoked is skipped too');
+});
+
+test('slot job: revoked active parks untouched; revoked fallback is skipped', async () => {
+  const constraint = slotConstraintOf({
+    ...slotJob,
+    excludedAccounts: [{ platform: 'flow', accountRef: 'active@example.com' }],
+  })!;
+  const deps = slotDeps();
+  const parked = await chooseSlotAccount(constraint, 24, deps);
+  assert.deepEqual([parked.found, parked.wait], [undefined, 'active_flow_slot_not_ready']);
+  assert.deepEqual(deps.used, [], 'revoked active window never touched, no fallback');
+
+  const fbRevoked = slotDeps({
+    readLive: async (c: typeof activeCand) =>
+      ({ account: c.account, credits: c.account === 'active@example.com' ? 10 : 100 }),
+  });
+  const result = await chooseSlotAccount(slotConstraintOf(slotJob)!, 24,
+    { ...fbRevoked, excludedAccounts: ['fb@example.com'] });
+  assert.deepEqual([result.found, result.wait], [undefined, 'active_flow_slot_insufficient'],
+    'proven-insufficient active + revoked fallback parks instead of using it');
 });

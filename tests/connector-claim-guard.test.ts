@@ -12,8 +12,9 @@ const PICTURE_ID = '33333333-3333-4333-8333-333333333333';
 const POST_ID = '44444444-4444-4444-8444-444444444444';
 
 // The render job as src/app/api/connector/jobs/route.ts sends it: the stored job plus brief and credits.
+const LEASE = 'lease-token-for-tests-0123456789';
 const validJob = () => ({ id: JOB_ID, draftId: DRAFT_ID, duration: 8, resolution: '720p', state: 'claimed',
-  profileIds: ['sesi-a'], brief: { title: 'Gamis Jasmine' }, credits: 24 });
+  profileIds: ['sesi-a'], brief: { title: 'Gamis Jasmine' }, credits: 24, leaseToken: LEASE });
 
 type Handler = (body: Record<string, unknown>, url: string) => Response | Promise<Response>;
 
@@ -48,26 +49,32 @@ const noWork = (counters: { pick: number; render: number; post: number; draw: nu
   assert.deepEqual([counters.pick, counters.render, counters.post, counters.draw], [0, 0, 0, 0],
     'no profile picked, nothing rendered, posted, or drawn');
 
-test('new connector against an old server: 400 invalid_action three ticks, zero renders, one claim sent', async t => {
-  // The old server does not know the slot fields on the render claim and rejects it; posting is not configured
-  // here, but a character draw is, and it must not be reached either.
-  const { worker, counters } = harness(t, body => body.action === 'claim'
-    ? Response.json({ code: 'invalid_action' }, { status: 400 })
-    : Response.json({ code: 'no_job' }), { postAccounts: undefined });
+test('new connector against an old server: strict schema falls back to legacy claims, zero renders', async t => {
+  // The old server rejects claim fields it does not know (400
+  // invalid_action). The worker retries each claim once with the
+  // legacy payload instead of backing off: posting/character keep
+  // working during the connector-first deploy window, and a render
+  // job from the old server (no lease token) still never renders.
+  const allowed: Record<string, string[]> = {
+    claim: ['action'], claim_post: ['action', 'usernames'],
+    claim_character: ['action'],
+  };
+  const { worker, counters } = harness(t, body => {
+    const keys = allowed[String(body.action)];
+    if (keys && Object.keys(body).some(key => !keys.includes(key)))
+      return Response.json({ code: 'invalid_action' }, { status: 400 });
+    return Response.json({ code: 'no_job' });
+  }, { postAccounts: undefined });
   const first = await worker.tick();
-  assert.equal(first.outcome, 'claim_error');
-  assert.equal(first.error, 'claim_invalid_action');
-  assert.equal(first.status, 400);
-  assert.ok(first.retryAt > Date.now(), 'backoff is armed');
-  assert.equal(worker.state.claimBackoffUntil, first.retryAt);
-  assert.equal(worker.state.lastError, 'claim_invalid_action');
-  for (const tick of [await worker.tick(), await worker.tick()]) {
-    assert.equal(tick.outcome, 'claim_backoff', 'a manual tick inside backoff says so instead of claiming');
-    assert.equal(tick.error, 'claim_invalid_action');
-    assert.equal(tick.retryAt, first.retryAt);
-  }
-  assert.deepEqual(counters.claims, ['claim'], 'the server was asked once, not once per tick');
-  assert.deepEqual(counters.actions, ['claim'], 'no other call was made while backing off');
+  assert.notEqual(first.outcome, 'claim_error',
+    'legacy fallback answers instead of a claim error');
+  assert.equal(worker.state.claimBackoffUntil, 0,
+    'no backoff armed against the old server');
+  const legacy = counters.bodies.filter(body =>
+    String(body.action).startsWith('claim') &&
+    Object.keys(body).length === 1);
+  assert.ok(legacy.length >= 1, 'legacy-shaped claim was sent');
+  await worker.tick();
   noWork(counters);
 });
 
@@ -158,16 +165,23 @@ test('the legitimate empty shapes stay idle, and a waiting character picture is 
 });
 
 test('post and character claims are guarded the same way', async t => {
-  // A rejected post claim: nothing is posted, and the render claim is not attempted behind it.
-  const post = harness(t, body => body.action === 'claim_post'
-    ? Response.json({ code: 'invalid_action' }, { status: 400 })
-    : Response.json(validJob()));
-  const refused = await post.worker.tick();
-  assert.equal(refused.outcome, 'claim_error');
-  assert.equal(refused.error, 'claim_invalid_action');
-  assert.equal((await post.worker.tick()).outcome, 'claim_backoff');
-  assert.deepEqual(post.counters.claims, ['claim_post']);
-  noWork(post.counters);
+  // A strict-schema old server rejects the new post claim shape; the
+  // legacy retry ({action, usernames}) is answered and posting lives.
+  const post = harness(t, body => {
+    if (body.action === 'claim_post' &&
+        Object.keys(body).some(key => !['action', 'usernames'].includes(key)))
+      return Response.json({ code: 'invalid_action' }, { status: 400 });
+    if (body.action === 'claim_post')
+      return Response.json({ id: POST_ID, draftId: DRAFT_ID,
+        username: 'toko', caption: 'halo', due: Date.now(), duration: 8 });
+    return Response.json({ ok: true });
+  });
+  assert.equal((await post.worker.tick()).outcome, 'posted');
+  assert.equal(post.counters.post, 1);
+  const postClaims = post.counters.bodies.filter(
+    body => body.action === 'claim_post');
+  assert.deepEqual(Object.keys(postClaims.at(-1)!).sort(),
+    ['action', 'usernames']);
 
   // A post job without the caption/username the poster needs is not posted.
   const malformed = harness(t, body => body.action === 'claim_post'
@@ -221,7 +235,7 @@ test('a Retry-After from the server lengthens the backoff', async t => {
     : Response.json({ code: 'no_job' }), { postAccounts: undefined, claimBackoffMs: 1_000 });
   const outcome = await worker.tick();
   assert.equal(outcome.error, 'claim_rate_limited');
-  assert.ok(outcome.retryAt > Date.now() + 100_000, 'the server asked for two minutes, not the one-second base');
+  assert.ok((outcome.retryAt ?? 0) > Date.now() + 100_000, 'the server asked for two minutes, not the one-second base');
   noWork(counters);
 });
 
@@ -304,6 +318,7 @@ test('wait parks only with an explicit charged:0 attestation, forwarded to the s
   const { worker, counters } = harness(t, body => {
     if (body.action === 'claim') return Response.json(validJob());
     if (body.action === 'get_brief') return Response.json({ ...validJob() });
+    if (body.action === 'heartbeat') return Response.json({ ok: true });
     if (body.action === 'wait') return Response.json({ ok: true });
     return Response.json({ code: 'no_job' });
   }, { postAccounts: undefined, pickProfile: () => { throw waitError; } });
@@ -351,6 +366,7 @@ test('an older server rejecting wait attestation fields still parks a charged:0 
   const legacy = harness(t, body => {
     if (body.action === 'claim') return Response.json(validJob());
     if (body.action === 'get_brief') return Response.json({ ...validJob() });
+    if (body.action === 'heartbeat') return Response.json({ ok: true });
     if (body.action === 'wait') return 'charged' in body
       ? Response.json({ code: 'invalid_action' }, { status: 400 })
       : Response.json({ ok: true });
@@ -363,6 +379,7 @@ test('an older server rejecting wait attestation fields still parks a charged:0 
   const refused = harness(t, body => {
     if (body.action === 'claim') return Response.json(validJob());
     if (body.action === 'get_brief') return Response.json({ ...validJob() });
+    if (body.action === 'heartbeat') return Response.json({ ok: true });
     if (body.action === 'wait') return Response.json({ ok: false });
     return Response.json({ code: 'no_job' });
   }, { postAccounts: undefined, pickProfile: () => { throw waitError; } });
@@ -370,4 +387,86 @@ test('an older server rejecting wait attestation fields still parks a charged:0 
   assert.deepEqual([outcome.outcome, outcome.error], ['error', 'wait_not_confirmed'],
     'an unconfirmed park is not reported as waiting');
   assert.ok((outcome as { retryAt?: number }).retryAt! > Date.now(), 'and claims back off');
+});
+
+// --- Broken slot constraint + lease token fail-closed (review keempat) ---
+
+test('a broken slot constraint never degrades into a legacy pool job', async t => {
+  const broken: [string, Record<string, unknown>][] = [
+    ['slotId without slotAccountRef', { slotId: 'a', slotBusinessProfileId: 'main' }],
+    ['slotAccountRef without slotId', { slotAccountRef: 'a@example.com' }],
+    ['fallback allowed without a slot', { slotAllowFallback: true,
+      slotFallbacks: [{ slotId: 'b', accountRef: 'b@example.com' }] }],
+    ['fallback entries without a slot', { slotFallbacks: [{ slotId: 'b', accountRef: 'b@example.com' }] }],
+    ['fallback entry without account', { slotId: 'a', slotAccountRef: 'a@example.com',
+      slotBusinessProfileId: 'main', slotAllowFallback: true, slotFallbacks: [{ slotId: 'b' }] }],
+    ['fallbacks listed but not allowed', { slotId: 'a', slotAccountRef: 'a@example.com',
+      slotBusinessProfileId: 'main', slotAllowFallback: false,
+      slotFallbacks: [{ slotId: 'b', accountRef: 'b@example.com' }] }],
+    ['slot without business profile', { slotId: 'a', slotAccountRef: 'a@example.com' }],
+    ['no lease token', { leaseToken: undefined }],
+    ['short lease token', { leaseToken: 'short' }],
+  ];
+  for (const [name, extra] of broken) {
+    await t.test(name, async sub => {
+      const { worker, counters } = harness(sub, body => body.action === 'claim'
+        ? Response.json({ ...validJob(), ...extra }) : Response.json({ code: 'no_job' }),
+        { postAccounts: undefined });
+      const outcome = await worker.tick();
+      assert.equal(outcome.outcome, 'claim_error', name);
+      noWork(counters);
+    });
+  }
+  // A complete constraint (active slot + explicitly allowed fallback) renders.
+  const ok = harness(t, body => {
+    if (body.action === 'claim') return Response.json({ ...validJob(),
+      slotId: 'a', slotAccountRef: 'a@example.com', slotBusinessProfileId: 'main',
+      slotAllowFallback: true, slotFallbacks: [{ slotId: 'b', accountRef: 'b@example.com' }] });
+    if (body.action === 'get_brief') return Response.json({ ...validJob() });
+    return Response.json({ ok: true });
+  }, { postAccounts: undefined });
+  assert.equal((await ok.worker.tick()).outcome, 'delivered');
+  assert.equal(ok.counters.render, 1);
+  const brief = ok.counters.bodies.find(body => body.action === 'get_brief');
+  assert.equal(brief?.leaseToken, LEASE, 'the lease token travels with every job call');
+  const heartbeat = ok.counters.bodies.find(body => body.action === 'heartbeat');
+  assert.equal(heartbeat?.leaseToken, LEASE);
+});
+
+test('wait from running without billing synthesizes billing {charged:0} and carries the token', async t => {
+  const waitError = Object.assign(new Error('active_flow_slot_not_ready'),
+    { fail: true, wait: true, charged: 0 });
+  const { worker, counters } = harness(t, body => {
+    if (body.action === 'claim') return Response.json(validJob());
+    if (body.action === 'get_brief') return Response.json({ ...validJob() });
+    if (body.action === 'heartbeat') return Response.json({ ok: true });
+    if (body.action === 'wait') return Response.json({ ok: true });
+    if (body.action === 'heartbeat') return Response.json({ ok: true });
+    return Response.json({ code: 'no_job' });
+  }, { postAccounts: undefined,
+    pickProfile: () => ({ id: 'sesi-a', credits: 50 }),
+    render: async () => { throw waitError; } });
+  const outcome = await worker.tick();
+  assert.equal(outcome.outcome, 'waiting', 'flow_not_ready after heartbeat parks instead of failing');
+  const wait = counters.bodies.find(body => body.action === 'wait');
+  assert.deepEqual(wait?.billing, { charged: 0 }, 'billing is synthesized for the server invariant');
+  assert.equal(wait?.leaseToken, LEASE);
+});
+
+test('a scene charge masked by charged:0 never parks', async t => {
+  const waitError = Object.assign(new Error('active_flow_slot_not_ready'),
+    { fail: true, wait: true, charged: 0, billing: { charged: 0, scenes: [{ charged: 48 }] } });
+  const { worker, counters } = harness(t, body => {
+    if (body.action === 'claim') return Response.json(validJob());
+    if (body.action === 'get_brief') return Response.json({ ...validJob() });
+    return Response.json({ ok: true });
+  }, { postAccounts: undefined, pickProfile: () => { throw waitError; } });
+  const outcome = await worker.tick();
+  assert.equal(outcome.outcome, 'error');
+  assert.equal(outcome.error, 'render_interrupted');
+  assert.ok(!counters.actions.includes('wait'), 'no wait was sent');
+  const fail = counters.bodies.find(body => body.action === 'fail');
+  assert.equal((fail?.billing as { scenes?: { charged: number }[] })?.scenes?.[0]?.charged, 48,
+    'the scene charge is forwarded for audit');
+  assert.equal(fail?.leaseToken, LEASE);
 });

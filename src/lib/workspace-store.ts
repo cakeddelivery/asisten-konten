@@ -1,14 +1,64 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { accountsDb, type Account } from './accounts';
-import { initialWorkspace, workspaceSchema, type WorkspaceData } from './workspace-data';
+import { initialWorkspace, parseWorkspacePayload, workspaceSchema, type WorkspaceData } from './workspace-data';
 import { activeProfileId } from './profiles';
 
 // Super admins (and the owner) work in the original workspace, the one production reads. Every other account has
 // its own row in user_workspace.
+type MigrationDb = {
+  exec(sql: string): void;
+  prepare(sql: string): { all(...args: unknown[]): unknown[] };
+};
+
+const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * Adds a column only when it is missing, safe under concurrent migration:
+ * two server processes starting together both see the column absent, one
+ * ALTER wins and the loser gets SQLite "duplicate column name" — that is
+ * success, not a 500 (review PR #59, Sedang 9). Any other error still
+ * throws. Table/column identifiers are validated because they cannot be
+ * bound parameters in DDL.
+ */
+export function addColumnIfMissing(db: MigrationDb, table: string, columnDefinition: string): boolean {
+  const column = columnDefinition.trim().split(/\s+/)[0];
+  if (!IDENTIFIER.test(table) || !IDENTIFIER.test(column)
+    || /;|--/.test(columnDefinition)) {
+    throw new Error('invalid_migration_identifier');
+  }
+  const present = new Set(
+    (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[])
+      .map(item => item.name));
+  if (present.has(column)) return false;
+  try {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${columnDefinition}`);
+    return true;
+  } catch (error) {
+    if (/duplicate column/i.test(String((error as Error)?.message ?? error))) return false;
+    throw error;
+  }
+}
+
+/**
+ * Creates the workspace tables when missing. CREATE TABLE IF NOT EXISTS is
+ * already race-tolerant with busy_timeout, but a concurrent creator can
+ * still surface "table already exists" on some SQLite builds; that, like
+ * duplicate-column, is the desired end state, not a failure.
+ */
+export function ensureWorkspaceTables(db: MigrationDb) {
+  try {
+    db.exec(`PRAGMA busy_timeout=3000;
+      CREATE TABLE IF NOT EXISTS workspace (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL, payload BLOB NOT NULL);
+      CREATE TABLE IF NOT EXISTS user_workspace(user_id TEXT PRIMARY KEY, version INTEGER NOT NULL, payload BLOB NOT NULL)`);
+  } catch (error) {
+    if (!/already exists/i.test(String((error as Error)?.message ?? error))) throw error;
+  }
+}
+
 export function database() {
   const db = accountsDb();
   try {
-    db.exec('CREATE TABLE IF NOT EXISTS workspace (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL, payload BLOB NOT NULL)');
+    ensureWorkspaceTables(db);
     return db;
   } catch (error) {
     db.close();
@@ -36,7 +86,9 @@ export function readPayload(payload: Uint8Array) {
   const bytes = Buffer.from(payload);
   const decipher = createDecipheriv('aes-256-gcm',Buffer.from(process.env.ASKO_STORAGE_KEY!,'hex'),bytes.subarray(0,12));
   decipher.setAuthTag(bytes.subarray(12,28));
-  return workspaceSchema.parse(JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)),decipher.final()]).toString('utf8')));
+  // Tolerant across versions: a payload whose slot metadata this build
+  // cannot parse (downgrade) still loads its core workspace.
+  return parseWorkspacePayload(JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)),decipher.final()]).toString('utf8')));
 }
 
 // Reads and changes the stored workspace in one step (optimistic: fails when someone saved in between).

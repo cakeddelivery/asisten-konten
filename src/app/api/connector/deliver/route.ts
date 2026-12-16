@@ -15,6 +15,9 @@ export async function POST(request: Request) {
   if (accessMode() !== 'private') return denied(503);
   if (!connectorAuthorized(request.headers)) return denied(401);
   const jobId = request.headers.get('x-asko-job') ?? '';
+  // The lease token of the claim that rendered these clips: only that
+  // connector may deliver them (or record their billing).
+  const leaseToken = request.headers.get('x-asko-lease');
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(jobId)) return reply({ code: 'invalid_job' }, 400);
   if (!request.body || !request.headers.get('content-type')?.startsWith('multipart/form-data;')) {
     return reply({ code: 'invalid_upload' }, 415);
@@ -47,7 +50,7 @@ export async function POST(request: Request) {
     try {
       const billingText = form.get('billing');
       const parsed = typeof billingText === 'string' && billingText.length < 20_000 ? JSON.parse(billingText) : undefined;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) { billing = parsed; recordBilling(jobId, billing); }
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) { billing = parsed; recordBilling(jobId, billing, { leaseToken }); }
     } catch { /* kept going on purpose: the clips matter more than the billing note */ }
     // The visual check's outcome (culinary review only): shots that still failed after a retake hold the video.
     let qc;
@@ -55,7 +58,7 @@ export async function POST(request: Request) {
     // Forward billing so the final account that really rendered is recorded
     // (validated against the slot constraint) before the job completes.
     const result = await deliverConnectorJob(jobId, bytes.map((buffer, index) => ({ bytes: Buffer.from(buffer), duration: durations[index] })), qc,
-      billing ? { billing } : undefined);
+      { leaseToken, ...(billing ? { billing } : {}) });
     return reply(result, 202);
   } catch (error) {
     if (error instanceof DeliveryError) return reply({ code: error.message }, error.status);

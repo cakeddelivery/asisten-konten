@@ -2,13 +2,17 @@ import { z } from 'zod';
 import { accessMode, currentAccount, denied, privateHeaders } from '@/lib/private-access';
 import { effectivePlan, planFor } from '@/lib/accounts';
 import { database, readPayload, readRow, shared, startingWorkspace, writePayload } from '@/lib/workspace-store';
-import { workspaceSchema } from '@/lib/workspace-data';
+import { cleanRevokedTargets, tryParseWorkspacePayload, workspaceSchema } from '@/lib/workspace-data';
 import { mergeView, viewOf } from '@/lib/profiles';
 import { guardWorkspaceSlotFields } from '@/lib/account-slots';
 import { accountSlotMode } from '@/lib/account-slot-queue';
 
 const maxBytes = 1_500_000;
-const envelope = z.strictObject({version:z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER-1), data:workspaceSchema});
+// `data` is parsed tolerantly below (tryParseWorkspacePayload): slot
+// metadata in the client's copy is server-owned and replaced from the
+// stored workspace, so a stale/forged/newer slot shape must not 422 an
+// ordinary dashboard save, while corrupt core data still does.
+const envelope = z.object({version:z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER-1), data:z.unknown()});
 const reply = (data: unknown, status=200) => Response.json(data,{status,headers:privateHeaders});
 
 function gate(request: Request) {
@@ -58,7 +62,9 @@ export async function PUT(request: Request) {
   } catch { return reply(null,400); }
   const result = envelope.safeParse(input);
   if (!result.success) return reply(null,422);
-  const {version,data:view} = result.data;
+  const {version} = result.data;
+  const view = tryParseWorkspacePayload(result.data.data);
+  if (!view) return reply(null,422);
   try {
     const db = database();
     try {
@@ -86,7 +92,11 @@ export async function PUT(request: Request) {
           return copy;
         });
       }
-      const merged = workspaceSchema.safeParse(guarded);
+      // A save must not aim drafts/profiles/pool back at a revoked account:
+      // tombstoned targets are parked/unlinked/removed (stored tombstones
+      // are the authority; re-binding goes through the account-slots API).
+      const cleaned = cleanRevokedTargets(guarded, stored?.accountSlotTombstones).data;
+      const merged = workspaceSchema.safeParse(cleaned);
       if (!merged.success) return reply(null,422);
       const data = merged.data;
       // The plan's video quota (all profiles together): a workspace may keep what it already has, but not grow past it.

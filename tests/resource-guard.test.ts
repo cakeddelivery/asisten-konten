@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-// @ts-expect-error connector modules are plain .mjs without type declarations
-import { createResourceGuard, evaluateResources, resourceGuardConfig } from '../connector/resource-guard.mjs';
+import { createResourceGuard, evaluateResources, parseWindowsPageFileUsage, readResources, resourceGuardConfig } from '../connector/resource-guard.mjs';
 import { normalizeConnectorResources, resourceSummary } from '../src/lib/connector-resources';
 import { combinedSlotStatus } from '../src/lib/account-slot-status';
 
@@ -29,7 +28,7 @@ test('swap thrashing and low available RAM hold new work with plain reasons', ()
   assert.equal(result.held, true);
   assert.deepEqual(result.reasons.map((item: { code: string }) => item.code),
     ['ram_available_low', 'swap_used_high']);
-  assert.match(result.reason, /Pekerjaan yang sedang jalan tidak dihentikan/);
+  assert.match(result.reason ?? '', /Pekerjaan yang sedang jalan tidak dihentikan/);
 });
 
 test('disk pressure and too many active windows hold; env thresholds tune them', () => {
@@ -127,11 +126,101 @@ test('cooldown: a held machine stays held for the minimum hold, then releases', 
   assert.equal(guard.held(), true);
   assert.equal(guard.wasHeldForHysteresis(), true);
 
-  now += 15_000; // clear reading inside the cooldown: still held, original reason kept
+  now += 15_000; // first clear reading: cooldown runs from here, not from hold start
   guard.update(at(healthy));
   assert.equal(guard.held(), true);
   assert.equal(guard.current().reasons[0].code, 'swap_used_high');
 
-  now += 16_000; // cooldown over: the stored clear reading releases
+  now += 16_000; // 31 s since the hold began but only 16 s of clear readings: still held
+  assert.equal(guard.held(), true, 'cooldown counts clear readings, not hold age');
+
+  now += 15_000; // 31 s of clear readings: releases
   assert.equal(guard.held(), false);
+});
+
+
+// --- Review PR #59, Tinggi 7: env 0/false, future/stale snapshot, Windows ---
+
+test('ASKO_RESOURCE_GUARD=false/off/no disables; threshold 0/false disables only that check', () => {
+  for (const value of ['0', 'false', 'FALSE', 'off', 'no']) {
+    assert.equal(resourceGuardConfig({ ASKO_RESOURCE_GUARD: value }).enabled, false, value);
+    assert.equal(evaluateResources({ ...healthy, swapFreeBytes: 0 },
+      resourceGuardConfig({ ASKO_RESOURCE_GUARD: value })).held, false, value);
+  }
+  assert.equal(resourceGuardConfig({ ASKO_RESOURCE_GUARD: 'true' }).enabled, true);
+  assert.equal(resourceGuardConfig({}).enabled, true);
+  // 0 is "disable this check", never the strictest threshold.
+  const noRamFloor = resourceGuardConfig({ ASKO_RAM_AVAILABLE_MIN_MB: '0', ASKO_RAM_USED_MAX_PERCENT: 'false' });
+  assert.equal(evaluateResources({ ...healthy, ramAvailableBytes: 10 * 1024 * 1024 }, noRamFloor).held, false);
+  const noSwap = resourceGuardConfig({ ASKO_SWAP_USED_MAX_PERCENT: '0' });
+  assert.equal(evaluateResources({ ...healthy, swapFreeBytes: 0 }, noSwap).held, false);
+  const noDisk = resourceGuardConfig({ ASKO_DISK_FREE_MIN_GB: '0', ASKO_DISK_USED_MAX_PERCENT: 'off' });
+  assert.equal(evaluateResources({ ...healthy, diskFreeBytes: 0 }, noDisk).held, false);
+  const noWindowCap = resourceGuardConfig({ ASKO_MAX_ACTIVE_WINDOWS: '0' });
+  assert.equal(evaluateResources({ ...healthy, activeWindows: 5 }, noWindowCap).held, false);
+  // Other checks still hold when one is disabled.
+  assert.equal(evaluateResources({ ...healthy, swapFreeBytes: 0 }, noRamFloor).held, true);
+});
+
+test('future-dated snapshot is stale; invalid update never returns old not-held view', () => {
+  let now = 3_000_000;
+  const guard = createResourceGuard({ maxAgeMs: 60_000, cooldownMs: 0, now: () => now });
+  const at = (offsetMs: number, reading: Record<string, unknown> = healthy) => evaluateResources(
+    { ...reading, checkedAt: new Date(now + offsetMs).toISOString() }, resourceGuardConfig({}));
+
+  guard.update(at(0));
+  assert.equal(guard.held(), false);
+  // A failed refresh invalidates the healthy snapshot instead of returning it.
+  const failed = guard.update(null);
+  assert.equal(failed.held, true);
+  assert.equal(failed.reasons[0].code, 'resource_snapshot_stale');
+  guard.update(at(0));
+  assert.equal(guard.held(), false);
+  assert.equal(guard.fail().held, true, 'fail() is the same fail-safe');
+
+  // Future-dated clear snapshot does not release / count as fresh.
+  guard.update(at(10 * 60_000));
+  assert.equal(guard.held(), true);
+  assert.equal(guard.current().stale, true);
+  // Small clock skew is tolerated.
+  guard.update(at(2_000));
+  assert.equal(guard.held(), false);
+
+  // Monotonic: an older clear reading cannot release a newer hold.
+  now += 20_000;
+  guard.update(at(0, { ...healthy, swapFreeBytes: 0 }));
+  assert.equal(guard.held(), true);
+  guard.update(at(-10_000));
+  assert.equal(guard.held(), true, 'delayed clear snapshot is ignored');
+});
+
+test('windows pagefile usage parses and holds on swap pressure; unreadable pagefile is unknown', async () => {
+  assert.deepEqual(parseWindowsPageFileUsage('{"AllocatedBaseSize":4096,"CurrentUsage":3800}'),
+    { swapTotalBytes: 4096 * 1024 * 1024, swapFreeBytes: 296 * 1024 * 1024 });
+  assert.deepEqual(parseWindowsPageFileUsage(
+    '[{"AllocatedBaseSize":2048,"CurrentUsage":2048},{"AllocatedBaseSize":2048,"CurrentUsage":0}]'),
+    { swapTotalBytes: 4096 * 1024 * 1024, swapFreeBytes: 2048 * 1024 * 1024 });
+  assert.equal(parseWindowsPageFileUsage('bukan json'), null);
+  assert.equal(parseWindowsPageFileUsage('{}'), null);
+
+  const execOk = (_file: string, _args: string[], _opts: unknown, cb: (e: Error | null, out: string) => void) =>
+    cb(null, '{"AllocatedBaseSize":4096,"CurrentUsage":3900}');
+  const heldWin = await readResources({ platform: 'win32', execFileImpl: execOk, env: {} });
+  assert.equal(heldWin.swap.usedPercent, 95.2);
+  assert.equal(heldWin.held, true, 'pagefile pressure holds like Linux swap');
+
+  const execFail = (_file: string, _args: string[], _opts: unknown, cb: (e: Error | null, out: string) => void) =>
+    cb(new Error('powershell missing'), '');
+  const unknownWin = await readResources({ platform: 'win32', execFileImpl: execFail, env: {} });
+  assert.equal(unknownWin.swap.totalBytes, null, 'unreadable pagefile reported unknown, not zero');
+  assert.equal(unknownWin.swap.usedPercent, null);
+});
+
+test('idle windows are reported separately from active production windows', () => {
+  const result = evaluateResources({ ...healthy, openWindows: 3, activeWindows: 1 },
+    resourceGuardConfig({}));
+  assert.equal(result.openWindows, 3);
+  assert.equal(result.activeWindows, 1);
+  assert.equal(result.idleWindows, 2);
+  assert.equal(result.held, false, 'idle windows alone do not hold; they are shed while held');
 });

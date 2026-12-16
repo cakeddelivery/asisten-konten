@@ -1,4 +1,4 @@
-import { activeSlot, normalizeSlots, retentionValid, slotLimit, slotsOf, type AccountSlot, type LegacySlotSource, type PlanId } from './account-slots';
+import { activeSlot, isRevokedAccount, normalizeSlots, retentionValid, slotLimit, slotsOf, type AccountSlot, type LegacySlotSource, type PlanId } from './account-slots';
 import { effectivePlan, type Account } from './accounts';
 
 // Queue control for account slots. This module only decides which detected
@@ -70,6 +70,11 @@ export function flowSlotConstraint(
     return { ok: false, code: 'no_active_flow_slot', businessProfileId, slotId: active.id };
   }
   if (!active) return { ok: false, code: 'no_active_flow_slot', businessProfileId };
+  // A stored slot whose account was revoked (tombstone beside it) must not
+  // render: revocation wins over a stale activation.
+  if (isRevokedAccount(data.accountSlotTombstones, 'flow', businessProfileId, active.accountRef)) {
+    return { ok: false, code: 'no_active_flow_slot', businessProfileId, slotId: active.id };
+  }
   if (!active.accountRef) {
     return { ok: false, code: 'active_flow_slot_unconnected', businessProfileId, slotId: active.id };
   }
@@ -86,6 +91,13 @@ export function flowSlotConstraint(
       fallbackSlots: allowFallback
         ? slots.filter((slot): slot is AccountSlot & { accountRef: string } =>
             slot.id !== active.id && !!slot.accountRef &&
+            !isRevokedAccount(data.accountSlotTombstones, 'flow', businessProfileId, slot.accountRef) &&
+            // Fallback is same-machine only, explicitly: the connector can
+            // only prove the active balance insufficient live on the machine
+            // holding the active account. A fallback bound to another
+            // machine is not offered at all, so no job is handed to a
+            // fallback-only machine to claim and park.
+            !(active.machine && slot.machine && active.machine !== slot.machine) &&
             // Over the plan limit, only slots retained under the plan in
             // force may render, fallback included.
             (!planId || allFlow.length <= slotLimit(planId, 'flow') || retentionValid(slot, planId)))
@@ -148,6 +160,10 @@ export type ClaimFlowProfile = {
 
 export type ClaimAffinityInput = {
   machine?: string;
+  // Machine-level readiness when the connector reports it: a resource-held
+  // or already-busy machine must not claim a slot job just to park it.
+  held?: boolean;
+  busy?: boolean;
   flowAccounts?: string[];
   // Detected (account, profile) pairs, when the connector reports them.
   // When the key is present at all (even empty) the pairs are the
@@ -184,7 +200,8 @@ export function validSlotConstraint(constraint: FlowSlotConstraint): boolean {
   if (!text(constraint.slotId, 160) || !account(constraint.accountRef) ||
     !text(constraint.businessProfileId, 80)) return false;
   if (constraint.machine !== undefined && !text(constraint.machine, 80)) return false;
-  if (constraint.profileRef !== undefined && !text(constraint.profileRef, 80)) return false;
+  if (constraint.profileRef !== undefined &&
+    (!text(constraint.profileRef, 80) || !profileRefKey(constraint.profileRef))) return false;
   if (typeof constraint.allowFallback !== 'boolean' || !Array.isArray(constraint.fallbackSlots)) return false;
   if (!constraint.allowFallback && constraint.fallbackSlots.length) return false;
   if (constraint.fallbackSlots.length > 50) return false;
@@ -192,7 +209,10 @@ export function validSlotConstraint(constraint: FlowSlotConstraint): boolean {
   for (const fallback of constraint.fallbackSlots) {
     if (!text(fallback.slotId, 160) || !account(fallback.accountRef)) return false;
     if (fallback.machine !== undefined && !text(fallback.machine, 80)) return false;
-    if (fallback.profileRef !== undefined && !text(fallback.profileRef, 80)) return false;
+    // Same-machine fallback only: a fallback bound elsewhere is malformed.
+    if (constraint.machine && fallback.machine && fallback.machine !== constraint.machine) return false;
+    if (fallback.profileRef !== undefined &&
+      (!text(fallback.profileRef, 80) || !profileRefKey(fallback.profileRef))) return false;
     if (seen.has(fallback.slotId)) return false;
     if (fallback.accountRef.toLowerCase() === constraint.accountRef.toLowerCase()) return false;
     seen.add(fallback.slotId);
@@ -220,6 +240,8 @@ export type SlotAffinityReason =
  * account listing. Reported readiness (gate/problem/resting/status/known
  * balance below the job's estimate) also blocks the claim, so an unready
  * machine leaves the job queued instead of claiming and parking it.
+ * Fallback never crosses machines: it requires the active account detected
+ * on this same machine with a known balance below the job's estimate.
  */
 export function slotAffinity(
   constraint: FlowSlotConstraint,
@@ -228,6 +250,9 @@ export function slotAffinity(
 ): { ok: true; via: 'active' | 'fallback' } | { ok: false; reason: SlotAffinityReason } {
   const machine = claim.machine?.trim();
   if (!machine) return { ok: false, reason: 'machine_required' };
+  if (claim.held === true || claim.busy === true) {
+    return { ok: false, reason: 'account_not_ready' };
+  }
   const now = options.now ?? Date.now();
   const detected = new Set((claim.flowAccounts ?? []).map(account => account.trim().toLowerCase()));
   const pairs = claim.flowProfiles;
@@ -255,12 +280,31 @@ export function slotAffinity(
   };
   const active = check(constraint);
   if (active === 'ok') return { ok: true, via: 'active' };
-  // A profileRef-bound job claimed without any window pairs cannot prove
-  // where the active account lives, so fallback must not take it either:
-  // it stays queued for a connector that reports pairs.
-  if (pairs === undefined && constraint.profileRef) return { ok: false, reason: active };
-  if (constraint.allowFallback) {
+  // Fallback is same-machine only, and only for a proven-insufficient
+  // balance: this machine must itself detect the active account (bound
+  // window included), healthy except a known balance below this job's
+  // estimate. A fallback-only machine (active account elsewhere), an
+  // active account that is problem/resting/gated/disconnected, an unknown
+  // balance, or a connector reporting no window pairs can never take the
+  // job via fallback — it stays queued with the active reason named,
+  // instead of claim-then-park cycles.
+  const activeProvenInsufficientHere = (() => {
+    if (!constraint.allowFallback || pairs === undefined ||
+      options.creditsNeeded === undefined) return false;
+    if (constraint.machine && constraint.machine !== machine) return false;
+    const account = constraint.accountRef.toLowerCase();
+    return pairs.some(pair =>
+      pair.accountRef.trim().toLowerCase() === account &&
+      (!pair.machine || pair.machine === machine) &&
+      (!constraint.profileRef || profileRefMatches(pair.profileRef, constraint.profileRef)) &&
+      !pair.gate && !pair.problem && pair.resting !== true &&
+      !(typeof pair.restingUntil === 'number' && pair.restingUntil > now) &&
+      (!pair.status || pair.status === 'READY') &&
+      typeof pair.credits === 'number' && pair.credits < options.creditsNeeded!);
+  })();
+  if (activeProvenInsufficientHere) {
     for (const fallback of constraint.fallbackSlots) {
+      if (fallback.machine && fallback.machine !== machine) continue;
       if (check(fallback) === 'ok') return { ok: true, via: 'fallback' };
     }
   }

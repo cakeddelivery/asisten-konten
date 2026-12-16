@@ -141,9 +141,23 @@ test('T5: affinity requires machine, bound machine/profile, and active or allowe
   assert.deepEqual(slotAffinity(withFallback, { machine: 'VM-1', flowAccounts: ['b@example.com'] }),
     { ok: false, reason: 'account_not_detected' },
     'active is profile-bound and no window pairs were reported: fallback must not take the job either');
+  // Same-machine fallback only, and only once the active account is
+  // detected HERE with a known balance below the job: a fallback-only
+  // machine (active account not detected here) never claims, however
+  // ready the fallback is — no claim-then-park cycle.
   assert.deepEqual(slotAffinity({ ...withFallback, profileRef: undefined },
     { machine: 'VM-1', flowAccounts: ['b@example.com'] }),
-    { ok: true, via: 'fallback' });
+    { ok: false, reason: 'account_not_detected' },
+    'fallback alone on this machine never claims');
+  assert.deepEqual(slotAffinity(withFallback, {
+    machine: 'VM-1',
+    flowProfiles: [
+      { accountRef: 'a@example.com', profileRef: 'sesi-a', credits: 5 },
+      { accountRef: 'b@example.com', profileRef: 'sesi-b', credits: 90 },
+    ],
+  }, { creditsNeeded: 24 }),
+    { ok: true, via: 'fallback' },
+    'active detected here, healthy, proven insufficient: same-machine fallback serves');
   assert.deepEqual(slotAffinity({ ...withFallback, allowFallback: false },
     { machine: 'VM-1', flowAccounts: ['b@example.com'] }),
     { ok: false, reason: 'account_not_detected' }, 'fallback account alone never claims without consent');

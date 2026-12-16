@@ -46,6 +46,10 @@ const failNames: Record<string, string> = {
   profile_not_detected: 'jendela Flow akun aktif belum terdeteksi; buka Layar connector',
   machine_mismatch: 'mesin connector yang memegang akun aktif belum online',
   delivery_expired: 'video jadi tapi server tidak bisa dihubungi selama 3 hari; klip asli ada di folder output Flow',
+  tiktok_no_active_slot: 'belum ada slot TikTok aktif untuk profil ini; posting berhenti dan tidak dialihkan ke akun lama — aktifkan slot di Akun Terhubung',
+  tiktok_slot_revoked: 'akun TikTok tujuan sudah dicabut; posting berhenti — aktifkan slot lain di Akun Terhubung',
+  account_slot_revoked: 'akun slot sudah dicabut; hasilnya tidak diposting',
+  delivery_direct_review: 'video sudah jadi tetapi postingnya berhenti untuk ditinjau',
 };
 // A failure as the owner reads it: known codes by name, a raw tool error (JSON from the pilot) unwrapped.
 export function failName(reason: string | null | undefined) {

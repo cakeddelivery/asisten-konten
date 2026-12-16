@@ -4,7 +4,9 @@
 
 export type SlotUiStatus =
   | 'siap' | 'perlu_login' | 'kedaluwarsa' | 'terputus' | 'kredit_belum_terbaca'
-  | 'saldo_habis' | 'saldo_menipis' | 'tidak_bisa_posting' | 'tidak_ditampilkan';
+  | 'saldo_habis' | 'saldo_menipis' | 'tidak_bisa_posting' | 'tidak_ditampilkan'
+  | 'sedang_istirahat' | 'pekerjaan_ditahan' | 'mesin_sibuk'
+  | 'renderer_belum_diketahui' | 'sedang_dikendalikan' | 'data_mesin_basi';
 
 export const slotStatusLabel: Record<SlotUiStatus, string> = {
   siap: 'Siap',
@@ -16,6 +18,12 @@ export const slotStatusLabel: Record<SlotUiStatus, string> = {
   saldo_menipis: 'Saldo menipis',
   tidak_bisa_posting: 'Belum bisa posting',
   tidak_ditampilkan: 'Status tidak ditampilkan',
+  sedang_istirahat: 'Sedang diistirahatkan',
+  pekerjaan_ditahan: 'Pekerjaan ditahan mesin',
+  mesin_sibuk: 'Mesin sedang bekerja',
+  renderer_belum_diketahui: 'Renderer belum diketahui',
+  sedang_dikendalikan: 'Sedang dipakai lewat Layar',
+  data_mesin_basi: 'Data mesin sudah lama',
 };
 
 export const slotStatusTone: Record<SlotUiStatus, 'ok' | 'warn' | 'bad'> = {
@@ -28,6 +36,12 @@ export const slotStatusTone: Record<SlotUiStatus, 'ok' | 'warn' | 'bad'> = {
   saldo_menipis: 'warn',
   tidak_bisa_posting: 'warn',
   tidak_ditampilkan: 'warn',
+  sedang_istirahat: 'warn',
+  pekerjaan_ditahan: 'warn',
+  mesin_sibuk: 'warn',
+  renderer_belum_diketahui: 'warn',
+  sedang_dikendalikan: 'warn',
+  data_mesin_basi: 'warn',
 };
 
 export type SlotLimitView = { used: number; limit: number | null };
@@ -112,3 +126,31 @@ export function slotCreditView(slot: {
 export function fallbackControlVisible(slot: { platform: 'flow' | 'tiktok'; active: boolean }): boolean {
   return slot.platform === 'flow' && slot.active;
 }
+
+/**
+ * The honest fallback promise, exactly as the queue enforces it: same
+ * machine only, and only on a proven-insufficient live balance. A fallback
+ * account on another machine is never used, and a problem/resting/
+ * undetected active account stops work instead of switching accounts.
+ */
+export const fallbackPromiseText =
+  'Izinkan akun Flow lain di mesin yang sama hanya bila saldo terbaca akun aktif tidak cukup.';
+export const fallbackLimitText =
+  'Bawaan mati. Akun cadangan hanya dipakai bila ia berada di mesin yang sama dengan akun aktif ' +
+  'dan saldo akun aktif terbukti tidak cukup di mesin itu. Akun cadangan di mesin lain tidak dipakai. ' +
+  'Pilihan ini tidak berlaku saat akun aktif tidak terdeteksi, perlu login, diistirahatkan, atau bermasalah: ' +
+  'pekerjaan berhenti dan menunggu Anda. Asiko tidak berpindah akun diam-diam.';
+
+/** What revoking a slot does and does not do, said plainly before/after. */
+export const revokeLimitText =
+  'Mencabut slot menghapusnya dari Asiko, mengeluarkan akun dari daftar pool Flow lama, ' +
+  'melepas tautan TikTok semua profil ke akun ini, menghentikan jadwal draft yang ditujukan ke akun ini, ' +
+  'dan menonaktifkan pengaturan produksi akun ini. Render/posting akun ini yang sedang berjalan ' +
+  'ditandai berhenti untuk ditinjau dan hasilnya tidak diposting; proses yang terlanjur jalan di ' +
+  'Chrome connector mungkin selesai di sana, jadi periksa akunnya. Ini tidak logout dari Chrome ' +
+  'connector: akun tetap login di sana sampai Anda logout manual lewat Layar mesinnya. Selama akun ' +
+  'masih login di Chrome connector, tetapi daftar akun tercabut dikirim ke connector dan ' +
+  'mengeluarkan akun ini dari pool lokalnya juga pada mode lama (flag mati), jadi akun ini ' +
+  'tidak dipilih lagi untuk render/posting; logout manual tetap cara memutus sesinya penuh. ' +
+  'Mencabut slot TikTok aktif menghentikan posting profil ini (tidak dialihkan ke akun lama) ' +
+  'sampai slot lain diaktifkan atau akun lama dipilih kembali secara eksplisit.';

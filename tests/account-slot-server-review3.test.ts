@@ -66,12 +66,16 @@ test('wait invariant: running parks only with charged:0 attestation + forwarded 
   assert.deepEqual([getConnectorJob(running.id)?.state, getConnectorJob(running.id)?.error],
     ['failed', 'render_interrupted']);
 
-  // Running with charged:0 attested but billing not forwarded: still terminal.
+  // Running with an explicit charged:0 attestation but no billing
+  // forwarded (flow_not_ready / usage-limit after heartbeat): parks, the
+  // server synthesizes the {charged:0} billing. Without the attestation
+  // (above) it is still terminal.
   const half = mkJob();
   claimConnectorJobById(half.id);
   heartbeatConnectorJob(half.id);
   assert.equal(waitOrFailChargedConnectorJob(half.id, 'active_flow_slot_not_ready',
-    undefined, undefined, Date.now(), { charged: 0 }), 'failed');
+    undefined, undefined, Date.now(), { charged: 0 }), 'waiting');
+  assert.equal(getConnectorJob(half.id)?.state, 'waiting');
 
   // Running with attestation + forwarded billing charged:0: parks, billing kept.
   const attested = mkJob();
@@ -100,18 +104,21 @@ test('wait invariant: running parks only with charged:0 attestation + forwarded 
 test('wait/fail routes carry the attestation and record the final account', async t => {
   const auth = privateMode(t);
   const running = mkJob();
-  claimConnectorJobById(running.id);
+  const runningClaim = claimConnectorJobById(running.id);
   attachSlotConstraint(running.id, constraint);
   heartbeatConnectorJob(running.id);
-  const refused = await post({ action: 'wait', id: running.id, code: 'active_flow_slot_not_ready' }, auth);
+  const refused = await post({ action: 'wait', id: running.id, leaseToken: runningClaim?.leaseToken,
+    code: 'active_flow_slot_not_ready' }, auth);
   assert.deepEqual(await refused.json(), { ok: false });
-  assert.equal(getConnectorJob(running.id)?.state, 'failed');
+  assert.equal(getConnectorJob(running.id)?.state, 'failed',
+    'owner wait without a charged:0 attestation is terminal, not parked');
 
   const attested = mkJob();
-  claimConnectorJobById(attested.id);
+  const attestedClaim = claimConnectorJobById(attested.id);
   attachSlotConstraint(attested.id, constraint);
   heartbeatConnectorJob(attested.id);
-  const parked = await post({ action: 'wait', id: attested.id, code: 'active_flow_slot_insufficient',
+  const parked = await post({ action: 'wait', id: attested.id, leaseToken: attestedClaim?.leaseToken,
+    code: 'active_flow_slot_insufficient',
     charged: 0, billing: { charged: 0, estimated: 24, sessionToken: 'secret' } }, auth);
   assert.deepEqual(await parked.json(), { ok: true });
   assert.equal(getConnectorJob(attested.id)?.state, 'waiting');
@@ -119,11 +126,12 @@ test('wait/fail routes carry the attestation and record the final account', asyn
 
   // Fail records the validated final (fallback) account before going terminal.
   const failed = mkJob();
-  claimConnectorJobById(failed.id);
+  const failedClaim = claimConnectorJobById(failed.id);
   attachSlotConstraint(failed.id, constraint);
   heartbeatConnectorJob(failed.id, Date.now());
   recordSlotUse(failed.id, { slotId: 'a', accountRef: 'a@example.com' });
-  const res = await post({ action: 'fail', id: failed.id, code: 'flow_not_ready',
+  const res = await post({ action: 'fail', id: failed.id, leaseToken: failedClaim?.leaseToken,
+    code: 'flow_not_ready',
     billing: { charged: 24, estimated: 24, usedSlotId: 'b', usedAccountRef: 'b@example.com',
       usedFallback: false, cookie: 'secret' } }, auth);
   assert.deepEqual(await res.json(), { ok: true });
@@ -131,8 +139,10 @@ test('wait/fail routes carry the attestation and record the final account', asyn
   assert.equal(after?.state, 'failed');
   assert.deepEqual([after?.usedSlotId, after?.usedAccountRef, after?.usedFallback],
     ['b', 'b@example.com', true], 'final fallback account wins over the heartbeat account');
+  // Billing's usedFallback is derived from the constraint match (b is a
+  // fallback), never the caller's claimed false.
   assert.deepEqual(after?.billing,
-    { charged: 24, estimated: 24, usedSlotId: 'b', usedAccountRef: 'b@example.com', usedFallback: false });
+    { charged: 24, estimated: 24, usedSlotId: 'b', usedAccountRef: 'b@example.com', usedFallback: true });
 });
 
 test('billing/report allowlists drop cookie/session/token and foreign fields, stored and read back', t => {

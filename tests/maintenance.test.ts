@@ -195,3 +195,23 @@ test('a finished render closes the Flow failure, in the last run as well, so the
   assert.equal(report.items[0].note, 'Flow di jendela vps-1 bisa dipakai: video baru saja berhasil dirender.');
   assert.equal(maintenanceBlockers([{ ...report, machine: 'magy' }], Date.now()).filter(b => b.level === 'urgent').length, 0);
 });
+
+
+test('partial maintenance run (resource-held): only the disk cleanup runs, other items kept', async () => {
+  const ran: string[] = [];
+  const checks = [
+    { id: 'chrome', label: 'Jendela Chrome', run: async () => { ran.push('chrome'); return { state: 'ok', note: 'menjawab' }; } },
+    { id: 'disk', label: 'Ruang disk', run: async () => { ran.push('disk'); return { state: 'ok', note: 'lega' }; } },
+    { id: 'update', label: 'Versi connector', run: async () => { ran.push('update'); return { state: 'ok', note: 'sama' }; } },
+  ];
+  const agent = createMaintenance({ checks, now: () => Date.parse('2026-12-16T03:00:00Z') });
+  await agent.run('jadwal');
+  assert.deepEqual(ran, ['chrome', 'disk', 'update']);
+  ran.length = 0;
+  const partial = await agent.run('resource-held', { only: ['disk'] });
+  assert.deepEqual(ran, ['disk'], 'probes and self-update do not run while held');
+  assert.equal(partial.partial, true);
+  assert.deepEqual(partial.items.map((item: { id: string }) => item.id).sort(), ['chrome', 'disk', 'update'],
+    'previous items of checks not run are kept, not blanked');
+  assert.equal(agent.report()!.partial, true);
+});

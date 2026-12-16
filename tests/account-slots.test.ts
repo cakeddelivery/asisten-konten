@@ -190,7 +190,7 @@ test('revoking a Flow slot removes it from the legacy pool and tombstone blocks 
   assert.equal(slotsOf(rescanned).some(slot => slot.accountRef === 'b@example.com'), true);
 });
 
-test('revoking a TikTok slot unlinks its profile and parks its drafts, others untouched', () => {
+test('revoking a TikTok slot unlinks every profile and parks every draft aimed at it', () => {
   const target: AccountSlot = {
     id: 'slot:t', platform: 'tiktok', label: 'TikTok toko', businessProfileId: 'toko',
     accountRef: 'open-1', active: true, createdAt: now, updatedAt: now,
@@ -207,15 +207,15 @@ test('revoking a TikTok slot unlinks its profile and parks its drafts, others un
     ],
   };
   const { data: cleaned, cleanup } = cleanLegacySourcesForRevokedSlot(data, target);
-  assert.deepEqual(cleanup, { flowAccountsRemoved: 0, profilesUnlinked: 1, draftsParked: 1 });
+  assert.deepEqual(cleanup, { flowAccountsRemoved: 0, profilesUnlinked: 2, draftsParked: 2, productionProfilesDisabled: 0 });
   assert.equal(cleaned.profiles?.[1].tiktokAccountId, undefined, 'own profile unlinked');
-  assert.equal(cleaned.profiles?.[0].tiktokAccountId, 'open-1', 'other profile untouched');
+  assert.equal(cleaned.profiles?.[0].tiktokAccountId, undefined, 'other profile to same account unlinked too');
   const parked = cleaned.drafts?.[0] as Record<string, unknown>;
   assert.equal(parked.tiktokAccountId, undefined);
   assert.equal(parked.scheduledAt, undefined, 'parked, not silently re-aimed at another account');
   assert.equal(parked.automatedAt, undefined, 'schema: autopilot stamp needs a schedule');
   assert.equal(cleaned.drafts?.[1].tiktokAccountId, 'open-2');
-  assert.equal(cleaned.drafts?.[2].tiktokAccountId, 'open-1', 'other profile draft untouched');
+  assert.equal(cleaned.drafts?.[2].tiktokAccountId, undefined, 'other profile draft to same account parked too');
   // Tombstone: the legacy TikTok slot for toko does not resurrect.
   const after = slotsOf({ ...cleaned, accountSlots: [], accountSlotTombstones: slotTombstonesFor(target) });
   assert.equal(after.some(slot => slot.platform === 'tiktok' && slot.businessProfileId === 'toko'), false);

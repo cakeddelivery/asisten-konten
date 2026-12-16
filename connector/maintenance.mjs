@@ -59,11 +59,18 @@ export function createMaintenance({ checks, file, now = Date.now, log = () => {}
     if (changed) void persist();
   }
 
-  async function run(trigger = "jadwal") {
+  // `only` / `skip` (check ids) run a subset: while the resource guard holds
+  // the machine, only the disk cleanup (which frees space, i.e. helps the
+  // machine recover) may run; Chrome/TikTok/Flow probes and self-update are
+  // load and wait until the hold clears (review PR #59, Tinggi 7).
+  async function run(trigger = "jadwal", { only, skip } = {}) {
     if (running) return running;
+    const selected = checks.filter(check =>
+      (!only || only.includes(check.id)) && !(skip ?? []).includes(check.id));
+    const partial = selected.length !== checks.length;
     running = (async () => {
       const items = [];
-      for (const check of checks) {
+      for (const check of selected) {
         let results;
         try { results = await check.run(trigger); }
         catch (error) { results = { state: "failed", note: "Pemeriksaan berhenti: " + clean(error?.message, 120) }; }
@@ -73,7 +80,13 @@ export function createMaintenance({ checks, file, now = Date.now, log = () => {}
           note(item);
         }
       }
-      last = { at: new Date(now()).toISOString(), trigger: clean(trigger, 40), items };
+      // A partial run keeps the previous items of the checks it did not run
+      // (their state is unchanged, just not re-read) and says so.
+      const kept = partial && last?.items
+        ? last.items.filter(item => !selected.some(check => item.id === check.id || item.id.startsWith(check.id + ":")))
+        : [];
+      last = { at: new Date(now()).toISOString(), trigger: clean(trigger, 40),
+        ...(partial ? { partial: true } : {}), items: [...kept, ...items] };
       fresh();
       await persist();
       return last;
@@ -85,7 +98,9 @@ export function createMaintenance({ checks, file, now = Date.now, log = () => {}
   function report() {
     fresh();
     if (!last && !events.length) return undefined;
-    return { at: last?.at ?? null, trigger: last?.trigger ?? null, items: last?.items ?? [], events: events.slice(-20) };
+    return { at: last?.at ?? null, trigger: last?.trigger ?? null,
+      ...(last?.partial ? { partial: true } : {}),
+      items: last?.items ?? [], events: events.slice(-20) };
   }
   const lastRunAt = () => (last?.at ? Date.parse(last.at) : 0);
   return { run, note, resolve, report, lastRunAt, get running() { return !!running; } };
@@ -121,9 +136,47 @@ export function bundleVersion(root) {
 const run = (command, args, options = {}) => new Promise((ok, fail) => execFile(command, args, { timeout: 60_000, ...options },
   (error, stdout, stderr) => error ? fail(Object.assign(error, { stderr: String(stderr) })) : ok(String(stdout))));
 
+// The connector release: a monotonic integer in the VERSION file, bumped
+// on every connector change. The bundle hash (bundleVersion) only says
+// "different"; the release says which side is newer. A bundle without a
+// VERSION file is release 0 (every pre-VERSION bundle, including the old
+// server's during a connector-first deploy).
+export function bundleRelease(root) {
+  try {
+    const value = Number(readFileSync(join(root, "VERSION"), "utf8").trim());
+    return Number.isInteger(value) && value > 0 ? value : 0;
+  } catch { return 0; }
+}
+
+/**
+ * What a version check may conclude, from hash + release on both sides:
+ * - "same": identical bundle, nothing to do;
+ * - "update": server bundle is a newer release;
+ * - "downgrade_refused": server bundle is an older release (anti-downgrade);
+ * - "same_release_diverged": SAME release, different hash — a hotfix that
+ *   forgot to bump VERSION, or a manual archive differing from the server.
+ *   This must be reported as a failure, never "ok": the fleet would
+ *   otherwise diverge silently forever. The fix is bumping VERSION (then
+ *   it is a normal update) or reinstalling the server's archive;
+ * - "unknown_release": the server did not say its release (old server);
+ *   selfUpdate re-checks the downloaded bundle itself.
+ */
+export function bundleUpdateDecision({ mineVersion, mineRelease, serverVersion, serverRelease }) {
+  if (mineVersion && serverVersion && mineVersion === serverVersion) return "same";
+  if (typeof serverRelease !== "number" || !Number.isInteger(serverRelease)) return "unknown_release";
+  if (serverRelease > mineRelease) return "update";
+  if (serverRelease < mineRelease) return "downgrade_refused";
+  return "same_release_diverged";
+}
+
 // SELF-UPDATE (Linux service only): downloads the server's connector, checks that every module of it loads, puts it
 // in place of the running one (the old one is kept next to it as app.prev) and returns; the caller then exits and
 // systemd starts the new version. Nothing is replaced when a check fails. Returns the new version.
+// It NEVER downgrades: a bundle whose release is not newer than the
+// running connector's is refused (error code bundle_not_newer), so a
+// connector installed manually ahead of the web deploy cannot be
+// replaced by the old server's bundle during the gap. ASKO_AUTO_UPDATE=0
+// during that gap remains the runbook's belt to this brace.
 /**
  * @param {{ appDir: string, server: string, auth: string, expect?: string, node?: string, fetchImpl?: typeof fetch, log?: (line: string) => void }} options
  */
@@ -139,7 +192,26 @@ export async function selfUpdate({ appDir, server, auth, expect, node = process.
     await mkdir(next, { recursive: true });
     await run("tar", ["-xzf", join(work, "connector.tgz"), "-C", next]);
     if (!existsSync(join(next, "connector.mjs"))) throw new Error("paket tidak lengkap");
+    const currentRelease = bundleRelease(appDir);
+    const nextRelease = bundleRelease(next);
     const version = bundleVersion(next);
+    // Already converged: the identical bundle is installed, nothing to do.
+    if (version === bundleVersion(appDir)) {
+      await rm(next, { recursive: true, force: true }).catch(() => {});
+      return version;
+    }
+    if (nextRelease === currentRelease) {
+      // Same release, different hash: never silently keep diverging and
+      // never report ok. VERSION must be bumped for the changed bundle.
+      throw Object.assign(new Error(
+        `bundle server rilis ${nextRelease} sama dengan connector terpasang tetapi isinya berbeda (hash tidak sama); naikkan VERSION pada perubahan connector atau pasang ulang arsip server`),
+        { code: "bundle_same_release_diverged", currentRelease, nextRelease });
+    }
+    if (nextRelease < currentRelease) {
+      throw Object.assign(new Error(
+        `bundle server rilis ${nextRelease} tidak lebih baru dari connector terpasang rilis ${currentRelease}; pembaruan ditolak agar tidak downgrade`),
+        { code: "bundle_not_newer", currentRelease, nextRelease });
+    }
     if (expect && version !== expect) throw new Error("versi paket tidak cocok");
     // Every module must at least parse; the modules that start nothing by themselves must also load.
     const modules = (await readdir(next, { recursive: true })).filter(name => /\.mjs$/.test(name) && !name.includes("node_modules"));
@@ -155,7 +227,9 @@ export async function selfUpdate({ appDir, server, auth, expect, node = process.
     return version;
   } catch (error) {
     await rm(next, { recursive: true, force: true }).catch(() => {});
-    throw new Error(clean(error?.stderr || error?.message, 160));
+    throw Object.assign(new Error(clean(error?.stderr || error?.message, 200)),
+      error?.code ? { code: error.code,
+        currentRelease: error.currentRelease, nextRelease: error.nextRelease } : {});
   } finally { await rm(work, { recursive: true, force: true }).catch(() => {}); }
 }
 
