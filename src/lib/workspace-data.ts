@@ -3,6 +3,7 @@ import { isShop, shopHost } from './catalog';
 import { personaCTAs } from './domain';
 import { plans } from './plans';
 import { dialectIds } from './food';
+import { accountSlotSchema, slotIssues } from './account-slots';
 
 export function safeTarget(target: string, persona: string) {
   if (!target) return true;
@@ -105,6 +106,9 @@ export const workspaceSchema = z.strictObject({
     sessionId: z.enum(['A','B']).optional(),
     status: z.enum(['CONNECTED','REAUTH_REQUIRED','UNAVAILABLE']).optional(),
   })).max(100).optional(),
+  // Multi-account slot metadata (see lib/account-slots). Optional so workspaces saved before slots existed still
+  // load; their flowAccounts/profiles are presented as slots by slotsOf(). No cookie/session value is stored here.
+  accountSlots: z.array(accountSlotSchema).max(500).optional(),
   affiliate: z.string().regex(/^ASKO[A-F0-9]{8}$/).optional(), products: z.array(product).max(300).optional(),
   profiles: z.array(businessProfile).min(1).max(Math.max(...plans.map(plan => plan.profiles))).optional(), activeProfileId: profileId.optional(),
 }).superRefine((workspace, ctx) => {
@@ -116,6 +120,9 @@ export const workspaceSchema = z.strictObject({
   if (new Set(emails).size !== emails.length) ctx.addIssue({code:'custom', path:['flowAccounts'], message:'Akun Flow duplikat.'});
   if (new Set(slots).size !== slots.length || ids.some(items => new Set(items.map(item => item.id)).size !== items.length)) {
     ctx.addIssue({code:'custom', message:'ID atau slot jadwal duplikat.'});
+  }
+  for (const message of slotIssues(workspace.accountSlots ?? [])) {
+    ctx.addIssue({code:'custom', path:['accountSlots'], message});
   }
 });
 
