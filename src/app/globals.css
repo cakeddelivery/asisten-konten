@@ -1346,3 +1346,30 @@ button.status-chip{cursor:pointer;color:inherit;font-family:inherit}
 @media (max-width:560px){.product-link-row{flex-direction:column}}
 .product-link-error{display:grid;gap:10px;justify-items:start}
 .product-link-error p{margin:0}
+
+/* Akun Terhubung: compact account-slot cards, mobile first. */
+.account-slots{display:grid;gap:12px}
+.account-slots>.section-title-row{margin-bottom:0}
+.account-slot-machines{display:flex;flex-wrap:wrap;gap:8px}
+.account-slot-group{display:grid;gap:8px}
+.account-slot-group>h3{margin:4px 0 0}
+.account-slot-list{display:grid;gap:10px;padding:0;margin:0;list-style:none}
+.account-slot-card{display:grid;gap:8px;padding:14px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--surface)}
+.account-slot-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.account-slot-head strong{display:block;overflow-wrap:anywhere}
+.account-slot-head small{display:block;color:var(--muted);overflow-wrap:anywhere}
+.account-slot-fallback{display:flex;gap:10px;align-items:flex-start;font-size:13.5px;font-weight:600}
+.account-slot-fallback input{width:20px;height:20px;flex:none;margin-top:1px}
+.account-slot-fallback small{display:block;color:var(--muted);font-weight:400}
+.account-slot-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.account-slot-edit{flex:1 1 180px;min-width:0}
+.account-slot-edit summary{cursor:pointer;font-weight:700;padding:6px 0;min-height:36px}
+.account-slot-edit form{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end}
+.account-slot-edit label{display:grid;gap:6px;flex:1 1 160px;font-size:13.5px;font-weight:600}
+.account-slot-edit input{min-height:44px;padding:10px 12px;background:var(--surface);color:var(--text);border:1px solid var(--line-strong);border-radius:12px}
+.account-slot-add{border-top:1px solid var(--line);padding-top:14px}
+@media (max-width:640px){
+  .account-slot-card{padding:12px}
+  .account-slot-actions>.btn{flex:1 1 auto}
+  .account-slot-edit{flex-basis:100%}
+}
