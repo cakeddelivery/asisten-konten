@@ -16,7 +16,8 @@ export type FlowStatus = {
   profiles?: { id: string; status: string; credits: number | null; account?: string | null; accounts?: FlowAccount[] }[];
   queue?: QueueItem[];
   lastReportAt?: number | null;
-  machines?: { machine: string; profiles: number; renderer: boolean; busy: boolean; screen?: boolean }[];
+  machines?: { machine: string; profiles: number; renderer: boolean; busy: boolean; screen?: boolean; resources?: MachineResources }[];
+  resources?: MachineResources;
   autopilot?: { lastRun: number | null; created: number; lastCreatedAt: number | null; problems: Record<string, string> };
   // What stops production now (lib/production-health), worked out by the server.
   health?: Blocker[];
@@ -24,6 +25,12 @@ export type FlowStatus = {
 const autopilotProblems: Record<string, string> = {
   no_products: 'belum ada produk aktif di profil ini (menu Produk)', no_business_profile: 'akun TikTok ini belum terhubung ke profil bisnis',
   quota_full: 'kuota konten penuh; hapus konten lama yang sudah tayang',
+};
+export type MachineResources = {
+  held?: boolean; reason?: string | null;
+  ram?: { usedPercent?: number | null }; swap?: { usedPercent?: number | null };
+  disk?: { freeBytes?: number | null; usedPercent?: number | null };
+  openWindows?: number; activeWindows?: number; maxActiveWindows?: number;
 };
 export type FlowAccount = { authUser?: number; account?: string; credits?: number | null; problem?: string; gate?: string; refresh?: string | null; refreshKind?: string | null; refreshAt?: string | null };
 export type PcState = 'wait' | 'off' | 'warn' | 'busy' | 'ok';
@@ -96,6 +103,7 @@ export function pcStateOf(status: FlowStatus | undefined): PcState {
   if (status.code === 'flow_host_unavailable') return 'off';
   const worker = status.worker;
   if (worker?.busy) return 'busy';
+  if (status.resources?.held || status.machines?.some(item => item.resources?.held)) return 'warn';
   if (worker && (!worker.running || !worker.configured || !worker.renderer)) return 'warn';
   if (status.profiles && !status.profiles.some(item => item.status === 'READY')) return 'warn';
   return 'ok';
@@ -134,8 +142,8 @@ export function queueLabel(item: QueueItem | undefined, pc: PcState, refill = ''
   if (item.state === 'posted') return { tone: 'ok', text: 'Sudah diposting' };
   if (item.state === 'posting') return { tone: 'busy', text: 'Sedang diposting' };
   if (item.state === 'post_failed' && item.reason === 'qc_failed') return { tone: 'warn', text: 'Ditahan cek visual' + (item.detail ? ': ' + item.detail : '') + ' · tonton lalu setujui' };
-  if (item.state === 'post_failed') return { tone: 'bad', text: 'Posting berhenti: ' + postName(item.reason) };
-  if (item.state === 'ready' && item.reason) return { tone: 'warn', text: 'Posting diulang sebentar lagi: ' + postName(item.reason) };
+  if (item.state === 'post_failed') return { tone: 'bad', text: 'Posting berhenti: ' + postName(item.reason) + (item.detail ? ' · ' + item.detail : '') };
+  if (item.state === 'ready' && item.reason) return { tone: 'warn', text: 'Posting diulang sebentar lagi: ' + postName(item.reason) + (item.detail ? ' · ' + item.detail : '') };
   if (item.state === 'ready') return { tone: 'ok', text: 'Video siap' };
   if (item.state === 'rendering') return { tone: 'busy', text: 'Sedang dirender' };
   // Rendering may start RENDER_AHEAD_MS before the post (a week); a post further away simply waits its turn.
@@ -236,8 +244,8 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
         </div>}
       </>}
 
-      {(status?.machines?.length ?? 0) > 1 && <div className="pc-pop-list"><b>Mesin connector</b>
-        {status!.machines!.map(item => <p key={item.machine}><span>{item.machine}</span><small data-tone={item.renderer && item.profiles ? (item.busy ? 'busy' : 'ok') : 'bad'}>{item.busy ? 'merender' : item.renderer && item.profiles ? 'siap merender' : 'belum bisa merender'} · {item.profiles} jendela Flow</small></p>)}
+      {((status?.machines?.length ?? 0) > 1 || status?.machines?.some(item => item.resources?.held)) && <div className="pc-pop-list"><b>Mesin connector</b>
+        {status!.machines!.map(item => <p key={item.machine}><span>{item.machine}</span><small data-tone={item.renderer && item.profiles ? (item.busy ? 'busy' : 'ok') : 'bad'}>{item.resources?.held ? 'pekerjaan baru ditahan: ' + (item.resources.reason ?? 'sumber daya mesin menipis') : item.busy ? 'merender' : item.renderer && item.profiles ? 'siap merender' : 'belum bisa merender'} · {item.profiles} jendela Flow</small></p>)}
       </div>}
       {/* The connector's Chrome window, live: a render's progress, and signing in to another Flow account there. */}
       {(status?.machines ?? []).some(item => item.screen) && <div className="pc-pop-screens">

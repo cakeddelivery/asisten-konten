@@ -137,7 +137,7 @@ function postStates(draftIds: string[]) {
   try {
     const rows = db.prepare(`SELECT j.draft_id, j.state, j.due, e.code, e.log_id FROM direct_job j LEFT JOIN direct_job_error e ON e.id=j.id
       WHERE j.draft_id IN (${draftIds.map(() => '?').join(',')}) ORDER BY j.due`).all(...draftIds) as { draft_id: string; state: string; due: number; code: string | null; log_id: string | null }[];
-    for (const row of rows) states.set(row.draft_id, { state: row.state, error: row.code, detail: row.code === 'qc_failed' ? row.log_id : null, due: Number(row.due) });
+    for (const row of rows) states.set(row.draft_id, { state: row.state, error: row.code, detail: row.code === 'qc_failed' || row.code === 'caption_not_set' ? row.log_id : null, due: Number(row.due) });
   } catch { /* no video posted yet */ } finally { db.close(); }
   return states;
 }
@@ -197,7 +197,7 @@ export function productionQueue(now = Date.now(), profile?: string): QueueItem[]
         if (post.state === 'TIKTOK_SCHEDULED') return { ...base, scheduledAt: new Date(post.due).toISOString(), ...(post.due > now ? { state: 'ready', reason: 'tiktok_scheduled' } : { state: 'posted', reason: 'tiktok_scheduled' }) } as QueueItem;
         if (post.state === 'posting' || post.state === 'sending' || post.state === 'processing') return { ...base, state: 'posting', reason: null } as QueueItem;
         if (post.state === 'review' || post.state === 'FAILED') return { ...base, state: 'post_failed', reason: post.error ?? 'publication_uncertain', ...(post.detail ? { detail: post.detail } : {}) } as QueueItem;
-        if (post.error) return { ...base, state: 'ready', reason: post.error } as QueueItem;
+        if (post.error) return { ...base, state: 'ready', reason: post.error, ...(post.detail ? { detail: post.detail } : {}) } as QueueItem;
       }
       if (live) return { ...base, state: live.state === 'done' ? 'ready' : live.state === 'queued' || live.state === 'waiting' ? 'queued' : 'rendering',
         reason: live.state === 'waiting' ? live.error : null } as QueueItem;

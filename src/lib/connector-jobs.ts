@@ -1,4 +1,5 @@
 import { RENDER_AHEAD_MS } from './render-ahead';
+import { normalizeConnectorResources } from './connector-resources';
 import { randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -281,7 +282,7 @@ export function readConnectorMachineStatuses(now = Date.now()) {
     let report: Report = {};
     try { report = JSON.parse(row.payload) as Report; } catch { /* a damaged report shows as an empty, stale machine */ }
     return { machine: row.machine, reportedAt: row.reported_at, fresh: now - row.reported_at <= CONNECTOR_REPORT_FRESH_MS,
-      profiles: report.profiles ?? [], worker: report.worker };
+      profiles: report.profiles ?? [], worker: report.worker, resources: normalizeConnectorResources(report.resources) };
   });
 }
 // Every machine that reported within the freshness window, merged into one view: online when any machine is, busy
@@ -301,7 +302,7 @@ export function readConnectorStatus(now = Date.now()) {
   const able = reports.find(item => item.report.worker?.renderer && (item.report.profiles?.length ?? 0) > 0)?.report.worker;
   const status = {
     ok: true, online: true,
-    machines: reports.map(item => ({ machine: item.machine, profiles: item.report.profiles?.length ?? 0, renderer: !!item.report.worker?.renderer, busy: !!item.report.worker?.busy, screen: item.report.screen === true })),
+    machines: reports.map(item => ({ machine: item.machine, profiles: item.report.profiles?.length ?? 0, renderer: !!item.report.worker?.renderer, busy: !!item.report.worker?.busy, screen: item.report.screen === true, resources: normalizeConnectorResources(item.report.resources) })),
     profiles: reports.flatMap(item => (item.report.profiles ?? []).map(profile => ({ ...profile, id: reports.length > 1 ? `${item.machine}/${String(profile.id)}` : profile.id }))),
     // Accounts signed out of a window, each with the machine it was on.
     signedOut: reports.flatMap(item => (Array.isArray(item.report.signedOut) ? item.report.signedOut : []).map(entry => ({ ...(entry as object), machine: item.machine }))),

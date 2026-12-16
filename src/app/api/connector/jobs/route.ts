@@ -46,6 +46,10 @@ const actionSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('claim_post'), usernames: z.array(z.string().max(30)).min(1).max(20) }),
   z.strictObject({ action: z.literal('finish_post'), id: z.uuid(), ok: z.boolean(), code: z.string().regex(/^[a-z0-9_]{1,60}$/).optional(),
     retry: z.boolean().optional(), url: z.url().max(300).optional(),
+    // Safe failure detail from the connector: step name and letter counts
+    // only (e.g. caption read X of Y). Caption text is never accepted here.
+    step: z.string().regex(/^[a-z0-9_]{1,40}$/).optional(),
+    detail: z.string().regex(/^tahap [a-z0-9_]{1,40}(: caption terbaca \d+ dari \d+ huruf)?$/).max(120).optional(),
     // true: the video was scheduled in TikTok Studio for the time it was given (scheduleAt), not posted now.
     scheduled: z.boolean().optional() }),
   // `billing` is optional: what Flow charged for the clips it finished before the job failed.
@@ -131,7 +135,7 @@ export async function POST(request: Request) {
     }
     if (a.action === 'finish_post') {
       const ok = finishBrowserPost(a.id, a.ok ? { ok: true, url: a.url && /^https:\/\/www\.tiktok\.com\//.test(a.url) ? a.url : undefined, scheduled: a.scheduled === true }
-        : { ok: false, code: a.code ?? 'browser_post_failed', retry: a.retry });
+        : { ok: false, code: a.code ?? 'browser_post_failed', retry: a.retry, step: a.step, detail: a.detail });
       return Response.json({ ok }, { status: ok ? 200 : 409, headers: privateHeaders });
     }
     if (a.action === 'heartbeat') {

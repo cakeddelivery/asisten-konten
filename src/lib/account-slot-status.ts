@@ -3,6 +3,7 @@ import {
   activateSlot, addSlot, normalizeSlots, removeSlot, slotLimit,
   type AccountSlot, type AccountSlotPlatform, type PlanId, type SlotResult,
 } from './account-slots';
+import { normalizeConnectorResources, resourceSummary, type ConnectorResources } from './connector-resources';
 
 // Combined, read-only status for account slots. Inputs are the slot metadata
 // from the workspace, the connector's per-machine reports, and the TikTok
@@ -22,6 +23,7 @@ export type ConnectorMachineReport = {
     tiktok?: { accountId?: unknown; username?: unknown } | null;
   }[];
   worker?: { renderer?: unknown; busy?: unknown; running?: unknown };
+  resources?: unknown;
 };
 
 export type TikTokAccountStatus = {
@@ -112,11 +114,20 @@ export function combinedSlotStatus(input: {
   };
   return {
     slots,
-    machines: reports.map(report => ({
-      machine: report.machine, reportedAt: report.reportedAt, fresh: report.fresh,
-      profiles: report.profiles?.length ?? 0,
-      renderer: report.worker?.renderer === true, busy: report.worker?.busy === true,
-    })),
+    machines: reports.map(report => {
+      const resources: ConnectorResources | undefined = normalizeConnectorResources(report.resources);
+      return {
+        machine: report.machine, reportedAt: report.reportedAt, fresh: report.fresh,
+        profiles: report.profiles?.length ?? 0,
+        renderer: report.worker?.renderer === true, busy: report.worker?.busy === true,
+        // A held machine stays visible with its reason; a healthy machine
+        // next to it never covers it up. Old reports have no resources.
+        held: resources?.held === true,
+        resourceReason: resources?.reason ?? null,
+        resourceSummary: resourceSummary(resources) ?? null,
+        resources: resources ?? null,
+      };
+    }),
     liveFlowAccounts: live.map(item => ({ machine: item.machine, profileRef: item.profileRef, account: item.account, credits: item.credits, fresh: item.fresh, activeInWindow: item.activeInWindow })),
     limits: {
       flow: { used: slots.filter(slot => slot.platform === 'flow').length, limit: limit('flow') },

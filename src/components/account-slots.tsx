@@ -20,7 +20,7 @@ type Slot = {
   status: SlotUiStatus; liveCredits?: number | null; liveMachine?: string;
   liveProfileRef?: string; note?: string;
 };
-type Machine = { machine: string; reportedAt: number; fresh: boolean; profiles: number; renderer: boolean; busy: boolean };
+type Machine = { machine: string; reportedAt: number; fresh: boolean; profiles: number; renderer: boolean; busy: boolean; held?: boolean; resourceReason?: string | null; resourceSummary?: string | null };
 type View = {
   plan: string;
   profiles: { id: string; name: string; tiktokAccountId?: string }[];
@@ -139,14 +139,19 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
     </p>
 
     {view.machines.length > 0 && <div className="account-slot-machines" aria-label="Mesin connector">
-      {view.machines.map(machine => <span key={machine.machine} className={`pill ${machine.fresh ? 'pill-ok' : 'pill-bad'}`}>
-        {machine.machine}: {machine.fresh ? (machine.busy ? 'melapor · sedang bekerja' : 'melapor') : 'terputus'}
+      {view.machines.map(machine => <span key={machine.machine} className={`pill ${!machine.fresh ? 'pill-bad' : machine.held ? 'pill-warn' : 'pill-ok'}`}>
+        {machine.machine}: {!machine.fresh ? 'terputus' : machine.held ? 'pekerjaan baru ditahan' : machine.busy ? 'melapor · sedang bekerja' : 'melapor'}
         {' · '}{when.format(new Date(machine.reportedAt))} WIB
+        {machine.resourceSummary ? ` · ${machine.resourceSummary}` : ''}
       </span>)}
     </div>}
     {view.machines.some(machine => !machine.fresh) && <p className="compact-help" role="status">
       Mesin yang terputus ditampilkan apa adanya dan tidak tertutup mesin lain yang masih melapor.
     </p>}
+    {view.machines.filter(machine => machine.held).map(machine => <p key={machine.machine} className="compact-help" role="status">
+      {machine.machine}: {machine.resourceReason ?? 'Pekerjaan baru ditahan agar mesin tetap responsif.'}
+      {' '}Pekerjaan yang sedang jalan tidak dihentikan.
+    </p>)}
 
     {error && <p role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}

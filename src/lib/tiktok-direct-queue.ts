@@ -238,7 +238,7 @@ export function browserPostDraftId(id: string) {
   const row = dbWork(db => db.prepare(`SELECT draft_id FROM direct_job WHERE id=? AND state='posting' AND account LIKE 'browser:%'`).get(id)) as { draft_id: string | null } | undefined;
   return row?.draft_id ?? undefined;
 }
-export function finishBrowserPost(id: string, result: { ok: true; url?: string; scheduled?: boolean } | { ok: false; code: string; retry?: boolean }, now = Date.now()) {
+export function finishBrowserPost(id: string, result: { ok: true; url?: string; scheduled?: boolean } | { ok: false; code: string; retry?: boolean; step?: string; detail?: string }, now = Date.now()) {
   return dbWork(db => {
     const job = db.prepare(`SELECT attempts, due FROM direct_job WHERE id=? AND state='posting' AND account LIKE 'browser:%'`).get(id) as { attempts: number | null; due: number } | undefined;
     if (!job) return false;
@@ -263,7 +263,13 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
         ORDER BY due DESC, id DESC LIMIT -1 OFFSET 5)`);
       return true;
     }
-    db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, result.code, null);
+    // Safe detail only (step + caption letter counts), kept in the existing
+    // detail column so the dashboard can say where the post stopped. The
+    // caption text itself is never stored here.
+    const detail = typeof result.detail === 'string' && /^tahap [a-z0-9_]{1,40}(: caption terbaca \d+ dari \d+ huruf)?$/.test(result.detail)
+      ? result.detail.slice(0, 120)
+      : result.step && /^[a-z0-9_]{1,40}$/.test(result.step) ? `tahap ${result.step}` : null;
+    db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, result.code, detail);
     // A hand-over to TikTok's scheduler that keeps failing before anything was sent: posted at its time instead.
     if (result.retry && job.due > now && (job.attempts ?? 1) >= BROWSER_POST_ATTEMPTS) {
       db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=1, attempts=0, next_check=0 WHERE id=?`).run(id);

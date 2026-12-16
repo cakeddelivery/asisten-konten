@@ -114,7 +114,17 @@ export function createWorker(options = {}) {
     } catch (error) {
       const raw = String(error?.code ?? error?.message ?? "");
       const code = /^[a-z0-9_]{1,60}$/.test(raw) ? raw : "browser_post_failed";
-      await call("/api/connector/jobs", { action: "finish_post", id: job.id, ok: false, code, retry: !!error?.retry }).catch(() => {});
+      // Safe failure detail only: the step name and, for a caption that did
+      // not arrive, how many letters were read. The caption text itself is
+      // never sent back or logged here.
+      const step = /^[a-z0-9_]{1,40}$/.test(String(error?.step ?? "")) ? String(error.step) : undefined;
+      const caption = code === "caption_not_set"
+        ? /^caption terbaca (\d+) dari (\d+) huruf$/.exec(String(error?.detail ?? ""))
+        : null;
+      const detail = caption ? `tahap caption: caption terbaca ${caption[1]} dari ${caption[2]} huruf`
+        : step ? `tahap ${step}` : undefined;
+      await call("/api/connector/jobs", { action: "finish_post", id: job.id, ok: false, code, retry: !!error?.retry,
+        ...(step ? { step } : {}), ...(detail ? { detail } : {}) }).catch(() => {});
       state.lastError = "posting: " + code;
       return { outcome: "post_failed", id: job.id, error: code };
     } finally { posting--; }

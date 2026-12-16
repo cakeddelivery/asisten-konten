@@ -100,6 +100,7 @@ Akun TikTok yang sudah login di jendela Chrome connector (mis. `vps-1` di VPS) d
 
 Butuh Node.js 22 atau lebih baru. Set `ASKO_CONNECTOR_PORT`, `ASKO_CONNECTOR_HOME`, `ASKO_CHROME_PATH` untuk mengubah default.
 `ASKO_FLOW_ACCOUNT_LIMIT` mengatur berapa nomor akun Google (`/u/0/` sampai batas itu) yang dipindai di satu window Flow; default 30 dan maksimum 100. Saat scan ulang, saldo dan waktu refresh akun yang masih login dipertahankan, jadi daftar banyak akun tidak kehilangan metadata yang belum terbaca lagi.
+Penjaga sumber daya connector menahan pekerjaan render/posting BARU sebelum mesin tidak responsif; pekerjaan yang sedang jalan tidak dihentikan. Laporan status per mesin membawa RAM, swap, disk, jumlah jendela Chrome terbuka, dan alasan penahanan. Ambang bawaan untuk VPS 4 GB: RAM tersedia di bawah 512 MB atau RAM terpakai 92%, swap terpakai 80%, disk kosong di bawah 1 GB atau disk terpakai 95%, dan maksimal 1 jendela produksi aktif bersamaan. Atur lewat `ASKO_RAM_AVAILABLE_MIN_MB`, `ASKO_RAM_USED_MAX_PERCENT`, `ASKO_SWAP_USED_MAX_PERCENT`, `ASKO_DISK_FREE_MIN_GB`, `ASKO_DISK_USED_MAX_PERCENT`, `ASKO_MAX_ACTIVE_WINDOWS`; `ASKO_RESOURCE_GUARD=0` mematikan penahanan (laporan tetap dikirim).
 ## Layar connector (lihat dan pakai jendela Chrome dari dashboard)
 
 Di popup status (chip di kanan atas dashboard) ada tombol **Lihat progres render** / **Lihat layar / tambah akun Flow**.

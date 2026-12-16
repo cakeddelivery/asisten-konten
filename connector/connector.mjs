@@ -20,6 +20,7 @@ import { createProductGrab } from "./product-grab.mjs";
 // the window from account to account, so a few windows can serve many accounts.
 import { authUserOf, closeGateTabs, closeOverlays, discoverAccounts, flowTabs, lastOpen, mergeScannedAccounts, openFirstProject, readActiveAccount, signInPending, switchAccount } from "./flow-accounts.mjs";
 import { connectorHome, chromePath, stopChrome } from "./platform.mjs";
+import { readResources } from "./resource-guard.mjs";
 
 const port = Number(process.env.ASKO_CONNECTOR_PORT || 8787);
 // How many Google account slots one Flow window is scanned for. Google numbers the accounts of a window /u/0/, /u/1/,
@@ -396,8 +397,23 @@ function pageHtml() {
 // ASKO_WORKER_LIMIT=N stops the worker after N delivered videos (a test that must not spend more credits).
 // What the connector reports about itself: GET /status here, and the same report sent to the AsKO server by the
 // worker, so a dashboard served from another machine (a VPS) can show whether Flow is ready.
+// Resource guard snapshot (connector/resource-guard.mjs): refreshed on a
+// timer so canClaim/postAccounts stay synchronous. A held machine takes no
+// NEW render/post work; work already running is never killed by the guard.
+let resourceSnapshot = null;
+async function refreshResources() {
+  const openWindows = profiles.filter(p => typeof p.cdpPort === "number" && p.status !== "DISCONNECTED").length;
+  const activeWindows = (isRendering() ? 1 : 0) + (isPosting() ? 1 : 0);
+  resourceSnapshot = await readResources({ root, openWindows, activeWindows }).catch(() => resourceSnapshot);
+  return resourceSnapshot;
+}
+void refreshResources();
+setInterval(() => { void refreshResources(); }, 15_000).unref();
+const resourceHeld = () => resourceSnapshot?.held === true;
+
 function statusPayload() {
   return { ok: true, online: true, machine: process.env.ASKO_MACHINE_NAME || hostname(),
+    resources: resourceSnapshot,
     profiles: profiles.map(p => ({ id: p.id, status: p.status, credits: p.credits, account: p.account, lastSeen: p.lastSeen,
       accounts: Array.isArray(p.accounts) ? p.accounts.map(a => ({ ...a, refreshAt: refreshAtOf(a.refresh, a.refreshKind) })) : p.accounts })),
     // TikTok accounts signed in to this machine's windows: Asiko posts to them here (only the public username).
@@ -681,9 +697,9 @@ if (process.env.ASKO_MAINTENANCE !== "0") setInterval(() => {
 // A machine that cannot render yet (no Flow pilot configured, or no Flow window) only reports its state: it does not
 // take jobs, so a second machine being set up never takes work away from the one that can do it.
 // Nor while the owner works in the window from the dashboard.
-const canClaim = () => !!renderer.settings.pilot && profiles.length > 0 && !isPosting() && !isControlling() && !maintenanceBusy;
+const canClaim = () => !!renderer.settings.pilot && profiles.length > 0 && !isPosting() && !isControlling() && !maintenanceBusy && !resourceHeld();
 const worker = createWorker({ pendingDir: join(root, "pending-deliveries"), drawCharacter, canClaim, pickProfile: (credits, job) => takeAccount(credits, job), retake: (job, profile, shots) => renderer.retake(job, profile, shots), limit: Number(process.env.ASKO_WORKER_LIMIT || 0), report: () => statusPayload(),
-  postAccounts: () => isControlling() || maintenanceBusy ? [] : tiktokWindows().map(p => p.tiktok.username), postVideo });
+  postAccounts: () => isControlling() || maintenanceBusy || resourceHeld() ? [] : tiktokWindows().map(p => p.tiktok.username), postVideo });
 // Production never uses a Flow character asset: the Flow media picker for assets is unreliable in some projects, and
 // a picker timeout would block an entire scheduled video. The active character's photo (Karakter), the product photo
 // and the profile's active background photo ARE given to Flow as reference images (uploaded from this machine), so
