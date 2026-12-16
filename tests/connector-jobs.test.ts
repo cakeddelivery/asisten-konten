@@ -50,11 +50,12 @@ test('the route persists jobs, gates them behind the owner password, and reports
   assert.equal(job.state, 'queued');
   assert.deepEqual(job.profileIds, ['sesi-a', 'sesi-b']);
 
-  const first = await (await post({ action: 'claim' }, auth)).json() as { id?: string; code?: string };
-  const second = await (await post({ action: 'claim' }, auth)).json() as { id?: string; code?: string };
-  assert.equal(first.id, job.id);
-  assert.equal(second.id, undefined);
-  assert.equal(second.code, 'no_job');
+  // No draft/brief exists for this job: the server validates before claim
+  // and never hands out a job the connector guard would refuse every poll.
+  const first = await (await post({ action: 'claim' }, auth)).json() as { id?: string; code?: string; waiting?: string };
+  assert.equal(first.id, undefined);
+  assert.equal(first.code, 'no_job');
+  assert.equal(first.waiting, 'brief_invalid');
 
   assert.equal((await post({ action: 'fail', id: job.id, code: '' }, auth)).status, 400, 'an error code is required');
   assert.equal((await post({ draftId: 'not-a-uuid', duration: 10, resolution: '720p', profileIds: ['a'] }, auth)).status, 400);
@@ -62,9 +63,10 @@ test('the route persists jobs, gates them behind the owner password, and reports
   for (const duration of [4, 6, 7, 9, 12, 60, 8.5]) {
     assert.equal((await post({ draftId, duration, resolution: '720p', profileIds: ['a'] }, auth)).status, 400, 'duration ' + duration);
   }
-  assert.equal((await post({ action: 'complete', id: job.id }, auth)).status, 200);
+  assert.deepEqual(await (await post({ action: 'complete', id: job.id }, auth)).json(), { ok: false },
+    'an unclaimed job cannot complete');
   const read = await GET(new Request('http://localhost/api/connector/jobs?id=' + job.id, { headers: auth }));
-  assert.equal(((await read.json()) as { state: string }).state, 'done');
+  assert.equal(((await read.json()) as { state: string }).state, 'queued');
 });
 
 test('a job survives and is claimed exactly once by competing connectors', t => {

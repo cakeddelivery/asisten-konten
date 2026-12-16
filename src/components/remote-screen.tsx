@@ -19,6 +19,10 @@ const host = (url: string) => { try { return new URL(url).hostname.replace(/^www
 export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachine?: string; guide?: 'tiktok' | 'flow'; embedded?: boolean }) {
   const [machines, setMachines] = useState<Machine[] | null>(null);
   const [machine, setMachine] = useState(initialMachine ?? '');
+  // A requested machine that is unknown or has no screen is never silently
+  // replaced by another machine's Chrome: the warning names it and the user
+  // picks a machine explicitly.
+  const [machineWarning, setMachineWarning] = useState('');
   const [frame, setFrame] = useState<Frame>();
   const [live, setLive] = useState(false);
   const [seen, setSeen] = useState(true);
@@ -37,8 +41,23 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
     fetch('/api/screen', { cache: 'no-store' }).then(r => r.json()).then((value: { machines?: Machine[] }) => {
       const list = value.machines ?? [];
       setMachines(list);
+      if (initialMachine) {
+        const requested = list.find(item => item.machine === initialMachine);
+        if (!requested) {
+          setMachine('');
+          setMachineWarning(`Mesin “${initialMachine}” tidak melapor ke Asiko, jadi layarnya tidak dibuka. Layar tidak dialihkan ke mesin lain; pilih mesin yang benar di bawah bila perlu.`);
+        } else if (requested.screen === false) {
+          setMachine('');
+          setMachineWarning(`Mesin “${initialMachine}” tidak punya fitur layar, jadi layarnya tidak dibuka. Layar tidak dialihkan ke mesin lain; pilih mesin yang benar di bawah bila perlu.`);
+        } else {
+          setMachine(initialMachine);
+        }
+        return;
+      }
       setMachine(current => current && list.some(item => item.machine === current) ? current : (list.find(item => item.screen) ?? list[0])?.machine ?? '');
     }).catch(() => setMachines([]));
+    // initialMachine is the machine named in the link this page opened with.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Waits for picture after picture while the page is visible; a hidden page stops asking, so the connector stops.
@@ -119,10 +138,21 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
       {!embedded && <Link href="/dashboard" className="text-link"><ArrowLeft size={16}/> Dashboard</Link>}
       {embedded ? (machine ? <span className="compact-help">Mesin: <b>{machine}</b></span> : null)
         : <h1>Layar connector{machines?.length === 1 && machine ? <small> · {machine}</small> : null}</h1>}
-      {machines && machines.length > 1 && <select value={machine} onChange={event => setMachine(event.target.value)} aria-label="Mesin connector">
-        {machines.map(item => <option key={item.machine} value={item.machine}>{item.machine}{item.busy ? ' · merender' : ''}</option>)}
-      </select>}
+      {machines && (machines.length > 1 || machineWarning) && machines.length > 0 &&
+        <select value={machine} onChange={event => {
+          const chosen = machines.find(item => item.machine === event.target.value);
+          if (chosen?.screen === false) {
+            setMachine('');
+            setMachineWarning(`Mesin “${chosen.machine}” tidak punya fitur layar, jadi layarnya tidak dibuka.`);
+            return;
+          }
+          setMachine(event.target.value); setMachineWarning('');
+        }} aria-label="Mesin connector">
+          {!machine && <option value="">Pilih mesin…</option>}
+          {machines.map(item => <option key={item.machine} value={item.machine}>{item.machine}{item.busy ? ' · merender' : ''}{item.screen === false ? ' · tanpa layar' : ''}</option>)}
+        </select>}
     </div>
+    {machineWarning && <p className="work-notice" role="alert">{machineWarning}</p>}
     {machines && !machines.length && <p className="work-notice">Belum ada connector yang melapor ke Asiko. Nyalakan connector di VPS atau PC dulu.</p>}
     {machine && <>
       <p className="screen-state" data-tone={busy ? 'busy' : !live ? 'bad' : held || frame?.controlling ? 'hold' : 'ok'}>

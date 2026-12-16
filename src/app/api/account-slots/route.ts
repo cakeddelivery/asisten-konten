@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { accountRequest, reply } from '@/lib/account-request';
 import { effectivePlan } from '@/lib/accounts';
-import { slotTombstonesFor, slotsOf } from '@/lib/account-slots';
+import { cleanLegacySourcesForRevokedSlot, slotTombstonesFor, slotsOf, syncTikTokProfileLink } from '@/lib/account-slots';
 import {
   bindSlot, combinedSlotStatus, createEmptySlot, createSlotBody,
   patchSlot, patchSlotBody, removeSlot, resolveBind, type VerifiedBind,
 } from '@/lib/account-slot-status';
-import { readConnectorMachineStatuses, resumeWaitingSlotJobs } from '@/lib/connector-jobs';
+import { readConnectorMachineStatuses, readConnectorStatus, resumeWaitingSlotJobs } from '@/lib/connector-jobs';
 import { accountSlotMode, accountSlotsAccess, accountSlotsEnabled, flowSlotConstraint } from '@/lib/account-slot-queue';
 import { profilesOf } from '@/lib/profiles';
 import { listTikTokAccounts } from '@/lib/tiktok';
@@ -51,18 +51,29 @@ async function productionReports(account: { role: string }) {
   let tiktokAccounts: Awaited<ReturnType<typeof listTikTokAccounts>> = [];
   if (production) {
     try { reports = readConnectorMachineStatuses(); } catch { reports = []; }
+    // Which fresh machines offer the live screen, so a Layar link is only
+    // ever offered for a machine that is reporting now and has a screen.
+    try {
+      const status = readConnectorStatus()?.status as
+        { machines?: { machine: string; screen?: boolean }[] } | undefined;
+      const screens = new Map((status?.machines ?? []).map(item => [item.machine, item.screen === true]));
+      reports = reports.map(report => ({ ...report, screen: report.fresh && screens.get(report.machine) === true }));
+    } catch { reports = reports.map(report => ({ ...report, screen: false })); }
     try { tiktokAccounts = await listTikTokAccounts(); } catch { tiktokAccounts = []; }
   }
   return { production, reports, tiktokAccounts };
 }
 
 async function view(account: Parameters<typeof effectivePlan>[0], data: ReturnType<typeof startingWorkspace>) {
-  const { reports, tiktokAccounts } = await productionReports(account);
+  const { production, reports, tiktokAccounts } = await productionReports(account);
   return {
     mode: accountSlotMode(),
     plan: effectivePlan(account),
+    // Ordinary accounts do not see production connector data; their slots
+    // say so instead of reading as disconnected.
+    productionVisible: production,
     profiles: profilesOf(data).map(profile => ({ id: profile.id, name: profile.name, tiktokAccountId: profile.tiktokAccountId })),
-    ...combinedSlotStatus({ slots: slotsOf(data, effectivePlan(account)), planId: effectivePlan(account), reports, tiktokAccounts }),
+    ...combinedSlotStatus({ slots: slotsOf(data, effectivePlan(account)), planId: effectivePlan(account), reports, tiktokAccounts, productionVisible: production }),
   };
 }
 
@@ -78,11 +89,11 @@ export async function GET(request: Request) {
   } finally { db.close(); }
 }
 
-async function result(outcome: ReturnType<typeof updateWorkspace>, account: Parameters<typeof effectivePlan>[0], status = 200) {
+async function result(outcome: ReturnType<typeof updateWorkspace>, account: Parameters<typeof effectivePlan>[0], status = 200, extra?: Record<string, unknown>) {
   if (outcome === 'conflict') return reply({ code: 'conflict', message: messages.conflict }, 409);
   if (typeof outcome === 'string') return reply({ code: outcome, message: messages[outcome] ?? 'Perubahan belum bisa disimpan.' },
     outcome === 'slot_not_found' || outcome === 'profile_not_found' ? 404 : 422);
-  return reply(await view(account, outcome.data), status);
+  return reply({ ...await view(account, outcome.data), ...extra }, status);
 }
 
 export async function POST(request: Request) {
@@ -144,7 +155,30 @@ export async function PATCH(request: Request) {
       slots = bound.slots;
     }
     const patched = patchSlot(slots, { ...parsed.data, bind: undefined }, new Date().toISOString(), planId);
-    return patched.ok ? { ...data, accountSlots: patched.slots } : patched.code;
+    if (!patched.ok) return patched.code;
+    let next = { ...data, accountSlots: patched.slots };
+    // TikTok: the active slot is the posting target for new content of its
+    // business profile, so the profile's legacy link follows activation and
+    // binding of an already-active slot. Deactivating, or activating an
+    // empty slot, clears the link instead of leaving the old account aimed.
+    // Existing drafts keep the account they were made for; the render queue
+    // itself is controlled by the Flow slot only.
+    const slot = patched.slots.find(item => item.id === parsed.data.id);
+    if (slot?.platform === 'tiktok' &&
+      (parsed.data.active !== undefined || (verifiedBind && slot.active))) {
+      const linkedNow = profilesOf(data)
+        .find(profile => profile.id === slot.businessProfileId)?.tiktokAccountId;
+      // Deactivating only unlinks when the profile link is this slot's own
+      // account; it must not clear a link aimed at another account.
+      if (slot.active || linkedNow === slot.accountRef) {
+        next = syncTikTokProfileLink(
+          { ...next, profiles: profilesOf(next) },
+          slot.businessProfileId,
+          slot.active ? slot.accountRef : undefined,
+        );
+      }
+    }
+    return next;
   });
   // Activating a Flow slot resumes jobs parked on the previous slot, as the
   // same rows. Only the shared production workspace feeds the connector queue.
@@ -165,7 +199,8 @@ export async function DELETE(request: Request) {
   const id = new URL(request.url).searchParams.get('id') ?? '';
   if (!id) return reply({ code: 'invalid', message: messages.invalid }, 400);
   const planId = effectivePlan(account);
-  return result(updateWorkspace(account, data => {
+  let revoked: ReturnType<typeof cleanLegacySourcesForRevokedSlot>['cleanup'] | undefined;
+  const outcome = updateWorkspace(account, data => {
     const slots = slotsOf(data, planId);
     const target = slots.find(item => item.id === id);
     const removed = removeSlot(slots, id);
@@ -175,6 +210,13 @@ export async function DELETE(request: Request) {
     // as a legacy slot on the next read. Explicit re-bind stays possible.
     const tombstones = new Set(data.accountSlotTombstones ?? []);
     for (const tombstone of slotTombstonesFor(target)) tombstones.add(tombstone);
-    return { ...data, accountSlots: removed.slots, accountSlotTombstones: [...tombstones] };
-  }), account);
+    // And it cleans the legacy sources that could keep using the account
+    // behind the slot's back: the Flow pool entry, the profile's TikTok
+    // link, and drafts aimed at it (parked, never silently re-aimed). The
+    // connector Chrome session itself is not logged out by this.
+    const cleaned = cleanLegacySourcesForRevokedSlot(data, target);
+    revoked = cleaned.cleanup;
+    return { ...cleaned.data, accountSlots: removed.slots, accountSlotTombstones: [...tombstones] };
+  });
+  return result(outcome, account, 200, revoked ? { revoked } : undefined);
 }

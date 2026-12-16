@@ -444,6 +444,114 @@ export function removeSlot(slots: readonly AccountSlot[], id: string): SlotResul
   return { ok: true, slots: current.filter(slot => slot.id !== id) };
 }
 
+/**
+ * Legacy workspace sources that can still drive production behind a slot's
+ * back: the Flow pool (flowAccounts), a business profile's TikTok link, and
+ * drafts already aimed at a TikTok account. Revoking a slot must clean these
+ * too, not only the slot metadata, or the flag-off pool / old posting target
+ * keeps using the revoked account.
+ */
+export type RevocableWorkspace = {
+  flowAccounts?: { email: string }[];
+  profiles?: { id: string; tiktokAccountId?: string }[];
+  drafts?: {
+    tiktokAccountId?: string; profileId?: string;
+    scheduledAt?: string; automatedAt?: number;
+  }[];
+};
+
+export type RevokeCleanup = {
+  flowAccountsRemoved: number;
+  profilesUnlinked: number;
+  draftsParked: number;
+};
+
+/**
+ * Returns a copy of the workspace with the revoked slot's legacy sources
+ * cleaned, plus what was cleaned so the UI can say it plainly:
+ * - Flow: the account leaves flowAccounts, so the legacy pool cannot pick it
+ *   again (a later connector rescan may re-list it there; the tombstone then
+ *   keeps it out of the slot list, and the rescan itself is connector-side).
+ * - TikTok: the business profile's link to this account is removed, and
+ *   drafts of that profile aimed at this account are parked — target,
+ *   schedule, and autopilot stamp cleared together. Clearing only the target
+ *   would silently adopt the draft onto another account at render/post time;
+ *   parking stops it until the user aims and schedules it again. Drafts of
+ *   other profiles, and drafts aimed at other accounts, are untouched.
+ * This never logs the account out of the connector Chrome profile: that
+ * session stays until the user signs out on the connector screen.
+ */
+export function cleanLegacySourcesForRevokedSlot<T extends RevocableWorkspace>(
+  data: T,
+  slot: Pick<AccountSlot, 'platform' | 'businessProfileId' | 'accountRef'>,
+): { data: T; cleanup: RevokeCleanup } {
+  const cleanup: RevokeCleanup = { flowAccountsRemoved: 0, profilesUnlinked: 0, draftsParked: 0 };
+  if (!slot.accountRef) return { data, cleanup };
+  const accountRef = slot.accountRef;
+  let next = data;
+  if (slot.platform === 'flow' && data.flowAccounts?.length) {
+    const kept = data.flowAccounts.filter(
+      account => account.email.toLowerCase() !== accountRef.toLowerCase());
+    cleanup.flowAccountsRemoved = data.flowAccounts.length - kept.length;
+    if (cleanup.flowAccountsRemoved) next = { ...next, flowAccounts: kept };
+  }
+  if (slot.platform === 'tiktok') {
+    if (data.profiles?.length) {
+      const profiles = data.profiles.map(profile => {
+        if (profile.id !== slot.businessProfileId || profile.tiktokAccountId !== accountRef) {
+          return profile;
+        }
+        cleanup.profilesUnlinked++;
+        const copy = { ...profile };
+        delete copy.tiktokAccountId;
+        return copy;
+      });
+      if (cleanup.profilesUnlinked) next = { ...next, profiles };
+    }
+    if (data.drafts?.length) {
+      const drafts = data.drafts.map(draft => {
+        if (draft.tiktokAccountId !== accountRef ||
+          (draft.profileId ?? 'main') !== slot.businessProfileId) return draft;
+        cleanup.draftsParked++;
+        const copy = { ...draft };
+        delete copy.tiktokAccountId;
+        delete copy.scheduledAt;
+        delete copy.automatedAt;
+        return copy;
+      });
+      if (cleanup.draftsParked) next = { ...next, drafts };
+    }
+  }
+  return { data: next, cleanup };
+}
+
+/**
+ * Keeps a business profile's legacy TikTok link in step with its active
+ * TikTok slot, so new content for that profile is aimed at the account the
+ * user activated (the scheduler reads the profile link). Existing drafts
+ * keep the account they were made for. `accountRef: undefined` clears the
+ * link (slot deactivated, or an empty slot activated). Profiles must already
+ * be materialised by the caller; an absent profile list is left alone.
+ */
+export function syncTikTokProfileLink<T extends RevocableWorkspace>(
+  data: T,
+  businessProfileId: string,
+  accountRef: string | undefined,
+): T {
+  if (!data.profiles?.some(profile => profile.id === businessProfileId)) return data;
+  return {
+    ...data,
+    profiles: data.profiles.map(profile => {
+      if (profile.id !== businessProfileId) return profile;
+      if (accountRef) return { ...profile, tiktokAccountId: accountRef };
+      if (!profile.tiktokAccountId) return profile;
+      const copy = { ...profile };
+      delete copy.tiktokAccountId;
+      return copy;
+    }),
+  };
+}
+
 export type FlowSlotChoice =
   | { ok: true; slot: AccountSlot; usedFallback: boolean }
   | { ok: false; code: 'no_active_flow_slot' | 'active_flow_slot_insufficient' | 'active_flow_slot_not_retained'; slot?: AccountSlot; neededCredits: number };

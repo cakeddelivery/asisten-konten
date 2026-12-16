@@ -39,6 +39,12 @@ const failNames: Record<string, string> = {
   active_flow_slot_unconnected: 'slot Flow aktif belum terhubung ke akun; hubungkan dulu di Akun Terhubung',
   active_flow_slot_insufficient: 'saldo slot Flow aktif tidak cukup; aktifkan slot lain di Akun Terhubung',
   active_flow_slot_not_ready: 'slot Flow aktif belum siap (login/sesi); periksa di Akun Terhubung',
+  brief_invalid: 'data video belum lengkap untuk dirender; periksa brief-nya',
+  slot_constraint_invalid: 'pengaturan slot Flow tidak valid; periksa di Akun Terhubung',
+  account_not_ready: 'akun Flow aktif belum siap di mesin connector; periksa di Akun Terhubung',
+  account_not_detected: 'akun Flow aktif belum terdeteksi di mesin connector; login/pindai ulang',
+  profile_not_detected: 'jendela Flow akun aktif belum terdeteksi; buka Layar connector',
+  machine_mismatch: 'mesin connector yang memegang akun aktif belum online',
   delivery_expired: 'video jadi tapi server tidak bisa dihubungi selama 3 hari; klip asli ada di folder output Flow',
 };
 // A failure as the owner reads it: known codes by name, a raw tool error (JSON from the pilot) unwrapped.

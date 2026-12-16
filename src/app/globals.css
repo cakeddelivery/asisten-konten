@@ -1350,7 +1350,16 @@ button.status-chip{cursor:pointer;color:inherit;font-family:inherit}
 /* Akun Terhubung: compact account-slot cards, mobile first. */
 .account-slots{display:grid;gap:12px}
 .account-slots>.section-title-row{margin-bottom:0}
-.account-slot-machines{display:flex;flex-wrap:wrap;gap:8px}
+.account-slots .pill{white-space:normal;max-width:100%;overflow-wrap:anywhere}
+.account-slot-machines{display:grid;gap:6px;padding:0;margin:0;list-style:none}
+.account-slot-machine{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0}
+.account-slot-machine small{color:var(--muted);overflow-wrap:anywhere}
+.account-slot-summary{margin:0}
+.account-slot-detail{display:grid;gap:8px}
+.account-slot-detail>summary{cursor:pointer;font-weight:700;padding:6px 0;min-height:36px}
+.account-slot-bind{display:grid;gap:6px;font-size:13.5px;font-weight:600}
+.account-slot-bind select{min-height:44px;max-width:100%}
+.account-slot-bind small{color:var(--muted);font-weight:400}
 .account-slot-group{display:grid;gap:8px}
 .account-slot-group>h3{margin:4px 0 0}
 .account-slot-list{display:grid;gap:10px;padding:0;margin:0;list-style:none}

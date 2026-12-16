@@ -48,11 +48,31 @@ export function createWorker(options = {}) {
     });
   }
 
-  // For non-claim actions the parsed body is returned whatever the HTTP status: finish/fail/report/heartbeat are
-  // best-effort, and get_brief/finish_character read their error code out of the body (e.g. draft_not_scheduled).
-  // Claims must NOT use this: an error body is not a job. They go through callClaim below.
+  // For non-claim actions the parsed body is returned whatever the HTTP status: finish/fail/report are
+  // best-effort, and finish_character reads its error code out of the body.
+  // Claims must NOT use this: an error body is not a job. They go through callClaim below. The pre-spend
+  // lease checks (get_brief, heartbeat) must not use it either: they go through callVerified.
   async function call(path, body) {
     return (await request(path, body)).json();
+  }
+
+  // Verified call for the lease gate before any spend (review PR #59, Tinggi 1): HTTP status and JSON body
+  // are both checked by the caller; a network failure or timeout is a result, not an exception to ignore.
+  async function callVerified(path, body) {
+    if (!settings.server) throw Object.assign(new Error("server_not_configured"), { fatal: true });
+    let response;
+    try {
+      response = await request(path, body);
+    } catch (error) {
+      const timedOut = error?.name === "TimeoutError" || error?.name === "AbortError";
+      return { ok: false, status: 0, code: timedOut ? "timeout" : "unreachable", body: undefined };
+    }
+    const parsed = await response.text()
+      .then(text => { try { return JSON.parse(text); } catch { return undefined; } }, () => undefined);
+    return { ok: response.ok, status: response.status,
+      code: parsed && typeof parsed === "object" && !Array.isArray(parsed) && typeof parsed.code === "string"
+        ? parsed.code : undefined,
+      body: parsed };
   }
 
   // Claim guard: a render/post/draw may only start from a claim answer that is HTTP 2xx, a JSON object, and either
@@ -64,16 +84,26 @@ export function createWorker(options = {}) {
   const isObject = value => !!value && typeof value === "object" && !Array.isArray(value);
   const safeCode = value => typeof value === "string" && /^[a-z0-9_]{1,80}$/.test(value) ? value : undefined;
   let claimFailures = 0;
-  function claimBackoff(code, status, retryAfterMs) {
-    claimFailures++;
+  let leaseFailures = 0;
+  // One backoff clock for claim errors and unverified leases: while it runs no claim of any kind is sent,
+  // so a server that cannot confirm this connector's lease is not hammered and no render/post/draw starts.
+  function armBackoff(code, failures, retryAfterMs) {
     const baseMs = Math.max(0, Number(config.claimBackoffMs) || 0);
     const maxMs = Math.max(baseMs, Number(config.claimBackoffMaxMs) || 0);
-    const delay = Math.min(maxMs, Math.max(retryAfterMs ?? 0, baseMs * 2 ** Math.min(claimFailures - 1, 10)));
+    const delay = Math.min(maxMs, Math.max(retryAfterMs ?? 0, baseMs * 2 ** Math.min(failures - 1, 10)));
     state.claimBackoffUntil = Date.now() + delay;
     state.lastError = code;
-    return { outcome: "claim_error", error: code, id: undefined, ...(status ? { status } : {}), retryAt: state.claimBackoffUntil };
+    return state.claimBackoffUntil;
+  }
+  function claimBackoff(code, status, retryAfterMs) {
+    claimFailures++;
+    const retryAt = armBackoff(code, claimFailures, retryAfterMs);
+    return { outcome: "claim_error", error: code, id: undefined, ...(status ? { status } : {}), retryAt };
   }
   const claimOk = () => { claimFailures = 0; state.claimBackoffUntil = 0; };
+  // A lease that could not be verified before spend: nothing is rendered, posted, or drawn, the job is not
+  // failed (its claim simply expires and it can be claimed again — nothing was spent), and claims back off.
+  const leaseError = code => Object.assign(new Error(code), { lease: true });
   const emptyClaim = (body, allowWaiting) => isObject(body) && body.code === "no_job" &&
     Object.keys(body).every(key => key === "code" || (allowWaiting && key === "waiting")) &&
     (body.waiting === undefined || safeCode(body.waiting) !== undefined);
@@ -393,21 +423,36 @@ export function createWorker(options = {}) {
       const stop = keepAlive(job.id);
       enterRender();
       try {
+        // LEASE GATE (review PR #59, Tinggi 1): before Flow may spend anything, the server must confirm
+        // this connector still holds the job. get_brief must answer 2xx with a valid brief for THIS job,
+        // and the heartbeat that marks the job running must be confirmed ok. Any other answer — non-2xx,
+        // broken JSON, timeout, ok:false — means no render, no post, no draw: the job is released by
+        // letting its claim expire (nothing was spent, so it can be claimed again) and claims back off.
+        // A scheduled draft may have waited since the last run; look up its latest date/time first.
+        const briefReply = await callVerified("/api/connector/jobs", { action: "get_brief", id: job.id });
+        if (briefReply.code === "draft_not_scheduled") throw Object.assign(new Error("draft_not_scheduled"), { fail: true });
+        const latest = briefReply.body;
+        if (!briefReply.ok || !isObject(latest) || latest.id !== job.id || !isObject(latest.brief) ||
+            !Number.isInteger(latest.duration) || latest.duration <= 0 ||
+            (latest.resolution !== "360p" && latest.resolution !== "720p"))
+          throw leaseError("lease_get_brief_" + (safeCode(briefReply.code) ?? (briefReply.status ? "http_" + briefReply.status : briefReply.code ?? "invalid")));
+        job.brief = { ...job.brief, ...latest.brief };
+        job.duration = latest.duration;
+        job.resolution = latest.resolution;
         // The connector's own account pool picks a Flow account with enough credits for this job, and moves
         // that account's window onto the account first.
         const profile = config.pickProfile ? await config.pickProfile(Number(job.credits ?? 0), job) : undefined;
         if (!profile) throw Object.assign(new Error("no_profile"), { fail: true });
-        // A scheduled draft may have waited since the last run; look up its latest date/time before spending Flow credits.
-        const latest = await call("/api/connector/jobs", {action:"get_brief",id:job.id});
-        if (latest?.code === "draft_not_scheduled") throw Object.assign(new Error("draft_not_scheduled"), {fail:true});
-        job.brief = {...job.brief,...latest?.brief};
-        job.duration = latest?.duration ?? job.duration;
-        job.resolution = latest?.resolution ?? job.resolution;
         // Marks the job running before Flow may spend anything: if this PC dies from here on, the server does not
-        // render it again by itself (that could charge the credits twice).
-        await call("/api/connector/jobs", { action: "heartbeat", id: job.id,
+        // render it again by itself (that could charge the credits twice). The answer must confirm the lease:
+        // a heartbeat the server did not accept leaves the job claimable by another connector, and rendering
+        // anyway could charge the same video twice.
+        const heartbeat = await callVerified("/api/connector/jobs", { action: "heartbeat", id: job.id,
           ...(profile.slotId ? { usedSlotId: profile.slotId, usedAccountRef: profile.account,
-            usedFallback: profile.usedFallback === true } : {}) }).catch(() => {});
+            usedFallback: profile.usedFallback === true } : {}) });
+        if (!heartbeat.ok || heartbeat.body?.ok !== true)
+          throw leaseError("lease_heartbeat_" + (safeCode(heartbeat.code) ?? (heartbeat.status ? "http_" + heartbeat.status : heartbeat.code ?? "not_confirmed")));
+        leaseFailures = 0;
         // The product photo (Menu Produk) and the photo of the active background (Background konten) are saved on
         // this machine and given to Flow as reference images: the product looks like its real photo, and every video
         // of the profile is filmed in the same place, whatever the product.
@@ -424,7 +469,9 @@ export function createWorker(options = {}) {
         catch (error) { await dropReference(); throw error; }
         const clips = Array.isArray(rendered) ? rendered : rendered?.clips;
         // A video is made of at most 4 clips (3 joins), a culinary review of 9 (one per shot).
-        if (!Array.isArray(clips) || clips.length < 1 || clips.length > 9) throw Object.assign(new Error("invalid_clips"), { fail: true });
+        if (!Array.isArray(clips) || clips.length < 1 || clips.length > 9)
+          throw Object.assign(new Error("invalid_clips"), { fail: true,
+            ...(isObject(rendered?.billing) ? { billing: rendered.billing } : {}) });
         // A culinary review is checked (its nine shots must show the same creator); a video of a product with a photo is
         // checked against that photo (the product must be the same). A video that still fails is held, never posted.
         const quality = !Array.isArray(rendered) && (rendered?.plan === "Review kuliner" || job.brief?.product?.photo)
@@ -447,23 +494,61 @@ export function createWorker(options = {}) {
         // kept on this machine and sent again by later ticks; the job is not failed, so "Coba lagi" never renders
         // (and pays for) the same video twice.
         if (sent.retry) { await keep(entry); state.lastError = "delivery_pending"; return { outcome: "delivery_pending", id: job.id, error: sent.code }; }
-        throw Object.assign(new Error(sent.code), { fail: true });
+        throw Object.assign(new Error(sent.code), { fail: true, ...(billing ? { billing } : {}) });
       } finally { exitRender(); stop(); }
     } catch (error) {
       state.lastError = error.message;
-      // A job that cannot be finished is reported as failed so it never blocks the queue.
+      // Unverified lease before spend: nothing rendered/posted/drawn, the job is not failed and not parked;
+      // its claim expires on the server and it can be claimed again. Claims back off meanwhile.
+      if (claimedId && error.lease) {
+        leaseFailures++;
+        const retryAt = armBackoff(error.message, leaseFailures);
+        return { outcome: "lease_unverified", error: error.message, id: claimedId, retryAt };
+      }
       if (claimedId && error.wait) {
-        // Parked before spending: same job waits for the user to activate
-        // another slot. Not a failure and never rendered on another account.
-        await call("/api/connector/jobs", { action: "wait", id: claimedId, code: String(error.message).slice(0, 120) }).catch(() => {});
-        return { outcome: "waiting", error: error.message, id: claimedId };
+        // Parked before spending: same job waits for the user to activate another slot. Not a failure and
+        // never rendered on another account. Parking is only allowed with an explicit charged:0 attestation
+        // (review PR #59, Tinggi 2): a wait error that carries billing, a positive charge, or no attestation
+        // at all must never park, because a parked job renders again and could spend twice. It fails
+        // terminally instead, with the billing forwarded so the charge is recorded.
+        const billing = isObject(error.billing) ? error.billing : undefined;
+        const charged = Number.isFinite(error.charged) ? error.charged
+          : Number.isFinite(billing?.charged) ? billing.charged : undefined;
+        const waitCodes = ["no_active_flow_slot", "active_flow_slot_unconnected",
+          "active_flow_slot_insufficient", "active_flow_slot_not_ready"];
+        if (charged === 0 && waitCodes.includes(error.message)) {
+          // The attestation and any billing travel with the wait, so the server can enforce the same rule.
+          let reply = await callVerified("/api/connector/jobs", { action: "wait", id: claimedId,
+            code: error.message, charged: 0, ...(billing ? { billing } : {}) });
+          if (!reply.ok || reply.body?.ok !== true) {
+            // An older server's strict wait schema rejects the extra fields. Retrying the legacy shape is
+            // safe only here, where charged:0 is attested locally; a charged job never reaches this branch.
+            reply = await callVerified("/api/connector/jobs", { action: "wait", id: claimedId, code: error.message });
+          }
+          if (reply.ok && reply.body?.ok === true)
+            return { outcome: "waiting", error: error.message, id: claimedId };
+          // The park was not confirmed: do not pretend the job waits. Back off; the claim expires and the
+          // job can be claimed again (nothing was spent).
+          leaseFailures++;
+          const retryAt = armBackoff("wait_not_confirmed", leaseFailures);
+          return { outcome: "error", error: "wait_not_confirmed", id: claimedId, retryAt };
+        }
+        state.failed++;
+        const code = waitCodes.includes(error.message) ? "render_interrupted" : String(error.message).slice(0, 120);
+        const forwarded = billing ?? (charged !== undefined ? { charged } : undefined);
+        await call("/api/connector/jobs", { action: "fail", id: claimedId, code,
+          ...(forwarded ? { billing: forwarded } : {}) }).catch(() => {});
+        state.lastError = code;
+        return { outcome: "error", error: code, id: claimedId };
       }
       if (claimedId && error.fail) {
         state.failed++;
         // What Flow charged for clips it finished before the failure travels with the failure, so credits already
         // spent are recorded even though no video is delivered.
+        const billing = isObject(error.billing) ? error.billing
+          : Number.isFinite(error.charged) ? { charged: error.charged } : undefined;
         await call("/api/connector/jobs", { action: "fail", id: claimedId, code: String(error.message).slice(0, 120),
-          ...(error.billing ? { billing: error.billing } : {}) }).catch(() => {});
+          ...(billing ? { billing } : {}) }).catch(() => {});
       }
       // The video could not start (no account can pay yet, Flow not ready): nothing was spent, so a waiting
       // character picture (0 credits) is drawn instead of leaving it behind the video.

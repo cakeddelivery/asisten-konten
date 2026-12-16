@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { assembleVideo } from './assemble-video';
-import { completeConnectorJob, getConnectorJob, reviveInterruptedJob } from './connector-jobs';
+import { completeConnectorJob, getConnectorJob, recordBilling, recordSlotUse, reviveInterruptedJob } from './connector-jobs';
 import { editStyle } from './edit-style';
 import { cleanCaption } from './content-caption';
 import { maxTikTokVideoBytes } from './tiktok-video';
@@ -169,6 +169,27 @@ export function briefForDraft(draftId: string) {
       direction: draft.direction, ...scriptOptions(value) } : undefined;
   } catch { return undefined; }
 }
+/**
+ * Whether a brief is complete enough to hand to a connector. The claim guard
+ * on the connector refuses a job without a brief object, so the server must
+ * check before claiming: a missing/incomplete brief parks (or stays queued)
+ * with a visible reason instead of being handed out, refused, expiring, and
+ * handed out again forever.
+ */
+export function validBriefForClaim(brief: unknown): boolean {
+  if (!brief || typeof brief !== 'object' || Array.isArray(brief)) return false;
+  const value = brief as Record<string, unknown>;
+  const text = (key: string) => typeof value[key] === 'string' && (value[key] as string).trim().length > 0;
+  if (!text('title') || !text('goal') || !text('persona') || !text('cta')) return false;
+  if (value.voice !== undefined && value.voice !== 'male' && value.voice !== 'female') return false;
+  if (value.product !== undefined) {
+    if (!value.product || typeof value.product !== 'object') return false;
+    const name = (value.product as Record<string, unknown>).name;
+    if (typeof name !== 'string' || !name.trim()) return false;
+  }
+  return true;
+}
+
 // Makes sure the draft's product has its written look before the brief is sent (at most `timeoutMs`; the video is
 // made without it when Gemini is not connected or too slow, and the look is kept for the next video).
 export async function readyProductLook(draftId: string, timeoutMs = 10_000) {
@@ -263,7 +284,15 @@ export async function qualityCheckJob(jobId: string, clips: { index: number; byt
   } catch (error) { return { checked: false, reason: error instanceof GeminiError ? error.code : 'qc_unavailable' }; }
 }
 
-export async function deliverConnectorJob(jobId: string, clips: Clip[], qc?: QcSummary) {
+export type DeliverFinalUse = {
+  slotId?: string | null; accountRef?: string | null; usedFallback?: boolean;
+  // The billing the connector forwards with the clips; its used_*/account
+  // fields name the account that really rendered when no explicit final
+  // account is given. Stored allowlisted via recordBilling.
+  billing?: unknown;
+};
+
+export async function deliverConnectorJob(jobId: string, clips: Clip[], qc?: QcSummary, finalUse?: DeliverFinalUse) {
   // Clips sent again after the job was marked interrupted: the video is already paid for, so it is taken back.
   if (getConnectorJob(jobId)?.error === 'render_interrupted') reviveInterruptedJob(jobId);
   const job = getConnectorJob(jobId);
@@ -305,13 +334,32 @@ export async function deliverConnectorJob(jobId: string, clips: Clip[], qc?: QcS
   const held = qc?.checked && qc.failed.length ? (food ? qcNote(qc) : productQcNote(qc)) : undefined;
   const caption = cleanCaption(draft.caption);
   if (!caption.trim() || caption.length > 2200) throw new DeliveryError('invalid_caption', 422);
+  // The account that really rendered is recorded now, while the job is
+  // still claimed/running: recordSlotUse validates it against the slot
+  // constraint/fallback list and refuses to overwrite a terminal job, so a
+  // render that switched accounts mid-way is audited truthfully. An invalid
+  // final account never blocks delivery of the paid video; it is simply not
+  // recorded over the heartbeat's account.
+  let usedRecorded = false;
+  if (finalUse?.billing !== undefined) recordBilling(jobId, finalUse.billing);
+  const billing = finalUse?.billing && typeof finalUse.billing === 'object'
+    ? finalUse.billing as { usedSlotId?: string; usedAccountRef?: string; account?: string; usedFallback?: boolean }
+    : undefined;
+  const finalSlotId = finalUse?.slotId ?? billing?.usedSlotId;
+  const finalAccountRef = finalUse?.accountRef ?? billing?.usedAccountRef ?? billing?.account;
+  if (finalSlotId || finalAccountRef) {
+    usedRecorded = recordSlotUse(jobId, {
+      slotId: finalSlotId, accountRef: finalAccountRef,
+      usedFallback: finalUse?.usedFallback ?? billing?.usedFallback,
+    });
+  }
   const id = randomUUID();
   // An account signed in to a connector's Chrome window: the connector posts it there through TikTok Studio at `due`.
   const target = draft.tiktokAccountId ?? activeTikTokAccountId();
   if (isBrowserAccount(target)) {
     if (!enqueueDirectJob(id, target, caption, due, duration, Buffer.from(video), job.draftId, target, held)) throw new DeliveryError('schedule_conflict', 409);
     completeConnectorJob(jobId);
-    return { id, due, duration, held: !!held };
+    return { id, due, duration, held: !!held, usedRecorded };
   }
   const creator = await directPostCreator(draft.tiktokAccountId).catch(() => undefined);
   if (!creator) throw new DeliveryError('creator_unavailable', 409);
@@ -319,5 +367,5 @@ export async function deliverConnectorJob(jobId: string, clips: Clip[], qc?: QcS
   const stored = enqueueDirectJob(id, creator.account.accountId, caption, due, duration, Buffer.from(video),job.draftId,draft.tiktokAccountId, held);
   if (!stored) throw new DeliveryError('schedule_conflict', 409);
   completeConnectorJob(jobId);
-  return { id, due, duration, held: !!held };
+  return { id, due, duration, held: !!held, usedRecorded };
 }

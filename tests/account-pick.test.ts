@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { chooseAccount } from '../connector/account-pick.mjs';
+import { attemptAccount, candidateMatchesSlot, chooseAccount, chooseSlotAccount, slotConstraintOf } from '../connector/account-pick.mjs';
 
 const a = { profile: { id: 'sesi-a' }, account: 'a@example.com', authUser: 0, credits: 30 };
 const b = { profile: { id: 'sesi-a' }, account: 'b@example.com', authUser: 1, credits: 25 };
@@ -36,4 +36,111 @@ test('an unreadable balance falls back to the remembered one (the renderer still
   const chosen = await chooseAccount([a], 25, { use: async () => true, readLive: async () => { throw new Error('panel'); }, remember: () => {} });
   assert.equal(chosen?.account, 'a@example.com');
   assert.equal(chosen?.credits, 30);
+});
+
+// --- Slot fallback semantics (review PR #59, Tinggi 3/4) ---
+
+const slotJob = {
+  slotId: 'slot-active', slotAccountRef: 'active@example.com',
+  slotMachine: 'VM-1', slotProfileRef: 'sesi-a', slotAllowFallback: true,
+  slotFallbacks: [{ slotId: 'slot-fb', accountRef: 'fb@example.com', machine: 'VM-1', profileRef: 'sesi-b' }],
+};
+const activeCand = { profile: { id: 'sesi-a' }, account: 'active@example.com', authUser: 0, credits: 100 };
+const fbCand = { profile: { id: 'sesi-b' }, account: 'fb@example.com', authUser: 0, credits: 100 };
+
+function slotDeps(overrides: Record<string, unknown> = {}) {
+  const used: string[] = [];
+  return {
+    used,
+    readyFor: (slot: { accountRef: string }) =>
+      slot.accountRef === 'active@example.com' ? [activeCand] : [fbCand],
+    use: async (c: typeof activeCand) => { used.push(c.account); return true; },
+    readLive: async (c: typeof activeCand) => ({ account: c.account, credits: 100 }),
+    remember: () => {},
+    ...overrides,
+  };
+}
+
+test('slot constraint parses machine/profileRef bindings; fallbacks only when allowed', () => {
+  const constraint = slotConstraintOf(slotJob);
+  assert.equal(constraint?.active.machine, 'VM-1');
+  assert.equal(constraint?.active.profileRef, 'sesi-a');
+  assert.deepEqual(constraint?.fallbacks.map((f: { slotId: string; machine?: string; profileRef?: string }) => [f.slotId, f.machine, f.profileRef]),
+    [['slot-fb', 'VM-1', 'sesi-b']]);
+  assert.deepEqual(slotConstraintOf({ ...slotJob, slotAllowFallback: false })?.fallbacks, [],
+    'no explicit allowance, no fallbacks, even if the list is present');
+  assert.equal(slotConstraintOf({}), null, 'legacy job has no constraint');
+  assert.equal(slotConstraintOf({ slotId: 'x' }), null);
+});
+
+test('candidate must match slot machine and profileRef when bound', () => {
+  const slot = { accountRef: 'active@example.com', machine: 'VM-1', profileRef: 'session-a' };
+  assert.equal(candidateMatchesSlot(activeCand, slot, 'VM-1'), true,
+    'legacy session-a binding matches the sesi-a window');
+  assert.equal(candidateMatchesSlot(activeCand, slot, 'VM-2'), false, 'wrong machine never serves');
+  assert.equal(candidateMatchesSlot(activeCand, slot, ''), false, 'unknown machine fails closed');
+  assert.equal(candidateMatchesSlot({ ...activeCand, profile: { id: 'sesi-b' } }, slot, 'VM-1'), false,
+    'same account in the wrong window never serves');
+  assert.equal(candidateMatchesSlot({ ...activeCand, account: 'other@example.com' }, slot, 'VM-1'), false);
+  assert.equal(candidateMatchesSlot(activeCand, { accountRef: 'ACTIVE@example.com' }, 'VM-9'), true,
+    'unbound slot only needs the account');
+});
+
+test('fallback is used only when the active live balance is proven insufficient', async () => {
+  const constraint = slotConstraintOf(slotJob)!;
+  const deps = slotDeps({
+    readLive: async (c: typeof activeCand) =>
+      ({ account: c.account, credits: c.account === 'active@example.com' ? 10 : 100 }),
+  });
+  const result = await chooseSlotAccount(constraint, 24, deps);
+  assert.equal(result.found?.account, 'fb@example.com');
+  assert.equal(result.found?.usedFallback, true);
+  assert.equal(result.found?.slotId, 'slot-fb');
+  assert.deepEqual(deps.used, ['active@example.com', 'fb@example.com'],
+    'active was tried and read live before the fallback');
+});
+
+test('fallback is never used when the active account is not ready for any other reason', async () => {
+  const constraint = slotConstraintOf(slotJob)!;
+  const cases: [string, Record<string, unknown>][] = [
+    ['not detected on this machine', { readyFor: (slot: { accountRef: string }) =>
+      slot.accountRef === 'active@example.com' ? [] : [fbCand] }],
+    ['unreachable / needs login / gate (use fails)', { use: async (c: typeof activeCand) =>
+      c.account !== 'active@example.com' }],
+    ['window shows another account', { readLive: async (c: typeof activeCand) =>
+      ({ account: 'someone-else@example.com', credits: 100 }) }],
+    ['balance unreadable and remembered balance does not cover', {
+      readyFor: (slot: { accountRef: string }) =>
+        slot.accountRef === 'active@example.com' ? [{ ...activeCand, credits: 5 }] : [fbCand],
+      readLive: async () => { throw new Error('panel'); },
+    }],
+  ];
+  for (const [name, overrides] of cases) {
+    const deps = slotDeps(overrides);
+    const result = await chooseSlotAccount(constraint, 24, deps);
+    assert.equal(result.found, undefined, name);
+    assert.equal(result.wait, 'active_flow_slot_not_ready', name);
+    assert.ok(!deps.used.includes('fb@example.com'), name + ': fallback window never touched');
+  }
+});
+
+test('active account with enough live balance renders; insufficient fallback parks as insufficient', async () => {
+  const constraint = slotConstraintOf(slotJob)!;
+  const enough = await chooseSlotAccount(constraint, 24, slotDeps());
+  assert.equal(enough.found?.account, 'active@example.com');
+  assert.equal(enough.found?.usedFallback, false);
+
+  const bothLow = slotDeps({ readLive: async (c: typeof activeCand) => ({ account: c.account, credits: 10 }) });
+  const parked = await chooseSlotAccount(constraint, 24, bothLow);
+  assert.deepEqual([parked.found, parked.wait], [undefined, 'active_flow_slot_insufficient']);
+});
+
+test('attemptAccount reports the reason, distinguishing insufficient from unusable', async () => {
+  const base = { use: async () => true, remember: () => {} };
+  assert.equal((await attemptAccount(a, 25, { ...base,
+    readLive: async () => ({ account: a.account, credits: 10 }) })).status, 'insufficient');
+  assert.equal((await attemptAccount(a, 25, { ...base, use: async () => false,
+    readLive: async () => ({ account: a.account, credits: 99 }) })).status, 'unusable');
+  assert.equal((await attemptAccount(a, 25, { ...base,
+    readLive: async () => { throw new Error('panel'); } })).status, 'unreadable');
 });

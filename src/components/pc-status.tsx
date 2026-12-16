@@ -16,7 +16,7 @@ export type FlowStatus = {
   profiles?: { id: string; status: string; credits: number | null; account?: string | null; accounts?: FlowAccount[] }[];
   queue?: QueueItem[];
   lastReportAt?: number | null;
-  machines?: { machine: string; profiles: number; renderer: boolean; busy: boolean; screen?: boolean; resources?: MachineResources }[];
+  machines?: { machine: string; profiles: number; renderer: boolean; busy: boolean; screen?: boolean; fresh?: boolean; resources?: MachineResources }[];
   resources?: MachineResources;
   autopilot?: { lastRun: number | null; created: number; lastCreatedAt: number | null; problems: Record<string, string> };
   // What stops production now (lib/production-health), worked out by the server.
@@ -248,8 +248,8 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
         {status!.machines!.map(item => <p key={item.machine}><span>{item.machine}</span><small data-tone={item.renderer && item.profiles ? (item.busy ? 'busy' : 'ok') : 'bad'}>{item.resources?.held ? 'pekerjaan baru ditahan: ' + (item.resources.reason ?? 'sumber daya mesin menipis') : item.busy ? 'merender' : item.renderer && item.profiles ? 'siap merender' : 'belum bisa merender'} · {item.profiles} jendela Flow</small></p>)}
       </div>}
       {/* The connector's Chrome window, live: a render's progress, and signing in to another Flow account there. */}
-      {(status?.machines ?? []).some(item => item.screen) && <div className="pc-pop-screens">
-        {status!.machines!.filter(item => item.screen).map(item => <Link key={item.machine} href={'/dashboard/layar?machine=' + encodeURIComponent(item.machine)} className="btn btn-outline btn-small" onClick={() => setOpen(false)}>
+      {(status?.machines ?? []).some(item => item.screen && item.fresh !== false) && <div className="pc-pop-screens">
+        {status!.machines!.filter(item => item.screen && item.fresh !== false).map(item => <Link key={item.machine} href={'/dashboard/layar?machine=' + encodeURIComponent(item.machine)} className="btn btn-outline btn-small" onClick={() => setOpen(false)}>
           <Monitor size={15}/> {item.busy ? 'Lihat progres render' : 'Lihat layar (login Flow / TikTok)'}{(status?.machines?.length ?? 0) > 1 ? ' · ' + item.machine : ''}</Link>)}
       </div>}
       {status?.autopilot?.lastRun && <div className="pc-pop-list"><b>Autopilot</b>

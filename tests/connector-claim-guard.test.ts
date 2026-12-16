@@ -238,3 +238,136 @@ test('non-claim actions still read their error body: get_brief draft_not_schedul
   const fail = counters.bodies.find(body => body.action === 'fail');
   assert.deepEqual([fail?.id, fail?.code], [JOB_ID, 'draft_not_scheduled'], 'the failure is still reported to the server');
 });
+
+// --- Lease verified before spend + wait attestation (review PR #59, Tinggi 1/2) ---
+
+test('get_brief non-2xx or invalid: no render/post/draw, job released by expiry, claims back off', async t => {
+  const answers: [string, Handler, string][] = [
+    ['404 draft_not_found', () => Response.json({ code: 'draft_not_found' }, { status: 404 }), 'lease_get_brief_draft_not_found'],
+    ['500', () => new Response('boom', { status: 500 }), 'lease_get_brief_http_500'],
+    ['broken JSON on 200', () => new Response('not json{{', { status: 200 }), 'lease_get_brief_http_200'],
+    ['brief for another job', () => Response.json({ ...validJob(), id: DRAFT_ID }), 'lease_get_brief_http_200'],
+    ['null brief', () => Response.json({ ...validJob(), brief: null }), 'lease_get_brief_http_200'],
+    ['timeout', () => { throw Object.assign(new Error('timed out'), { name: 'TimeoutError' }); }, 'lease_get_brief_timeout'],
+  ];
+  for (const [name, answer, code] of answers) {
+    await t.test(name, async sub => {
+      const { worker, counters } = harness(sub, body => {
+        if (body.action === 'claim_post') return Response.json({ code: 'no_job' });
+        if (body.action === 'claim') return Response.json(validJob());
+        if (body.action === 'get_brief') return answer(body, '');
+        return Response.json({ ok: true });
+      });
+      const outcome = await worker.tick();
+      assert.equal(outcome.outcome, 'lease_unverified');
+      assert.equal(outcome.error, code);
+      assert.equal(outcome.id, JOB_ID);
+      assert.ok((outcome as { retryAt?: number }).retryAt! > Date.now(), 'backoff is armed');
+      assert.deepEqual([counters.render, counters.post, counters.draw], [0, 0, 0],
+        'nothing rendered, posted, or drawn without a verified lease');
+      assert.ok(!counters.actions.includes('fail') && !counters.actions.includes('wait'),
+        'the job is neither failed nor parked: its claim expires and it can be claimed again');
+      assert.equal((await worker.tick()).outcome, 'claim_backoff', 'no new claim while backing off');
+      assert.deepEqual(counters.claims, ['claim_post', 'claim'], 'the server was not asked again');
+    });
+  }
+});
+
+test('heartbeat not confirmed: no render even with a valid brief', async t => {
+  const answers: [string, Handler, string][] = [
+    ['500', () => new Response('boom', { status: 500 }), 'lease_heartbeat_http_500'],
+    ['ok:false (lease lost)', () => Response.json({ ok: false }), 'lease_heartbeat_http_200'],
+    ['broken JSON', () => new Response('not json{{', { status: 200 }), 'lease_heartbeat_http_200'],
+    ['unreachable', () => { throw new TypeError('fetch failed'); }, 'lease_heartbeat_unreachable'],
+  ];
+  for (const [name, answer, code] of answers) {
+    await t.test(name, async sub => {
+      const { worker, counters } = harness(sub, body => {
+        if (body.action === 'claim') return Response.json(validJob());
+        if (body.action === 'get_brief') return Response.json({ ...validJob() });
+        if (body.action === 'heartbeat') return answer(body, '');
+        return Response.json({ code: 'no_job' });
+      }, { postAccounts: undefined });
+      const outcome = await worker.tick();
+      assert.equal(outcome.outcome, 'lease_unverified');
+      assert.equal(outcome.error, code);
+      assert.equal(counters.render, 0, 'rendering without a confirmed running lease could charge twice');
+      assert.ok(!counters.actions.includes('fail'), 'not failed: the claim expires instead');
+      assert.equal((await worker.tick()).outcome, 'claim_backoff');
+    });
+  }
+});
+
+test('wait parks only with an explicit charged:0 attestation, forwarded to the server', async t => {
+  const waitError = Object.assign(new Error('active_flow_slot_insufficient'),
+    { fail: true, wait: true, charged: 0 });
+  const { worker, counters } = harness(t, body => {
+    if (body.action === 'claim') return Response.json(validJob());
+    if (body.action === 'get_brief') return Response.json({ ...validJob() });
+    if (body.action === 'wait') return Response.json({ ok: true });
+    return Response.json({ code: 'no_job' });
+  }, { postAccounts: undefined, pickProfile: () => { throw waitError; } });
+  const outcome = await worker.tick();
+  assert.equal(outcome.outcome, 'waiting');
+  assert.equal(counters.render, 0);
+  const wait = counters.bodies.find(body => body.action === 'wait');
+  assert.deepEqual([wait?.id, wait?.code, wait?.charged], [JOB_ID, 'active_flow_slot_insufficient', 0],
+    'the attestation travels with the wait');
+});
+
+test('wait with billing charged, or without attestation, never parks: terminal fail, billing forwarded', async t => {
+  const cases: [string, Record<string, unknown>][] = [
+    ['billing charged 24', { billing: { charged: 24, scenes: [] } }],
+    ['charged 24 without billing object', { charged: 24 }],
+    ['no attestation at all', {}],
+    ['billing with unknown charge', { billing: { estimated: 24 } }],
+  ];
+  for (const [name, extra] of cases) {
+    await t.test(name, async sub => {
+      const waitError = Object.assign(new Error('active_flow_slot_not_ready'),
+        { fail: true, wait: true, ...extra });
+      const { worker, counters } = harness(sub, body => {
+        if (body.action === 'claim') return Response.json(validJob());
+        if (body.action === 'get_brief') return Response.json({ ...validJob() });
+        return Response.json({ ok: true });
+      }, { postAccounts: undefined, pickProfile: () => { throw waitError; } });
+      const outcome = await worker.tick();
+      assert.equal(outcome.outcome, 'error', name);
+      assert.equal(outcome.error, 'render_interrupted', name + ': terminal, never parked to render again');
+      assert.ok(!counters.actions.includes('wait'), name + ': no wait was sent');
+      const fail = counters.bodies.find(body => body.action === 'fail');
+      assert.equal(fail?.code, 'render_interrupted');
+      if (name.startsWith('billing charged') || name.startsWith('charged'))
+        assert.equal((fail?.billing as { charged?: number })?.charged, 24, 'the charge is recorded');
+      if (name.startsWith('billing with'))
+        assert.deepEqual(fail?.billing, { estimated: 24 }, 'the billing is forwarded as-is');
+    });
+  }
+});
+
+test('an older server rejecting wait attestation fields still parks a charged:0 job; unconfirmed park backs off', async t => {
+  const waitError = Object.assign(new Error('active_flow_slot_not_ready'),
+    { fail: true, wait: true, charged: 0 });
+  const legacy = harness(t, body => {
+    if (body.action === 'claim') return Response.json(validJob());
+    if (body.action === 'get_brief') return Response.json({ ...validJob() });
+    if (body.action === 'wait') return 'charged' in body
+      ? Response.json({ code: 'invalid_action' }, { status: 400 })
+      : Response.json({ ok: true });
+    return Response.json({ code: 'no_job' });
+  }, { postAccounts: undefined, pickProfile: () => { throw waitError; } });
+  assert.equal((await legacy.worker.tick()).outcome, 'waiting');
+  assert.equal(legacy.counters.bodies.filter(body => body.action === 'wait').length, 2,
+    'attested shape first, legacy shape only because charged:0 is attested');
+
+  const refused = harness(t, body => {
+    if (body.action === 'claim') return Response.json(validJob());
+    if (body.action === 'get_brief') return Response.json({ ...validJob() });
+    if (body.action === 'wait') return Response.json({ ok: false });
+    return Response.json({ code: 'no_job' });
+  }, { postAccounts: undefined, pickProfile: () => { throw waitError; } });
+  const outcome = await refused.worker.tick();
+  assert.deepEqual([outcome.outcome, outcome.error], ['error', 'wait_not_confirmed'],
+    'an unconfirmed park is not reported as waiting');
+  assert.ok((outcome as { retryAt?: number }).retryAt! > Date.now(), 'and claims back off');
+});

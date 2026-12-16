@@ -4,10 +4,13 @@ import {
   activateSlot,
   addSlot,
   chooseFlowSlot,
+  cleanLegacySourcesForRevokedSlot,
   normalizeSlots,
   removeSlot,
   slotLimit,
+  slotTombstonesFor,
   slotsOf,
+  syncTikTokProfileLink,
   type AccountSlot,
 } from '../src/lib/account-slots';
 import { workspaceSchema } from '../src/lib/workspace-data';
@@ -165,4 +168,65 @@ test('workspace schema accepts slots, rejects cookie fields and multiple active 
     ],
   });
   assert.equal(twoActive.success, false);
+});
+
+test('revoking a Flow slot removes it from the legacy pool and tombstone blocks resurrection', () => {
+  const target = flowSlot('slot:1', 'a@example.com', { active: true });
+  const data = {
+    flowAccounts: [
+      { email: 'A@example.com', credits: 50, updatedAt: now, status: 'CONNECTED' as const },
+      { email: 'b@example.com', credits: 50, updatedAt: now, status: 'CONNECTED' as const },
+    ],
+    accountSlots: [target],
+    accountSlotTombstones: slotTombstonesFor(target),
+  };
+  const { data: cleaned, cleanup } = cleanLegacySourcesForRevokedSlot(data, target);
+  assert.equal(cleanup.flowAccountsRemoved, 1);
+  assert.deepEqual(cleaned.flowAccounts?.map(account => account.email), ['b@example.com']);
+  // Even if a connector rescan re-lists the account in flowAccounts, the
+  // tombstone keeps it out of the slot list.
+  const rescanned = { ...cleaned, accountSlots: [], flowAccounts: data.flowAccounts };
+  assert.equal(slotsOf(rescanned).some(slot => slot.accountRef === 'a@example.com'), false);
+  assert.equal(slotsOf(rescanned).some(slot => slot.accountRef === 'b@example.com'), true);
+});
+
+test('revoking a TikTok slot unlinks its profile and parks its drafts, others untouched', () => {
+  const target: AccountSlot = {
+    id: 'slot:t', platform: 'tiktok', label: 'TikTok toko', businessProfileId: 'toko',
+    accountRef: 'open-1', active: true, createdAt: now, updatedAt: now,
+  };
+  const data = {
+    profiles: [
+      { id: 'main', name: 'Utama', tiktokAccountId: 'open-1' },
+      { id: 'toko', name: 'Toko', tiktokAccountId: 'open-1' },
+    ],
+    drafts: [
+      { id: 'd1', profileId: 'toko', tiktokAccountId: 'open-1', scheduledAt: now, automatedAt: 1 },
+      { id: 'd2', profileId: 'toko', tiktokAccountId: 'open-2', scheduledAt: now },
+      { id: 'd3', profileId: 'main', tiktokAccountId: 'open-1', scheduledAt: now },
+    ],
+  };
+  const { data: cleaned, cleanup } = cleanLegacySourcesForRevokedSlot(data, target);
+  assert.deepEqual(cleanup, { flowAccountsRemoved: 0, profilesUnlinked: 1, draftsParked: 1 });
+  assert.equal(cleaned.profiles?.[1].tiktokAccountId, undefined, 'own profile unlinked');
+  assert.equal(cleaned.profiles?.[0].tiktokAccountId, 'open-1', 'other profile untouched');
+  const parked = cleaned.drafts?.[0] as Record<string, unknown>;
+  assert.equal(parked.tiktokAccountId, undefined);
+  assert.equal(parked.scheduledAt, undefined, 'parked, not silently re-aimed at another account');
+  assert.equal(parked.automatedAt, undefined, 'schema: autopilot stamp needs a schedule');
+  assert.equal(cleaned.drafts?.[1].tiktokAccountId, 'open-2');
+  assert.equal(cleaned.drafts?.[2].tiktokAccountId, 'open-1', 'other profile draft untouched');
+  // Tombstone: the legacy TikTok slot for toko does not resurrect.
+  const after = slotsOf({ ...cleaned, accountSlots: [], accountSlotTombstones: slotTombstonesFor(target) });
+  assert.equal(after.some(slot => slot.platform === 'tiktok' && slot.businessProfileId === 'toko'), false);
+});
+
+test('syncTikTokProfileLink aims new content at the active slot account and clears honestly', () => {
+  const data = { profiles: [{ id: 'main', name: 'Utama' }, { id: 'toko', name: 'Toko', tiktokAccountId: 'open-old' }] };
+  const linked = syncTikTokProfileLink(data, 'toko', 'open-new');
+  assert.equal(linked.profiles[1].tiktokAccountId, 'open-new');
+  assert.equal(linked.profiles[0].tiktokAccountId, undefined);
+  const cleared = syncTikTokProfileLink(linked, 'toko', undefined);
+  assert.equal(cleared.profiles[1].tiktokAccountId, undefined);
+  assert.equal(syncTikTokProfileLink(data, 'tidak-ada', 'open-x'), data, 'unknown profile left alone');
 });

@@ -119,14 +119,18 @@ test('T5: affinity requires machine, bound machine/profile, and active or allowe
   assert.deepEqual(slotAffinity(constraint, { flowAccounts: ['a@example.com'] }),
     { ok: false, reason: 'machine_required' });
   assert.deepEqual(slotAffinity(constraint, { machine: 'VM-2', flowAccounts: ['a@example.com'] }),
-    { ok: false, reason: 'account_not_detected' }, 'bound machine must match');
+    { ok: false, reason: 'machine_mismatch' }, 'bound machine must match');
   assert.deepEqual(slotAffinity(constraint, { machine: 'VM-1', flowAccounts: ['other@example.com'] }),
     { ok: false, reason: 'account_not_detected' });
   assert.deepEqual(slotAffinity(constraint, { machine: 'VM-1', flowAccounts: ['A@Example.com'] }),
-    { ok: true, via: 'active' }, 'account-only report: machine + account checked');
+    { ok: false, reason: 'profile_not_detected' },
+    'profileRef-bound slot: a bare account listing never serves, the window pair is mandatory');
+  assert.deepEqual(slotAffinity({ ...constraint, profileRef: undefined },
+    { machine: 'VM-1', flowAccounts: ['A@Example.com'] }),
+    { ok: true, via: 'active' }, 'unbound slot: account-only report still serves');
   assert.deepEqual(slotAffinity(constraint, {
     machine: 'VM-1', flowProfiles: [{ accountRef: 'a@example.com', profileRef: 'sesi-b' }],
-  }), { ok: false, reason: 'account_not_detected' }, 'reported profile pair must match the bound window');
+  }), { ok: false, reason: 'profile_not_detected' }, 'reported profile pair must match the bound window');
   assert.deepEqual(slotAffinity({ ...constraint, profileRef: 'session-a' }, {
     machine: 'VM-1', flowProfiles: [{ accountRef: 'a@example.com', profileRef: 'sesi-a', machine: 'VM-1' }],
   }), { ok: true, via: 'active' }, 'legacy session-a names the same window as sesi-a');
@@ -135,6 +139,10 @@ test('T5: affinity requires machine, bound machine/profile, and active or allowe
     fallbackSlots: [{ slotId: 'b', accountRef: 'b@example.com', machine: 'VM-1' }],
   };
   assert.deepEqual(slotAffinity(withFallback, { machine: 'VM-1', flowAccounts: ['b@example.com'] }),
+    { ok: false, reason: 'account_not_detected' },
+    'active is profile-bound and no window pairs were reported: fallback must not take the job either');
+  assert.deepEqual(slotAffinity({ ...withFallback, profileRef: undefined },
+    { machine: 'VM-1', flowAccounts: ['b@example.com'] }),
     { ok: true, via: 'fallback' });
   assert.deepEqual(slotAffinity({ ...withFallback, allowFallback: false },
     { machine: 'VM-1', flowAccounts: ['b@example.com'] }),

@@ -10,16 +10,27 @@ import { normalizeConnectorResources, resourceSummary, type ConnectorResources }
 // accounts the server already knows. No cookie/session value is accepted or
 // returned here: a slot only ever carries detected account identifiers.
 
-export const slotStatuses = ['siap', 'perlu_login', 'kedaluwarsa', 'terputus', 'kredit_belum_terbaca'] as const;
+export const slotStatuses = [
+  'siap', 'perlu_login', 'kedaluwarsa', 'terputus', 'kredit_belum_terbaca',
+  'saldo_habis', 'saldo_menipis', 'tidak_bisa_posting', 'tidak_ditampilkan',
+] as const;
 export type SlotStatus = (typeof slotStatuses)[number];
+
+// Below one 8-second 720p clip (24 credits) a Flow balance cannot render
+// even a single scene: that is "menipis", and zero is never "siap".
+export const LOW_FLOW_CREDITS = 24;
 
 export type ConnectorMachineReport = {
   machine: string;
   reportedAt: number;
   fresh: boolean;
+  // Whether this machine's connector offers the live screen. Unknown counts
+  // as no screen: a Layar link must only open a machine known to have one.
+  screen?: unknown;
   profiles?: {
     id?: unknown; status?: unknown; account?: unknown; credits?: unknown;
-    accounts?: { account?: unknown; credits?: unknown; refreshAt?: unknown; gate?: unknown; problem?: unknown }[];
+    accounts?: { account?: unknown; credits?: unknown; refreshAt?: unknown; gate?: unknown; problem?: unknown;
+      resting?: unknown; restingUntil?: unknown }[];
     tiktok?: { accountId?: unknown; username?: unknown } | null;
   }[];
   worker?: { renderer?: unknown; busy?: unknown; running?: unknown };
@@ -48,7 +59,7 @@ export type SlotStatusView = AccountSlot & {
 const text = (value: unknown) => typeof value === 'string' && value ? value : undefined;
 const num = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : null;
 
-type LiveFlow = { machine: string; profileRef: string; account: string; credits: number | null; fresh: boolean; problem?: string; profileStatus?: string; activeInWindow: boolean };
+type LiveFlow = { machine: string; profileRef: string; account: string; credits: number | null; fresh: boolean; reportedAt: number; problem?: string; profileStatus?: string; activeInWindow: boolean };
 
 export function liveFlowAccounts(reports: readonly ConnectorMachineReport[]): LiveFlow[] {
   return reports.flatMap(report => (report.profiles ?? []).flatMap(profile => {
@@ -61,7 +72,7 @@ export function liveFlowAccounts(reports: readonly ConnectorMachineReport[]): Li
       if (!account) return [];
       return [{
         machine: report.machine, profileRef, account: account.toLowerCase(),
-        credits: num(item.credits), fresh: report.fresh,
+        credits: num(item.credits), fresh: report.fresh, reportedAt: report.reportedAt,
         problem: text(item.gate) ?? text(item.problem),
         profileStatus: text(profile.status),
         activeInWindow: account === text(profile.account),
@@ -70,31 +81,88 @@ export function liveFlowAccounts(reports: readonly ConnectorMachineReport[]): Li
   }));
 }
 
+// Connector problem codes in plain words; an unknown code is never shown raw.
+const problemNotes: Record<string, string> = {
+  AGE_RESTRICTED: 'Akun Flow perlu verifikasi umur di Google.',
+  account_age_restricted: 'Akun Flow perlu verifikasi umur di Google.',
+  flow_not_ready: 'Flow belum siap di jendela connector: belum login atau belum ada proyek.',
+  account_not_in_window: 'Akun ini tidak login di jendela Flow connector.',
+  account_mismatch: 'Jendela Flow connector membuka akun lain.',
+  account_not_detected: 'Akun tidak terdeteksi di jendela Flow connector.',
+  usage_limit: 'Akun Flow mencapai batas pemakaian Google.',
+  flow_usage_limit: 'Akun Flow mencapai batas pemakaian Google.',
+  resting: 'Akun Flow sedang diistirahatkan connector.',
+  reauth_required: 'Akun Flow perlu login ulang.',
+};
+export function flowProblemNote(problem: string): string {
+  return problemNotes[problem] ??
+    'Akun Flow bermasalah di connector. Buka Layar connector untuk memeriksa.';
+}
+
 function flowStatus(slot: AccountSlot, live: LiveFlow[], anyFresh: boolean): SlotStatusView {
   if (!slot.accountRef) return { ...slot, status: 'perlu_login', note: 'Slot belum terhubung ke akun Flow.' };
-  const match = live.find(item => item.account === slot.accountRef!.toLowerCase() &&
-    (!slot.machine || item.machine === slot.machine));
+  const accountRef = slot.accountRef.toLowerCase();
+  // The same account may be reported by several machines/windows: prefer the
+  // slot's own machine and profile, then a fresh report, then the window
+  // where the account is actually signed in, then the newest report. Never
+  // just the first report that happens to list it.
+  const candidates = live
+    .filter(item => item.account === accountRef && (!slot.machine || item.machine === slot.machine))
+    .sort((a, b) =>
+      Number(b.fresh) - Number(a.fresh) ||
+      Number(!!slot.profileRef && b.profileRef === slot.profileRef) -
+        Number(!!slot.profileRef && a.profileRef === slot.profileRef) ||
+      Number(b.activeInWindow) - Number(a.activeInWindow) ||
+      b.reportedAt - a.reportedAt);
+  const match = candidates[0];
   if (match && !match.fresh) return { ...slot, status: 'terputus', liveMachine: match.machine, liveProfileRef: match.profileRef, note: 'Connector mesin ini berhenti melapor.' };
   if (!match) {
     if (!anyFresh) return { ...slot, status: 'terputus', note: 'Tidak ada connector yang melapor.' };
+    const elsewhere = live.find(item => item.account === accountRef && item.fresh);
     return { ...slot, status: slot.lastErrorCode === 'reauth_required' || slot.creditsReadAt ? 'kedaluwarsa' : 'perlu_login',
-      note: 'Akun tidak terdeteksi di jendela Flow connector.' };
+      note: elsewhere && slot.machine
+        ? `Akun terdeteksi di mesin ${elsewhere.machine}, bukan mesin slot ini (${slot.machine}).`
+        : 'Akun tidak terdeteksi di jendela Flow connector.' };
   }
-  if (match.problem) return { ...slot, status: 'kedaluwarsa', liveMachine: match.machine, liveProfileRef: match.profileRef, note: match.problem };
-  if (match.credits === null) return { ...slot, status: 'kredit_belum_terbaca', liveCredits: null, liveMachine: match.machine, liveProfileRef: match.profileRef };
-  return { ...slot, status: 'siap', credits: match.credits, liveCredits: match.credits, liveMachine: match.machine, liveProfileRef: match.profileRef };
+  const liveFields = { liveMachine: match.machine, liveProfileRef: match.profileRef };
+  if (match.problem) return { ...slot, status: 'kedaluwarsa', ...liveFields, note: flowProblemNote(match.problem) };
+  if (match.credits === null) {
+    // Unreadable now: liveCredits stays null so the card cannot present the
+    // stored balance as current; it may only show it as last known.
+    return { ...slot, status: 'kredit_belum_terbaca', liveCredits: null, ...liveFields,
+      note: 'Saldo Flow belum terbaca dari connector.' };
+  }
+  // A live balance carries the time of the report it came from, never an
+  // older stored read time.
+  const read = {
+    ...slot, credits: match.credits, liveCredits: match.credits,
+    creditsReadAt: new Date(match.reportedAt).toISOString(), ...liveFields,
+  };
+  if (match.credits === 0) {
+    return { ...read, status: 'saldo_habis', note: 'Saldo Flow habis. Render menunggu saldo terisi lagi.' };
+  }
+  if (match.credits < LOW_FLOW_CREDITS) {
+    return { ...read, status: 'saldo_menipis',
+      note: `Saldo di bawah ${LOW_FLOW_CREDITS} kredit (satu klip 8 detik).` };
+  }
+  return { ...read, status: 'siap' };
 }
 
 function tiktokStatus(slot: AccountSlot, accounts: readonly TikTokAccountStatus[], anyFresh: boolean): SlotStatusView {
   if (!slot.accountRef) return { ...slot, status: 'perlu_login', note: 'Slot belum terhubung ke akun TikTok.' };
   const match = accounts.find(item => item.openId === slot.accountRef);
   if (!match) return { ...slot, status: anyFresh ? 'kedaluwarsa' : 'terputus', note: 'Akun TikTok tidak terdeteksi.' };
-  return {
-    ...slot,
-    handle: slot.handle ?? (match.username ? `@${match.username.replace(/^@/, '')}` : undefined),
-    status: match.status === 'connected' ? 'siap' : 'kedaluwarsa',
-    note: match.status === 'connected' ? undefined : 'Sesi TikTok perlu dihubungkan ulang.',
-  };
+  const handle = slot.handle ?? (match.username ? `@${match.username.replace(/^@/, '')}` : undefined);
+  if (match.status !== 'connected') {
+    return { ...slot, handle, status: 'kedaluwarsa', note: 'Sesi TikTok perlu dihubungkan ulang.' };
+  }
+  // Connected is not the same as allowed to publish: an API account without
+  // the publish scope must not read as ready.
+  if (match.canPublish === false) {
+    return { ...slot, handle, status: 'tidak_bisa_posting',
+      note: 'Akun TikTok terhubung tetapi belum punya izin posting. Hubungkan ulang akun ini.' };
+  }
+  return { ...slot, handle, status: 'siap' };
 }
 
 export function combinedSlotStatus(input: {
@@ -103,17 +171,29 @@ export function combinedSlotStatus(input: {
   reports?: readonly ConnectorMachineReport[];
   tiktokAccounts?: readonly TikTokAccountStatus[];
   now?: number;
+  // False when the viewer may not see production connector data (an ordinary
+  // account in mode "on"): bound slots then say their status is not shown
+  // instead of falsely reading as disconnected, and no live account or
+  // machine data leaves through this view.
+  productionVisible?: boolean;
 }) {
-  const reports = input.reports ?? [];
+  const productionVisible = input.productionVisible !== false;
+  const reports = productionVisible ? input.reports ?? [] : [];
   const live = liveFlowAccounts(reports);
   const anyFresh = reports.some(report => report.fresh);
   const normalized = normalizeSlots(input.slots);
   const overLimit = (platform: AccountSlotPlatform) =>
     normalized.filter(slot => slot.platform === platform).length > slotLimit(input.planId, platform);
   const slots = normalized.map(slot => ({
-    ...(slot.platform === 'flow'
-      ? flowStatus(slot, live, anyFresh)
-      : tiktokStatus(slot, input.tiktokAccounts ?? [], anyFresh)),
+    ...(productionVisible
+      ? slot.platform === 'flow'
+        ? flowStatus(slot, live, anyFresh)
+        : tiktokStatus(slot, input.tiktokAccounts ?? [], anyFresh)
+      : slot.accountRef
+        ? { ...slot, status: 'tidak_ditampilkan' as const,
+            note: 'Status connector hanya ditampilkan untuk admin produksi. Slot ini tetap tersimpan.' }
+        : { ...slot, status: 'perlu_login' as const,
+            note: 'Slot belum terhubung ke akun. Pengikatan akun dilakukan admin produksi.' }),
     overPlanLimit: overLimit(slot.platform),
   }));
   const limit = (platform: AccountSlotPlatform) => {
@@ -126,6 +206,7 @@ export function combinedSlotStatus(input: {
       const resources: ConnectorResources | undefined = normalizeConnectorResources(report.resources);
       return {
         machine: report.machine, reportedAt: report.reportedAt, fresh: report.fresh,
+        screen: report.screen === true,
         profiles: report.profiles?.length ?? 0,
         renderer: report.worker?.renderer === true, busy: report.worker?.busy === true,
         // A held machine stays visible with its reason; a healthy machine
@@ -136,8 +217,10 @@ export function combinedSlotStatus(input: {
         resources: resources ?? null,
       };
     }),
-    liveTikTokAccounts: (input.tiktokAccounts ?? []).map(item => ({ openId: item.openId, username: item.username, status: item.status })),
-    liveFlowAccounts: live.map(item => ({ machine: item.machine, profileRef: item.profileRef, account: item.account, credits: item.credits, fresh: item.fresh, activeInWindow: item.activeInWindow })),
+    liveTikTokAccounts: productionVisible
+      ? (input.tiktokAccounts ?? []).map(item => ({ openId: item.openId, username: item.username, status: item.status, canPublish: item.canPublish }))
+      : [],
+    liveFlowAccounts: live.map(item => ({ machine: item.machine, profileRef: item.profileRef, account: item.account, credits: item.credits, fresh: item.fresh, activeInWindow: item.activeInWindow, problem: item.problem, profileStatus: item.profileStatus, reportedAt: item.reportedAt })),
     limits: {
       flow: { used: slots.filter(slot => slot.platform === 'flow').length, limit: limit('flow') },
       tiktok: { used: slots.filter(slot => slot.platform === 'tiktok').length, limit: limit('tiktok') },
@@ -272,7 +355,9 @@ export function resolveBind(
   if (!tiktokMatch) {
     return { ok: false, code: flowMatches.length > 0 ? 'bind_platform_mismatch' : 'bind_not_detected' };
   }
-  if (tiktokMatch.status !== 'connected') return { ok: false, code: 'bind_not_ready' };
+  if (tiktokMatch.status !== 'connected' || tiktokMatch.canPublish === false) {
+    return { ok: false, code: 'bind_not_ready' };
+  }
   return {
     ok: true,
     bind: {
