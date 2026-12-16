@@ -88,9 +88,24 @@ const accountsOf = p => Array.isArray(p.accounts) && p.accounts.length ? p.accou
 // for a while, so the next job goes to another account instead of failing on the same one again and again.
 const resting = new Map();
 const restKey = (profile, account) => `${profile.id}:${account.authUser ?? account.account ?? ""}`;
-function candidates(credits) {
+// Account-slot constraint carried by a job (slice 4). No slotId = legacy job:
+// the pool keeps choosing as before. With a slot, only the active account may
+// render, plus the listed fallbacks when the user explicitly allowed them.
+function slotAccounts(job) {
+  if (!job?.slotId || !job?.slotAccountRef) return null;
+  const allowed = new Map([[String(job.slotAccountRef).toLowerCase(), { slotId: job.slotId, usedFallback: false, order: 0 }]]);
+  if (job.slotAllowFallback) (job.slotFallbacks ?? []).forEach((item, index) => {
+    if (item?.accountRef) allowed.set(String(item.accountRef).toLowerCase(),
+      { slotId: item.slotId, usedFallback: true, order: index + 1 });
+  });
+  return allowed;
+}
+function candidates(credits, job) {
+  const allowed = slotAccounts(job);
   return profiles.filter(p => typeof p.cdpPort === "number" && p.status !== "DISCONNECTED" && p.status !== "NEEDS_LOGIN")
-    .flatMap(p => accountsOf(p).map(a => ({ profile: p, ...a })))
+    .flatMap(p => accountsOf(p).map(a => ({ profile: p, ...a,
+      ...(allowed?.get(String(a.account ?? "").toLowerCase()) ?? {}) })))
+    .filter(a => !allowed || allowed.has(String(a.account ?? "").toLowerCase()))
     .filter(a => !((resting.get(restKey(a.profile, a)) ?? 0) > Date.now()))
     // An account whose balance has not been read yet (just scanned, or never shown) is still tried, after the
     // ones known to afford the job: chooseAccount reads its balance live before trusting it, and the renderer
@@ -99,7 +114,9 @@ function candidates(credits) {
     // An account whose Flow page is an age/consent gate cannot render; its credits are unusable until its owner
     // verifies the account in the Flow window.
     .filter(a => a.gate !== "AGE_RESTRICTED")
-    .sort((a, b) => (typeof b.credits === "number" ? b.credits : -1) - (typeof a.credits === "number" ? a.credits : -1));
+    .sort((a, b) => allowed
+      ? (a.order ?? 0) - (b.order ?? 0)
+      : (typeof b.credits === "number" ? b.credits : -1) - (typeof a.credits === "number" ? a.credits : -1));
 }
 // Puts a window on an account and confirms that account is really showing, before a job is rendered there.
 async function useAccount(profile, account) {
@@ -127,8 +144,8 @@ async function useAccount(profile, account) {
 function pick(credits) { const best = candidates(credits)[0]; return best ? { ...best.profile, account: best.account, credits: best.credits, authUser: best.authUser } : undefined; }
 // The account a job IS rendered on: the first that can pay, whose window is moved onto that account. They are
 // tried in order, so one that cannot be reached (signed out meanwhile, Chrome closed) never blocks the rest.
-async function takeAccount(credits) {
-  const found = await chooseAccount(candidates(credits), credits, {
+async function takeAccount(credits, job) {
+  const found = await chooseAccount(candidates(credits, job), credits, {
     use: candidate => useAccount(candidate.profile, candidate),
     readLive: candidate => readActiveAccount(candidate.profile.cdpPort),
     remember: (candidate, balance) => {
@@ -138,7 +155,18 @@ async function takeAccount(credits) {
       save();
     },
   });
-  return found ? { ...found.profile, account: found.account, credits: found.credits, authUser: found.authUser } : undefined;
+  if (!found && slotAccounts(job)) {
+    // Live balance was read by chooseAccount before trusting an account.
+    // Nothing was spent: park the job for the user's decision instead of
+    // moving to another account or failing the draft.
+    const known = profiles.flatMap(p => accountsOf(p))
+      .find(a => String(a.account ?? "").toLowerCase() === String(job.slotAccountRef).toLowerCase());
+    const code = known && typeof known.credits === "number" && known.credits < credits
+      ? "active_flow_slot_insufficient" : "active_flow_slot_not_ready";
+    throw Object.assign(new Error(code), { fail: true, wait: true });
+  }
+  return found ? { ...found.profile, account: found.account, credits: found.credits, authUser: found.authUser,
+    slotId: found.slotId, usedFallback: found.usedFallback === true } : undefined;
 }
 
 // Flow's newer pages do not show the balance to the panel reader ("kredit belum terbaca" for every account), so it
@@ -415,7 +443,9 @@ async function renderJob(job, profile) {
       flowFailed = false;
       // Which Flow account paid, and the Flow project the clips are in, so the dashboard can link straight to them.
       const projectUrl = await flowTabs(current.cdpPort).then(tabs => tabs[0]?.tab?.url ?? null).catch(() => null);
-      if (result && !Array.isArray(result)) result.billing = { ...(result.billing ?? {}), account: current.account ?? null, projectUrl };
+      if (result && !Array.isArray(result)) result.billing = { ...(result.billing ?? {}), account: current.account ?? null, projectUrl,
+        ...(current.slotId ? { usedSlotId: current.slotId, usedAccountRef: current.account ?? null,
+          usedFallback: current.usedFallback === true } : {}) };
       // The balance Flow showed after the render is the account's newest figure.
       const after = result && !Array.isArray(result) ? result.billing?.balanceAfter : undefined;
       if (Number.isFinite(after)) {
@@ -447,8 +477,14 @@ async function renderJob(job, profile) {
       resting.set(restKey(current, current), limited ? (Number.isFinite(refill) && refill > Date.now() ? refill : Date.now() + 6 * 3600_000) : Date.now() + 30 * 60_000);
       if (known) known.problem = limited ? "flow_usage_limit" : "flow_not_ready";
       console.log(limited ? `Akun Flow ${current.account ?? current.id} mencapai batas pemakaian Google; mencoba akun lain.` : `Akun Flow ${current.account ?? current.id} belum siap (login/proyek); mencoba akun lain.`);
-      const next = await takeAccount(Number(job.credits ?? 0)).catch(() => undefined);
-      if (!next) throw error;
+      const next = await takeAccount(Number(job.credits ?? 0), job).catch(error2 => {
+        if (error2?.wait) throw error2;
+        return undefined;
+      });
+      if (!next) {
+        if (slotAccounts(job)) throw Object.assign(new Error("active_flow_slot_not_ready"), { fail: true, wait: true });
+        throw error;
+      }
       current = next;
     }
   }
@@ -646,7 +682,7 @@ if (process.env.ASKO_MAINTENANCE !== "0") setInterval(() => {
 // take jobs, so a second machine being set up never takes work away from the one that can do it.
 // Nor while the owner works in the window from the dashboard.
 const canClaim = () => !!renderer.settings.pilot && profiles.length > 0 && !isPosting() && !isControlling() && !maintenanceBusy;
-const worker = createWorker({ pendingDir: join(root, "pending-deliveries"), drawCharacter, canClaim, pickProfile: credits => takeAccount(credits), retake: (job, profile, shots) => renderer.retake(job, profile, shots), limit: Number(process.env.ASKO_WORKER_LIMIT || 0), report: () => statusPayload(),
+const worker = createWorker({ pendingDir: join(root, "pending-deliveries"), drawCharacter, canClaim, pickProfile: (credits, job) => takeAccount(credits, job), retake: (job, profile, shots) => renderer.retake(job, profile, shots), limit: Number(process.env.ASKO_WORKER_LIMIT || 0), report: () => statusPayload(),
   postAccounts: () => isControlling() || maintenanceBusy ? [] : tiktokWindows().map(p => p.tiktok.username), postVideo });
 // Production never uses a Flow character asset: the Flow media picker for assets is unreliable in some projects, and
 // a picker timeout would block an entire scheduled video. The active character's photo (Karakter), the product photo

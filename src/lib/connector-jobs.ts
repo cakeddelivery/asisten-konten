@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 // Flow render jobs for the local connector. Same persistence pattern as tiktok-direct-queue.ts (node:sqlite,
 // one connection per operation, CREATE TABLE IF NOT EXISTS), so jobs survive a server restart.
 // A claim goes stale after CLAIM_MS without a heartbeat, so a connector that dies mid-render never blocks the queue.
-export const connectorJobStates = ['queued', 'claimed', 'running', 'done', 'failed'] as const;
+export const connectorJobStates = ['queued', 'claimed', 'running', 'waiting', 'done', 'failed'] as const;
 export type ConnectorJobState = (typeof connectorJobStates)[number];
 export type ConnectorJob = {
   id: string; draftId: string; duration: number; resolution: string; profileIds: string[];
@@ -15,6 +15,11 @@ export type ConnectorJob = {
   createdAt: number; startedAt: number | null; finishedAt: number | null;
   // The real credit charge as Flow reported it, plus the estimate it was checked against.
   creditsCharged?: number | null; creditsEstimated?: number | null; billing?: unknown;
+  // Account-slot control (slice 4). Null on legacy jobs and while the flag is
+  // off: those keep the connector pool's existing account choice.
+  slotId?: string | null; slotAccountRef?: string | null; slotBusinessProfileId?: string | null;
+  slotAllowFallback?: boolean; slotFallbacks?: { slotId: string; accountRef: string }[];
+  usedSlotId?: string | null; usedAccountRef?: string | null; usedFallback?: boolean;
 };
 export const CLAIM_MS = 90_000;
 
@@ -27,13 +32,17 @@ function dbWork<T>(work: (db: DatabaseSync) => T) {
       CREATE TABLE IF NOT EXISTS connector_job(id TEXT PRIMARY KEY, draft_id TEXT NOT NULL, duration INTEGER NOT NULL,
         resolution TEXT NOT NULL, profile_ids TEXT NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL,
         started_at INTEGER, finished_at INTEGER, claim_expires INTEGER, due_at INTEGER,
-        credits_charged INTEGER, credits_estimated INTEGER, billing TEXT);
+        credits_charged INTEGER, credits_estimated INTEGER, billing TEXT, slot_id TEXT, slot_account_ref TEXT,
+        slot_business_profile_id TEXT, slot_allow_fallback INTEGER, slot_fallbacks TEXT,
+        used_slot_id TEXT, used_account_ref TEXT, used_fallback INTEGER);
       CREATE TABLE IF NOT EXISTS connector_job_error(id TEXT PRIMARY KEY, code TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS connector_status(id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL, reported_at INTEGER NOT NULL);`);
     // A database created before billing existed lacks the billing columns. ALTER fails when a column is already
     // there, so each one is added only when it is missing (safe on every call, new and old databases alike).
     const present = new Set((db.prepare('PRAGMA table_info(connector_job)').all() as { name: string }[]).map(column => column.name));
-    for (const column of ['credits_charged INTEGER', 'credits_estimated INTEGER', 'billing TEXT', 'due_at INTEGER']) {
+    for (const column of ['credits_charged INTEGER', 'credits_estimated INTEGER', 'billing TEXT', 'due_at INTEGER',
+      'slot_id TEXT', 'slot_account_ref TEXT', 'slot_business_profile_id TEXT', 'slot_allow_fallback INTEGER',
+      'slot_fallbacks TEXT', 'used_slot_id TEXT', 'used_account_ref TEXT', 'used_fallback INTEGER']) {
       if (!present.has(column.split(' ')[0])) db.exec('ALTER TABLE connector_job ADD COLUMN ' + column);
     }
     return work(db);
@@ -42,7 +51,10 @@ function dbWork<T>(work: (db: DatabaseSync) => T) {
 
 type Row = { id: string; draft_id: string; duration: number; resolution: string; profile_ids: string; due_at?:number|null;
   state: string; created_at: number; started_at: number | null; finished_at: number | null;
-  code?: string | null; credits_charged?: number | null; credits_estimated?: number | null; billing?: string | null };
+  code?: string | null; credits_charged?: number | null; credits_estimated?: number | null; billing?: string | null;
+  slot_id?: string | null; slot_account_ref?: string | null; slot_business_profile_id?: string | null;
+  slot_allow_fallback?: number | null; slot_fallbacks?: string | null;
+  used_slot_id?: string | null; used_account_ref?: string | null; used_fallback?: number | null };
 
 function toJob(row: Row): ConnectorJob {
   const billing = typeof row.billing === 'string' && row.billing ? JSON.parse(row.billing) as unknown : null;
@@ -51,11 +63,18 @@ function toJob(row: Row): ConnectorJob {
     profileIds: JSON.parse(row.profile_ids) as string[], state: row.state as ConnectorJobState, error: row.code ?? null,
     createdAt: row.created_at, startedAt: row.started_at, finishedAt: row.finished_at,dueAt:row.due_at??null,
     creditsCharged: row.credits_charged ?? null, creditsEstimated: row.credits_estimated ?? null, billing,
+    slotId: row.slot_id ?? null, slotAccountRef: row.slot_account_ref ?? null,
+    slotBusinessProfileId: row.slot_business_profile_id ?? null,
+    slotAllowFallback: row.slot_allow_fallback === 1,
+    slotFallbacks: row.slot_fallbacks ? JSON.parse(row.slot_fallbacks) : [],
+    usedSlotId: row.used_slot_id ?? null, usedAccountRef: row.used_account_ref ?? null,
+    usedFallback: row.used_fallback === 1,
   };
 }
 
 const select = `SELECT j.id,j.draft_id,j.duration,j.resolution,j.profile_ids,j.state,j.created_at,j.started_at,j.finished_at,
-  j.credits_charged,j.credits_estimated,j.billing,j.due_at,
+  j.credits_charged,j.credits_estimated,j.billing,j.due_at,j.slot_id,j.slot_account_ref,j.slot_business_profile_id,
+  j.slot_allow_fallback,j.slot_fallbacks,j.used_slot_id,j.used_account_ref,j.used_fallback,
   e.code AS code FROM connector_job j LEFT JOIN connector_job_error e ON e.id=j.id`;
 
 // Stores what Flow really charged, next to the estimate it was checked against. The charged figure is Flow's own
@@ -77,7 +96,7 @@ export function createConnectorJob(draftId: string, duration: number, resolution
 
 export function ensureConnectorJob(draftId: string, duration: number, resolution: string, profileIds: string[]) {
   return dbWork(db => {
-    const existing = db.prepare("SELECT id FROM connector_job WHERE draft_id=? AND state IN ('queued','claimed','running','done') LIMIT 1").get(draftId) as {id:string}|undefined;
+    const existing = db.prepare("SELECT id FROM connector_job WHERE draft_id=? AND state IN ('queued','claimed','running','waiting','done') LIMIT 1").get(draftId) as {id:string}|undefined;
     if (existing) return getConnectorJob(existing.id);
     const job = {id:randomUUID(),draftId,duration,resolution,profileIds};
     db.prepare(`INSERT INTO connector_job(id,draft_id,duration,resolution,profile_ids,state,created_at) VALUES(?,?,?,?,?,'queued',?)`).run(job.id,draftId,duration,resolution,JSON.stringify(profileIds),Date.now());
@@ -87,7 +106,7 @@ export function ensureConnectorJob(draftId: string, duration: number, resolution
 
 export function ensureScheduledConnectorJob(draftId:string,duration:number,resolution:string,profileIds:string[],dueAt:number){
   return dbWork(db=>{
-    const existing=db.prepare("SELECT id FROM connector_job WHERE draft_id=? AND state IN ('queued','claimed','running','done') LIMIT 1").get(draftId) as {id:string}|undefined;
+    const existing=db.prepare("SELECT id FROM connector_job WHERE draft_id=? AND state IN ('queued','claimed','running','waiting','done') LIMIT 1").get(draftId) as {id:string}|undefined;
     if(existing){db.prepare('UPDATE connector_job SET due_at=? WHERE id=? AND state=\'queued\'').run(dueAt,existing.id);return getConnectorJob(existing.id)}
     const job={id:randomUUID(),draftId,duration,resolution,profileIds};
     db.prepare(`INSERT INTO connector_job(id,draft_id,duration,resolution,profile_ids,state,created_at,due_at) VALUES(?,?,?,?,?,'queued',?,?)`).run(job.id,draftId,duration,resolution,JSON.stringify(profileIds),Date.now(),dueAt);
@@ -134,7 +153,7 @@ export function reviveInterruptedJob(id: string, now = Date.now()) {
     try {
       const job = db.prepare(`SELECT j.draft_id FROM connector_job j JOIN connector_job_error e ON e.id=j.id
         WHERE j.id=? AND j.state='failed' AND e.code='render_interrupted'`).get(id) as { draft_id: string } | undefined;
-      const other = job && db.prepare(`SELECT 1 FROM connector_job WHERE draft_id=? AND id<>? AND state IN ('queued','claimed','running','done') LIMIT 1`)
+      const other = job && db.prepare(`SELECT 1 FROM connector_job WHERE draft_id=? AND id<>? AND state IN ('queued','claimed','running','waiting','done') LIMIT 1`)
         .get(job.draft_id, id);
       if (!job || other) { db.exec('ROLLBACK'); return false; }
       db.prepare(`UPDATE connector_job SET state='running', finished_at=NULL, claim_expires=? WHERE id=?`).run(now + CLAIM_MS, id);
@@ -161,6 +180,81 @@ export function getConnectorJob(id: string) {
 
 export function listConnectorJobs(limit = 50) {
   return (dbWork(db => db.prepare(select + ' ORDER BY j.created_at DESC LIMIT ?').all(limit)) as Row[]).map(toJob);
+}
+
+export type JobSlotConstraint = {
+  slotId: string; accountRef: string; businessProfileId: string;
+  allowFallback: boolean; fallbackSlots: { slotId: string; accountRef: string }[];
+};
+
+/** Attaches the active-slot constraint chosen at claim time to a claimed job. */
+export function attachSlotConstraint(id: string, constraint: JobSlotConstraint) {
+  return dbWork(db => db.prepare(`UPDATE connector_job SET slot_id=?, slot_account_ref=?,
+    slot_business_profile_id=?, slot_allow_fallback=?, slot_fallbacks=?,
+    used_slot_id=NULL, used_account_ref=NULL, used_fallback=NULL
+    WHERE id=? AND state='claimed'`).run(constraint.slotId, constraint.accountRef,
+    constraint.businessProfileId, constraint.allowFallback ? 1 : 0,
+    JSON.stringify(constraint.fallbackSlots), id).changes === 1);
+}
+
+/**
+ * Parks a job before any credit is spent because the active Flow slot cannot
+ * pay or is not ready. The same job row waits; it is not failed and no second
+ * job is created for the draft.
+ */
+export function waitConnectorJob(id: string, code: string, constraint?: JobSlotConstraint, businessProfileId?: string) {
+  return dbWork(db => {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const changed = constraint
+        ? db.prepare(`UPDATE connector_job SET state='waiting', claim_expires=NULL, slot_id=?,
+            slot_account_ref=?, slot_business_profile_id=?, slot_allow_fallback=?, slot_fallbacks=?
+            WHERE id=? AND state IN ('claimed','running')`).run(constraint.slotId, constraint.accountRef,
+            constraint.businessProfileId, constraint.allowFallback ? 1 : 0,
+            JSON.stringify(constraint.fallbackSlots), id).changes
+        : db.prepare(`UPDATE connector_job SET state='waiting', claim_expires=NULL,
+            slot_business_profile_id=COALESCE(?, slot_business_profile_id)
+            WHERE id=? AND state IN ('claimed','running')`).run(businessProfileId ?? null, id).changes;
+      if (changed !== 1) { db.exec('ROLLBACK'); return false; }
+      db.prepare('INSERT OR REPLACE INTO connector_job_error VALUES(?,?)').run(id, code);
+      db.exec('COMMIT');
+      return true;
+    } catch (error) { try { db.exec('ROLLBACK'); } catch { /* already closed */ } throw error; }
+  });
+}
+
+/**
+ * After the user activates another Flow slot, waiting jobs for that business
+ * profile resume as the same rows with the new constraint. Jobs that already
+ * spent credits are never in `waiting`, so this cannot render twice.
+ */
+export function resumeWaitingSlotJobs(constraint: JobSlotConstraint) {
+  return dbWork(db => {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const rows = db.prepare(`SELECT id FROM connector_job WHERE state='waiting'
+        AND slot_business_profile_id=?`).all(constraint.businessProfileId) as { id: string }[];
+      const update = db.prepare(`UPDATE connector_job SET state='queued', claim_expires=NULL,
+        slot_id=?, slot_account_ref=?, slot_allow_fallback=?, slot_fallbacks=?,
+        used_slot_id=NULL, used_account_ref=NULL, used_fallback=NULL WHERE id=? AND state='waiting'`);
+      const clear = db.prepare('DELETE FROM connector_job_error WHERE id=?');
+      for (const row of rows) {
+        update.run(constraint.slotId, constraint.accountRef, constraint.allowFallback ? 1 : 0,
+          JSON.stringify(constraint.fallbackSlots), row.id);
+        clear.run(row.id);
+      }
+      db.exec('COMMIT');
+      return rows.length;
+    } catch (error) { try { db.exec('ROLLBACK'); } catch { /* already closed */ } throw error; }
+  });
+}
+
+/** Records the Flow account that really rendered, fallback included. */
+export function recordSlotUse(id: string, used: { slotId?: string | null; accountRef?: string | null; usedFallback?: boolean }) {
+  if (!used.slotId && !used.accountRef) return false;
+  return dbWork(db => db.prepare(`UPDATE connector_job SET used_slot_id=?, used_account_ref=?, used_fallback=?
+    WHERE id=? AND state IN ('claimed','running','done','failed')`).run(
+    used.slotId ?? null, used.accountRef?.toLowerCase() ?? null, used.usedFallback ? 1 : 0, id).changes === 1);
 }
 
 // The local connector reports its state (Flow windows, balances, worker) with every poll. A dashboard served from

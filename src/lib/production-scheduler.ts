@@ -41,7 +41,8 @@ function readWorkspace(): z.infer<typeof workspaceSchema> | undefined {
 // Failure codes raised before Flow is asked to generate anything, so no credit was spent.
 export const BEFORE_SPEND = new Set(['no_profile', 'flow_not_ready', 'insufficient_credits', 'pilot_not_configured', 'profile_port_missing',
   'brief_missing', 'invalid_duration', 'too_many_scenes', 'render_not_configured', 'draft_not_scheduled', 'server_not_configured', 'stale_claim',
-  'flow_unreachable', 'flow_ui_changed', 'flow_usage_limit']);
+  'flow_unreachable', 'flow_ui_changed', 'flow_usage_limit',
+  'no_active_flow_slot', 'active_flow_slot_unconnected', 'active_flow_slot_insufficient', 'active_flow_slot_not_ready']);
 // A connector from before flow_unreachable reported the pilot's raw error. Each render starts its own pilot, which
 // attaches to Chrome on its first call (the balance check, before anything is generated), so an attach timeout
 // means nothing was spent either.
@@ -198,7 +199,8 @@ export function productionQueue(now = Date.now(), profile?: string): QueueItem[]
         if (post.state === 'review' || post.state === 'FAILED') return { ...base, state: 'post_failed', reason: post.error ?? 'publication_uncertain', ...(post.detail ? { detail: post.detail } : {}) } as QueueItem;
         if (post.error) return { ...base, state: 'ready', reason: post.error } as QueueItem;
       }
-      if (live) return { ...base, state: live.state === 'done' ? 'ready' : live.state === 'queued' ? 'queued' : 'rendering', reason: null } as QueueItem;
+      if (live) return { ...base, state: live.state === 'done' ? 'ready' : live.state === 'queued' || live.state === 'waiting' ? 'queued' : 'rendering',
+        reason: live.state === 'waiting' ? live.error : null } as QueueItem;
       if (own[0]) return { ...base, state: 'failed', reason: own[0].error ? failCode(own[0].error) : 'failed', retry: spentFailures(own).length > 0 } as QueueItem;
       const profile = draft.tiktokAccountId ? profiles.find(item => item.accountId === draft.tiktokAccountId) : profiles.find(item => item.enabled);
       // A draft made for a TikTok account that is no longer connected (reconnected with another app, removed)

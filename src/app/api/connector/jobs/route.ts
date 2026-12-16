@@ -2,10 +2,12 @@ import { z } from 'zod';
 import { accessMode, denied, privateHeaders } from '@/lib/private-access';
 import { connectorAuthorized } from '@/lib/connector-token';
 import {
-  claimConnectorJob, completeConnectorJob, createConnectorJob, ensureConnectorJob, failConnectorJob,
-  getConnectorJob, heartbeatConnectorJob, listConnectorJobs, recordBilling, recordConnectorStatus,
+  attachSlotConstraint, claimConnectorJob, completeConnectorJob, createConnectorJob, ensureConnectorJob, failConnectorJob,
+  getConnectorJob, heartbeatConnectorJob, listConnectorJobs, recordBilling, recordConnectorStatus, recordSlotUse,
+  waitConnectorJob,
 } from '@/lib/connector-jobs';
-import { briefForDraft, durationForDraft, productionConfigForDraft, readyProductLook, resolutionForDraft } from '@/lib/connector-deliver';
+import { briefForDraft, durationForDraft, productionConfigForDraft, readyProductLook, resolutionForDraft, slotSourceForDraft } from '@/lib/connector-deliver';
+import { accountSlotsEnabled, flowSlotConstraint, isSlotWaitCode } from '@/lib/account-slot-queue';
 import { flowClipDurations, flowCreditEstimate } from '@/lib/domain';
 import { foodPlan } from '@/lib/food-plan';
 import { claimCharacterJob, failCharacterJob, finishCharacterJob } from '@/lib/character-jobs';
@@ -27,7 +29,12 @@ const actionSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('claim') }),
   z.strictObject({ action: z.literal('ensure_daily'), draftIds: z.array(z.uuid()).min(1).max(50), duration: z.number().int(), resolution: z.enum(['360p','720p']), profileIds: z.array(z.string()).max(10) }),
   z.strictObject({action:z.literal('get_brief'),id:z.uuid()}),
-  z.strictObject({ action: z.literal('heartbeat'), id: z.uuid() }),
+  z.strictObject({ action: z.literal('heartbeat'), id: z.uuid(),
+    usedSlotId: z.string().min(1).max(160).optional(), usedAccountRef: z.string().min(1).max(254).optional(),
+    usedFallback: z.boolean().optional() }),
+  // Parked before any credit is spent: the active Flow slot cannot pay / is not ready.
+  z.strictObject({ action: z.literal('wait'), id: z.uuid(),
+    code: z.enum(['no_active_flow_slot','active_flow_slot_unconnected','active_flow_slot_insufficient','active_flow_slot_not_ready']) }),
   // The connector's own state, so a dashboard on another machine can show it (see /api/flow/status).
   z.strictObject({ action: z.literal('report'), status: z.record(z.string(), z.unknown()) }),
   z.strictObject({ action: z.literal('complete'), id: z.uuid() }),
@@ -43,7 +50,9 @@ const actionSchema = z.discriminatedUnion('action', [
     scheduled: z.boolean().optional() }),
   // `billing` is optional: what Flow charged for the clips it finished before the job failed.
   z.strictObject({ action: z.literal('fail'), id: z.uuid(), code: z.string().min(1).max(120),
-    billing: z.object({ charged: z.number().nonnegative().nullable().optional(), estimated: z.number().nonnegative().optional() }).passthrough().optional() }),
+    billing: z.object({ charged: z.number().nonnegative().nullable().optional(), estimated: z.number().nonnegative().optional(),
+      usedSlotId: z.string().min(1).max(160).optional(), usedAccountRef: z.string().min(1).max(254).optional(),
+      usedFallback: z.boolean().optional() }).passthrough().optional() }),
 ]);
 
 function gate(request: Request) {
@@ -74,8 +83,22 @@ export async function POST(request: Request) {
     if (a.action === 'claim') {
       // Always JSON: a 204 may not carry a body, and "queue is empty" is the common case while polling.
       const claimed = claimConnectorJob();
+      // Account-slot control (flag off by default): attach the active Flow
+      // slot of the draft's business profile, or park the same job before
+      // any credit is spent when there is no usable active slot.
+      let slotJob = claimed;
+      if (claimed && accountSlotsEnabled()) {
+        const source = slotSourceForDraft(claimed.draftId);
+        const decision = source ? flowSlotConstraint(source.data, source.businessProfileId) : undefined;
+        if (!decision?.ok) {
+          waitConnectorJob(claimed.id, decision?.code ?? 'no_active_flow_slot', undefined, source?.businessProfileId);
+          return Response.json({ code: 'no_job', waiting: decision?.code ?? 'no_active_flow_slot' }, { headers: privateHeaders });
+        }
+        attachSlotConstraint(claimed.id, decision.constraint);
+        slotJob = getConnectorJob(claimed.id) ?? claimed;
+      }
       // The draft's own length and resolution win: they may have been changed after the job was queued.
-      const job = claimed ? { ...claimed, duration: durationForDraft(claimed.draftId) ?? claimed.duration, resolution: resolutionForDraft(claimed.draftId) ?? claimed.resolution } : undefined;
+      const job = slotJob ? { ...slotJob, duration: durationForDraft(slotJob.draftId) ?? slotJob.duration, resolution: resolutionForDraft(slotJob.draftId) ?? slotJob.resolution } : undefined;
       // The brief is attached so the connector can write the prompt; it is read from the stored draft.
       if (job) await readyProductLook(job.draftId);
       const brief = job ? briefForDraft(job.draftId) : undefined;
@@ -111,10 +134,20 @@ export async function POST(request: Request) {
         : { ok: false, code: a.code ?? 'browser_post_failed', retry: a.retry });
       return Response.json({ ok }, { status: ok ? 200 : 409, headers: privateHeaders });
     }
-    if (a.action === 'heartbeat') return Response.json({ok:heartbeatConnectorJob(a.id)}, {headers:privateHeaders});
+    if (a.action === 'heartbeat') {
+      if (a.usedSlotId || a.usedAccountRef) recordSlotUse(a.id, { slotId: a.usedSlotId, accountRef: a.usedAccountRef, usedFallback: a.usedFallback });
+      return Response.json({ok:heartbeatConnectorJob(a.id)}, {headers:privateHeaders});
+    }
+    if (a.action === 'wait') return Response.json({ok:waitConnectorJob(a.id, a.code)}, {headers:privateHeaders});
     if (a.action === 'complete') return Response.json({ok:completeConnectorJob(a.id)}, {headers:privateHeaders});
     // The charge is kept even for a failed job: those credits left the account all the same.
-    if (a.billing) recordBilling(a.id, { charged: a.billing.charged ?? null, estimated: a.billing.estimated ?? null });
+    if (a.billing) {
+      recordBilling(a.id, { charged: a.billing.charged ?? null, estimated: a.billing.estimated ?? null });
+      if (a.billing.usedSlotId || a.billing.usedAccountRef) recordSlotUse(a.id,
+        { slotId: a.billing.usedSlotId, accountRef: a.billing.usedAccountRef, usedFallback: a.billing.usedFallback });
+    }
+    // A slot wait reported as fail by an older connector still parks, never fails.
+    if (isSlotWaitCode(a.code)) return Response.json({ok:waitConnectorJob(a.id, a.code)}, {headers:privateHeaders});
     return Response.json({ok:failConnectorJob(a.id, a.code)}, {headers:privateHeaders});
   }
   const parsed = requestSchema.safeParse(body);

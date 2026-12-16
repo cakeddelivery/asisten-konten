@@ -3,7 +3,8 @@ import { accountRequest, reply } from '@/lib/account-request';
 import { effectivePlan } from '@/lib/accounts';
 import { slotsOf } from '@/lib/account-slots';
 import { combinedSlotStatus, createEmptySlot, createSlotBody, patchSlot, patchSlotBody, removeSlot } from '@/lib/account-slot-status';
-import { readConnectorMachineStatuses } from '@/lib/connector-jobs';
+import { readConnectorMachineStatuses, resumeWaitingSlotJobs } from '@/lib/connector-jobs';
+import { accountSlotsEnabled, flowSlotConstraint } from '@/lib/account-slot-queue';
 import { profilesOf } from '@/lib/profiles';
 import { listTikTokAccounts } from '@/lib/tiktok';
 import { database, readPayload, readRow, startingWorkspace, updateWorkspace } from '@/lib/workspace-store';
@@ -80,10 +81,20 @@ export async function PATCH(request: Request) {
   if (rejection) return rejection;
   const parsed = patchSlotBody.safeParse(await request.json().catch(() => undefined));
   if (!parsed.success) return reply({ code: 'invalid', message: messages.invalid }, 400);
-  return result(updateWorkspace(account, data => {
+  const outcome = updateWorkspace(account, data => {
     const patched = patchSlot(slotsOf(data), parsed.data);
     return patched.ok ? { ...data, accountSlots: patched.slots } : patched.code;
-  }), account);
+  });
+  // Activating a Flow slot resumes jobs parked on the previous slot, as the
+  // same rows. Only the shared production workspace feeds the connector queue.
+  if (typeof outcome !== 'string' && account.role === 'super_admin' && accountSlotsEnabled()) {
+    const slot = slotsOf(outcome.data).find(item => item.id === parsed.data.id);
+    if (slot?.platform === 'flow' && slot.active) {
+      const decision = flowSlotConstraint(outcome.data, slot.businessProfileId);
+      if (decision.ok) { try { resumeWaitingSlotJobs(decision.constraint); } catch { /* queue resumes on next activation */ } }
+    }
+  }
+  return result(outcome, account);
 }
 
 export async function DELETE(request: Request) {

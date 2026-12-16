@@ -297,7 +297,7 @@ export function createWorker(options = {}) {
       try {
         // The connector's own account pool picks a Flow account with enough credits for this job, and moves
         // that account's window onto the account first.
-        const profile = config.pickProfile ? await config.pickProfile(Number(job.credits ?? 0)) : undefined;
+        const profile = config.pickProfile ? await config.pickProfile(Number(job.credits ?? 0), job) : undefined;
         if (!profile) throw Object.assign(new Error("no_profile"), { fail: true });
         // A scheduled draft may have waited since the last run; look up its latest date/time before spending Flow credits.
         const latest = await call("/api/connector/jobs", {action:"get_brief",id:job.id});
@@ -307,7 +307,9 @@ export function createWorker(options = {}) {
         job.resolution = latest?.resolution ?? job.resolution;
         // Marks the job running before Flow may spend anything: if this PC dies from here on, the server does not
         // render it again by itself (that could charge the credits twice).
-        await call("/api/connector/jobs", { action: "heartbeat", id: job.id }).catch(() => {});
+        await call("/api/connector/jobs", { action: "heartbeat", id: job.id,
+          ...(profile.slotId ? { usedSlotId: profile.slotId, usedAccountRef: profile.account,
+            usedFallback: profile.usedFallback === true } : {}) }).catch(() => {});
         // The product photo (Menu Produk) and the photo of the active background (Background konten) are saved on
         // this machine and given to Flow as reference images: the product looks like its real photo, and every video
         // of the profile is filmed in the same place, whatever the product.
@@ -335,6 +337,10 @@ export function createWorker(options = {}) {
         // Credits a retake spent are added to the same bill, so the record matches what left the Flow account.
         const billing = first && quality?.billing ? { ...first, charged: (first.charged ?? 0) + (quality.billing.charged ?? 0),
           scenes: [...(first.scenes ?? []), ...(quality.billing.scenes ?? [])], retakes: quality.billing.charged ?? 0 } : first;
+        if (billing && profile.slotId && !billing.usedSlotId) {
+          billing.usedSlotId = profile.slotId; billing.usedAccountRef = profile.account;
+          billing.usedFallback = profile.usedFallback === true;
+        }
         const entry = { id: job.id, clips: clips.map(clip => ({ bytes: clip.bytes, duration: clip.duration })),
           billing: billing ? (quality ? { ...billing, qc: quality.qc } : billing) : undefined, qc: quality?.qc, attempts: 0, nextAt: 0, since: Date.now() };
         const sent = await deliver(entry);
@@ -348,6 +354,12 @@ export function createWorker(options = {}) {
     } catch (error) {
       state.lastError = error.message;
       // A job that cannot be finished is reported as failed so it never blocks the queue.
+      if (claimedId && error.wait) {
+        // Parked before spending: same job waits for the user to activate
+        // another slot. Not a failure and never rendered on another account.
+        await call("/api/connector/jobs", { action: "wait", id: claimedId, code: String(error.message).slice(0, 120) }).catch(() => {});
+        return { outcome: "waiting", error: error.message, id: claimedId };
+      }
       if (claimedId && error.fail) {
         state.failed++;
         // What Flow charged for clips it finished before the failure travels with the failure, so credits already

@@ -35,6 +35,10 @@ const failNames: Record<string, string> = {
   flow_page_changed: 'Google Flow mengubah tampilannya, jadi robot render belum menemukan tombolnya',
   flow_usage_limit: 'akun Flow ini mencapai batas pemakaian dari Google (kredit tidak terpakai; dicoba di akun lain otomatis)',
   delivery_pending: 'video sudah jadi tapi server belum bisa menerimanya; connector menyimpan klipnya dan mengirim ulang sendiri',
+  no_active_flow_slot: 'belum ada slot Flow aktif; aktifkan slot di Akun Terhubung',
+  active_flow_slot_unconnected: 'slot Flow aktif belum terhubung ke akun; hubungkan dulu di Akun Terhubung',
+  active_flow_slot_insufficient: 'saldo slot Flow aktif tidak cukup; aktifkan slot lain di Akun Terhubung',
+  active_flow_slot_not_ready: 'slot Flow aktif belum siap (login/sesi); periksa di Akun Terhubung',
   delivery_expired: 'video jadi tapi server tidak bisa dihubungi selama 3 hari; klip asli ada di folder output Flow',
 };
 // A failure as the owner reads it: known codes by name, a raw tool error (JSON from the pilot) unwrapped.

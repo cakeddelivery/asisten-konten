@@ -48,7 +48,8 @@ function readWorkspace(draftId: string) {
     const draft = data.drafts.find(item => item.id === draftId);
     // The draft's own business profile decides its voice and character, not the profile open in the dashboard.
     return { draft, profile: draft ? profileForDraft(data, draft) : data.profile,
-      productionProfiles: data.productionProfiles ?? [], flowAccounts: data.flowAccounts ?? [] };
+      productionProfiles: data.productionProfiles ?? [], flowAccounts: data.flowAccounts ?? [],
+      accountSlots: data.accountSlots, profiles: data.profiles, activeProfileId: data.activeProfileId };
   } finally { db.close(); }
 }
 
@@ -61,6 +62,22 @@ export function productionConfigForDraft(draftId:string) {
   const value=readWorkspace(draftId);
   if(!value?.draft)return;
   return {draft:value.draft,productionProfiles:value.productionProfiles};
+}
+
+// Slot metadata for the draft's business profile, for queue control. The
+// shared production workspace is the only workspace this queue serves today.
+export function slotSourceForDraft(draftId: string) {
+  try {
+    const value = readWorkspace(draftId);
+    if (!value?.draft) return undefined;
+    return {
+      businessProfileId: value.draft.profileId ?? 'main',
+      data: {
+        accountSlots: value.accountSlots, profiles: value.profiles,
+        activeProfileId: value.activeProfileId, flowAccounts: value.flowAccounts,
+      },
+    };
+  } catch { return undefined; }
 }
 
 export function postingTimeForDraft(draftId:string){
