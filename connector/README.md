@@ -99,6 +99,7 @@ Akun TikTok yang sudah login di jendela Chrome connector (mis. `vps-1` di VPS) d
 - `tools/inspect-panel.mjs` + `tools/panel-page.js` diagnostik: `node tools/inspect-panel.mjs <cdpPort> --raw` mencetak teks panel akun apa adanya (hentikan connector dulu, karena keduanya memakai panel yang sama).
 
 Butuh Node.js 22 atau lebih baru. Set `ASKO_CONNECTOR_PORT`, `ASKO_CONNECTOR_HOME`, `ASKO_CHROME_PATH` untuk mengubah default.
+`ASKO_FLOW_ACCOUNT_LIMIT` mengatur berapa nomor akun Google (`/u/0/` sampai batas itu) yang dipindai di satu window Flow; default 30 dan maksimum 100. Saat scan ulang, saldo dan waktu refresh akun yang masih login dipertahankan, jadi daftar banyak akun tidak kehilangan metadata yang belum terbaca lagi.
 ## Layar connector (lihat dan pakai jendela Chrome dari dashboard)
 
 Di popup status (chip di kanan atas dashboard) ada tombol **Lihat progres render** / **Lihat layar / tambah akun Flow**.

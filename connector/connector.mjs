@@ -18,10 +18,13 @@ import { createGeminiRelay } from "./gemini-relay.mjs";
 import { createProductGrab } from "./product-grab.mjs";
 // Several Google accounts live in ONE Chrome window (the user signs in to each of them once); this module moves
 // the window from account to account, so a few windows can serve many accounts.
-import { authUserOf, closeGateTabs, closeOverlays, discoverAccounts, flowTabs, lastOpen, openFirstProject, readActiveAccount, signInPending, switchAccount } from "./flow-accounts.mjs";
+import { authUserOf, closeGateTabs, closeOverlays, discoverAccounts, flowTabs, lastOpen, mergeScannedAccounts, openFirstProject, readActiveAccount, signInPending, switchAccount } from "./flow-accounts.mjs";
 import { connectorHome, chromePath, stopChrome } from "./platform.mjs";
 
 const port = Number(process.env.ASKO_CONNECTOR_PORT || 8787);
+// How many Google account slots one Flow window is scanned for. Google numbers the accounts of a window /u/0/, /u/1/,
+// ...; a window with many accounts needs more than the historical 30, while a larger number costs a longer scan.
+const FLOW_ACCOUNT_SCAN_LIMIT = Math.min(100, Math.max(1, Number(process.env.ASKO_FLOW_ACCOUNT_LIMIT || 30) || 30));
 const root = connectorHome();
 const file = join(root, "profiles.json");
 mkdirSync(root, {recursive:true});
@@ -190,7 +193,7 @@ async function inspect(profile) {
     // address in turn, which takes a while, so it is not repeated every cycle. Afterwards only the active
     // account's balance is refreshed, which is quick and leaves the window where it is.
     if (!Array.isArray(profile.accounts) || !profile.accounts.length) {
-      profile.accounts = await discoverAccounts(port, { balance: () => pilotBalance(profile) });
+      profile.accounts = mergeScannedAccounts(profile.accounts, await discoverAccounts(port, { limit: FLOW_ACCOUNT_SCAN_LIMIT, balance: () => pilotBalance(profile) }));
       noteFlowAccounts(profile);
       if (!profile.accounts.length) { profile.status = "NO_ACCOUNT_BUTTON"; return; }
       profile.account = profile.accounts[0].account;
@@ -242,11 +245,14 @@ function refresh() {
 function kick() { refresh(); return profiles; }
 // "Pindai akun Flow" pressed in the dashboard's screen page, right after signing in to another Google account there:
 // runs even while the owner holds the window, but never during a render or a post.
+// A rescan starts from an empty account list, but the useful metadata of accounts that are still signed in is kept by
+// inspect()/mergeScannedAccounts: balances and refill times that the new scan cannot read yet are not thrown away.
+function clearAccounts() { for (const p of profiles) p.accounts = []; }
 async function scanNow() {
   if (isRendering() || isPosting()) throw Error("Sedang merender atau memposting");
   if (cycle) await cycle.catch(() => {});
   lastScan = Date.now();
-  for (const p of profiles) p.accounts = [];
+  clearAccounts();
   cycle = (async () => { try { for (const p of profiles) await inspect(p); save(); } finally { cycle = null; lastCycle = Date.now(); } })();
   await cycle;
   await worker.report();
@@ -262,7 +268,7 @@ async function rescan() {
   if (isRendering() || isPosting() || isControlling() || maintenanceBusy || cycle) return false;
   lastScan = Date.now();
   lastCycle = 0;
-  for (const p of profiles) p.accounts = [];
+  clearAccounts();
   const run = refresh();
   if (run) await run.catch(() => {});
   return true;
@@ -702,7 +708,7 @@ const server=http.createServer(async(req,res)=>{const url=new URL(req.url,"http:
   if(req.method==="GET"&&url.pathname==="/"){ res.writeHead(200,{"content-type":"text/html; charset=utf-8","cache-control":"no-store","content-security-policy":"default-src 'self'; script-src 'unsafe-inline'"}); return res.end(pageHtml()); }
   if(req.method==="POST"&&url.pathname==="/refresh"){ lastCycle = 0; const run = refresh(); if (run) await run; return send(res,200,profiles); }
   // Explicitly rescan every running window: useful after the user logs another Google account into it.
-  if(req.method==="POST"&&url.pathname==="/scan"){ lastCycle = 0; for (const p of profiles) { p.accounts = []; } const run = refresh(); if (run) await run; return send(res,200,profiles); }
+  if(req.method==="POST"&&url.pathname==="/scan"){ lastCycle = 0; clearAccounts(); const run = refresh(); if (run) await run; return send(res,200,profiles); }
   // Reads the TikTok account of every window now (e.g. right after signing in to TikTok in the VNC window).
   if(req.method==="POST"&&url.pathname==="/tiktok"){ if(isRendering()||isPosting()) return send(res,409,{code:"busy"}); await checkTikTok(); return send(res,200,profiles.map(p=>({id:p.id,tiktok:p.tiktok??null}))); }
   if(req.method==="GET"&&url.pathname==="/health"){ kick(); return send(res,200,{ok:true,profiles:profiles.map(p=>({id:p.id,status:p.status,credits:p.credits,account:p.account,accounts:p.accounts,tiktok:p.tiktok??null,lastSeen:p.lastSeen}))}); }

@@ -301,6 +301,29 @@ async function openProject(port, authUser, { create = true } = {}) {
 // Returns [{ authUser, account, credits, refresh, refreshKind }].
 // `balance`: reads the balance of the account the window shows now another way (the pilot), for pages that do
 // not show it to the panel reader.
+// Replaces a window's remembered accounts with the result of a scan, keeping the useful fields of accounts that are
+// still signed in (credits, refill time, problem/gate flags). A scan is run while the window is being moved from one
+// account to the next, so balances it reports can be incomplete; preserving the previous metadata keeps the pool of
+// many accounts usable instead of briefly forgetting every balance on every rescan.
+export function mergeScannedAccounts(previous, scanned) {
+  const before = new Map((Array.isArray(previous) ? previous : [])
+    .filter(account => account?.account)
+    .map(account => [String(account.account).toLowerCase(), account]));
+  return (Array.isArray(scanned) ? scanned : []).map(account => {
+    const kept = before.get(String(account?.account ?? '').toLowerCase()) ?? {};
+    const merged = {
+      ...kept,
+      ...account,
+      credits: Number.isFinite(account?.credits) ? account.credits : kept.credits ?? null,
+      refresh: account?.refresh ?? kept.refresh ?? null,
+      refreshKind: account?.refreshKind ?? kept.refreshKind ?? null,
+    };
+    if (account?.gate ?? kept.gate) merged.gate = account?.gate ?? kept.gate;
+    if (account?.problem ?? kept.problem) merged.problem = account?.problem ?? kept.problem;
+    return merged;
+  });
+}
+
 export async function discoverAccounts(port, { limit = 30, balance } = {}) {
   const first = (await flowTabs(port))[0];
   if (!first) return [];
