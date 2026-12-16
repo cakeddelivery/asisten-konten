@@ -85,12 +85,17 @@ test('from product and brief to a TikTok post at the chosen time, with nothing p
   const { RENDER_AHEAD_MS } = await import('../src/lib/render-ahead');
   assert.equal(claimConnectorJob(Date.parse(scheduledAt) - RENDER_AHEAD_MS - 3_600_000), undefined);
   assert.equal(claimConnectorJob(Date.parse(scheduledAt) - RENDER_AHEAD_MS + 3_600_000)?.id, job.id);
+  // That claim was made at a simulated past time, so its lease has run
+  // out; claiming again now (the render really starting) issues the
+  // lease the deliver presents.
+  const lease = claimConnectorJob(Date.now());
+  assert.equal(lease?.id, job.id);
   const { briefForDraft } = await import('../src/lib/connector-deliver');
   assert.equal(briefForDraft(draftId)?.product?.name, 'Kopi Susu Aren', 'the connector receives the product with the brief');
   const form = new FormData();
   for (const name of ['a.mp4', 'b.mp4']) { form.append('clip', clip(dir, name)); form.append('duration', '2'); }
   const { POST: deliver } = await import('../src/app/api/connector/deliver/route');
-  const delivered = await deliver(new Request(origin + '/api/connector/deliver', { method: 'POST', headers: { authorization: auth.authorization, 'x-asko-job': job.id }, body: form }));
+  const delivered = await deliver(new Request(origin + '/api/connector/deliver', { method: 'POST', headers: { authorization: auth.authorization, 'x-asko-job': job.id, 'x-asko-lease': lease!.leaseToken }, body: form }));
   assert.equal(delivered.status, 202, JSON.stringify(await delivered.clone().json()));
   assert.equal(getConnectorJob(job.id)?.state, 'done');
   const { listDirectJobs, runDirectWorker } = await import('../src/lib/tiktok-direct-queue');

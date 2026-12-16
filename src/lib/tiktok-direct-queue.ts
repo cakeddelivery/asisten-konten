@@ -263,7 +263,7 @@ export async function runDirectWorker(){
     }
     dbWork(db=>{
       const changed=db.prepare(`UPDATE direct_job SET state=? WHERE id=? AND state IN ('processing','sending')
-        OR (id=? AND state='review' AND NOT EXISTS (SELECT 1 FROM direct_job_error WHERE id=? AND code IN ('account_slot_revoked','tiktok_no_active_slot','tiktok_slot_revoked'))`)
+        OR (id=? AND state='review' AND NOT EXISTS (SELECT 1 FROM direct_job_error WHERE id=? AND code IN ('account_slot_revoked','tiktok_no_active_slot','tiktok_slot_revoked')))`)
         .run(state,pending.id,pending.id,pending.id).changes===1;
       if(!changed)return;
       if(code)db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(pending.id,safeFailCode(code,'publication_uncertain'),detail);

@@ -9,6 +9,7 @@ import { POST as deliver } from '../src/app/api/connector/deliver/route';
 import { GET as flowStatus } from '../src/app/api/flow/status/route';
 import { CONNECTOR_REPORT_FRESH_MS, readConnectorStatus } from '../src/lib/connector-jobs';
 import { createWorker, enterRender, exitRender, isRendering } from '../connector/connector-worker.mjs';
+import { seedWorkspaceRow } from './seed-workspace';
 
 // The worker talks to the real AsKO job routes, with fetch routed straight to the route handlers (no network).
 function server(t: { after: (fn: () => void) => void; mock: { method: (target: typeof globalThis, name: 'fetch', implementation: typeof fetch) => unknown } }) {
@@ -20,6 +21,12 @@ function server(t: { after: (fn: () => void) => void; mock: { method: (target: t
   const password = 'test-password-that-is-long-enough-1234';
   Object.assign(process.env, { ASKO_PRIVATE_ORIGIN: origin, ASKO_DB_PATH: join(dir, 'test.sqlite'),
     ASKO_STORAGE_KEY: '0'.repeat(64), ASKO_PRIVATE_PASSWORD: password });
+  // Production always has a workspace row before jobs exist; without one
+  // the queue guards fail closed (PR #59). Seed the drafts these tests
+  // render so claim validation sees a real brief.
+  seedWorkspaceRow(['77777777-7777-4777-8777-777777777777', '88888888-8888-4888-8888-888888888888',
+    '99999999-9999-4999-8999-999999999999', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb']);
   t.mock.method(globalThis, 'fetch', (async (input: URL | Request | string, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
     // The dashboard's status route first asks a connector on its own machine; in these tests there is none.
@@ -48,12 +55,12 @@ test('a job fails clearly when no renderer is configured, and nothing is uploade
 test('a rendered job reaches deliver, and a refusal from the server fails the job instead of stalling it', async t => {
   const { origin, password } = server(t);
   const worker = createWorker({ pickProfile: (credits: number) => (credits <= 50 ? { id: 'sesi-a', credits: 50 } : undefined) });
-  // The draft does not exist in this database, so the server must refuse the delivery.
+  // The clips are not a real video, so the server must refuse the delivery.
   worker.configure(origin, password, async () => [{ bytes: new Uint8Array([1, 2, 3]), duration: 4 }]);
   const jobId = createConnectorJob('88888888-8888-4888-8888-888888888888', 8, '720p', ['sesi-a']).id;
   const outcome = await worker.tick();
   assert.equal(outcome.outcome, 'error');
-  assert.equal(outcome.error, 'draft_not_found');
+  assert.equal(outcome.error, 'delivery_failed');
   assert.equal(getConnectorJob(jobId)?.state, 'failed', 'a refused job is not left claimed');
   assert.equal(worker.state.handled, 0);
 });
@@ -224,7 +231,7 @@ test('the product photo and the active background photo are saved for Flow befor
   const product = { id: productId, persona: 'SELLER', category: 'Fashion', name: 'Gamis Jasmine', knowledge: 'Gamis rayon premium.', target: '', shopId: '', weight: 1 };
   const { PUT } = await import('../src/app/dashboard/workspace-data/route');
   const stored = await PUT(new Request(origin + '/dashboard/workspace-data', { method: 'PUT', headers: { ...auth, origin, 'content-type': 'application/json' },
-    body: JSON.stringify({ version: 0, data: { profile: { name: 'Studio', persona: 'SELLER', category: 'Fashion', address: '', hours: '' }, products: [product],
+    body: JSON.stringify({ version: 1, data: { profile: { name: 'Studio', persona: 'SELLER', category: 'Fashion', address: '', hours: '' }, products: [product],
       drafts: [{ id: draftId, caption: 'Gamis baru #gamis', scheduledAt: new Date(Date.now() + 3_600_000).toISOString(), product,
         brief: { title: 'Gamis Jasmine', persona: 'SELLER', goal: 'Kenalkan', audience: 'Muslimah', tone: 'Santai', duration: '10', restrictions: '-', cadence: '-', cta: 'Keranjang kuning' } }] } }) }));
   assert.equal(stored.status, 200);

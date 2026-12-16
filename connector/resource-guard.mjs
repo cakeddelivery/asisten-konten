@@ -30,6 +30,7 @@ const num = (value, fallback, min, max, disabled) => {
   return Math.min(max, Math.max(min, parsed));
 };
 
+/** @param {Record<string, string | undefined>} [env] */
 export function resourceGuardConfig(env = process.env) {
   return {
     // ASKO_RESOURCE_GUARD=0/false/off/no turns the guard off entirely (the

@@ -10,7 +10,11 @@ function endlessServer(t: { mock: { method: (target: typeof globalThis, name: 'f
     const url = String(input);
     if (url.endsWith('/api/connector/deliver')) { calls.deliveries++; return Response.json({ id: 'post-' + calls.deliveries }); }
     const body = JSON.parse(String(init?.body ?? '{}'));
-    if (body.action === 'claim') { calls.claims++; return Response.json({ id: 'job-' + ++next, credits: 10, brief: {}, duration: 10 }); }
+    const job = () => ({ id: '00000000-0000-4000-8000-' + String(next).padStart(12, '0'),
+      draftId: '11111111-1111-4111-8111-111111111111', credits: 10, brief: {}, duration: 10,
+      resolution: '720p', leaseToken: 'lease-token-0123456789abcdef' });
+    if (body.action === 'claim') { calls.claims++; next++; return Response.json(job()); }
+    if (body.action === 'get_brief') return Response.json(job());
     return Response.json({ ok: true });
   }) as unknown as typeof fetch);
   return calls;

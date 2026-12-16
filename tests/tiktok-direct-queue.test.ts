@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import test from 'node:test';
 import {connectTikTok,tiktokConfig} from '../src/lib/tiktok';
 import {enqueueDirectJob,listDirectJobs,runDirectWorker} from '../src/lib/tiktok-direct-queue';
+import {seedWorkspaceRow} from './seed-workspace';
 
 test('scheduled Direct Post waits, claims once, and records TikTok completion',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'asko-direct-'));
@@ -13,6 +14,7 @@ test('scheduled Direct Post waits, claims once, and records TikTok completion',a
   Object.assign(process.env,{ASKO_PRIVATE_ORIGIN:origin,ASKO_DB_PATH:join(dir,'test.sqlite'),ASKO_STORAGE_KEY:'0'.repeat(64),
     TIKTOK_CLIENT_KEY:'key',TIKTOK_CLIENT_SECRET:'secret',TIKTOK_REDIRECT_URI:origin+'/api/integrations/tiktok/callback',
     TIKTOK_DIRECT_POST:'true'});
+  seedWorkspaceRow();
   let initialized=0, uploaded=0;
   t.mock.method(globalThis,'fetch',async (input:URL|string,options:RequestInit)=>{
     const url=String(input);

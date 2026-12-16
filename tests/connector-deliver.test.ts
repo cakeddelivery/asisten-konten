@@ -7,6 +7,7 @@ import test from 'node:test';
 import { POST as deliver } from '../src/app/api/connector/deliver/route';
 import { claimConnectorJob, createConnectorJob, getConnectorJob } from '../src/lib/connector-jobs';
 import { listDirectJobs } from '../src/lib/tiktok-direct-queue';
+import { seedWorkspaceRow } from './seed-workspace';
 
 // A real 2-second MP4 from ffmpeg, so the assembly (ffprobe + concat) is exercised, not mocked.
 // `-y` overwrites an existing file: without it ffmpeg exits with an error and a stale clip would be reused silently.
@@ -77,7 +78,7 @@ test('delivered clips are assembled and queued as a Direct Post for the draft, t
   assert.ok(creator.ok, 'directPostCreator failed: ' + JSON.stringify(creator));
 
   const { id: jobId } = createConnectorJob(draftId, 8, '720p', ['sesi-a']);
-  assert.equal(claimConnectorJob()?.id, jobId);
+  const lease = claimConnectorJob(); assert.equal(lease?.id, jobId);
 
   const request = () => {
     const form = new FormData();
@@ -85,7 +86,7 @@ test('delivered clips are assembled and queued as a Direct Post for the draft, t
     form.append('duration', '2');
     form.append('clip', clip(dir, 'b.mp4'));
     form.append('duration', '2');
-    return new Request(origin + '/api/connector/deliver', { method: 'POST', headers: { ...auth, 'x-asko-job': jobId }, body: form });
+    return new Request(origin + '/api/connector/deliver', { method: 'POST', headers: { ...auth, 'x-asko-job': jobId, 'x-asko-lease': lease!.leaseToken }, body: form });
   };
   const response = await deliver(request());
   const body = await response.json() as { code?: string; id?: string; duration?: number };
@@ -98,9 +99,10 @@ test('delivered clips are assembled and queued as a Direct Post for the draft, t
   assert.equal(queued.state, 'scheduled');
   assert.equal(queued.has_media, 1);
 
-  // Delivering the same job again must not publish twice.
+  // Delivering the same job again (same lease owner resending a paid
+  // video) is idempotent and must not publish twice.
   const again = await deliver(request());
-  assert.equal(again.status, 409);
+  assert.equal(again.status, 202);
   assert.equal(getConnectorJob(jobId)?.state, 'done');
   assert.equal(listDirectJobs().length, 1, 'exactly one post is queued');
 });
@@ -109,13 +111,14 @@ test('a job whose draft is missing or unscheduled is refused and never reaches T
   const { dir, origin, auth } = setup(t);
   let calls = 0;
   t.mock.method(globalThis, 'fetch', async (input: URL | string) => { calls++; throw new Error('must not call TikTok: ' + String(input)); });
+  seedWorkspaceRow();
   const { id: jobId } = createConnectorJob('55555555-5555-4555-8555-555555555555', 8, '720p', ['sesi-a']);
-  assert.equal(claimConnectorJob()?.id, jobId);
+  const lease = claimConnectorJob(); assert.equal(lease?.id, jobId);
   const form = new FormData();
   form.append('clip', clip(dir, 'c.mp4'));
   form.append('duration', '2');
   const response = await deliver(new Request(origin + '/api/connector/deliver', { method: 'POST',
-    headers: { ...auth, 'x-asko-job': jobId }, body: form }));
+    headers: { ...auth, 'x-asko-job': jobId, 'x-asko-lease': lease!.leaseToken }, body: form }));
   assert.equal(response.status, 404, 'the draft does not exist');
   assert.equal(calls, 0, 'TikTok is never contacted for an unknown draft');
   assert.notEqual(getConnectorJob(jobId)?.state, 'done');
@@ -127,7 +130,7 @@ test('delivering requires multipart, a known job id, and the owner password', as
   let calls = 0;
   t.mock.method(globalThis, 'fetch', async (input: URL | string) => { calls++; throw new Error(String(input)); });
   const { id: jobId } = createConnectorJob('66666666-6666-4666-8666-666666666666', 8, '720p', ['sesi-a']);
-  assert.equal(claimConnectorJob()?.id, jobId);
+  const lease = claimConnectorJob(); assert.equal(lease?.id, jobId);
   const form = new FormData();
   form.append('clip', new File(['x'], 'x.mp4', { type: 'video/mp4' }));
   form.append('duration', '2');
@@ -144,8 +147,9 @@ test('delivering requires multipart, a known job id, and the owner password', as
 test('the credit charge is stored exactly as Flow reported it, and survives a refused delivery', async t => {
   const { origin, auth } = setup(t);
   t.mock.method(globalThis, 'fetch', async (input: URL | string) => { throw new Error('must not reach TikTok: ' + String(input)); });
+  seedWorkspaceRow();
   const { id: jobId } = createConnectorJob('77777777-7777-4777-8777-777777777777', 10, '720p', ['sesi-a']);
-  assert.equal(claimConnectorJob()?.id, jobId);
+  const lease = claimConnectorJob(); assert.equal(lease?.id, jobId);
   // 34 is deliberately not what the clip would cost by formula: the server must never recompute the charge.
   const billing = { charged: 34, estimated: 30, balanceBefore: 50, balanceAfter: 16,
     scenes: [{ scene: 1, seconds: 10, estimated: 30, charged: 34 }] };
@@ -154,7 +158,7 @@ test('the credit charge is stored exactly as Flow reported it, and survives a re
   form.append('duration', '10');
   form.append('billing', JSON.stringify(billing));
   const response = await deliver(new Request(origin + '/api/connector/deliver', { method: 'POST',
-    headers: { ...auth, 'x-asko-job': jobId }, body: form }));
+    headers: { ...auth, 'x-asko-job': jobId, 'x-asko-lease': lease!.leaseToken }, body: form }));
   assert.ok([404, 422].includes(response.status), 'the delivery itself is refused, got ' + response.status);
   // The credits were spent the moment the video rendered, so the charge is on record whatever happens next.
   const job = getConnectorJob(jobId);
@@ -197,15 +201,16 @@ test('the voice on the account profile reaches the render: a male profile render
 
 test('a malformed billing note never fails a delivery whose video is already paid for', async t => {
   const { origin, auth } = setup(t);
+  seedWorkspaceRow();
   const { id: jobId } = createConnectorJob('88888888-8888-4888-8888-888888888888', 10, '720p', ['sesi-a']);
-  assert.equal(claimConnectorJob()?.id, jobId);
+  const lease = claimConnectorJob(); assert.equal(lease?.id, jobId);
   for (const bad of ['{not json', '[1,2,3]', 'x'.repeat(30_000), 'null']) {
     const form = new FormData();
     form.append('clip', new File(['not a video'], 'x.mp4', { type: 'video/mp4' }));
     form.append('duration', '10');
     form.append('billing', bad);
     const response = await deliver(new Request(origin + '/api/connector/deliver', { method: 'POST',
-      headers: { ...auth, 'x-asko-job': jobId }, body: form }));
+      headers: { ...auth, 'x-asko-job': jobId, 'x-asko-lease': lease!.leaseToken }, body: form }));
     // Refused for the clip (no stored draft), never with a 500 caused by the billing note.
     assert.ok([404, 422].includes(response.status), 'billing "' + bad.slice(0, 12) + '" -> ' + response.status);
   }
@@ -218,21 +223,22 @@ test('the visual check route only judges a culinary review and never blocks anot
   const { POST: qc } = await import('../src/app/api/connector/qc/route');
   const draftId = '45454545-4545-4545-8545-454545454545';
   assert.equal(await storeDraft(origin, auth, draftId), 200);
+  let leaseToken = '';
   const ask = (jobId: string, files: File[]) => {
     const form = new FormData();
     files.forEach((file, index) => { form.append('clip', file); form.append('index', String(index)); });
-    return qc(new Request(origin + '/api/connector/qc', { method: 'POST', headers: { ...auth, 'x-asko-job': jobId }, body: form }));
+    return qc(new Request(origin + '/api/connector/qc', { method: 'POST', headers: { ...auth, 'x-asko-job': jobId, 'x-asko-lease': leaseToken }, body: form }));
   };
   const file = clip(dir, 'qc.mp4');
   assert.equal((await ask('00000000-0000-4000-8000-000000000000', [file])).status, 404, 'an unknown job');
   const job = createConnectorJob(draftId, 10, '720p', ['sesi-a']);
   assert.equal((await ask(job.id, [file])).status, 409, 'a job that is not being rendered');
-  claimConnectorJob();
+  leaseToken = claimConnectorJob()!.leaseToken;
   const response = await ask(job.id, [file]);
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { checked: false, reason: 'no_product_photo' }, 'an ordinary video without a product photo is not judged');
   const bad = new FormData(); bad.append('clip', file); bad.append('index', '12');
-  assert.equal((await qc(new Request(origin + '/api/connector/qc', { method: 'POST', headers: { ...auth, 'x-asko-job': job.id }, body: bad }))).status, 422);
+  assert.equal((await qc(new Request(origin + '/api/connector/qc', { method: 'POST', headers: { ...auth, 'x-asko-job': job.id, 'x-asko-lease': leaseToken }, body: bad }))).status, 422);
 });
 
 test('a product video whose product differs from its photo after the retake is held for the owner, never scheduled', async t => {
@@ -257,30 +263,30 @@ test('a product video whose product differs from its photo after the retake is h
   assert.equal(briefForDraft(draftId)?.product?.photo, true, 'the connector is told to fetch the product photo');
 
   const { id: jobId } = createConnectorJob(draftId, 10, '720p', ['sesi-a']);
-  assert.equal(claimConnectorJob()?.id, jobId);
+  const lease = claimConnectorJob(); assert.equal(lease?.id, jobId);
   const { GET: productPhoto } = await import('../src/app/api/connector/product-photo/route');
-  const photo = await productPhoto(new Request(origin + '/api/connector/product-photo?id=' + jobId, { headers: auth }));
+  const photo = await productPhoto(new Request(origin + '/api/connector/product-photo?id=' + jobId, { headers: { ...auth, 'x-asko-lease': lease!.leaseToken } }));
   assert.equal(photo.status, 200);
   assert.equal(photo.headers.get('content-type'), 'image/png');
   // No active background yet: the connector is not told to fetch one, and asking for it finds nothing.
   assert.equal(briefForDraft(draftId)?.background, undefined);
-  assert.equal((await productPhoto(new Request(origin + '/api/connector/product-photo?kind=background&id=' + jobId, { headers: auth }))).status, 404);
+  assert.equal((await productPhoto(new Request(origin + '/api/connector/product-photo?kind=background&id=' + jobId, { headers: { ...auth, 'x-asko-lease': lease!.leaseToken } }))).status, 404);
   // The profile's background (Background konten; the first one is active straight away) is Flow's place reference.
   const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
   assert.ok('id' in addMedia('admin', { kind: 'background', profile: 'main', look: 'Ruang tamu minimalis, dinding krem, tanaman hijau', image: jpeg }));
   assert.equal(briefForDraft(draftId)?.background, true, 'the connector is told to fetch the background photo');
-  const place = await productPhoto(new Request(origin + '/api/connector/product-photo?kind=background&id=' + jobId, { headers: auth }));
+  const place = await productPhoto(new Request(origin + '/api/connector/product-photo?kind=background&id=' + jobId, { headers: { ...auth, 'x-asko-lease': lease!.leaseToken } }));
   assert.equal(place.status, 200);
   assert.equal(place.headers.get('content-type'), 'image/jpeg');
   assert.deepEqual(Buffer.from(await place.arrayBuffer()), jpeg, 'the background photo, not the product photo');
   // The active character (Karakter) has a photo: Flow's reference of the presenter's face.
   assert.equal(briefForDraft(draftId)?.characterPhoto, undefined);
-  assert.equal((await productPhoto(new Request(origin + '/api/connector/product-photo?kind=character&id=' + jobId, { headers: auth }))).status, 404);
+  assert.equal((await productPhoto(new Request(origin + '/api/connector/product-photo?kind=character&id=' + jobId, { headers: { ...auth, 'x-asko-lease': lease!.leaseToken } }))).status, 404);
   const { addCharacter } = await import('../src/lib/characters');
   const face = Buffer.concat([jpeg, Buffer.from([7, 7, 7])]);
   assert.ok('id' in addCharacter('admin', { name: 'Rani', gender: 'female', look: 'Hijab hitam, kulit sawo matang, senyum ramah', source: 'upload', image: face, profile: 'main' }));
   assert.equal(briefForDraft(draftId)?.characterPhoto, true, 'the connector is told to fetch the character photo');
-  const person = await productPhoto(new Request(origin + '/api/connector/product-photo?kind=character&id=' + jobId, { headers: auth }));
+  const person = await productPhoto(new Request(origin + '/api/connector/product-photo?kind=character&id=' + jobId, { headers: { ...auth, 'x-asko-lease': lease!.leaseToken } }));
   assert.equal(person.status, 200);
   assert.deepEqual(Buffer.from(await person.arrayBuffer()), face, 'the character photo');
 
@@ -295,7 +301,7 @@ test('a product video whose product differs from its photo after the retake is h
   const form = new FormData();
   form.append('clip', clip(dir, 'q.mp4')); form.append('duration', '2');
   form.append('qc', JSON.stringify({ checked: true, failed: [{ index: 0, problems: ['warna maroon, bukan ungu'] }], retaken: [0] }));
-  const response = await deliver(new Request(origin + '/api/connector/deliver', { method: 'POST', headers: { ...auth, 'x-asko-job': jobId }, body: form }));
+  const response = await deliver(new Request(origin + '/api/connector/deliver', { method: 'POST', headers: { ...auth, 'x-asko-job': jobId, 'x-asko-lease': lease!.leaseToken }, body: form }));
   const body = await response.json() as { id?: string; held?: boolean };
   assert.equal(response.status, 202, JSON.stringify({ body, unexpected }));
   assert.equal(body.held, true);

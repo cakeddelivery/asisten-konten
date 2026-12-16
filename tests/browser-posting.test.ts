@@ -9,9 +9,21 @@ import { createWorker } from '../connector/connector-worker.mjs';
 import { browserAccountId, listBrowserAccounts, recordBrowserAccounts } from '../src/lib/browser-tiktok';
 import { activeTikTokAccountId, listTikTokAccounts, tiktokAccountId, tiktokAccountIds, tiktokStatus } from '../src/lib/tiktok';
 import {
-  BROWSER_POST_ATTEMPTS, BROWSER_POST_GAP_MS, BROWSER_POST_LEASE_MS, SCHEDULE_MAX_LEAD_MS, SCHEDULE_MIN_LEAD_MS, claimBrowserPost, directDraftVideo, enqueueDirectJob, finishBrowserPost, listDirectJobs, reschedulePost, retryBrowserPost, unpostedDraftIds,
+  BROWSER_POST_ATTEMPTS, BROWSER_POST_GAP_MS, BROWSER_POST_LEASE_MS, SCHEDULE_MAX_LEAD_MS, SCHEDULE_MIN_LEAD_MS, claimBrowserPost as claimRaw, directDraftVideo, enqueueDirectJob, finishBrowserPost as finishRaw, listDirectJobs, reschedulePost, retryBrowserPost, unpostedDraftIds,
 } from '../src/lib/tiktok-direct-queue';
 
+import { seedWorkspaceRow } from './seed-workspace';
+// Lease tokens issued by claims in this file, presented on finish like
+// the real connector does (PR #59 lease ownership).
+const leases = new Map<string, string>();
+function claimBrowserPost(accounts: string[], now?: number) {
+  const claimed = claimRaw(accounts, now);
+  if (claimed) leases.set(claimed.id, claimed.leaseToken);
+  return claimed;
+}
+function finishBrowserPost(id: string, result: Parameters<typeof finishRaw>[1], now?: number) {
+  return finishRaw(id, result, now, leases.get(id) ?? null);
+}
 const VIDEO = Buffer.from('00000020ftypisom' + 'x'.repeat(64));
 const DRAFT = '11111111-1111-4111-8111-111111111111';
 
@@ -24,6 +36,7 @@ function env(t: { after: (fn: () => void) => void }) {
   Object.assign(process.env, { ASKO_PRIVATE_ORIGIN: 'https://asko.example', ASKO_DB_PATH: join(dir, 'test.sqlite'), ASKO_STORAGE_KEY: '0'.repeat(64),
     ASKO_PRIVATE_PASSWORD: password });
   delete process.env.TIKTOK_CLIENT_KEY;
+  seedWorkspaceRow([DRAFT]);
   return { password };
 }
 const stateOf = (id: string) => (listDirectJobs() as { id: string; state: string; error_code: string | null }[]).find(item => item.id === id);

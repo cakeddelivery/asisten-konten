@@ -11,7 +11,7 @@ export async function GET(request: Request) {
   if (!connectorAuthorized(request.headers)) return denied(401);
   const id = new URL(request.url).searchParams.get('id') ?? '';
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) return Response.json({ code: 'invalid_job' }, { status: 400, headers: privateHeaders });
-  const draftId = browserPostDraftId(id);
+  const draftId = browserPostDraftId(id, request.headers.get('x-asko-lease'));
   if (!draftId) return Response.json({ code: 'not_found' }, { status: 404, headers: privateHeaders });
   const plan = await browserPostPlan(draftId);
   const photo = coverPhoto(plan.coverProductId);

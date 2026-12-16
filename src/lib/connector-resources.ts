@@ -383,6 +383,9 @@ export const KNOWN_FAIL_CODES = new Set([
   'used_account_rejected',
   // Posting / direct
   'browser_post_failed', 'browser_post_interrupted', 'browser_step_failed',
+  // TikTok Studio step failures from connector/tiktok-poster.mjs
+  // (PostError "ui_changed_" + step): the step name is the diagnosis.
+  'ui_changed_add_link', 'ui_changed_ai_label', 'ui_changed_caption', 'ui_changed_confirm', 'ui_changed_open', 'ui_changed_post', 'ui_changed_privacy', 'ui_changed_privacy_option', 'ui_changed_processing', 'ui_changed_product_add', 'ui_changed_product_next', 'ui_changed_product_pick', 'ui_changed_product_search', 'ui_changed_product_verify', 'ui_changed_schedule_button', 'ui_changed_upload',
   'caption_not_set', 'schedule_unavailable', 'publication_uncertain',
   'post_status_unknown', 'shop_post_failed', 'cart_unavailable',
   'shop_creator_disconnected', 'tiktok_login_required',
