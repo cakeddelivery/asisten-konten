@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import {
-  activateSlot, addSlot, normalizeSlots, removeSlot, slotLimit,
+  activateSlot, addSlot, applyRetention, normalizeSlots, removeSlot, slotLimit,
   type AccountSlot, type AccountSlotPlatform, type PlanId, type SlotResult,
 } from './account-slots';
 import { normalizeConnectorResources, resourceSummary, type ConnectorResources } from './connector-resources';
@@ -48,7 +48,7 @@ export type SlotStatusView = AccountSlot & {
 const text = (value: unknown) => typeof value === 'string' && value ? value : undefined;
 const num = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : null;
 
-type LiveFlow = { machine: string; profileRef: string; account: string; credits: number | null; fresh: boolean; problem?: string; activeInWindow: boolean };
+type LiveFlow = { machine: string; profileRef: string; account: string; credits: number | null; fresh: boolean; problem?: string; profileStatus?: string; activeInWindow: boolean };
 
 export function liveFlowAccounts(reports: readonly ConnectorMachineReport[]): LiveFlow[] {
   return reports.flatMap(report => (report.profiles ?? []).flatMap(profile => {
@@ -63,6 +63,7 @@ export function liveFlowAccounts(reports: readonly ConnectorMachineReport[]): Li
         machine: report.machine, profileRef, account: account.toLowerCase(),
         credits: num(item.credits), fresh: report.fresh,
         problem: text(item.gate) ?? text(item.problem),
+        profileStatus: text(profile.status),
         activeInWindow: account === text(profile.account),
       }];
     });
@@ -209,25 +210,96 @@ export function patchSlot(
     updatedAt: now,
   } : slot);
   if (input.active === true) return activateSlot(current, input.id, now, planId, input.retainSlotIds);
+  if (input.retainSlotIds !== undefined) {
+    // An explicit retention choice without activation is honoured as-is
+    // (validated and stamped), never silently dropped.
+    if (!planId || !input.retainSlotIds.includes(input.id)) {
+      return { ok: false, code: 'slot_limit_downgrade' };
+    }
+    const applied = applyRetention(current, target.platform, input.retainSlotIds, planId);
+    if (!applied.ok) return applied;
+    current = applied.slots;
+  }
   return { ok: true, slots: normalizeSlots(current) };
 }
 
+export type VerifiedBind = { accountRef: string; machine?: string; profileRef?: string; handle?: string };
+export type BindResolution =
+  | { ok: true; bind: VerifiedBind }
+  | { ok: false; code: 'bind_not_detected' | 'bind_platform_mismatch' | 'bind_ambiguous' | 'bind_not_ready' };
+
 /**
- * Binds a slot to a detected account. The caller (API route) must already
- * have verified the account/machine/profile tuple against fresh server-side
- * reports; this function only enforces slot invariants.
+ * Verifies a requested bind against fresh server-side detection for the
+ * slot's own platform only. A Flow slot can never bind a TikTok account or
+ * vice versa; an account detected on several machines/profiles is ambiguous
+ * until the request names the exact machine+profileRef (never first-match);
+ * stale reports, dead/unknown connector profiles, and accounts with a
+ * gate/problem are refused. Client-supplied handle/machine/profileRef are
+ * only selectors: stored values always come from the server report, and no
+ * cookie/session value is accepted anywhere in this flow.
+ */
+export function resolveBind(
+  platform: AccountSlotPlatform,
+  bind: { accountRef: string; machine?: string; profileRef?: string; handle?: string },
+  reports: readonly ConnectorMachineReport[],
+  tiktokAccounts: readonly TikTokAccountStatus[],
+): BindResolution {
+  const live = liveFlowAccounts(reports);
+  const flowMatches = live.filter(item => item.account === bind.accountRef.toLowerCase());
+  const tiktokMatch = tiktokAccounts.find(item => item.openId === bind.accountRef);
+  if (platform === 'flow') {
+    if (flowMatches.length === 0) {
+      return { ok: false, code: tiktokMatch ? 'bind_platform_mismatch' : 'bind_not_detected' };
+    }
+    const selected = flowMatches.filter(item =>
+      (!bind.machine || item.machine === bind.machine) &&
+      (!bind.profileRef || item.profileRef === bind.profileRef));
+    if (selected.length === 0) return { ok: false, code: 'bind_not_detected' };
+    const tuples = [...new Map(selected.map(item =>
+      [`${item.machine}\u0000${item.profileRef}`, item])).values()];
+    if (tuples.length > 1) return { ok: false, code: 'bind_ambiguous' };
+    const match = tuples[0];
+    if (!match.fresh || !match.machine || !match.profileRef) {
+      return { ok: false, code: 'bind_not_ready' };
+    }
+    if (match.problem || (match.profileStatus && match.profileStatus !== 'READY')) {
+      return { ok: false, code: 'bind_not_ready' };
+    }
+    return { ok: true, bind: { accountRef: match.account, machine: match.machine, profileRef: match.profileRef } };
+  }
+  // TikTok slot: machine/profileRef selectors belong to Flow detection.
+  if (bind.machine || bind.profileRef) return { ok: false, code: 'bind_platform_mismatch' };
+  if (!tiktokMatch) {
+    return { ok: false, code: flowMatches.length > 0 ? 'bind_platform_mismatch' : 'bind_not_detected' };
+  }
+  if (tiktokMatch.status !== 'connected') return { ok: false, code: 'bind_not_ready' };
+  return {
+    ok: true,
+    bind: {
+      accountRef: tiktokMatch.openId,
+      handle: tiktokMatch.username ? `@${tiktokMatch.username.replace(/^@/, '')}` : undefined,
+    },
+  };
+}
+
+/**
+ * Binds an empty slot to a detected account. The caller (API route) must
+ * already have verified the account/machine/profile tuple against fresh
+ * server-side reports (resolveBind); this function enforces slot invariants:
+ * no silent re-bind of an occupied slot, and no duplicate account on the
+ * platform in any business profile.
  */
 export function bindSlot(
   slots: readonly AccountSlot[],
   id: string,
-  bind: { accountRef: string; machine?: string; profileRef?: string; handle?: string },
+  bind: VerifiedBind,
   now = new Date().toISOString(),
-): SlotResult {
+): SlotResult | { ok: false; code: 'slot_already_bound' } {
   const current = normalizeSlots(slots);
   const target = current.find(slot => slot.id === id);
   if (!target) return { ok: false, code: 'slot_not_found' };
+  if (target.accountRef) return { ok: false, code: 'slot_already_bound' };
   if (current.some(slot => slot.id !== id && slot.platform === target.platform &&
-    slot.businessProfileId === target.businessProfileId &&
     slot.accountRef?.toLowerCase() === bind.accountRef.toLowerCase())) {
     return { ok: false, code: 'duplicate_account' };
   }
@@ -236,9 +308,13 @@ export function bindSlot(
     slots: current.map(slot => slot.id === id ? {
       ...slot,
       accountRef: target.platform === 'flow' ? bind.accountRef.toLowerCase() : bind.accountRef,
-      machine: bind.machine ?? slot.machine,
-      profileRef: bind.profileRef ?? slot.profileRef,
-      handle: bind.handle ?? slot.handle,
+      // Only server-verified tuple values are stored; anything the empty
+      // slot carried before (machine/profile/handle/credits) is cleared.
+      machine: bind.machine,
+      profileRef: bind.profileRef,
+      handle: bind.handle,
+      credits: undefined,
+      creditsReadAt: undefined,
       lastErrorCode: undefined,
       updatedAt: now,
     } : slot),

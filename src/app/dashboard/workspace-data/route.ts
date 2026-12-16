@@ -4,6 +4,8 @@ import { effectivePlan, planFor } from '@/lib/accounts';
 import { database, readPayload, readRow, shared, startingWorkspace, writePayload } from '@/lib/workspace-store';
 import { workspaceSchema } from '@/lib/workspace-data';
 import { mergeView, viewOf } from '@/lib/profiles';
+import { guardWorkspaceSlotFields } from '@/lib/account-slots';
+import { accountSlotMode } from '@/lib/account-slot-queue';
 
 const maxBytes = 1_500_000;
 const envelope = z.strictObject({version:z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER-1), data:workspaceSchema});
@@ -64,7 +66,27 @@ export async function PUT(request: Request) {
       const stored = row ? readPayload(row.payload) : undefined;
       // A save from a tab still showing another profile would mix that profile's content into this one.
       if (stored && row!.version === version && view.activeProfileId && view.activeProfileId !== viewOf(stored).activeProfileId) return reply({code:'profile_changed'},409);
-      const merged = workspaceSchema.safeParse(mergeView(stored, view));
+      // Slot metadata, revocation tombstones, and the plan are server-owned:
+      // whatever the client sent for them is ignored and replaced from the
+      // stored workspace / account record, so this whole-workspace save can
+      // never bypass the slot flag gate, bind verification, plan limits or
+      // retention, or forge accountRef/machine/profileRef/credits. Slot
+      // changes go through the gated account-slots API only. Ignoring (not
+      // rejecting) keeps an ordinary dashboard save from a stale tab working.
+      const guarded = guardWorkspaceSlotFields(stored, mergeView(stored, view), effectivePlan(account), {
+        preserveLegacyFlowAccounts: accountSlotMode() !== 'off',
+      });
+      // First save has no stored profile to preserve a TikTok link from, so a
+      // client-seeded tiktokAccountId (which read migration would present as
+      // an active TikTok slot) is dropped; linking happens server-side only.
+      if (!stored && guarded.profiles) {
+        guarded.profiles = guarded.profiles.map(profile => {
+          const copy = {...profile};
+          delete copy.tiktokAccountId;
+          return copy;
+        });
+      }
+      const merged = workspaceSchema.safeParse(guarded);
       if (!merged.success) return reply(null,422);
       const data = merged.data;
       // The plan's video quota (all profiles together): a workspace may keep what it already has, but not grow past it.

@@ -31,6 +31,12 @@ export const accountSlotSchema = z.strictObject({
   // more slots than the current plan allows. The user chooses which slots
   // stay usable; non-retained slots are shown but cannot be activated.
   planRetained: z.boolean().optional(),
+  // The plan/limit the retention choice was made under. A choice stamped for
+  // another plan (or another limit) is stale after a further downgrade and
+  // must not be honoured: the user chooses again explicitly. Absent on slots
+  // saved before stamping existed, which also counts as no valid choice.
+  planRetainedPlan: z.enum(plans.map(plan => plan.id) as [PlanId, ...PlanId[]]).optional(),
+  planRetainedLimit: z.number().int().min(0).max(500).optional(),
   credits: z.number().int().min(0).max(1_000_000).optional(),
   creditsReadAt: z.iso.datetime().optional(),
   resetAt: z.iso.datetime().optional(),
@@ -43,6 +49,7 @@ export const accountSlotSchema = z.strictObject({
 export type AccountSlot = z.infer<typeof accountSlotSchema>;
 
 export type LegacySlotSource = {
+  plan?: PlanId;
   accountSlots?: AccountSlot[];
   accountSlotTombstones?: string[];
   activeProfileId?: string;
@@ -79,16 +86,70 @@ const groupKey = (slot: Pick<AccountSlot, 'platform' | 'businessProfileId'>) =>
   `${slot.platform}:${slot.businessProfileId}`;
 
 /**
+ * Whether a slot's retention choice is valid for the plan in force now.
+ * The choice is stamped with the plan and limit it was made under; after a
+ * further plan change (staged downgrade, or a limit change) the old stamp
+ * no longer matches and the choice is void until the user picks again.
+ * Callers that gate rendering/activation on retention must use this, not
+ * the bare planRetained flag.
+ */
+export function retentionValid(
+  slot: Pick<AccountSlot, 'platform' | 'planRetained' | 'planRetainedPlan' | 'planRetainedLimit'>,
+  planId: PlanId | undefined,
+): boolean {
+  if (!planId || slot.planRetained !== true) return false;
+  return slot.planRetainedPlan === planId &&
+    slot.planRetainedLimit === slotLimit(planId, slot.platform);
+}
+
+/**
+ * Copies with stale retention choices cleared for the plan in force: when a
+ * platform holds more slots than the plan allows and the retained set was
+ * not chosen under exactly this plan/limit (or retains more than the limit),
+ * every choice for that platform is void. Within the limit retention is
+ * irrelevant and left untouched. This makes the bare planRetained flag safe
+ * for existing readers (queue constraint) once slots pass through here.
+ */
+export function withValidRetention(
+  slots: readonly AccountSlot[],
+  planId: PlanId | undefined,
+): AccountSlot[] {
+  if (!planId) return [...slots];
+  return accountSlotPlatforms.reduce<AccountSlot[]>((current, platform) => {
+    const platformSlots = current.filter(slot => slot.platform === platform);
+    const limit = slotLimit(planId, platform);
+    if (platformSlots.length <= limit) return current;
+    const retained = platformSlots.filter(slot => retentionValid(slot, planId));
+    if (retained.length > 0 && retained.length <= limit &&
+      platformSlots.every(slot => slot.planRetained === undefined || slot.planRetainedPlan === planId)) {
+      return current;
+    }
+    return current.map(slot => slot.platform === platform
+      ? { ...slot, planRetained: undefined, planRetainedPlan: undefined, planRetainedLimit: undefined }
+      : slot);
+  }, [...slots]);
+}
+
+/**
  * Returns copies with the invariants every caller may rely on: allowFallback
  * defaults to false, TikTok never falls back, and at most one slot is active
  * per platform per business profile (the first active slot wins).
  */
 export function normalizeSlots(slots: readonly AccountSlot[] = []): AccountSlot[] {
   const activeSeen = new Set<string>();
+  const activeAccounts = new Set<string>();
   return slots.map(slot => {
     const key = groupKey(slot);
-    const active = slot.active && !activeSeen.has(key);
-    if (active) activeSeen.add(key);
+    // The same detected account may not be active in two business profiles
+    // at once: without an explicit product decision the first active slot
+    // wins and later duplicates are shown inactive, never silently active.
+    const accountKey = slot.accountRef ? `${slot.platform}:${slot.accountRef.toLowerCase()}` : undefined;
+    const active = slot.active && !activeSeen.has(key) &&
+      !(accountKey && activeAccounts.has(accountKey));
+    if (active) {
+      activeSeen.add(key);
+      if (accountKey) activeAccounts.add(accountKey);
+    }
     return {
       ...slot,
       active,
@@ -103,8 +164,7 @@ const truncate = (value: string, max = 80) => value.length > max ? value.slice(0
 // slot-id schema rightly refuses (@, ., +), so the id is a hash of the legacy
 // identity, never the identity itself. Two FNV-1a passes keep collisions
 // negligible for a workspace-sized list while staying dependency-free.
-export function legacySlotId(platform: AccountSlotPlatform, identity: string): string {
-  const input = `${platform}:${identity.toLowerCase()}`;
+function hashIdentity(input: string): string {
   const hash = (seed: number) => {
     let value = seed >>> 0;
     for (let i = 0; i < input.length; i++) {
@@ -113,7 +173,49 @@ export function legacySlotId(platform: AccountSlotPlatform, identity: string): s
     }
     return value.toString(16).padStart(8, '0');
   };
-  return `${platform}-legacy-${hash(0x811c9dc5)}${hash(0x1000193)}`;
+  return `${hash(0x811c9dc5)}${hash(0x1000193)}`;
+}
+
+export function legacySlotId(platform: AccountSlotPlatform, identity: string): string {
+  return `${platform}-legacy-${hashIdentity(`${platform}:${identity.toLowerCase()}`)}`;
+}
+
+/**
+ * Tombstone for a revoked account identity, independent of the slot id it
+ * happened to have. Flow legacy slots are presented under whichever business
+ * profile is active, so the Flow tombstone keys on platform+accountRef only;
+ * TikTok legacy slots are per business profile, so theirs keys on
+ * platform+businessProfileId+accountRef. Hashed because tombstones must stay
+ * schema-safe (no @/. from an email) and must never carry a session value.
+ */
+export function revokedAccountTombstone(
+  platform: AccountSlotPlatform,
+  businessProfileId: string,
+  accountRef: string,
+): string {
+  const identity = platform === 'flow'
+    ? `flow:${accountRef.toLowerCase()}`
+    : `tiktok:${businessProfileId}:${accountRef.toLowerCase()}`;
+  return `revoked:${platform}:${hashIdentity(identity)}`;
+}
+
+/**
+ * Every tombstone removing this slot must record, so the account cannot
+ * resurrect as a legacy slot afterwards: the slot's own id, the legacy id
+ * its account would be presented under, and the identity tombstone. This
+ * applies to bound slots too, not only slots that started life as legacy.
+ */
+export function slotTombstonesFor(
+  slot: Pick<AccountSlot, 'id' | 'platform' | 'businessProfileId' | 'accountRef'>,
+): string[] {
+  const tombstones = [slot.id];
+  if (slot.accountRef) {
+    tombstones.push(slot.platform === 'flow'
+      ? legacySlotId('flow', slot.accountRef)
+      : legacySlotId('tiktok', `${slot.businessProfileId}:${slot.accountRef}`));
+    tombstones.push(revokedAccountTombstone(slot.platform, slot.businessProfileId, slot.accountRef));
+  }
+  return [...new Set(tombstones)];
 }
 
 function legacyFlowSlots(data: LegacySlotSource, businessProfileId: string): AccountSlot[] {
@@ -169,25 +271,41 @@ function legacyTikTokSlots(data: LegacySlotSource): AccountSlot[] {
  * is recorded in accountSlotTombstones, so it never resurrects, and an
  * intentionally empty stored list ([]) stays empty for tombstoned legacy.
  */
-export function slotsOf(data: LegacySlotSource): AccountSlot[] {
+export function slotsOf(data: LegacySlotSource, planId: PlanId | undefined = data.plan): AccountSlot[] {
   const businessProfileId = data.profiles?.some(profile => profile.id === data.activeProfileId)
     ? data.activeProfileId!
     : data.profiles?.[0]?.id ?? 'main';
   const tombstones = new Set(data.accountSlotTombstones ?? []);
+  const stored = normalizeSlots(data.accountSlots ?? []);
+  // A legacy account the user revoked stays revoked even when it was bound
+  // into a regular slot first: tombstones key on the account identity
+  // (platform, profile for TikTok, accountRef), not only on the legacy id.
+  // An explicit later re-bind creates a stored slot, which is not filtered
+  // here, so re-binding remains possible as a deliberate act.
   const legacy = [
     ...legacyFlowSlots(data, businessProfileId),
     ...legacyTikTokSlots(data),
-  ].filter(slot => !tombstones.has(slot.id));
-  const stored = normalizeSlots(data.accountSlots ?? []);
+  ].filter(slot => !tombstones.has(slot.id) &&
+    !(slot.accountRef && tombstones.has(
+      revokedAccountTombstone(slot.platform, slot.businessProfileId, slot.accountRef))));
+  // A newly appearing legacy account never becomes active over the user's
+  // stored choice: legacy slots start active only on first migration, when
+  // no stored slot exists yet for that platform/profile group. If the user
+  // deactivated every stored slot, a rescan must not switch one back on.
+  const storedGroups = new Set(stored.map(groupKey));
+  const legacyAdjusted = legacy.map(slot =>
+    storedGroups.has(groupKey(slot)) ? { ...slot, active: false } : slot);
+  // The same account represented by a stored slot in another business
+  // profile is not duplicated as a legacy slot here.
   const represented = new Set(stored.flatMap(slot => [
     `id:${slot.id}`,
-    ...(slot.accountRef ? [`account:${slot.platform}:${slot.businessProfileId}:${slot.accountRef.toLowerCase()}`] : []),
+    ...(slot.accountRef ? [`account:${slot.platform}:${slot.accountRef.toLowerCase()}`] : []),
   ]));
-  const merged = [...stored, ...legacy.filter(slot =>
+  const merged = [...stored, ...legacyAdjusted.filter(slot =>
     !represented.has(`id:${slot.id}`) &&
     !(slot.accountRef && represented.has(
-      `account:${slot.platform}:${slot.businessProfileId}:${slot.accountRef.toLowerCase()}`)))];
-  return normalizeSlots(merged);
+      `account:${slot.platform}:${slot.accountRef.toLowerCase()}`)))];
+  return normalizeSlots(withValidRetention(merged, planId));
 }
 
 /** Legacy identities present in the source data, for tombstone bookkeeping. */
@@ -218,9 +336,11 @@ export function addSlot(
   const current = normalizeSlots(slots);
   const candidate = normalizeSlots([slot])[0];
   if (current.some(item => item.id === candidate.id)) return { ok: false, code: 'duplicate_slot' };
+  // One detected account, one slot per platform across all business
+  // profiles: duplicating it into another profile needs an explicit product
+  // decision that does not exist yet, so it is refused, not silently active.
   if (candidate.accountRef && current.some(item =>
     item.platform === candidate.platform &&
-    item.businessProfileId === candidate.businessProfileId &&
     item.accountRef?.toLowerCase() === candidate.accountRef!.toLowerCase())) {
     return { ok: false, code: 'duplicate_account' };
   }
@@ -240,6 +360,41 @@ export function addSlot(
  * slots are retained (`retainSlotIds`, including the target, at most the
  * plan limit); non-retained slots stay visible but cannot be activated.
  */
+/**
+ * Applies an explicit downgrade-retention choice: exactly `retainSlotIds`
+ * (at most the current plan limit, all of one platform) stay usable, stamped
+ * with the plan/limit chosen under so a later plan change voids the choice.
+ */
+export function applyRetention(
+  slots: readonly AccountSlot[],
+  platform: AccountSlotPlatform,
+  retainSlotIds: readonly string[],
+  planId: PlanId,
+): SlotResult {
+  const current = normalizeSlots(slots);
+  const limit = slotLimit(planId, platform);
+  const platformSlots = current.filter(slot => slot.platform === platform);
+  const retained = new Set(retainSlotIds);
+  if (retained.size === 0 || retained.size > limit ||
+    [...retained].some(retainedId => !platformSlots.some(slot => slot.id === retainedId))) {
+    return { ok: false, code: 'slot_limit_downgrade' };
+  }
+  return {
+    ok: true,
+    slots: current.map(slot => slot.platform === platform
+      ? {
+          ...slot,
+          planRetained: retained.has(slot.id),
+          planRetainedPlan: planId,
+          planRetainedLimit: Number.isFinite(limit) ? limit : undefined,
+          // A slot that stops being retained also stops being active, so it
+          // cannot keep rendering on an old activation.
+          active: retained.has(slot.id) ? slot.active : false,
+        }
+      : slot),
+  };
+}
+
 export function activateSlot(
   slots: readonly AccountSlot[],
   id: string,
@@ -252,33 +407,34 @@ export function activateSlot(
   if (!target) return { ok: false, code: 'slot_not_found' };
   const limit = slotLimit(planId, target.platform);
   const platformSlots = current.filter(slot => slot.platform === target.platform);
-  let retained: Set<string> | undefined;
+  let base = current;
+  if (planId && platformSlots.length <= limit) {
+    // Back within the limit the old retention choice is moot; clear it so a
+    // later downgrade starts from an explicit choice, not a revived one.
+    base = current.map(slot => slot.platform === target.platform
+      ? { ...slot, planRetained: undefined, planRetainedPlan: undefined, planRetainedLimit: undefined }
+      : slot);
+  }
   if (planId && platformSlots.length > limit) {
-    if (target.planRetained === false && !retainSlotIds?.includes(id)) {
-      return { ok: false, code: 'slot_limit_downgrade' };
-    }
     if (retainSlotIds) {
-      retained = new Set(retainSlotIds);
-      if (!retained.has(id) || retained.size > limit ||
-        [...retained].some(retainedId => !platformSlots.some(slot => slot.id === retainedId))) {
-        return { ok: false, code: 'slot_limit_downgrade' };
-      }
-    } else if (target.planRetained !== true) {
-      // No explicit retention choice yet: the user must pick which slots
-      // stay usable instead of silently keeping every pre-downgrade slot.
+      if (!retainSlotIds.includes(id)) return { ok: false, code: 'slot_limit_downgrade' };
+      const applied = applyRetention(current, target.platform, retainSlotIds, planId);
+      if (!applied.ok) return applied;
+      base = applied.slots;
+    } else if (!retentionValid(target, planId)) {
+      // No retention choice valid for the plan in force now: either none was
+      // made, or it was made under an earlier plan (staged downgrade) and is
+      // stale. The user must pick explicitly instead of silently keeping
+      // every pre-downgrade slot or reviving the old choice.
       return { ok: false, code: 'slot_limit_downgrade' };
     }
   }
   return {
     ok: true,
-    slots: current.map(slot => {
-      const withRetention = retained && slot.platform === target.platform
-        ? { ...slot, planRetained: retained.has(slot.id) }
-        : slot;
-      return slot.platform === target.platform && slot.businessProfileId === target.businessProfileId
-        ? { ...withRetention, active: slot.id === id, updatedAt: slot.id === id ? now : slot.updatedAt }
-        : withRetention;
-    }),
+    slots: base.map(slot =>
+      slot.platform === target.platform && slot.businessProfileId === target.businessProfileId
+        ? { ...slot, active: slot.id === id, updatedAt: slot.id === id ? now : slot.updatedAt }
+        : slot),
   };
 }
 
@@ -290,7 +446,7 @@ export function removeSlot(slots: readonly AccountSlot[], id: string): SlotResul
 
 export type FlowSlotChoice =
   | { ok: true; slot: AccountSlot; usedFallback: boolean }
-  | { ok: false; code: 'no_active_flow_slot' | 'active_flow_slot_insufficient'; slot?: AccountSlot; neededCredits: number };
+  | { ok: false; code: 'no_active_flow_slot' | 'active_flow_slot_insufficient' | 'active_flow_slot_not_retained'; slot?: AccountSlot; neededCredits: number };
 
 /**
  * The locked default is "active account only". Another Flow slot may be used
@@ -304,17 +460,30 @@ export function chooseFlowSlot(
   businessProfileId: string,
   neededCredits: number,
   liveCredits: Readonly<Record<string, number | null | undefined>>,
+  // When the workspace is over the current plan's Flow limit, pass the plan
+  // and the platform-wide slot count: only slots retained under exactly
+  // this plan may render, as the active slot or as fallback.
+  retention?: { planId: PlanId; platformSlotCount: number },
 ): FlowSlotChoice {
   const current = normalizeSlots(slots).filter(slot =>
     slot.platform === 'flow' && slot.businessProfileId === businessProfileId);
   const active = current.find(slot => slot.active);
   if (!active) return { ok: false, code: 'no_active_flow_slot', neededCredits };
+  const overLimit = retention !== undefined &&
+    retention.platformSlotCount > slotLimit(retention.planId, 'flow');
+  const usable = (slot: AccountSlot) => overLimit
+    ? retentionValid(slot, retention!.planId)
+    : slot.planRetained !== false;
+  if (overLimit && !usable(active)) {
+    return { ok: false, code: 'active_flow_slot_not_retained', slot: active, neededCredits };
+  }
   const activeCredits = liveCredits[active.id];
   if (typeof activeCredits === 'number' && activeCredits >= neededCredits) {
     return { ok: true, slot: active, usedFallback: false };
   }
   if (active.allowFallback) {
-    const fallback = current.find(slot => slot.id !== active.id &&
+    // A non-retained slot is never a fallback, however rich it is.
+    const fallback = current.find(slot => slot.id !== active.id && usable(slot) &&
       typeof liveCredits[slot.id] === 'number' && liveCredits[slot.id]! >= neededCredits);
     if (fallback) return { ok: true, slot: fallback, usedFallback: true };
   }
@@ -334,4 +503,43 @@ export function slotIssues(slots: readonly AccountSlot[] = []): string[] {
     issues.push('Lebih dari satu slot aktif per platform dan profil bisnis.');
   }
   return issues;
+}
+
+/**
+ * Server-owned workspace fields a whole-workspace save (PUT) must never take
+ * from the client: slot metadata, revocation tombstones, and the plan. Slot
+ * changes go through the gated account-slots API, where binding is verified
+ * against fresh detection and plan limits/retention are enforced; the plan
+ * comes from the account record. A client copy that differs (stale tab or
+ * forged accountRef/machine/profileRef/credits/planRetained) is ignored and
+ * replaced with the stored/server value, so an ordinary dashboard save that
+ * does not touch slots keeps working instead of failing.
+ */
+export type SlotGuardedWorkspace<F = unknown> = {
+  plan?: PlanId;
+  accountSlots?: AccountSlot[];
+  accountSlotTombstones?: string[];
+  flowAccounts?: F;
+};
+
+export function guardWorkspaceSlotFields<T extends SlotGuardedWorkspace>(
+  stored: SlotGuardedWorkspace<T['flowAccounts']> | undefined,
+  incoming: T,
+  serverPlan: PlanId,
+  options: { preserveLegacyFlowAccounts?: boolean } = {},
+): T {
+  return {
+    ...incoming,
+    // Existing workspace: its stored plan stands (client cannot raise it).
+    // First save: the account's effective plan is the only source.
+    plan: stored?.plan ?? serverPlan,
+    accountSlots: stored?.accountSlots,
+    accountSlotTombstones: stored?.accountSlotTombstones,
+    // Legacy Flow pool entries become legacy slots on read, so while slot
+    // control is on they are server-owned too (connector rescan writes them
+    // server-side); with the flag off the manual pool edit keeps working.
+    ...(options.preserveLegacyFlowAccounts
+      ? { flowAccounts: stored?.flowAccounts }
+      : {}),
+  };
 }

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 // Job loop for the AsKO server: claim -> pick a Flow profile -> render -> keep the claim alive -> deliver.
 // The render step is pluggable. Until a renderer is configured a job fails with a clear code instead of
 // spinning or uploading a placeholder video, which would publish something that was never really rendered.
-export const workerDefaults = { pollMs: 15_000, heartbeatMs: 30_000 };
+export const workerDefaults = { pollMs: 15_000, heartbeatMs: 30_000, claimBackoffMs: 30_000, claimBackoffMaxMs: 300_000 };
 
 // While a job is being rendered the pilot is driving the Flow page, so the account panel must stay closed:
 // opening it mid-generation would interrupt a render that has already spent credits.
@@ -22,7 +22,7 @@ export const exitPost = () => { posting = Math.max(0, posting - 1); };
 
 export function createWorker(options = {}) {
   const config = { ...workerDefaults, ...options };
-  const state = { running: false, busy: false, lastError: null, handled: 0, failed: 0, posted: 0, stopAt: null };
+  const state = { running: false, busy: false, lastError: null, handled: 0, failed: 0, posted: 0, stopAt: null, claimBackoffUntil: 0 };
   // `limit` stops the worker by itself once that many videos were delivered (e.g. 1 for a test that must not
   // spend more credits than one video). 0 or absent means no limit.
   const limitFrom = value => (Number.isInteger(Number(value)) && Number(value) > 0 ? state.handled + Number(value) : null);
@@ -35,10 +35,10 @@ export function createWorker(options = {}) {
     : "Basic " + Buffer.from("owner:" + settings.password).toString("base64");
   const base = () => settings.server.replace(/\/$/, "");
 
-  async function call(path, body) {
+  async function request(path, body) {
     if (!settings.server) throw Object.assign(new Error("server_not_configured"), { fatal: true });
     const text = body ? JSON.stringify(body) : undefined;
-    const response = await fetch(base() + path, {
+    return fetch(base() + path, {
       method: body ? "POST" : "GET",
       headers: { "content-type": "application/json", authorization: basic() },
       body: text,
@@ -46,7 +46,75 @@ export function createWorker(options = {}) {
       signal: AbortSignal.timeout(text && text.length > 1_000_000 ? 180_000 : 20_000),
       redirect: "error",
     });
-    return response.json();
+  }
+
+  // For non-claim actions the parsed body is returned whatever the HTTP status: finish/fail/report/heartbeat are
+  // best-effort, and get_brief/finish_character read their error code out of the body (e.g. draft_not_scheduled).
+  // Claims must NOT use this: an error body is not a job. They go through callClaim below.
+  async function call(path, body) {
+    return (await request(path, body)).json();
+  }
+
+  // Claim guard: a render/post/draw may only start from a claim answer that is HTTP 2xx, a JSON object, and either
+  // the server's exact empty shape ({code:"no_job"}, plus an optional waiting code on the render claim) or a job
+  // with a valid id and every field the work needs. Anything else — a non-2xx error such as an old server's
+  // 400 invalid_action for a claim shape it does not know, another code, broken JSON, a timeout — is a claim error:
+  // no profile is picked, nothing is rendered/posted/drawn, and claims back off instead of hammering the server.
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const isObject = value => !!value && typeof value === "object" && !Array.isArray(value);
+  const safeCode = value => typeof value === "string" && /^[a-z0-9_]{1,80}$/.test(value) ? value : undefined;
+  let claimFailures = 0;
+  function claimBackoff(code, status, retryAfterMs) {
+    claimFailures++;
+    const baseMs = Math.max(0, Number(config.claimBackoffMs) || 0);
+    const maxMs = Math.max(baseMs, Number(config.claimBackoffMaxMs) || 0);
+    const delay = Math.min(maxMs, Math.max(retryAfterMs ?? 0, baseMs * 2 ** Math.min(claimFailures - 1, 10)));
+    state.claimBackoffUntil = Date.now() + delay;
+    state.lastError = code;
+    return { outcome: "claim_error", error: code, id: undefined, ...(status ? { status } : {}), retryAt: state.claimBackoffUntil };
+  }
+  const claimOk = () => { claimFailures = 0; state.claimBackoffUntil = 0; };
+  const emptyClaim = (body, allowWaiting) => isObject(body) && body.code === "no_job" &&
+    Object.keys(body).every(key => key === "code" || (allowWaiting && key === "waiting")) &&
+    (body.waiting === undefined || safeCode(body.waiting) !== undefined);
+  // The render job as route.ts sends it: the stored job (id/draftId UUIDs, duration, resolution) plus brief/credits.
+  const validRenderJob = job => isObject(job) && !("code" in job) && UUID.test(job.id ?? "") && UUID.test(job.draftId ?? "") &&
+    Number.isInteger(job.duration) && job.duration > 0 && (job.resolution === "360p" || job.resolution === "720p") &&
+    isObject(job.brief) &&
+    (job.credits === undefined || (typeof job.credits === "number" && Number.isFinite(job.credits) && job.credits >= 0)) &&
+    (job.state === undefined || job.state === "claimed");
+  const validCharacterJob = job => isObject(job) && !("code" in job) && UUID.test(job.id ?? "") &&
+    typeof job.prompt === "string" && job.prompt.trim().length > 0;
+  const validPostJob = job => isObject(job) && !("code" in job) && UUID.test(job.id ?? "") &&
+    typeof job.username === "string" && job.username.trim().length > 0 &&
+    typeof job.caption === "string" && job.caption.trim().length > 0;
+
+  // Returns { job } for a valid job, { empty: true } for the server's empty shape, or { error } (a claim_error
+  // outcome, with backoff armed) for everything else. Only a missing server config still throws, as fatal.
+  async function callClaim(body, validate, allowWaiting = false) {
+    if (!settings.server) throw Object.assign(new Error("server_not_configured"), { fatal: true });
+    let response;
+    try {
+      response = await request("/api/connector/jobs", body);
+    } catch (error) {
+      const timedOut = error?.name === "TimeoutError" || error?.name === "AbortError";
+      return { error: claimBackoff(timedOut ? "claim_timeout" : "claim_unreachable") };
+    }
+    const parsed = await response.text().then(text => { try { return JSON.parse(text); } catch { return undefined; } }, () => undefined);
+    if (!response.ok) {
+      const code = isObject(parsed) ? safeCode(parsed.code) : undefined;
+      const retryAfter = Number(response.headers.get("retry-after"));
+      return { error: claimBackoff("claim_" + (code ?? "http_" + response.status), response.status,
+        Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : undefined) };
+    }
+    if (!isObject(parsed)) return { error: claimBackoff("claim_invalid_response", response.status) };
+    if (emptyClaim(parsed, allowWaiting)) { claimOk(); return { empty: true }; }
+    if (!validate(parsed)) {
+      const code = safeCode(parsed.code);
+      return { error: claimBackoff(code === "no_job" ? "claim_invalid_empty" : code ? "claim_" + code : "claim_invalid_job", response.status) };
+    }
+    claimOk();
+    return { job: parsed };
   }
 
   // Keeps the server-side claim alive while the render runs, so the job is not handed to another connector.
@@ -69,8 +137,10 @@ export function createWorker(options = {}) {
   // whenever no video can be worked on: none queued, or the queued one cannot be paid for yet.
   async function drawNextCharacter() {
     if (!config.drawCharacter) return undefined;
-    const picture = await call("/api/connector/jobs", { action: "claim_character" }).catch(() => undefined);
-    if (!picture?.id) return undefined;
+    const claimed = await callClaim({ action: "claim_character" }, validCharacterJob);
+    if (claimed.error) return claimed.error;
+    if (claimed.empty) return undefined;
+    const picture = claimed.job;
     enterRender();
     try {
       const made = await config.drawCharacter(picture.prompt);
@@ -92,8 +162,10 @@ export function createWorker(options = {}) {
     if (!config.postAccounts || !config.postVideo) return undefined;
     const usernames = config.postAccounts();
     if (!usernames.length) return undefined;
-    const job = await call("/api/connector/jobs", { action: "claim_post", usernames }).catch(() => undefined);
-    if (!job?.id) return undefined;
+    const claimed = await callClaim({ action: "claim_post", usernames }, validPostJob);
+    if (claimed.error) return claimed.error;
+    if (claimed.empty) return undefined;
+    const job = claimed.job;
     posting++;
     try {
       const response = await fetch(base() + "/api/connector/post-video?id=" + encodeURIComponent(job.id), {
@@ -289,23 +361,34 @@ export function createWorker(options = {}) {
     let claimedId = null;
     try {
       await report();
+      // Claim backoff: after a claim error no claim of any kind is sent until it expires, so a server that rejects
+      // this connector's claim shape is not hammered every poll. A paid video waiting for delivery is not a claim
+      // and is still sent meanwhile.
+      if (state.claimBackoffUntil > Date.now()) {
+        const late = await deliverPending();
+        if (late) return late;
+        return { outcome: "claim_backoff", error: state.lastError, id: undefined, retryAt: state.claimBackoffUntil };
+      }
       const posted = await postNext();
       if (posted) return posted;
       const late = await deliverPending();
       if (late) return late;
       if (config.canClaim && !config.canClaim()) { state.lastError = "not_ready_to_render"; return { outcome: "not_ready", error: undefined, id: undefined }; }
-      const job = await call("/api/connector/jobs", { action: "claim",
+      const claim = await callClaim({ action: "claim",
         // Slot capability + affinity: this connector understands account-slot
         // constraints and lists the Flow accounts detected on this machine,
         // so the server never hands it a job for an account it does not hold.
         machine: config.machine?.(), capabilities: { accountSlots: 1 },
-        flowAccounts: config.flowAccounts?.() ?? [] });
-      if (!job || job.code === "no_job") {
+        flowAccounts: config.flowAccounts?.() ?? [],
+        flowProfiles: config.flowProfiles?.() ?? [] }, validRenderJob, true);
+      if (claim.error) return claim.error;
+      if (claim.empty) {
         // No video waiting: draw a character picture for the Karakter page, if one was asked for (0 Flow credits).
         const drawn = await drawNextCharacter();
         if (drawn) return drawn;
         state.lastError = null; return { outcome: "idle" };
       }
+      const job = claim.job;
       claimedId = job.id;
       const stop = keepAlive(job.id);
       enterRender();
@@ -399,7 +482,12 @@ export function createWorker(options = {}) {
     if (state.running || !settings.server) return false;
     state.stopAt = limitFrom(limit);
     state.running = true;
-    const loop = async () => { await tick(); if (state.running) timer = setTimeout(loop, config.pollMs); };
+    // The poll loop respects claim backoff (capped at a minute so reporting and pending deliveries stay fresh);
+    // tick() itself also refuses to claim while backing off, which covers manual ticks.
+    const loop = async () => {
+      await tick();
+      if (state.running) timer = setTimeout(loop, Math.max(config.pollMs, Math.min(state.claimBackoffUntil - Date.now(), 60_000)));
+    };
     timer = setTimeout(loop, 0);
     return true;
   }

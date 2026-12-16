@@ -5,11 +5,11 @@ import {
   attachSlotConstraint, claimConnectorJob, claimConnectorJobById, clearSlotConstraint, completeConnectorJob,
   createConnectorJob, ensureConnectorJob, failConnectorJob, getConnectorJob, heartbeatConnectorJob,
   listClaimableConnectorJobs, listConnectorJobs, recordBilling, recordConnectorStatus, recordSlotUse,
-  waitConnectorJob,
+  releaseConnectorJob, waitConnectorJob, waitOrFailChargedConnectorJob,
 } from '@/lib/connector-jobs';
 import { reconcileWaitingSlotJobs } from '@/lib/account-slot-reconcile';
 import { briefForDraft, durationForDraft, productionConfigForDraft, readyProductLook, resolutionForDraft, slotSourceForDraft } from '@/lib/connector-deliver';
-import { accountSlotsEnabled, flowSlotConstraint, isSlotWaitCode } from '@/lib/account-slot-queue';
+import { accountSlotsEnabled, isSlotWaitCode, queueFlowSlotConstraint, slotAffinity } from '@/lib/account-slot-queue';
 import { flowClipDurations, flowCreditEstimate } from '@/lib/domain';
 import { foodPlan } from '@/lib/food-plan';
 import { claimCharacterJob, failCharacterJob, finishCharacterJob } from '@/lib/character-jobs';
@@ -35,7 +35,12 @@ const actionSchema = z.discriminatedUnion('action', [
     // is on, are never handed a render job they would run on the wrong account.
     machine: z.string().min(1).max(80).optional(),
     capabilities: z.strictObject({ accountSlots: z.literal(1) }).optional(),
-    flowAccounts: z.array(z.string().min(1).max(254)).max(200).optional() }),
+    flowAccounts: z.array(z.string().min(1).max(254)).max(200).optional(),
+    // Detected (account, window) pairs, when the connector reports them:
+    // a slot bound to a profileRef is then only claimed by that window.
+    flowProfiles: z.array(z.strictObject({
+      accountRef: z.string().min(1).max(254), profileRef: z.string().min(1).max(80),
+      machine: z.string().min(1).max(80).optional() })).max(200).optional() }),
   z.strictObject({ action: z.literal('ensure_daily'), draftIds: z.array(z.uuid()).min(1).max(50), duration: z.number().int(), resolution: z.enum(['360p','720p']), profileIds: z.array(z.string()).max(10) }),
   z.strictObject({action:z.literal('get_brief'),id:z.uuid()}),
   z.strictObject({ action: z.literal('heartbeat'), id: z.uuid(),
@@ -103,30 +108,55 @@ export async function POST(request: Request) {
         if (a.capabilities?.accountSlots !== 1) {
           return Response.json({ code: 'no_job', waiting: 'connector_capability_required' }, { headers: privateHeaders });
         }
-        const detected = new Set((a.flowAccounts ?? []).map(account => account.toLowerCase()));
-        for (const candidate of listClaimableConnectorJobs()) {
+        // Machine affinity is mandatory while slot control is on: an unnamed
+        // machine cannot prove it holds the active account, so it is handed
+        // nothing (and nothing is parked on its behalf).
+        if (!a.machine?.trim()) {
+          return Response.json({ code: 'no_job', waiting: 'connector_machine_required' }, { headers: privateHeaders });
+        }
+        // Scan past the first 20 candidates: jobs bound to another machine
+        // stay queued and must not starve a later job this machine can
+        // serve. Parking stays capped at 20 per poll, as before, so a long
+        // queue of unservable jobs is parked gradually, not all at once.
+        // Listing also sweeps expired running renders and charged rows, so
+        // a dead render fails here exactly like on the legacy path.
+        const decisions = new Map<string, ReturnType<typeof queueFlowSlotConstraint>>();
+        let parked = 0;
+        for (const candidate of listClaimableConnectorJobs(Date.now(), 100)) {
           const source = slotSourceForDraft(candidate.draftId);
-          const decision = source ? flowSlotConstraint(source.data, source.businessProfileId, source.planId) : undefined;
+          // One plan source with the account-slots API/UI: the shared
+          // super-admin production workspace uses its effective plan, not
+          // the stored workspace.plan (Free by default).
+          let decision = source ? decisions.get(source.businessProfileId) : undefined;
+          if (source && !decision) {
+            decision = queueFlowSlotConstraint(source.data, source.businessProfileId,
+              { workspacePlan: source.planId, sharedProductionWorkspace: true });
+            decisions.set(source.businessProfileId, decision);
+          }
           if (!decision?.ok) {
-            const claimed = claimConnectorJobById(candidate.id);
-            if (claimed) {
-              waitConnectorJob(claimed.id, decision?.code ?? 'no_active_flow_slot', undefined, source?.businessProfileId);
-              waitingCode = decision?.code ?? 'no_active_flow_slot';
+            if (parked < 20) {
+              const claimed = claimConnectorJobById(candidate.id);
+              if (claimed) {
+                waitConnectorJob(claimed.id, decision?.code ?? 'no_active_flow_slot', undefined, source?.businessProfileId);
+                waitingCode = decision?.code ?? 'no_active_flow_slot';
+                parked++;
+              }
             }
             continue;
           }
-          const allowed = [
-            { accountRef: decision.constraint.accountRef, machine: decision.constraint.machine },
-            ...decision.constraint.fallbackSlots,
-          ];
-          // Affinity: this machine must actually hold an allowed account.
-          // Otherwise the job stays queued for the machine that does.
-          const affinity = allowed.some(item => detected.has(item.accountRef.toLowerCase()) &&
-            (!item.machine || !a.machine || item.machine === a.machine));
-          if (!affinity) continue;
+          // Affinity: this machine must actually hold the active account
+          // (or an explicitly allowed fallback), on the bound machine and,
+          // when reported, the bound profile window. Otherwise the job
+          // stays queued for the machine that does.
+          const affinity = slotAffinity(decision.constraint,
+            { machine: a.machine, flowAccounts: a.flowAccounts, flowProfiles: a.flowProfiles });
+          if (!affinity.ok) continue;
           const claimed = claimConnectorJobById(candidate.id);
           if (!claimed) continue; // another connector won this row
-          attachSlotConstraint(claimed.id, decision.constraint);
+          if (!attachSlotConstraint(claimed.id, decision.constraint)) {
+            releaseConnectorJob(claimed.id); // never hand out an unconstrained slot job
+            continue;
+          }
           slotJob = getConnectorJob(claimed.id) ?? claimed;
           break;
         }
@@ -190,8 +220,12 @@ export async function POST(request: Request) {
       if (a.billing.usedSlotId || a.billing.usedAccountRef) recordSlotUse(a.id,
         { slotId: a.billing.usedSlotId, accountRef: a.billing.usedAccountRef, usedFallback: a.billing.usedFallback });
     }
-    // A slot wait reported as fail by an older connector still parks, never fails.
-    if (isSlotWaitCode(a.code)) return Response.json({ok:waitConnectorJob(a.id, a.code)}, {headers:privateHeaders});
+    // A slot wait reported as fail by an older connector still parks —
+    // unless billing above shows Flow already charged: then the job fails
+    // terminally for review instead of waiting to render (and spend) again.
+    if (isSlotWaitCode(a.code)) {
+      return Response.json({ok:waitOrFailChargedConnectorJob(a.id, a.code) !== false}, {headers:privateHeaders});
+    }
     return Response.json({ok:failConnectorJob(a.id, a.code)}, {headers:privateHeaders});
   }
   const parsed = requestSchema.safeParse(body);

@@ -704,6 +704,10 @@ const canClaim = () => !!renderer.settings.pilot && profiles.length > 0 && !isPo
 const worker = createWorker({ machine: () => process.env.ASKO_MACHINE_NAME || hostname(),
   flowAccounts: () => profiles.filter(p => typeof p.cdpPort === "number" && p.status !== "DISCONNECTED" && p.status !== "NEEDS_LOGIN")
     .flatMap(p => accountsOf(p).map(a => a.account).filter(Boolean)),
+  // (account, window) pairs so a slot bound to a profileRef is only claimed
+  // by the Chrome window that actually holds that account.
+  flowProfiles: () => profiles.filter(p => typeof p.cdpPort === "number" && p.status !== "DISCONNECTED" && p.status !== "NEEDS_LOGIN")
+    .flatMap(p => accountsOf(p).filter(a => a.account).map(a => ({ accountRef: a.account, profileRef: p.id }))),
   pendingDir: join(root, "pending-deliveries"), drawCharacter, canClaim, pickProfile: (credits, job) => takeAccount(credits, job), retake: (job, profile, shots) => renderer.retake(job, profile, shots), limit: Number(process.env.ASKO_WORKER_LIMIT || 0), report: () => statusPayload(),
   postAccounts: () => isControlling() || maintenanceBusy || resourceHeld() ? [] : tiktokWindows().map(p => p.tiktok.username), postVideo });
 // Production never uses a Flow character asset: the Flow media picker for assets is unreliable in some projects, and

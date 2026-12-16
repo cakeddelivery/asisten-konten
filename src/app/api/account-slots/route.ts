@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { accountRequest, reply } from '@/lib/account-request';
 import { effectivePlan } from '@/lib/accounts';
-import { legacySlotIds, slotsOf } from '@/lib/account-slots';
+import { slotTombstonesFor, slotsOf } from '@/lib/account-slots';
 import {
-  bindSlot, combinedSlotStatus, createEmptySlot, createSlotBody, liveFlowAccounts,
-  patchSlot, patchSlotBody, removeSlot,
+  bindSlot, combinedSlotStatus, createEmptySlot, createSlotBody,
+  patchSlot, patchSlotBody, removeSlot, resolveBind, type VerifiedBind,
 } from '@/lib/account-slot-status';
 import { readConnectorMachineStatuses, resumeWaitingSlotJobs } from '@/lib/connector-jobs';
 import { accountSlotMode, accountSlotsAccess, accountSlotsEnabled, flowSlotConstraint } from '@/lib/account-slot-queue';
@@ -30,6 +30,10 @@ const messages: Record<string, string> = {
   profile_not_found: 'Profil bisnis tidak ditemukan.',
   bind_not_detected: 'Akun itu belum terdeteksi di connector. Login dulu lewat Layar connector, lalu muat ulang.',
   bind_forbidden: 'Pengikatan akun hanya untuk admin produksi.',
+  bind_platform_mismatch: 'Akun itu terdeteksi untuk platform lain, bukan platform slot ini.',
+  bind_ambiguous: 'Akun itu terdeteksi di lebih dari satu mesin/profil. Pilih mesin dan profil yang tepat.',
+  bind_not_ready: 'Akun itu belum siap diikat: connector basi, profil mati, atau akun bermasalah. Periksa Layar connector.',
+  slot_already_bound: 'Slot ini sudah terhubung ke akun. Cabut dulu bila ingin mengganti akun.',
   account_slots_disabled: 'Fitur slot akun belum diaktifkan.',
   invalid: 'Isi slot belum benar.',
   conflict: 'Ruang kerja baru saja berubah. Coba lagi.',
@@ -58,7 +62,7 @@ async function view(account: Parameters<typeof effectivePlan>[0], data: ReturnTy
     mode: accountSlotMode(),
     plan: effectivePlan(account),
     profiles: profilesOf(data).map(profile => ({ id: profile.id, name: profile.name, tiktokAccountId: profile.tiktokAccountId })),
-    ...combinedSlotStatus({ slots: slotsOf(data), planId: effectivePlan(account), reports, tiktokAccounts }),
+    ...combinedSlotStatus({ slots: slotsOf(data, effectivePlan(account)), planId: effectivePlan(account), reports, tiktokAccounts }),
   };
 }
 
@@ -90,7 +94,7 @@ export async function POST(request: Request) {
   const planId = effectivePlan(account);
   return result(updateWorkspace(account, data => {
     if (!profilesOf(data).some(profile => profile.id === parsed.data.businessProfileId)) return 'profile_not_found';
-    const created = createEmptySlot(slotsOf(data), parsed.data, planId, `slot:${randomUUID()}`);
+    const created = createEmptySlot(slotsOf(data, planId), parsed.data, planId, `slot:${randomUUID()}`);
     return created.ok ? { ...data, accountSlots: created.slots } : created.code;
   }), account, 201);
 }
@@ -107,25 +111,33 @@ export async function PATCH(request: Request) {
   // from the client: Flow must match a fresh connector report tuple exactly,
   // TikTok must be a known connected account. Production reports belong to
   // the shared connector, so only the super-admin may bind from them.
-  let verifiedBind: { accountRef: string; machine?: string; profileRef?: string; handle?: string } | undefined;
+  let verifiedBind: VerifiedBind | undefined;
   if (parsed.data.bind) {
     if (account.role !== 'super_admin') {
       return reply({ code: 'bind_forbidden', message: messages.bind_forbidden }, 403);
     }
+    // The slot's own platform decides what may bind to it; an occupied slot
+    // is never re-bound silently. bindSlot re-checks both inside the
+    // workspace update, so a race cannot slip past this read.
+    const db = database();
+    let target;
+    try {
+      const row = readRow(db, account);
+      const data = row ? readPayload(row.payload) : startingWorkspace(account);
+      target = slotsOf(data, planId).find(item => item.id === parsed.data.id);
+    } finally { db.close(); }
+    if (!target) return reply({ code: 'slot_not_found', message: messages.slot_not_found }, 404);
+    if (target.accountRef) {
+      return reply({ code: 'slot_already_bound', message: messages.slot_already_bound }, 422);
+    }
     const { reports, tiktokAccounts } = await productionReports(account);
-    const bind = parsed.data.bind;
-    const flow = liveFlowAccounts(reports).find(item => item.fresh &&
-      item.account === bind.accountRef.toLowerCase() &&
-      (!bind.machine || item.machine === bind.machine) &&
-      (!bind.profileRef || item.profileRef === bind.profileRef));
-    const tiktok = tiktokAccounts.find(item => item.openId === bind.accountRef && item.status === 'connected');
-    if (flow) verifiedBind = { accountRef: flow.account, machine: flow.machine, profileRef: flow.profileRef };
-    else if (tiktok) verifiedBind = { accountRef: tiktok.openId, handle: tiktok.username ? `@${tiktok.username.replace(/^@/, '')}` : undefined };
-    else return reply({ code: 'bind_not_detected', message: messages.bind_not_detected }, 422);
+    const resolved = resolveBind(target.platform, parsed.data.bind, reports, tiktokAccounts);
+    if (!resolved.ok) return reply({ code: resolved.code, message: messages[resolved.code] }, 422);
+    verifiedBind = resolved.bind;
   }
 
   const outcome = updateWorkspace(account, data => {
-    let slots = slotsOf(data);
+    let slots = slotsOf(data, planId);
     if (verifiedBind) {
       const bound = bindSlot(slots, parsed.data.id, verifiedBind);
       if (!bound.ok) return bound.code;
@@ -137,7 +149,7 @@ export async function PATCH(request: Request) {
   // Activating a Flow slot resumes jobs parked on the previous slot, as the
   // same rows. Only the shared production workspace feeds the connector queue.
   if (typeof outcome !== 'string' && account.role === 'super_admin' && accountSlotsEnabled()) {
-    const slot = slotsOf(outcome.data).find(item => item.id === parsed.data.id);
+    const slot = slotsOf(outcome.data, planId).find(item => item.id === parsed.data.id);
     if (slot?.platform === 'flow' && slot.active) {
       const decision = flowSlotConstraint(outcome.data, slot.businessProfileId, planId);
       if (decision.ok) { try { resumeWaitingSlotJobs(decision.constraint); } catch { /* queue reconciles on next claim */ } }
@@ -152,12 +164,17 @@ export async function DELETE(request: Request) {
   const denied = gate(account); if (denied) return denied;
   const id = new URL(request.url).searchParams.get('id') ?? '';
   if (!id) return reply({ code: 'invalid', message: messages.invalid }, 400);
+  const planId = effectivePlan(account);
   return result(updateWorkspace(account, data => {
-    const removed = removeSlot(slotsOf(data), id);
-    if (!removed.ok) return removed.code;
-    // A revoked legacy slot is tombstoned so read migration never revives it.
+    const slots = slotsOf(data, planId);
+    const target = slots.find(item => item.id === id);
+    const removed = removeSlot(slots, id);
+    if (!removed.ok || !target) return removed.ok ? 'slot_not_found' : removed.code;
+    // Revocation tombstones the account identity (platform, profile,
+    // accountRef), not only a legacy id, so a bound slot cannot resurrect
+    // as a legacy slot on the next read. Explicit re-bind stays possible.
     const tombstones = new Set(data.accountSlotTombstones ?? []);
-    if (legacySlotIds(data).has(id)) tombstones.add(id);
+    for (const tombstone of slotTombstonesFor(target)) tombstones.add(tombstone);
     return { ...data, accountSlots: removed.slots, accountSlotTombstones: [...tombstones] };
   }), account);
 }
