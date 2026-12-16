@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { seedWorkspaceRow } from './seed-workspace';
 
 test('an API post that never gets an answer goes to review with a reason, and "Coba posting lagi" starts it afresh', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'asko-stuck-'));
@@ -11,6 +12,7 @@ test('an API post that never gets an answer goes to review with a reason, and "C
   const saved = { ...process.env };
   t.after(() => { process.env = saved; });
   Object.assign(process.env, { ASKO_DB_PATH: join(dir, 'db.sqlite'), ASKO_STORAGE_KEY: 'c'.repeat(64) });
+  seedWorkspaceRow(['d01d1d1d1-d1d1-4d1d-8d1d-d1d1d1d1d1d1','d11d1d1d1-d1d1-4d1d-8d1d-d1d1d1d1d1d1','d21d1d1d1-d1d1-4d1d-8d1d-d1d1d1d1d1d1','d31d1d1d1-d1d1-4d1d-8d1d-d1d1d1d1d1d1']);
   const { enqueueDirectJob, listDirectJobs, retryPost, sweepStuckPosts, SEND_LEASE_MS, STATUS_GIVE_UP_MS } = await import('../src/lib/tiktok-direct-queue');
   const now = Date.parse('2026-12-05T12:00:00Z');
   const ids = ['e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1', 'e2e2e2e2-e2e2-4e2e-8e2e-e2e2e2e2e2e2', 'e3e3e3e3-e3e3-4e3e-8e3e-e3e3e3e3e3e3', 'e4e4e4e4-e4e4-4e4e-8e4e-e4e4e4e4e4e4'];

@@ -374,6 +374,6 @@ test('a long caption that loses letters while typed key by key is put in again l
 test('a caption that still does not arrive stops the post before Post, says how much arrived, and may be tried again', async () => {
   const run = studio({ dropKeysAfter: 5, noPaste: true });
   await assert.rejects(runPost(run.page, { videoPath: '/tmp/v.mp4', caption: CAPTION }),
-    (error: unknown) => error instanceof PostError && error.code === 'caption_not_set' && error.retry && /caption terbaca \d+ dari \d+ huruf/.test(String((error as PostError & { detail?: string }).detail)));
+    (error: unknown) => error instanceof PostError && error.code === 'caption_not_set' && error.retry && /caption terbaca \d+ dari \d+ karakter/.test(String((error as PostError & { detail?: string }).detail)));
   assert.ok(!run.clicks.includes('post'));
 });

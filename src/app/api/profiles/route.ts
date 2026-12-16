@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { accountRequest, reply } from '@/lib/account-request';
 import { effectivePlan, planFor } from '@/lib/accounts';
-import { addProfile, activeProfileId, linkTikTok, profilesOf, removeProfile, summaries, switchProfile } from '@/lib/profiles';
+import { addProfile, activeProfileId, linkTikTok, profilesOf, removeProfile, summaries, switchProfile, tiktokLinkRevoked } from '@/lib/profiles';
+import { isRevokedAccount } from '@/lib/account-slots';
 import { setActiveTikTokAccount, tiktokAccountIds } from '@/lib/tiktok';
 import { database, readPayload, readRow, startingWorkspace, updateWorkspace } from '@/lib/workspace-store';
 
@@ -34,6 +35,7 @@ const messages: Record<string, string> = {
   not_empty: 'Hapus dulu brief dan produk di profil ini, lalu hapus profilnya.',
   not_found: 'Profil tidak ditemukan.',
   invalid: 'Isi nama profil dan pilih persona.',
+  tiktok_revoked: 'Akun TikTok ini sudah dicabut dari Asiko dan tidak ditautkan lagi. Hubungkan kembali lewat slot Akun Terhubung bila memang diinginkan.',
 };
 
 export async function POST(request: Request) {
@@ -56,13 +58,26 @@ export async function PATCH(request: Request) {
     // On the production side the active TikTok account follows the profile, so new briefs go to the right account.
     if (typeof outcome !== 'string' && account.role === 'super_admin') {
       const openId = profilesOf(outcome.data).find(item => item.id === id)?.tiktokAccountId;
-      if (openId && tiktokAccountIds().includes(openId)) setActiveTikTokAccount(openId);
+      // A revoked account never becomes the global active account again by
+      // switching profiles.
+      if (openId && tiktokAccountIds().includes(openId) &&
+        !isRevokedAccount(outcome.data.accountSlotTombstones, 'tiktok', id, openId)) {
+        setActiveTikTokAccount(openId);
+      }
     }
     return result(outcome, account);
   }
   if (body?.link === null || typeof body?.link === 'string') {
     const openId = typeof body.link === 'string' ? body.link.slice(0, 200) : undefined;
-    return result(updateWorkspace(account, data => linkTikTok(data, openId)), account);
+    const outcome = updateWorkspace(account, data =>
+      tiktokLinkRevoked(data, openId) ? 'tiktok_revoked' : linkTikTok(data, openId));
+    // A deliberate link of the open profile also aims the global active
+    // account at it (production), unless the account was revoked above.
+    if (typeof outcome !== 'string' && openId && account.role === 'super_admin' &&
+      tiktokAccountIds().includes(openId)) {
+      setActiveTikTokAccount(openId);
+    }
+    return result(outcome, account);
   }
   return reply({ code: 'invalid' }, 400);
 }

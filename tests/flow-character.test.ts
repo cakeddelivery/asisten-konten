@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createRenderer } from '../connector/flow-renderer.mjs';
 import { createWorker } from '../connector/connector-worker.mjs';
+import { seedWorkspaceRow } from './seed-workspace';
 
 // A real (1x1) PNG, so the server's image check accepts it.
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
@@ -78,6 +79,7 @@ test('a character waiting behind a video that cannot be paid for yet is still dr
   const { POST } = await import('../src/app/api/characters/route');
   const { POST: jobs } = await import('../src/app/api/connector/jobs/route');
   const { createConnectorJob, getConnectorJob } = await import('../src/lib/connector-jobs');
+  seedWorkspaceRow(['45454545-4545-4454-8454-454545454545']);
   assert.equal((await POST(new Request(origin + '/api/characters', { method: 'POST', headers, body: JSON.stringify({ mode: 'flow', name: 'Asika', gender: 'female', prompt: 'perempuan 28 tahun tanpa jilbab, kemeja denim' }) }))).status, 200);
   const video = createConnectorJob('45454545-4545-4454-8454-454545454545', 20, '720p', []).id;
   t.mock.method(globalThis, 'fetch', (async (input: string, init?: RequestInit) => jobs(new Request(String(input), { method: init?.method, headers: new Headers(init?.headers), body: init?.body }))) as unknown as typeof fetch);

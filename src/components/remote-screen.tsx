@@ -5,8 +5,84 @@ import { ArrowLeft, Eye, MousePointerClick, RefreshCw, ShieldCheck, UserPlus, X 
 
 type Tab = { id: string; title: string; url: string };
 type Frame = { seq: number; at: number; image: string; width: number; height: number; tabs: Tab[]; tabId: string | null; busy: 'render' | 'post' | null; controlling: boolean; note?: string };
-type Machine = { machine: string; busy: boolean; screen?: boolean; profiles?: number };
+export type ScreenMachine = {
+  machine: string; busy: boolean; screen?: boolean; profiles?: number;
+  // Freshness of the machine's last report. Both must be present and fresh
+  // before a machine may be selected: unknown freshness is NOT fresh
+  // (review PR #59, Sedang 6). The /api/screen list must carry these fields
+  // per machine (fresh: boolean, reportedAt: epoch ms).
+  fresh?: boolean; reportedAt?: number;
+};
+type Machine = ScreenMachine;
+
+/** A machine whose screen may be opened: has a screen and reports
+ * freshly. The fresh flag alone is not proof: reportedAt itself must be
+ * recent (90 s, small clock skew allowed), so a stale row carrying
+ * fresh:true never opens the screen. */
+export const screenMachineEligible = (item: ScreenMachine | undefined, now = Date.now()): boolean =>
+  !!item && item.screen === true && item.fresh === true &&
+  typeof item.reportedAt === 'number' && Number.isFinite(item.reportedAt) &&
+  now - item.reportedAt <= 90_000 && item.reportedAt - now <= 30_000;
+
+export function machineFreshnessLabel(item: ScreenMachine, now = Date.now()): string {
+  if (item.screen === false) return 'tanpa layar';
+  if (screenMachineEligible(item, now)) return 'laporan segar';
+  const age = typeof item.reportedAt === 'number' && Number.isFinite(item.reportedAt)
+    ? Math.max(0, Math.round((now - item.reportedAt) / 1000)) : null;
+  if (item.fresh === false)
+    return age === null ? 'laporan basi' : `laporan basi (${age} detik lalu)`;
+  return 'kesegaran laporan tidak diketahui';
+}
+
+/**
+ * Which machine the screen opens on, never silently:
+ * - a machine named in the link opens only when it is eligible (screen +
+ *   fresh); otherwise nothing opens and the warning names the reason —
+ *   never a fallback to another machine's Chrome;
+ * - without a named machine, only a single eligible machine opens by
+ *   itself; with several, the user picks explicitly.
+ */
+export function chooseScreenMachine(
+  machines: readonly ScreenMachine[],
+  initialMachine?: string,
+): { machine: string; warning: string } {
+  if (initialMachine) {
+    const requested = machines.find(item => item.machine === initialMachine);
+    if (!requested) return { machine: '', warning:
+      `Mesin “${initialMachine}” tidak melapor ke Asiko, jadi layarnya tidak dibuka. Layar tidak dialihkan ke mesin lain; pilih mesin yang benar di bawah bila perlu.` };
+    if (requested.screen === false) return { machine: '', warning:
+      `Mesin “${initialMachine}” tidak punya fitur layar, jadi layarnya tidak dibuka. Layar tidak dialihkan ke mesin lain; pilih mesin yang benar di bawah bila perlu.` };
+    if (!screenMachineEligible(requested)) return { machine: '', warning:
+      `Mesin “${initialMachine}” ${machineFreshnessLabel(requested)}, jadi layarnya tidak dibuka agar tidak masuk ke jendela yang salah atau sudah mati. Layar tidak dialihkan ke mesin lain; pilih mesin yang benar di bawah bila perlu.` };
+    return { machine: initialMachine, warning: '' };
+  }
+  const eligible = machines.filter(item => screenMachineEligible(item));
+  if (eligible.length === 1) return { machine: eligible[0].machine, warning: '' };
+  if (eligible.length > 1) return { machine: '', warning:
+    'Ada beberapa mesin connector yang melapor segar. Pilih mesin yang benar di bawah; layar tidak dibuka ke mesin pertama begitu saja.' };
+  if (machines.length) return { machine: '', warning:
+    'Belum ada mesin connector yang melapor segar dengan fitur layar, jadi layar tidak dibuka. Nyalakan connector, lalu tunggu laporannya segar.' };
+  return { machine: '', warning: '' };
+}
 type Input = Record<string, unknown> & { type: string };
+
+/**
+ * Whether an input may be sent to the selected machine right now: the
+ * machine must still be eligible in the latest list (fresh + screen),
+ * exactly as the frame loop requires. Release is always allowed (giving
+ * the window back is safe even when the report just went stale); every
+ * click/key/open/scan to a stale or unknown machine is refused here,
+ * not only by disabled buttons.
+ */
+export function screenInputAllowed(
+  machines: readonly ScreenMachine[] | null,
+  machine: string,
+  inputType: string,
+): boolean {
+  if (inputType === 'release') return !!machine;
+  return !!machine && (machines ?? []).some(item =>
+    item.machine === machine && screenMachineEligible(item));
+}
 
 const SPECIAL: Record<string, string> = { Enter: 'Enter', Backspace: 'Backspace', Tab: 'Tab', Escape: 'Escape', Delete: 'Delete',
   ArrowUp: 'ArrowUp', ArrowDown: 'ArrowDown', ArrowLeft: 'ArrowLeft', ArrowRight: 'ArrowRight' };
@@ -18,7 +94,14 @@ const host = (url: string) => { try { return new URL(url).hostname.replace(/^www
 // `embedded`: shown inside the dashboard (side menu and page title come from there).
 export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachine?: string; guide?: 'tiktok' | 'flow'; embedded?: boolean }) {
   const [machines, setMachines] = useState<Machine[] | null>(null);
-  const [machine, setMachine] = useState(initialMachine ?? '');
+  // Never start from the machine named in the URL: no frame is fetched
+  // until the machine list has been loaded and that machine validated
+  // fresh with a screen (chooseScreenMachine / an explicit eligible pick).
+  const [machine, setMachine] = useState('');
+  // A requested machine that is unknown or has no screen is never silently
+  // replaced by another machine's Chrome: the warning names it and the user
+  // picks a machine explicitly.
+  const [machineWarning, setMachineWarning] = useState('');
   const [frame, setFrame] = useState<Frame>();
   const [live, setLive] = useState(false);
   const [seen, setSeen] = useState(true);
@@ -33,17 +116,53 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
   const flushTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const lastWheel = useRef(0);
 
+  const userPicked = useRef(false);
   useEffect(() => {
-    fetch('/api/screen', { cache: 'no-store' }).then(r => r.json()).then((value: { machines?: Machine[] }) => {
-      const list = value.machines ?? [];
-      setMachines(list);
-      setMachine(current => current && list.some(item => item.machine === current) ? current : (list.find(item => item.screen) ?? list[0])?.machine ?? '');
-    }).catch(() => setMachines([]));
+    let stop = false;
+    async function loadMachines() {
+      try {
+        const value = await fetch('/api/screen', { cache: 'no-store' })
+          .then(async r => {
+            if (!r.ok) throw new Error('screen_list_failed');
+            return r.json() as Promise<{ machines?: Machine[] }>;
+          });
+        if (stop) return;
+        const list = value.machines ?? [];
+        setMachines(list);
+        // An explicit user pick stands; freshness of that machine is shown
+        // below instead of silently switching machines mid-session.
+        if (userPicked.current) return;
+        const choice = chooseScreenMachine(list, initialMachine);
+        setMachine(choice.machine);
+        setMachineWarning(choice.warning);
+      } catch {
+        if (stop) return;
+        // A failed refresh clears the list: keeping the last known
+        // machines would offer screens that may no longer exist or be
+        // controllable, with no bound on how stale they are.
+        setMachines([]);
+        setMachine('');
+        setFrame(undefined);
+        setMachineWarning('Daftar mesin connector tidak bisa dimuat; daftar lama dibersihkan agar layar basi tidak dibuka. Coba lagi sebentar.');
+      }
+    }
+    void loadMachines();
+    // The list is refreshed, not read once: a machine that starts reporting
+    // freshly (or goes stale) is reflected without reloading the page.
+    const timer = setInterval(() => { void loadMachines(); }, 15_000);
+    return () => { stop = true; clearInterval(timer); };
+    // initialMachine is the machine named in the link this page opened with.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // The frame loop runs only for a machine the latest list still shows
+  // eligible (fresh + screen): a machine that goes stale mid-view stops
+  // being fetched instead of showing a dead/wrong window as live.
+  const machineEligible = !!machine && (machines ?? []).some(item =>
+    item.machine === machine && screenMachineEligible(item));
   // Waits for picture after picture while the page is visible; a hidden page stops asking, so the connector stops.
   useEffect(() => {
-    if (!machine) return;
+    if (!machine || !machineEligible) return;
     let stop = false;
     let controller: AbortController | undefined;
     seq.current = 0;
@@ -63,16 +182,23 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
     }
     void run();
     return () => { stop = true; controller?.abort(); };
-  }, [machine]);
+  }, [machine, machineEligible]);
 
   const busy = frame?.busy ?? null;
   const send = useCallback(async (input: Input) => {
-    if (busy && input.type !== 'scan' && input.type !== 'tiktok') { setMessage(`Sedang ${busy === 'post' ? 'memposting' : 'merender'}: tunggu sampai selesai untuk mengklik.`); return; }
+    if (!screenInputAllowed(machines, machine, input.type)) {
+      setMessage('Mesin ini tidak lagi melapor segar dengan fitur layar, jadi perintah tidak dikirim. Pilih mesin yang benar di atas.');
+      return;
+    }
+    // Scan and TikTok-read move/inspect the same Chrome window a render
+    // or post is using, so they wait like every other action; only
+    // release (handing the window back) is always allowed.
+    if (busy && input.type !== 'release') { setMessage(`Sedang ${busy === 'post' ? 'memposting' : 'merender'}: tunggu sampai selesai untuk mengklik.`); return; }
     if (input.type !== 'release') setHeld(true);
     const response = await fetch('/api/screen', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ machine, input }) }).catch(() => undefined);
     if (!response?.ok) setMessage('Perintah tidak terkirim. Coba lagi.');
     else if (input.type === 'release') { setHeld(false); setMessage('Jendela dikembalikan ke connector.'); }
-  }, [machine, busy]);
+  }, [machine, machines, busy]);
 
   function flush() {
     clearTimeout(flushTimer.current);
@@ -119,10 +245,30 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
       {!embedded && <Link href="/dashboard" className="text-link"><ArrowLeft size={16}/> Dashboard</Link>}
       {embedded ? (machine ? <span className="compact-help">Mesin: <b>{machine}</b></span> : null)
         : <h1>Layar connector{machines?.length === 1 && machine ? <small> · {machine}</small> : null}</h1>}
-      {machines && machines.length > 1 && <select value={machine} onChange={event => setMachine(event.target.value)} aria-label="Mesin connector">
-        {machines.map(item => <option key={item.machine} value={item.machine}>{item.machine}{item.busy ? ' · merender' : ''}</option>)}
-      </select>}
+      {machines && machines.length > 0 && (machines.length > 1 || machineWarning || !machine) &&
+        <select value={machine} onChange={event => {
+          const chosen = machines.find(item => item.machine === event.target.value);
+          if (!screenMachineEligible(chosen)) {
+            setMachine('');
+            setMachineWarning(chosen
+              ? `Mesin “${chosen.machine}” ${machineFreshnessLabel(chosen)}, jadi layarnya tidak dibuka.`
+              : '');
+            return;
+          }
+          userPicked.current = true;
+          setMachine(event.target.value); setMachineWarning('');
+        }} aria-label="Mesin connector">
+          {!machine && <option value="">Pilih mesin…</option>}
+          {machines.map(item => <option key={item.machine} value={item.machine} disabled={!screenMachineEligible(item)}>
+            {item.machine}{item.busy ? ' · merender' : ''} · {machineFreshnessLabel(item)}
+          </option>)}
+        </select>}
     </div>
+    {machineWarning && <p className="work-notice" role="alert">{machineWarning}</p>}
+    {machine && machines?.find(item => item.machine === machine) &&
+      <p className="compact-help">Mesin {machine}: {machineFreshnessLabel(machines.find(item => item.machine === machine)!)}
+        {machines.find(item => item.machine === machine)?.fresh !== true
+          ? ' — laporan terakhir tidak segar, gambar di bawah bisa jadi bukan keadaan sekarang.' : ''}</p>}
     {machines && !machines.length && <p className="work-notice">Belum ada connector yang melapor ke Asiko. Nyalakan connector di VPS atau PC dulu.</p>}
     {machine && <>
       <p className="screen-state" data-tone={busy ? 'busy' : !live ? 'bad' : held || frame?.controlling ? 'hold' : 'ok'}>

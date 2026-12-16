@@ -9,6 +9,7 @@ import { createRenderer } from '../connector/flow-renderer.mjs';
 import { createWorker } from '../connector/connector-worker.mjs';
 import { checkFoodClips, parseQcSummary, parseVerdicts, qcNote, type QcImage } from '../src/lib/food-qc';
 import { approveHeldPost, enqueueDirectJob, listDirectJobs } from '../src/lib/tiktok-direct-queue';
+import { seedWorkspaceRow } from './seed-workspace';
 
 const food = { price: 15000, outlet: 'Warung Mbah Mijan', location: 'Desa Balun', highlight: 'Kuliner unik', order: 'Pesen lewat Cak Ed Delivery' };
 const brief = { persona: 'UMKM_OFFLINE', title: 'Manuk Koak', product: { name: 'Manuk Koak' }, food, dialect: 'jatim', voice: 'male',
@@ -82,6 +83,7 @@ test('a held video is stored for review and only posted after the owner approves
   t.after(() => { process.env = saved; });
   Object.assign(process.env, { ASKO_DB_PATH: join(dir, 'test.sqlite'), ASKO_STORAGE_KEY: '0'.repeat(64) });
   const draft = '12121212-1212-4212-8212-121212121212';
+  seedWorkspaceRow([draft, '34343434-3434-4434-8434-343434343434']);
   const video = Buffer.from('00000020ftypisom' + 'x'.repeat(64));
   assert.ok(enqueueDirectJob('held-1', 'browser:cakedindonesia', 'Caption', 1_000, 30, video, draft, 'browser:cakedindonesia', 'Shot 3: jaket jadi biru'));
   const held = listDirectJobs().find(job => job.id === 'held-1') as Record<string, unknown>;
@@ -142,7 +144,8 @@ test('the connector checks a culinary review, retakes the rejected shot, and del
     const json = (value: unknown) => new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } });
     if (path === '/api/connector/jobs') {
       const body = JSON.parse(String(init?.body ?? '{}'));
-      return json(body.action === 'claim' ? { id: jobId, credits: 100, duration: 30, resolution: '720p', brief } : {});
+      const job = { id: jobId, draftId: '56565656-5656-4565-8565-565656565657', credits: 100, duration: 30, resolution: '720p', brief, leaseToken: 'lease-token-0123456789abcdef' };
+      return json(body.action === 'claim' || body.action === 'get_brief' ? job : { ok: true });
     }
     const form = init?.body as FormData;
     if (path === '/api/connector/qc') { qcCalls.push(form.getAll('index').map(Number)); return json(answers[qcCalls.length - 1]); }
@@ -177,7 +180,8 @@ test('an ordinary video is never sent to the visual check', async t => {
     const path = String(input).slice(origin.length);
     paths.push(path);
     const body = path === '/api/connector/jobs' ? JSON.parse(String(init?.body ?? '{}')) : {};
-    return new Response(JSON.stringify(body.action === 'claim' ? { id: '78787878-7878-4787-8787-787878787878', credits: 10, brief: {} } : { id: 'post' }));
+    const job = { id: '78787878-7878-4787-8787-787878787878', draftId: '78787878-7878-4787-8787-787878787879', credits: 10, duration: 8, resolution: '720p', brief: {}, leaseToken: 'lease-token-0123456789abcdef' };
+    return new Response(JSON.stringify(body.action === 'claim' || body.action === 'get_brief' ? job : body.action === 'heartbeat' ? { ok: true } : { id: 'post' }));
   }) as unknown as typeof fetch);
   const worker = createWorker({ pickProfile: () => ({ id: 'sesi-a', credits: 50 }), retake: async () => { throw new Error('never'); } });
   worker.configure(origin, 'test-password-that-is-long-enough-1234', async () => ({ plan: 'Hook-masalah-solusi', clips: [{ bytes: new Uint8Array([1]), duration: 8 }] }));

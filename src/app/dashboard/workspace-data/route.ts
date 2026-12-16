@@ -2,11 +2,17 @@ import { z } from 'zod';
 import { accessMode, currentAccount, denied, privateHeaders } from '@/lib/private-access';
 import { effectivePlan, planFor } from '@/lib/accounts';
 import { database, readPayload, readRow, shared, startingWorkspace, writePayload } from '@/lib/workspace-store';
-import { workspaceSchema } from '@/lib/workspace-data';
+import { cleanRevokedTargets, tryParseWorkspacePayload, workspaceSchema } from '@/lib/workspace-data';
 import { mergeView, viewOf } from '@/lib/profiles';
+import { guardWorkspaceSlotFields } from '@/lib/account-slots';
+import { accountSlotMode } from '@/lib/account-slot-queue';
 
 const maxBytes = 1_500_000;
-const envelope = z.strictObject({version:z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER-1), data:workspaceSchema});
+// `data` is parsed tolerantly below (tryParseWorkspacePayload): slot
+// metadata in the client's copy is server-owned and replaced from the
+// stored workspace, so a stale/forged/newer slot shape must not 422 an
+// ordinary dashboard save, while corrupt core data still does.
+const envelope = z.object({version:z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER-1), data:z.unknown()});
 const reply = (data: unknown, status=200) => Response.json(data,{status,headers:privateHeaders});
 
 function gate(request: Request) {
@@ -56,7 +62,9 @@ export async function PUT(request: Request) {
   } catch { return reply(null,400); }
   const result = envelope.safeParse(input);
   if (!result.success) return reply(null,422);
-  const {version,data:view} = result.data;
+  const {version} = result.data;
+  const view = tryParseWorkspacePayload(result.data.data);
+  if (!view) return reply(null,422);
   try {
     const db = database();
     try {
@@ -64,7 +72,31 @@ export async function PUT(request: Request) {
       const stored = row ? readPayload(row.payload) : undefined;
       // A save from a tab still showing another profile would mix that profile's content into this one.
       if (stored && row!.version === version && view.activeProfileId && view.activeProfileId !== viewOf(stored).activeProfileId) return reply({code:'profile_changed'},409);
-      const merged = workspaceSchema.safeParse(mergeView(stored, view));
+      // Slot metadata, revocation tombstones, and the plan are server-owned:
+      // whatever the client sent for them is ignored and replaced from the
+      // stored workspace / account record, so this whole-workspace save can
+      // never bypass the slot flag gate, bind verification, plan limits or
+      // retention, or forge accountRef/machine/profileRef/credits. Slot
+      // changes go through the gated account-slots API only. Ignoring (not
+      // rejecting) keeps an ordinary dashboard save from a stale tab working.
+      const guarded = guardWorkspaceSlotFields(stored, mergeView(stored, view), effectivePlan(account), {
+        preserveLegacyFlowAccounts: accountSlotMode() !== 'off',
+      });
+      // First save has no stored profile to preserve a TikTok link from, so a
+      // client-seeded tiktokAccountId (which read migration would present as
+      // an active TikTok slot) is dropped; linking happens server-side only.
+      if (!stored && guarded.profiles) {
+        guarded.profiles = guarded.profiles.map(profile => {
+          const copy = {...profile};
+          delete copy.tiktokAccountId;
+          return copy;
+        });
+      }
+      // A save must not aim drafts/profiles/pool back at a revoked account:
+      // tombstoned targets are parked/unlinked/removed (stored tombstones
+      // are the authority; re-binding goes through the account-slots API).
+      const cleaned = cleanRevokedTargets(guarded, stored?.accountSlotTombstones).data;
+      const merged = workspaceSchema.safeParse(cleaned);
       if (!merged.success) return reply(null,422);
       const data = merged.data;
       // The plan's video quota (all profiles together): a workspace may keep what it already has, but not grow past it.

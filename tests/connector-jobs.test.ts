@@ -50,11 +50,12 @@ test('the route persists jobs, gates them behind the owner password, and reports
   assert.equal(job.state, 'queued');
   assert.deepEqual(job.profileIds, ['sesi-a', 'sesi-b']);
 
-  const first = await (await post({ action: 'claim' }, auth)).json() as { id?: string; code?: string };
-  const second = await (await post({ action: 'claim' }, auth)).json() as { id?: string; code?: string };
-  assert.equal(first.id, job.id);
-  assert.equal(second.id, undefined);
-  assert.equal(second.code, 'no_job');
+  // No draft/brief exists for this job: the server validates before claim
+  // and never hands out a job the connector guard would refuse every poll.
+  const first = await (await post({ action: 'claim' }, auth)).json() as { id?: string; code?: string; waiting?: string };
+  assert.equal(first.id, undefined);
+  assert.equal(first.code, 'no_job');
+  assert.equal(first.waiting, 'brief_invalid');
 
   assert.equal((await post({ action: 'fail', id: job.id, code: '' }, auth)).status, 400, 'an error code is required');
   assert.equal((await post({ draftId: 'not-a-uuid', duration: 10, resolution: '720p', profileIds: ['a'] }, auth)).status, 400);
@@ -62,9 +63,10 @@ test('the route persists jobs, gates them behind the owner password, and reports
   for (const duration of [4, 6, 7, 9, 12, 60, 8.5]) {
     assert.equal((await post({ draftId, duration, resolution: '720p', profileIds: ['a'] }, auth)).status, 400, 'duration ' + duration);
   }
-  assert.equal((await post({ action: 'complete', id: job.id }, auth)).status, 200);
+  assert.deepEqual(await (await post({ action: 'complete', id: job.id }, auth)).json(), { ok: false },
+    'an unclaimed job cannot complete');
   const read = await GET(new Request('http://localhost/api/connector/jobs?id=' + job.id, { headers: auth }));
-  assert.equal(((await read.json()) as { state: string }).state, 'done');
+  assert.equal(((await read.json()) as { state: string }).state, 'queued');
 });
 
 test('a job survives and is claimed exactly once by competing connectors', t => {
@@ -248,4 +250,53 @@ test('a usage-limit failure spent nothing, so it is retried by itself (also when
   assert.equal(failCode(raw), raw, 'without "Nothing was charged" it may have been paid for');
   assert.match(failName('flow_usage_limit'), /batas pemakaian/);
   assert.deepEqual(spentFailures([{ draftId: 'g', state: 'failed', error: raw + '"). Nothing was charged.', createdAt: 1 }]), []);
+});
+
+test('Kritis 3: fail with a slot-wait code and charged billing is terminal, never waiting', async t => {
+  const auth = privateMode(t);
+  process.env.ASIKO_ACCOUNT_SLOTS = 'internal';
+  const job = createConnectorJob('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', 8, '720p', ['sesi-a']);
+  const claimedJob = claimConnectorJob();
+  const res = await post({ action: 'fail', id: job.id, leaseToken: claimedJob?.leaseToken,
+    code: 'active_flow_slot_insufficient',
+    billing: { charged: 24, estimated: 24 } }, auth);
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { ok: true }, 'handled terminally');
+  const after = getConnectorJob(job.id);
+  assert.deepEqual([after?.state, after?.error], ['failed', 'render_interrupted']);
+  assert.equal(after?.creditsCharged, 24, 'charge is kept for audit');
+  const claim = await (await post({ action: 'claim', machine: 'VM-1',
+    capabilities: { accountSlots: 1 }, flowAccounts: ['a@example.com'] }, auth)).json() as { code?: string };
+  assert.equal(claim.code, 'no_job', 'charged job is not handed out to render again');
+});
+
+test('Kritis 3: wait action on a charged job is refused and terminal; uncharged slot fail still parks', async t => {
+  const auth = privateMode(t);
+  const charged = createConnectorJob('ffffffff-ffff-4fff-8fff-ffffffffffff', 8, '720p', ['sesi-a']);
+  const claimedCharged = claimConnectorJob();
+  recordBilling(charged.id, { charged: 24, estimated: 24 });
+  const refused = await post({ action: 'wait', id: charged.id, leaseToken: claimedCharged?.leaseToken,
+    code: 'active_flow_slot_not_ready' }, auth);
+  assert.deepEqual(await refused.json(), { ok: false });
+  assert.deepEqual([getConnectorJob(charged.id)?.state, getConnectorJob(charged.id)?.error],
+    ['failed', 'render_interrupted']);
+
+  const plain = createConnectorJob('12121212-1212-4121-8121-121212121212', 8, '720p', ['sesi-a']);
+  const claimedPlain = claimConnectorJob();
+  const parked = await post({ action: 'fail', id: plain.id, leaseToken: claimedPlain?.leaseToken,
+    code: 'active_flow_slot_insufficient',
+    billing: { charged: 0, estimated: 24 } }, auth);
+  assert.deepEqual(await parked.json(), { ok: true });
+  assert.deepEqual([getConnectorJob(plain.id)?.state, getConnectorJob(plain.id)?.error],
+    ['waiting', 'active_flow_slot_insufficient'], 'no charge: slot wait still parks as before');
+});
+
+test('recorded charge never goes down, so the charged guard cannot be erased', t => {
+  freshDb(t);
+  const job = createConnectorJob('34343434-3434-4343-8343-343434343434', 8, '720p', ['sesi-a']);
+  recordBilling(job.id, { charged: 30, estimated: 30 });
+  recordBilling(job.id, { charged: 0, estimated: 30 });
+  assert.equal(getConnectorJob(job.id)?.creditsCharged, 30);
+  recordBilling(job.id, { estimated: 30 });
+  assert.equal(getConnectorJob(job.id)?.creditsCharged, 30);
 });

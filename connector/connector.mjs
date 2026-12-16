@@ -1,8 +1,9 @@
 import http from "node:http";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { loadProfiles, saveProfiles } from "./profiles-store.mjs";
 import { refreshAtOf } from "./flow-refresh.mjs";
-import { chooseAccount } from "./account-pick.mjs";
+import { candidateMatchesSlot, chooseAccount, chooseSlotAccount, isExcludedAccount, parseExcludedAccounts, recordAccountProblem, recoverProblemAccounts, slotConstraintOf } from "./account-pick.mjs";
+import { machineNameOf } from "./machine-name.mjs";
 import { homedir, hostname } from "node:os";
 import { dirname, join, isAbsolute } from "node:path";
 import { spawn } from "node:child_process";
@@ -10,7 +11,7 @@ import { createWorker, readWorkerSettings } from "./connector-worker.mjs";
 import { createRenderer, readRenderSettings } from "./flow-renderer.mjs";
 import { enterPost, exitPost, isPosting, isRendering } from "./connector-worker.mjs";
 import { postToTikTok, probeUploadPage, readTikTokAccount } from "./tiktok-poster.mjs";
-import { MAINTENANCE_EVERY_MS, bundleVersion, createMaintenance, freeBytes, gb, removeOld, selfUpdate } from "./maintenance.mjs";
+import { MAINTENANCE_EVERY_MS, bundleRelease, bundleUpdateDecision, bundleVersion, createMaintenance, freeBytes, gb, removeOld, selfUpdate } from "./maintenance.mjs";
 import { fileURLToPath } from "node:url";
 import { rm, writeFile } from "node:fs/promises";
 import { createScreen, isControlling } from "./remote-screen.mjs";
@@ -20,6 +21,8 @@ import { createProductGrab } from "./product-grab.mjs";
 // the window from account to account, so a few windows can serve many accounts.
 import { authUserOf, closeGateTabs, closeOverlays, discoverAccounts, flowTabs, lastOpen, mergeScannedAccounts, openFirstProject, readActiveAccount, signInPending, switchAccount } from "./flow-accounts.mjs";
 import { connectorHome, chromePath, stopChrome } from "./platform.mjs";
+import { createResourceGuard, readResources, resourceGuardConfig } from "./resource-guard.mjs";
+import { maintenanceOnlyWhileHeld, nextGuardReopen, planIdleWindowClose } from "./guard-recovery.mjs";
 
 const port = Number(process.env.ASKO_CONNECTOR_PORT || 8787);
 // How many Google account slots one Flow window is scanned for. Google numbers the accounts of a window /u/0/, /u/1/,
@@ -30,6 +33,56 @@ const file = join(root, "profiles.json");
 mkdirSync(root, {recursive:true});
 let profiles = loadProfiles(file);
 const save = () => saveProfiles(file, profiles);
+
+// Resource guard (connector/resource-guard.mjs), refreshed on a timer so the
+// gates stay synchronous. A held machine starts no NEW load — no claim, post,
+// maintenance probe, account scan/rescan, TikTok check, Chrome revive/open,
+// or profile start (review PR #59, Tinggi 7). What still runs while held is
+// only what helps recovery or reporting: the resource refresh itself, status
+// reporting to the server, the owner's screen, a manual profile open from
+// the local page, maintenance's disk cleanup, and a cooled-down self-update
+// check (guard-recovery.mjs). Work already running is
+// never killed by the guard. Snapshots expire fail-safe (stale/future-dated/
+// failed refresh holds) until the machine can be read again.
+const resourceGuard = createResourceGuard({ enabled: resourceGuardConfig().enabled });
+const loadHeld = () => resourceGuard.held();
+const resourceHeld = loadHeld;
+const heldReason = () => resourceGuard.current().reason
+  ?? "Pekerjaan baru ditahan agar mesin tetap responsif.";
+const chromeAnswers = port => fetch(`http://127.0.0.1:${port}/json/version`,
+  { signal: AbortSignal.timeout(1000) }).then(r => r.ok, () => false);
+
+// Revoked accounts (review PR #59, Tinggi 2): the server's authoritative
+// excludedAccounts/revokedAccountRefs list, learned from claim jobs (and,
+// once the worker forwards them, claim/report responses via onServerPayload)
+// and persisted here, so a connector restart does not resurrect a revoked
+// account into the legacy pool before the next server answer. A payload
+// without the field is "no news" and keeps the list; an empty list clears it
+// (deliberate re-bind). See account-pick.mjs parseExcludedAccounts.
+const excludedFile = join(root, "excluded-accounts.json");
+let excludedAccounts = (() => {
+  try {
+    const saved = JSON.parse(readFileSync(excludedFile, "utf8"));
+    return new Set(Array.isArray(saved?.excludedAccounts) ? saved.excludedAccounts : []);
+  } catch { return new Set(); }
+})();
+function updateExcludedAccounts(payload) {
+  const parsed = parseExcludedAccounts(payload);
+  if (!parsed) return false;
+  const before = [...excludedAccounts].sort().join("\n");
+  excludedAccounts = parsed;
+  if ([...excludedAccounts].sort().join("\n") === before) return true;
+  try {
+    writeFileSync(excludedFile, JSON.stringify(
+      { excludedAccounts: [...excludedAccounts], updatedAt: new Date().toISOString() }));
+  } catch { /* the in-memory list still applies for this run */ }
+  console.log(excludedAccounts.size
+    ? `Akun tercabut dari server tidak akan dipakai lagi: ${[...excludedAccounts].join(", ")}`
+    : "Daftar akun tercabut dari server sekarang kosong.");
+  return true;
+}
+const accountExcluded = ref => isExcludedAccount(ref, excludedAccounts, "flow");
+const tiktokExcluded = ref => isExcludedAccount(ref, excludedAccounts, "tiktok");
 const send = (res, status, data) => { res.writeHead(status, {"content-type":"application/json","cache-control":"no-store"}); res.end(JSON.stringify(data)); };
 const read = req => new Promise((resolve, reject) => { const chunks=[]; req.on("data", c => chunks.push(c)); req.on("end", () => { try { resolve(JSON.parse(Buffer.concat(chunks).toString() || "{}")); } catch { reject(Error("invalid_json")); } }); });
 const chrome = () => chromePath();
@@ -43,14 +96,18 @@ function windowArgs() {
 }
 // A profile may point at an existing Chrome profile directory (e.g. the Flow pilot sessions), so no new sign-in is needed.
 function profileDir(p) { return p.profileDir ? p.profileDir : join(root,"chrome-profiles",p.id); }
-async function open(profile) {
+async function open(profile, { manual = false } = {}) {
+  // Opening Chrome is load: automatic opens (startup, revive) wait out a
+  // resource hold. The owner opening a profile by hand from the local page
+  // is recovery (e.g. to sign a revoked account out) and stays possible.
+  if (!manual && loadHeld()) throw Error("resource_held: " + heldReason());
   const exe=chrome(); if(!exe) throw Error("chrome_not_found");
   const dir=profileDir(profile); mkdirSync(dir,{recursive:true});
   if(!profile.cdpPort) profile.cdpPort=9400+profiles.findIndex(x=>x.id===profile.id);
   // Reuse the existing managed browser. This guarantees one window and one active Flow tab per profile.
   try {
     const response=await fetch(`http://127.0.0.1:${profile.cdpPort}/json/version`,{signal:AbortSignal.timeout(700)});
-    if(response.ok){ profile.status="OPEN"; profile.lastSeen=new Date().toISOString(); save(); return false; }
+    if(response.ok){ profile.status="OPEN"; profile.lastSeen=new Date().toISOString(); delete profile.guardClosed; delete profile.guardReopenFailedAt; save(); return false; }
   } catch { /* start it below */ }
   profile.status="OPEN"; profile.lastSeen=new Date().toISOString(); save();
   // Google numbers the accounts of a window afresh in every browser session (/u/2/ was one account yesterday and
@@ -72,7 +129,7 @@ async function open(profile) {
   for (let i = 0; i < 30; i++) {
     await new Promise(resolve => setTimeout(resolve, 500));
     const up = await fetch(`http://127.0.0.1:${profile.cdpPort}/json/version`, { signal: AbortSignal.timeout(700) }).then(r => r.ok, () => false);
-    if (up) return true;
+    if (up) { delete profile.guardClosed; delete profile.guardReopenFailedAt; save(); return true; }
     if (child.exitCode !== null) break;
   }
   profile.status = "DISCONNECTED"; save();
@@ -88,17 +145,52 @@ const accountsOf = p => Array.isArray(p.accounts) && p.accounts.length ? p.accou
 // for a while, so the next job goes to another account instead of failing on the same one again and again.
 const resting = new Map();
 const restKey = (profile, account) => `${profile.id}:${account.authUser ?? account.account ?? ""}`;
+// Rests survive a restart: the rest end is persisted on the account row
+// (restingUntil in profiles.json) and reloaded here, so restarting the
+// connector never clears a usage-limit rest before its refill.
+for (const p of profiles) for (const a of p.accounts ?? []) {
+  if (Number(a.restingUntil) > Date.now()) resting.set(restKey(p, a), Number(a.restingUntil));
+}
+const restingUntilOf = (profile, account) => Math.max(
+  resting.get(restKey(profile, account)) ?? 0, Number(account?.restingUntil ?? 0) || 0);
+function setRest(profile, account, until) {
+  resting.set(restKey(profile, account), until);
+  const known = (profile.accounts ?? []).find(a => a.authUser === account.authUser);
+  if (known) known.restingUntil = until;
+  save();
+}
+// The machine name every claim/report/screen call uses: sanitised the
+// same way the server sanitises it (PC O'Brien -> PC O-Brien-<hash>), with
+// an explicit distinct fallback (and a log line) for a token-shaped name —
+// never a silent legacy claim, stall, or shared "default" report. The raw
+// name is never logged: a refused name is refused for looking like a token.
+let machineNameLogged = false;
+const machineName = () => {
+  const raw = process.env.ASKO_MACHINE_NAME || hostname();
+  const resolved = machineNameOf(raw);
+  if (resolved.sanitized && !machineNameLogged) {
+    machineNameLogged = true;
+    console.log(resolved.refused
+      ? `Nama mesin tidak berbentuk nama host yang aman; connector memakai nama "${resolved.name}". Atur ASKO_MACHINE_NAME ke nama host pendek bila ingin nama lain.`
+      : `Nama mesin dipakai sebagai "${resolved.name}" agar server menerimanya dan tidak bertabrakan dengan mesin lain.`);
+  }
+  return resolved.name;
+};
+const windowReady = p => typeof p.cdpPort === "number" && p.status !== "DISCONNECTED" && p.status !== "NEEDS_LOGIN";
+const isResting = candidate => restingUntilOf(candidate.profile, candidate) > Date.now();
+// An account that can be tried right now: its window runs and is signed in, it is not resting after a
+// flow_not_ready/usage-limit, and its Flow page is not an age/consent gate (its credits are unusable until
+// its owner verifies the account in the Flow window).
+const accountReady = candidate => windowReady(candidate.profile) && !isResting(candidate) && candidate.gate !== "AGE_RESTRICTED";
+const allCandidates = () => profiles.flatMap(p => accountsOf(p).filter(a => a.account && !accountExcluded(a.account)).map(a => ({ profile: p, ...a })));
+// Legacy pool candidates (no slot constraint on the job): richest first. An account whose balance has not
+// been read yet (just scanned, or never shown) is still tried, after the ones known to afford the job:
+// chooseAccount reads its balance live before trusting it, and the renderer checks Flow's own balance
+// before spending anything.
 function candidates(credits) {
-  return profiles.filter(p => typeof p.cdpPort === "number" && p.status !== "DISCONNECTED" && p.status !== "NEEDS_LOGIN")
-    .flatMap(p => accountsOf(p).map(a => ({ profile: p, ...a })))
-    .filter(a => !((resting.get(restKey(a.profile, a)) ?? 0) > Date.now()))
-    // An account whose balance has not been read yet (just scanned, or never shown) is still tried, after the
-    // ones known to afford the job: chooseAccount reads its balance live before trusting it, and the renderer
-    // checks Flow's own balance before spending anything.
+  return allCandidates()
+    .filter(accountReady)
     .filter(a => a.credits === null || a.credits === undefined || (typeof a.credits === "number" && a.credits >= credits))
-    // An account whose Flow page is an age/consent gate cannot render; its credits are unusable until its owner
-    // verifies the account in the Flow window.
-    .filter(a => a.gate !== "AGE_RESTRICTED")
     .sort((a, b) => (typeof b.credits === "number" ? b.credits : -1) - (typeof a.credits === "number" ? a.credits : -1));
 }
 // Puts a window on an account and confirms that account is really showing, before a job is rendered there.
@@ -107,12 +199,20 @@ async function useAccount(profile, account) {
   const known = (profile.accounts ?? []).find(a => a.authUser === account.authUser);
   try {
     const state = await switchAccount(profile.cdpPort, account.authUser, account.account);
-    if (known) { delete known.problem; if (Number.isFinite(state?.credits)) known.credits = state.credits; }
+    if (known) { delete known.problem; delete known.problemAt; delete known.restingUntil; resting.delete(restKey(profile, account)); if (Number.isFinite(state?.credits)) { known.credits = state.credits; known.creditsReadAt = new Date().toISOString(); } }
     return true;
   }
   catch (error) {
-    // Why this account could not be used is shown in the dashboard (e.g. signed out of this Chrome window).
-    if (known) known.problem = String(error.message).slice(0, 60);
+    // Why this account could not be used is shown in the dashboard (e.g.
+    // signed out of this Chrome window) as a known code with a persisted
+    // rest, so it recovers by itself after the rest/refresh instead of
+    // locking affinity until a manual rescan. Raw error text never lands
+    // in the row or the report.
+    if (known) {
+      recordAccountProblem(known, String(error.message).split(":")[0].trim());
+      if (known.restingUntil) resting.set(restKey(profile, account), known.restingUntil);
+      save();
+    }
     // Google's age gate ("You must be 18 or older") blocks the account for good until its owner verifies it in the
     // Flow window, so the account is remembered as unusable instead of being tried for every job.
     if (error.message === "account_age_restricted") {
@@ -127,18 +227,42 @@ async function useAccount(profile, account) {
 function pick(credits) { const best = candidates(credits)[0]; return best ? { ...best.profile, account: best.account, credits: best.credits, authUser: best.authUser } : undefined; }
 // The account a job IS rendered on: the first that can pay, whose window is moved onto that account. They are
 // tried in order, so one that cannot be reached (signed out meanwhile, Chrome closed) never blocks the rest.
-async function takeAccount(credits) {
-  const found = await chooseAccount(candidates(credits), credits, {
+//
+// Slot jobs (review PR #59, Tinggi 3/4): the fallback the user approved is "only when the active account's
+// balance is not enough" — nothing else. So the active account must be detected on THIS machine, in the
+// bound window (slotMachine/slotProfileRef), ready (not resting, no age gate, signed in), and its LIVE
+// balance must be proven below the job's credits before any fallback is tried. Not detected, resting,
+// gated, needing login, unreachable, showing another account, or an unreadable balance all park the job
+// as not_ready with a charged:0 attestation instead of moving it to a fallback. A fallback candidate must
+// likewise match its own machine/profileRef binding.
+async function takeAccount(credits, job) {
+  updateExcludedAccounts(job);
+  const deps = {
+    excludedAccounts,
     use: candidate => useAccount(candidate.profile, candidate),
     readLive: candidate => readActiveAccount(candidate.profile.cdpPort),
     remember: (candidate, balance) => {
       const known = accountsOf(candidate.profile).find(a => a.authUser === candidate.authUser);
-      if (known) known.credits = balance;
+      if (known) { known.credits = balance; known.creditsReadAt = new Date().toISOString(); }
       if (candidate.profile.account === candidate.account) candidate.profile.credits = balance;
       save();
     },
-  });
-  return found ? { ...found.profile, account: found.account, credits: found.credits, authUser: found.authUser } : undefined;
+  };
+  const shape = found => ({ ...found.profile, account: found.account, credits: found.credits,
+    authUser: found.authUser, slotId: found.slotId, usedFallback: found.usedFallback === true });
+  const constraint = slotConstraintOf(job);
+  if (!constraint) {
+    const found = await chooseAccount(candidates(credits), credits, deps);
+    return found ? shape(found) : undefined;
+  }
+  const readyFor = slot => allCandidates()
+    .filter(candidate => candidateMatchesSlot(candidate, slot, machineName()))
+    .filter(accountReady);
+  const result = await chooseSlotAccount(constraint, credits, { readyFor, ...deps });
+  if (result.found) return shape(result.found);
+  // Nothing was spent: park the job for the user's decision, with the explicit charged:0 attestation
+  // the worker requires before it will park a job.
+  throw Object.assign(new Error(result.wait), { fail: true, wait: true, charged: 0 });
 }
 
 // Flow's newer pages do not show the balance to the panel reader ("kredit belum terbaca" for every account), so it
@@ -215,7 +339,16 @@ async function inspect(profile) {
     // Refresh the balance of whichever account the window is on.
     if (s.account && Array.isArray(profile.accounts)) {
       const known = profile.accounts.find(a => a.account === s.account);
-      if (known) Object.assign(known, { credits: s.credits ?? known.credits, refresh: s.refresh ?? known.refresh, refreshKind: s.refreshKind ?? known.refreshKind });
+      if (known) {
+        Object.assign(known, { credits: s.credits ?? known.credits, refresh: s.refresh ?? known.refresh, refreshKind: s.refreshKind ?? known.refreshKind });
+        // When this balance was actually read, so the server can tell a
+        // fresh read from a remembered figure reported again every poll.
+        if (Number.isFinite(s.credits)) known.creditsReadAt = new Date().toISOString();
+        // The window is on this account and Flow answers READY: an old
+        // transient problem (or an age gate the owner has since passed)
+        // is over and must not lock affinity forever.
+        if (profile.status === "READY") { delete known.problem; delete known.problemAt; delete known.restingUntil; delete known.gate; resting.delete(restKey(profile, known)); }
+      }
     }
     profile.lastSeen = new Date().toISOString();
   } catch { profile.status = "DISCONNECTED"; profile.credits = null; }
@@ -235,6 +368,9 @@ function refresh() {
   // and puts it back on the home page, so the check saw the project it had just opened vanish (seen 2026-12-06:
   // "proyek Flow sudah dibuka tapi Flow belum menganggapnya siap", tab back on flow.google.com/u/7/).
   if (isRendering() || isPosting() || isControlling() || maintenanceBusy) return null;
+  // Inspecting windows (account scan, balance reads, pilot reads) is load:
+  // while held, the last known state is reported as-is and nothing is read.
+  if (loadHeld()) return null;
   if (cycle) return cycle;
   if (Date.now() - lastCycle < REFRESH_MS) return null;
   cycle = (async () => {
@@ -249,6 +385,7 @@ function kick() { refresh(); return profiles; }
 // inspect()/mergeScannedAccounts: balances and refill times that the new scan cannot read yet are not thrown away.
 function clearAccounts() { for (const p of profiles) p.accounts = []; }
 async function scanNow() {
+  if (loadHeld()) throw Error("Pindai akun ditahan: " + heldReason());
   if (isRendering() || isPosting()) throw Error("Sedang merender atau memposting");
   if (cycle) await cycle.catch(() => {});
   lastScan = Date.now();
@@ -265,6 +402,7 @@ async function scanNow() {
 const RESCAN_MS = Number(process.env.ASKO_CONNECTOR_RESCAN_MS || 3600_000);
 let lastScan = 0;
 async function rescan() {
+  if (loadHeld()) return false;
   if (isRendering() || isPosting() || isControlling() || maintenanceBusy || cycle) return false;
   lastScan = Date.now();
   lastCycle = 0;
@@ -295,6 +433,9 @@ setTimeout(function scanLoop() {
 // by hand (`tiktokUsername`) when it cannot be read; ASKO_TIKTOK_USERNAME does the same for the first window.
 const TIKTOK_CHECK_MS = Number(process.env.ASKO_TIKTOK_CHECK_MS || 3600_000);
 async function checkTikTok(force = false) {
+  // Reading the TikTok sign-in opens tabs in the window: load, held or not
+  // forced. The last known sign-in state keeps being reported meanwhile.
+  if (loadHeld()) return false;
   for (const [index, p] of profiles.entries()) {
     if (typeof p.cdpPort !== "number" || p.status === "DISCONNECTED" || isRendering() || isPosting() || (isControlling() && !force)) continue;
     const manual = p.tiktokUsername || (index === 0 ? process.env.ASKO_TIKTOK_USERNAME : undefined);
@@ -310,13 +451,15 @@ async function checkTikTok(force = false) {
     if (username) console.log(`TikTok di jendela ${p.id}: @${username}`);
   }
   save();
+  return true;
 }
 setTimeout(function tiktokLoop() {
   checkTikTok().catch(() => {}).finally(() => setTimeout(tiktokLoop, TIKTOK_CHECK_MS).unref());
 }, 90_000).unref();
-const tiktokWindows = () => profiles.filter(p => typeof p.cdpPort === "number" && p.tiktok?.username && p.tiktok.loggedIn !== false && p.status !== "DISCONNECTED");
+const tiktokWindows = () => profiles.filter(p => typeof p.cdpPort === "number" && p.tiktok?.username && !tiktokExcluded(p.tiktok.username) && p.tiktok.loggedIn !== false && p.status !== "DISCONNECTED");
 // Posts one claimed video in the window of its TikTok account, then puts Flow's tab in front again.
 async function postVideo(job, bytes, cover) {
+  updateExcludedAccounts(job);
   adaptTried.clear();
   const profile = tiktokWindows().find(p => p.tiktok.username.toLowerCase() === String(job.username).toLowerCase());
   if (!profile) throw Object.assign(new Error("tiktok_window_missing"), { retry: true });
@@ -368,10 +511,122 @@ function pageHtml() {
 // ASKO_WORKER_LIMIT=N stops the worker after N delivered videos (a test that must not spend more credits).
 // What the connector reports about itself: GET /status here, and the same report sent to the AsKO server by the
 // worker, so a dashboard served from another machine (a VPS) can show whether Flow is ready.
+// Refreshes the guard snapshot. Open windows are counted by actually asking
+// each Chrome debugging port (a remembered status can claim a dead window is
+// open, or miss one the owner started by hand); active windows are the ones
+// producing right now (render/post). A refresh that hangs or fails
+// invalidates the snapshot: the fail-safe stale hold applies and is reported
+// to the server in the status payload, instead of the old healthy snapshot
+// living on. While held for RAM/swap with nothing producing, idle Chrome
+// windows beyond the active-window ceiling are closed to shed load — the
+// kept window(s) and any running work are untouched, and a closed window
+// is marked guardClosed and reopened automatically once the hold clears.
+let lastIdleCloseAt = 0;
+let lastHeldLog = "";
+let lastGuardReopenAt = 0;
+let guardReopening = false;
+async function closeIdleWindowsWhenHeld(snapshot) {
+  if (!snapshot.held || isRendering() || isPosting() || isControlling() || maintenanceBusy) return;
+  if (!snapshot.reasons?.some(item => /^(ram_|swap_)/.test(item.code))) return;
+  if (Date.now() - lastIdleCloseAt < 5 * 60_000) return;
+  const answering = [];
+  for (const profile of profiles) {
+    if (typeof profile.cdpPort === "number" && await chromeAnswers(profile.cdpPort)) answering.push(profile);
+  }
+  // Keep the window(s) holding a TikTok sign-in / most accounts; close
+  // the rest and remember the debt on the profile (persisted), so the
+  // window is reopened by itself once the hold clears — also after a
+  // connector restart during the hold.
+  const idle = planIdleWindowClose(answering, snapshot.maxActiveWindows);
+  if (!idle.length) return;
+  lastIdleCloseAt = Date.now();
+  for (const profile of idle) {
+    console.log(`Mesin ditahan (${snapshot.reasons.map(item => item.label).join("; ")}): jendela Chrome idle ${profile.id} ditutup agar mesin pulih; dibuka lagi otomatis setelah mesin pulih.`);
+    await stopChrome(profileDir(profile)).catch(() => false);
+    profile.status = "DISCONNECTED";
+    profile.guardClosed = true;
+  }
+  save();
+}
+// Reopens guard-closed windows one at a time once the hold has cleared
+// (checked on every resource refresh): the accounts in those windows
+// return to the pool/status without a manual open or a restart.
+async function reopenGuardClosedWindows(snapshot) {
+  if (guardReopening) return;
+  const profile = nextGuardReopen(profiles, {
+    held: snapshot.held,
+    busy: isRendering() || isPosting() || isControlling() || maintenanceBusy,
+    lastReopenAt: lastGuardReopenAt,
+  });
+  if (!profile) return;
+  guardReopening = true;
+  lastGuardReopenAt = Date.now();
+  try {
+    console.log(`Mesin pulih: jendela Chrome ${profile.id} yang ditutup penjaga sumber daya dibuka lagi.`);
+    await open(profile);
+    save();
+    // Its accounts are read again so the pool/status see them at once.
+    rescan().catch(() => {});
+    checkTikTok().catch(() => {});
+  } catch (error) {
+    profile.guardClosed = true;
+    profile.guardReopenFailedAt = Date.now();
+    save();
+    console.log(`Jendela Chrome ${profile.id} belum bisa dibuka lagi (${error.message}); dicoba lagi nanti.`);
+  } finally { guardReopening = false; }
+}
+async function refreshResources() {
+  const withPort = profiles.filter(p => typeof p.cdpPort === "number");
+  const openWindows = (await Promise.all(withPort.map(p => chromeAnswers(p.cdpPort))))
+    .filter(Boolean).length;
+  const activeWindows = (isRendering() ? 1 : 0) + (isPosting() ? 1 : 0);
+  try {
+    const next = await Promise.race([
+      readResources({ root, openWindows, activeWindows,
+        wasHeld: resourceGuard.wasHeldForHysteresis() }),
+      new Promise((_, reject) => setTimeout(() => reject(Error("resource_read_timeout")), 10_000)),
+    ]);
+    const applied = resourceGuard.update(next);
+    const logKey = applied.held ? applied.reason ?? "held" : "";
+    if (logKey !== lastHeldLog) {
+      lastHeldLog = logKey;
+      if (applied.held) console.log("Resource guard menahan pekerjaan baru: " + applied.reason);
+      else console.log("Resource guard: mesin pulih, pekerjaan baru jalan lagi.");
+    }
+    if (applied.held) void closeIdleWindowsWhenHeld(applied).catch(() => {});
+    else void reopenGuardClosedWindows(applied).catch(() => {});
+    return applied;
+  } catch {
+    return resourceGuard.fail();
+  }
+}
+
+// Transient problems clear themselves when their rest ends, in every
+// report/claim view, so affinity can claim the account again and prove
+// recovery instead of waiting for a manual rescan.
+function recoverProblems() {
+  let changed = false;
+  for (const p of profiles) {
+    if (Array.isArray(p.accounts) &&
+      recoverProblemAccounts(p.accounts, a => restingUntilOf(p, a), Date.now(),
+        { refreshedAt: Date.parse(p.lastSeen ?? "") || 0 })) changed = true;
+  }
+  if (changed) save();
+}
+
 function statusPayload() {
-  return { ok: true, online: true, machine: process.env.ASKO_MACHINE_NAME || hostname(),
+  recoverProblems();
+  return { ok: true, online: true, machine: machineName(), version: connectorVersionInfo().version, release: connectorVersionInfo().release,
+    resources: resourceGuard.current(),
+    // Revoked accounts this connector is honouring (server-sent, persisted).
+    excludedAccounts: [...excludedAccounts],
     profiles: profiles.map(p => ({ id: p.id, status: p.status, credits: p.credits, account: p.account, lastSeen: p.lastSeen,
-      accounts: Array.isArray(p.accounts) ? p.accounts.map(a => ({ ...a, refreshAt: refreshAtOf(a.refresh, a.refreshKind) })) : p.accounts })),
+      accounts: Array.isArray(p.accounts) ? p.accounts.map(a => {
+        const restingUntil = restingUntilOf(p, a);
+        return { ...a, refreshAt: refreshAtOf(a.refresh, a.refreshKind),
+          resting: restingUntil > Date.now(),
+          ...(restingUntil > Date.now() ? { restingUntil } : {}) };
+      }) : p.accounts })),
     // TikTok accounts signed in to this machine's windows: Asiko posts to them here (only the public username).
     tiktok: tiktokWindows().map(p => ({ profileId: p.id, username: p.tiktok.username, displayName: p.tiktok.displayName })),
     // Accounts that were signed in to a window and are no longer (Flow: missed by two scans; TikTok: signed out).
@@ -381,7 +636,7 @@ function statusPayload() {
     // The maintenance agent's last run and its recent repairs and failures (maintenance.mjs), shown on the Beranda.
     maintenance: maintenance.report(),
     worker: { running: worker.state.running, configured: !!startupWorkerSettings.server, renderer: !!renderer.settings.pilot,
-      busy: isRendering(), posting: isPosting(), controlling: isControlling(), lastError: worker.state.lastError, handled: worker.state.handled, failed: worker.state.failed, posted: worker.state.posted } };
+      busy: isRendering() || isPosting(), posting: isPosting(), controlling: isControlling(), lastError: worker.state.lastError, handled: worker.state.handled, failed: worker.state.failed, posted: worker.state.posted } };
 }
 // Renders on the chosen account; when that account's Flow page is not ready (checked before any credit is spent),
 // the account rests for 30 minutes and the next account that can pay is tried.
@@ -389,8 +644,11 @@ function statusPayload() {
 // 30000ms … retrieving websocket") is started again, at most once every 10 minutes per window. Nothing was generated
 // yet, so nothing was paid; the server queues the video again by itself (flow_unreachable).
 const restarted = new Map();
-const answers = port => fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(3000) }).then(r => r.ok, () => false);
+const answers = chromeAnswers;
 async function reviveWindow(profile, force = false) {
+  // Restarting Chrome is load: while held, a dead window stays dead until
+  // the machine recovers (maintenance retries then).
+  if (loadHeld()) return false;
   const owner = profiles.find(p => p.id === profile.id);
   if (!owner || !force && (restarted.get(owner.id) ?? 0) > Date.now() - 10 * 60_000) return false;
   restarted.set(owner.id, Date.now());
@@ -415,13 +673,15 @@ async function renderJob(job, profile) {
       flowFailed = false;
       // Which Flow account paid, and the Flow project the clips are in, so the dashboard can link straight to them.
       const projectUrl = await flowTabs(current.cdpPort).then(tabs => tabs[0]?.tab?.url ?? null).catch(() => null);
-      if (result && !Array.isArray(result)) result.billing = { ...(result.billing ?? {}), account: current.account ?? null, projectUrl };
+      if (result && !Array.isArray(result)) result.billing = { ...(result.billing ?? {}), account: current.account ?? null, projectUrl,
+        ...(current.slotId ? { usedSlotId: current.slotId, usedAccountRef: current.account ?? null,
+          usedFallback: current.usedFallback === true } : {}) };
       // The balance Flow showed after the render is the account's newest figure.
       const after = result && !Array.isArray(result) ? result.billing?.balanceAfter : undefined;
       if (Number.isFinite(after)) {
         const owner = profiles.find(p => p.id === current.id);
         const known = (owner?.accounts ?? []).find(a => a.authUser === current.authUser);
-        if (known) known.credits = after;
+        if (known) { known.credits = after; known.creditsReadAt = new Date().toISOString(); }
         if (owner && owner.account === current.account) owner.credits = after;
         save();
       }
@@ -440,14 +700,40 @@ async function renderJob(job, profile) {
       // Google's usage limit on this account (nothing was charged): the account rests until its credits refill (or
       // 6 hours when that time is not known) and the next account that can pay makes the video right away.
       const limited = error?.message === "flow_usage_limit";
-      if ((error?.message !== "flow_not_ready" && !limited) || tries >= 3) throw error;
+      if (error?.message !== "flow_not_ready" && !limited) throw error;
       const owner = profiles.find(p => p.id === current.id);
       const known = (owner?.accounts ?? []).find(a => a.authUser === current.authUser);
       const refill = limited ? Date.parse(refreshAtOf(known?.refresh, known?.refreshKind) ?? "") : NaN;
-      resting.set(restKey(current, current), limited ? (Number.isFinite(refill) && refill > Date.now() ? refill : Date.now() + 6 * 3600_000) : Date.now() + 30 * 60_000);
-      if (known) known.problem = limited ? "flow_usage_limit" : "flow_not_ready";
+      const restUntil = limited ? (Number.isFinite(refill) && refill > Date.now() ? refill : Date.now() + 6 * 3600_000) : Date.now() + 30 * 60_000;
+      if (known) recordAccountProblem(known, limited ? "flow_usage_limit" : "flow_not_ready", Date.now(), restUntil - Date.now());
+      setRest(owner ?? current, current, restUntil);
+      if (slotConstraintOf(job)) {
+        // Slot job: flow_not_ready / usage limit is NOT the approved fallback case (only a proven
+        // insufficient active balance is), so the job never moves to another account here. Both errors
+        // are raised before any credit is spent; if billing says otherwise, the error travels as a
+        // terminal failure with its billing instead of parking a charged job to render again.
+        // Scene-aware, like the worker: a charged:0 attestation never
+        // masks a billing total or per-scene charges.
+        const sceneCharged = Array.isArray(error?.billing?.scenes)
+          ? error.billing.scenes.reduce((sum, scene) => sum +
+              (Number.isFinite(scene?.charged) && scene.charged > 0 ? scene.charged : 0), 0)
+          : 0;
+        const attested = [error?.charged, error?.billing?.charged,
+          sceneCharged > 0 ? sceneCharged : undefined]
+          .filter(value => Number.isFinite(value));
+        const charged = attested.length ? Math.max(...attested) : undefined;
+        if (charged !== undefined && charged !== 0) throw error;
+        if (error?.billing && charged === undefined) throw error;
+        console.log(limited ? `Akun Flow ${current.account ?? current.id} mencapai batas pemakaian Google; video slot menunggu, tidak pindah akun.` : `Akun Flow ${current.account ?? current.id} belum siap (login/proyek); video slot menunggu, tidak pindah akun.`);
+        throw Object.assign(new Error("active_flow_slot_not_ready"),
+          { fail: true, wait: true, charged: 0, ...(error?.billing ? { billing: error.billing } : {}) });
+      }
+      if (tries >= 3) throw error;
       console.log(limited ? `Akun Flow ${current.account ?? current.id} mencapai batas pemakaian Google; mencoba akun lain.` : `Akun Flow ${current.account ?? current.id} belum siap (login/proyek); mencoba akun lain.`);
-      const next = await takeAccount(Number(job.credits ?? 0)).catch(() => undefined);
+      const next = await takeAccount(Number(job.credits ?? 0), job).catch(error2 => {
+        if (error2?.wait) throw error2;
+        return undefined;
+      });
       if (!next) throw error;
       current = next;
     }
@@ -461,7 +747,7 @@ async function drawCharacter(prompt) {
     try { return await renderer.renderImage(prompt, profile); }
     catch (error) {
       if (error?.message !== "flow_not_ready") throw error;
-      resting.set(restKey(profile, profile), Date.now() + 30 * 60_000);
+      setRest(profile, profile, Date.now() + 30 * 60_000);
     }
   }
   throw Object.assign(new Error("flow_not_ready"), { fail: true });
@@ -470,6 +756,16 @@ async function drawCharacter(prompt) {
 // Checks and repairs while nothing renders or posts: every 30 minutes, and soon after a step failed because TikTok or
 // Flow changed, or a window stopped answering. Renders and posts wait while it works (canClaim, postAccounts).
 const appDir = dirname(fileURLToPath(import.meta.url));
+// Cached briefly only: if the app folder is swapped without a restart,
+// /health and reports must not keep vouching for the old bundle forever.
+let versionInfoCache = null;
+const connectorVersionInfo = () => {
+  if (!versionInfoCache || Date.now() - versionInfoCache.at > 30_000) {
+    versionInfoCache = { at: Date.now(),
+      version: bundleVersion(appDir), release: bundleRelease(appDir) };
+  }
+  return versionInfoCache;
+};
 let maintenanceBusy = false;
 let restartAfterUpdate = false;
 const settle = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -508,7 +804,7 @@ async function adaptNote(result) {
 }
 const maintenanceChecks = [
   { id: "chrome", label: "Jendela Chrome connector", run: async () => {
-    const list = profiles.filter(p => typeof p.cdpPort === "number" && (process.env.ASKO_OPEN_PROFILES_ON_START === "1" || p.status !== "DISCONNECTED"));
+    const list = profiles.filter(p => typeof p.cdpPort === "number" && (process.env.ASKO_OPEN_PROFILES_ON_START === "1" || p.status !== "DISCONNECTED" || p.guardClosed === true));
     if (!list.length) return null;
     const dead = [];
     for (const p of list) if (!await answers(p.cdpPort)) dead.push(p);
@@ -598,13 +894,35 @@ const maintenanceChecks = [
       .then(response => response.ok ? response.json() : null).catch(() => null);
     if (!answer?.version) return null;
     const mine = bundleVersion(appDir);
-    if (mine === answer.version) return { state: "ok", note: `Versi ${mine}, sama dengan server.` };
+    const decision = bundleUpdateDecision({ mineVersion: mine,
+      mineRelease: bundleRelease(appDir), serverVersion: answer.version,
+      serverRelease: answer.release });
+    if (decision === "same") return { state: "ok", note: `Versi ${mine} (rilis ${bundleRelease(appDir)}), sama dengan server.` };
+    // Never downgrade: a connector installed manually ahead of the web
+    // deploy keeps its newer release; the old server's bundle is refused
+    // here and again inside selfUpdate. ASKO_AUTO_UPDATE=0 during the
+    // connector-first gap remains the runbook instruction.
+    if (decision === "downgrade_refused") {
+      return { state: "ok", note: `Connector terpasang rilis ${bundleRelease(appDir)} lebih baru dari bundle server rilis ${answer.release}; tidak diturunkan (downgrade ditolak).` };
+    }
+    // Same release, different hash: report the divergence as a failure,
+    // never "ok" — the fleet must not silently split. Bumping VERSION on
+    // the changed bundle (or reinstalling the server archive) converges it.
+    if (decision === "same_release_diverged") {
+      return { state: "failed", note: `Bundle server rilis ${answer.release} sama dengan connector terpasang tetapi isinya berbeda (hash server ${answer.version}, terpasang ${mine}). Naikkan VERSION pada perubahan connector atau pasang ulang arsip dari server; connector tidak diperbarui otomatis agar tidak menimpa perubahan manual.` };
+    }
     try {
       const version = await selfUpdate({ appDir, server, auth: serverAuth(), log: line => console.log(line) });
       await writeFile(join(root, "update.json"), JSON.stringify({ from: mine, to: version, at: new Date().toISOString() }));
       restartAfterUpdate = true;
       return { state: "repaired", note: `Connector diperbarui otomatis (versi ${mine} → ${version}) dengan perbaikan terbaru dari server, lalu dimulai ulang.` };
     } catch (error) {
+      if (error?.code === "bundle_not_newer") {
+        return { state: "ok", note: `Bundle server tidak lebih baru dari connector terpasang (rilis ${bundleRelease(appDir)}); downgrade ditolak, connector baru tetap berjalan.` };
+      }
+      if (error?.code === "bundle_same_release_diverged") {
+        return { state: "failed", note: `Bundle server rilis sama dengan connector terpasang (rilis ${bundleRelease(appDir)}) tetapi isinya berbeda. Naikkan VERSION pada perubahan connector atau pasang ulang arsip dari server.` };
+      }
       return { state: "failed", note: `Pembaruan otomatis connector gagal (${String(error?.message ?? error).slice(0, 120)}). Connector lama tetap berjalan; jalankan perintah update connector di VPS.` };
     }
   } },
@@ -619,13 +937,24 @@ try {
 } catch { /* no update was waiting */ }
 const triggers = new Set();
 let seenError = null;
+let lastHeldUpdateAt = 0;
 async function runMaintenance() {
-  const trigger = triggers.size ? [...triggers].join("+") : "jadwal";
-  triggers.clear();
+  // While the resource guard holds the machine, maintenance probes (Chrome
+  // revive, TikTok/Flow pages) are load and wait; disk cleanup runs
+  // because freeing space helps recovery, and the self-update check runs
+  // on a long cooldown (never when the hold is about disk space) so a
+  // machine held by a guard bug can still receive the guard's fix.
+  // Pending triggers are kept for the first full run after the hold clears.
+  const held = loadHeld();
+  const trigger = held ? "resource-held" : triggers.size ? [...triggers].join("+") : "jadwal";
+  if (!held) triggers.clear();
+  const only = maintenanceOnlyWhileHeld({ held,
+    reasons: resourceGuard.current().reasons, lastHeldUpdateAt });
+  if (only?.includes("update")) lastHeldUpdateAt = Date.now();
   maintenanceBusy = true;
   // A window check or account scan already under way finishes first, so it never moves the Flow tab mid-check.
   if (cycle) await cycle.catch(() => {});
-  try { await maintenance.run(trigger); }
+  try { await maintenance.run(trigger, only ? { only } : {}); }
   catch (error) { console.error("Perawatan berhenti: " + error?.message); }
   finally { maintenanceBusy = false; }
   // The new version starts as soon as this one exits (systemd: Restart=always).
@@ -640,14 +969,52 @@ if (process.env.ASKO_MAINTENANCE !== "0") setInterval(() => {
   }
   seenError = error;
   if (maintenanceBusy || restartAfterUpdate || isRendering() || isPosting() || isControlling()) return;
+  // Held: periodic disk cleanup / cooled-down update (runMaintenance limits itself);
+  // error triggers wait for the full run after recovery.
+  if (loadHeld()) {
+    const only = maintenanceOnlyWhileHeld({ held: true,
+      reasons: resourceGuard.current().reasons, lastHeldUpdateAt });
+    if (Date.now() - maintenance.lastRunAt() >= MAINTENANCE_EVERY_MS ||
+        only?.includes("update")) void runMaintenance();
+    return;
+  }
   if (triggers.size || Date.now() - maintenance.lastRunAt() >= MAINTENANCE_EVERY_MS) void runMaintenance();
 }, 60_000).unref();
 // A machine that cannot render yet (no Flow pilot configured, or no Flow window) only reports its state: it does not
 // take jobs, so a second machine being set up never takes work away from the one that can do it.
 // Nor while the owner works in the window from the dashboard.
-const canClaim = () => !!renderer.settings.pilot && profiles.length > 0 && !isPosting() && !isControlling() && !maintenanceBusy;
-const worker = createWorker({ pendingDir: join(root, "pending-deliveries"), drawCharacter, canClaim, pickProfile: credits => takeAccount(credits), retake: (job, profile, shots) => renderer.retake(job, profile, shots), limit: Number(process.env.ASKO_WORKER_LIMIT || 0), report: () => statusPayload(),
-  postAccounts: () => isControlling() || maintenanceBusy ? [] : tiktokWindows().map(p => p.tiktok.username), postVideo });
+void refreshResources();
+setInterval(() => { void refreshResources(); }, 15_000).unref();
+const canClaim = () => !!renderer.settings.pilot && profiles.length > 0 && !isPosting() && !isControlling() && !maintenanceBusy && !resourceHeld();
+const worker = createWorker({ machine: machineName,
+  // Only accounts that could actually render right now are claimed for: a
+  // resting, age-gated, or signed-out account must not pull a slot job onto
+  // this machine only to park it (review PR #59, Tinggi 4). Recorded balance
+  // is not filtered here — it can be stale after a refill, and the live
+  // balance is read before any fallback decision.
+  flowAccounts: () => allCandidates().filter(accountReady).map(a => a.account),
+  // (account, window) pairs so a slot bound to a profileRef is only claimed
+  // by the Chrome window that actually holds that account.
+  // Every detected (account, window) pair with its readiness, not only
+  // the ready ones: the server's affinity/fallback decision needs the
+  // active account's credits/gate/problem/resting to tell "balance too
+  // low, fallback may serve" from "not ready, wait".
+  flowProfiles: () => { recoverProblems(); return allCandidates().map(a => {
+    const restingUntil = restingUntilOf(a.profile, a);
+    return { accountRef: a.account, profileRef: a.profile.id,
+      credits: typeof a.credits === "number" ? a.credits : null,
+      ...(a.gate ? { gate: a.gate } : {}),
+      ...(a.problem ? { problem: String(a.problem).slice(0, 120) } : {}),
+      resting: restingUntil > Date.now(),
+      ...(restingUntil > Date.now() ? { restingUntil } : {}),
+      status: a.profile.status };
+  }); },
+  pendingDir: join(root, "pending-deliveries"), drawCharacter, canClaim, pickProfile: (credits, job) => takeAccount(credits, job), retake: (job, profile, shots) => renderer.retake(job, profile, shots), limit: Number(process.env.ASKO_WORKER_LIMIT || 0), report: () => statusPayload(),
+  postAccounts: () => isControlling() || maintenanceBusy || resourceHeld() ? [] : tiktokWindows().map(p => p.tiktok.username), postVideo,
+  // The server's authoritative revoked-account list may ride on any claim or
+  // report answer, not only on a job: the worker forwards those payloads here.
+  onServerPayload: payload => updateExcludedAccounts(payload),
+  excludedAccounts: () => [...excludedAccounts] });
 // Production never uses a Flow character asset: the Flow media picker for assets is unreliable in some projects, and
 // a picker timeout would block an entire scheduled video. The active character's photo (Karakter), the product photo
 // and the profile's active background photo ARE given to Flow as reference images (uploaded from this machine), so
@@ -668,10 +1035,11 @@ const screenSettings = { ...startupWorkerSettings };
 const screen = createScreen({
   server: () => screenSettings.server,
   auth: () => screenSettings.password.startsWith("asikoc_") ? "Bearer " + screenSettings.password : "Basic " + Buffer.from("owner:" + screenSettings.password).toString("base64"),
-  machine: () => process.env.ASKO_MACHINE_NAME || hostname(),
+  machine: machineName,
   windows: () => profiles.filter(p => typeof p.cdpPort === "number" && p.status !== "DISCONNECTED").map(p => ({ id: p.id, port: p.cdpPort })),
   busy: () => isPosting() ? "post" : isRendering() ? "render" : null,
-  commands: { scan: () => scanNow(), tiktok: () => checkTikTok(true) },
+  commands: { scan: () => scanNow(),
+    tiktok: async () => { if (loadHeld()) throw Error("Baca akun TikTok ditahan: " + heldReason()); return checkTikTok(true); } },
   // The owner is done: Flow's tab goes back in front, since Flow ignores clicks in a hidden tab.
   // The window is scanned again right away, so an account just signed in there is used (with its balance) at once.
   onRelease: async () => { for (const p of profiles) if (typeof p.cdpPort === "number") await activateFlow(p.cdpPort); afterRelease(); },
@@ -687,7 +1055,8 @@ if (process.env.ASKO_GEMINI_RELAY !== "0") geminiRelay.start();
 // any window), where TikTok Shop and Tokopedia show them. ASKO_PRODUCT_GRAB=0 turns it off.
 const productGrab = createProductGrab({ server: () => screenSettings.server,
   auth: () => screenSettings.password.startsWith("asikoc_") ? "Bearer " + screenSettings.password : "Basic " + Buffer.from("owner:" + screenSettings.password).toString("base64"),
-  window: () => (tiktokWindows()[0] ?? profiles.find(p => typeof p.cdpPort === "number" && p.status !== "DISCONNECTED"))?.cdpPort,
+  window: () => loadHeld() ? undefined
+    : (tiktokWindows()[0] ?? profiles.find(p => typeof p.cdpPort === "number" && p.status !== "DISCONNECTED"))?.cdpPort,
   log: line => console.log(line) });
 if (process.env.ASKO_PRODUCT_GRAB !== "0") productGrab.start();
 
@@ -704,18 +1073,18 @@ const server=http.createServer(async(req,res)=>{const url=new URL(req.url,"http:
         return ok?send(res,202,{running:true,renderer:!!renderer.settings.pilot}):send(res,409,{code:"worker_not_started"});
         }
       return send(res,400,{code:"invalid_action"}); }
-    return send(res,200,{running:worker.state.running,configured:!!settings.server,renderer:!!renderer.settings.pilot,...worker.state,busy:isRendering()}); }
+    return send(res,200,{running:worker.state.running,configured:!!settings.server,renderer:!!renderer.settings.pilot,...worker.state,busy:isRendering() || isPosting()}); }
   if(req.method==="GET"&&url.pathname==="/"){ res.writeHead(200,{"content-type":"text/html; charset=utf-8","cache-control":"no-store","content-security-policy":"default-src 'self'; script-src 'unsafe-inline'"}); return res.end(pageHtml()); }
-  if(req.method==="POST"&&url.pathname==="/refresh"){ lastCycle = 0; const run = refresh(); if (run) await run; return send(res,200,profiles); }
+  if(req.method==="POST"&&url.pathname==="/refresh"){ if(loadHeld()) return send(res,409,{code:"resource_held",reason:heldReason()}); lastCycle = 0; const run = refresh(); if (run) await run; return send(res,200,profiles); }
   // Explicitly rescan every running window: useful after the user logs another Google account into it.
-  if(req.method==="POST"&&url.pathname==="/scan"){ lastCycle = 0; clearAccounts(); const run = refresh(); if (run) await run; return send(res,200,profiles); }
+  if(req.method==="POST"&&url.pathname==="/scan"){ if(loadHeld()) return send(res,409,{code:"resource_held",reason:heldReason()}); lastCycle = 0; clearAccounts(); const run = refresh(); if (run) await run; return send(res,200,profiles); }
   // Reads the TikTok account of every window now (e.g. right after signing in to TikTok in the VNC window).
-  if(req.method==="POST"&&url.pathname==="/tiktok"){ if(isRendering()||isPosting()) return send(res,409,{code:"busy"}); await checkTikTok(); return send(res,200,profiles.map(p=>({id:p.id,tiktok:p.tiktok??null}))); }
-  if(req.method==="GET"&&url.pathname==="/health"){ kick(); return send(res,200,{ok:true,profiles:profiles.map(p=>({id:p.id,status:p.status,credits:p.credits,account:p.account,accounts:p.accounts,tiktok:p.tiktok??null,lastSeen:p.lastSeen}))}); }
+  if(req.method==="POST"&&url.pathname==="/tiktok"){ if(loadHeld()) return send(res,409,{code:"resource_held",reason:heldReason()}); if(isRendering()||isPosting()) return send(res,409,{code:"busy"}); await checkTikTok(); return send(res,200,profiles.map(p=>({id:p.id,tiktok:p.tiktok??null}))); }
+  if(req.method==="GET"&&url.pathname==="/health"){ kick(); return send(res,200,{ok:true,machine:machineName(),version:connectorVersionInfo().version,release:connectorVersionInfo().release,profiles:profiles.map(p=>({id:p.id,status:p.status,credits:p.credits,account:p.account,accounts:p.accounts,tiktok:p.tiktok??null,lastSeen:p.lastSeen}))}); }
   if(req.method==="GET"&&url.pathname==="/status"){ kick(); return send(res,200,statusPayload()); }
   if(req.method==="GET"&&url.pathname==="/profiles"){ kick(); return send(res,200,profiles); }
   if(req.method==="POST"&&url.pathname==="/profiles"){const x=await read(req); const dir=x.profileDir?String(x.profileDir):undefined; const cdpPort=Number(x.cdpPort); if(!x.id||!/^[A-Za-z0-9_-]{1,40}$/.test(String(x.id))||!String(x.email).includes("@")||(dir!==undefined&&!isAbsolute(dir))||(x.cdpPort!==undefined&&!(Number.isInteger(cdpPort)&&cdpPort>=1024&&cdpPort<65536&&cdpPort!==port&&!profiles.some(p=>p.cdpPort===cdpPort)))) return send(res,400,{code:"invalid_profile"}); if(profiles.some(p=>p.id===x.id)) return send(res,409,{code:"duplicate_profile"}); const p={id:String(x.id),email:String(x.email).toLowerCase(),status:"DISCONNECTED",credits:null,plan:null,lastSeen:null,...(dir?{profileDir:dir}:{}),...(x.cdpPort!==undefined?{cdpPort}:{})}; profiles.push(p);save();return send(res,201,p);}
-  const m=new RegExp("^/profiles/([^/]+)/open$").exec(url.pathname); if(req.method==="POST"&&m){const p=profiles.find(x=>x.id===decodeURIComponent(m[1]));if(!p)return send(res,404,{code:"not_found"});const requested=url.searchParams.get("authUser");if(requested!==null){const authUser=Number(requested);const account=accountsOf(p).find(a=>a.authUser===authUser);if(!Number.isInteger(authUser)||!account)return send(res,400,{code:"invalid_account"});try{await open(p);await switchAccount(p.cdpPort,authUser,account.account);p.status="READY";p.account=account.account;p.lastUrl=`https://flow.google.com/u/${authUser}/`;save();return send(res,200,{id:p.id,authUser,account:account.account,status:p.status});}catch(e){return send(res,500,{code:e.message||"account_switch_failed"});}}await open(p);return send(res,202,p);}
+  const m=new RegExp("^/profiles/([^/]+)/open$").exec(url.pathname); if(req.method==="POST"&&m){const p=profiles.find(x=>x.id===decodeURIComponent(m[1]));if(!p)return send(res,404,{code:"not_found"});const requested=url.searchParams.get("authUser");if(requested!==null){const authUser=Number(requested);const account=accountsOf(p).find(a=>a.authUser===authUser);if(!Number.isInteger(authUser)||!account)return send(res,400,{code:"invalid_account"});if(accountExcluded(account.account))return send(res,409,{code:"account_revoked"});try{await open(p,{manual:true});await switchAccount(p.cdpPort,authUser,account.account);p.status="READY";p.account=account.account;p.lastUrl=`https://flow.google.com/u/${authUser}/`;save();return send(res,200,{id:p.id,authUser,account:account.account,status:p.status});}catch(e){return send(res,500,{code:e.message||"account_switch_failed"});}}await open(p,{manual:true});return send(res,202,p);}
   if(req.method==="GET"&&url.pathname==="/pick"){ kick(); const p=pick(Number(url.searchParams.get("credits")));return send(res,p?200:404,p||{code:"no_profile"});}
   send(res,404,{code:"not_found"});
 } catch(e){send(res,e.message==="invalid_json"?400:500,{code:e.message||"connector_error"});}});
@@ -724,6 +1093,13 @@ server.listen(port,"127.0.0.1",()=>{ console.log("AsKO Local Connector: http://1
   // one after another, so renders can begin as soon as the machine is up.
   if (process.env.ASKO_OPEN_PROFILES_ON_START === "1") void (async () => {
     for (const p of profiles) {
+      // Opening every Chrome at once into a held machine is exactly the load
+      // the guard exists to stop: wait for recovery, then open one by one.
+      let waited = false;
+      while (loadHeld()) {
+        if (!waited) { waited = true; console.log("Pembukaan Chrome profil ditunda: " + heldReason()); }
+        await new Promise(resolve => setTimeout(resolve, 15_000));
+      }
       try { await open(p); console.log("Chrome profil " + p.id + " dibuka."); }
       catch (error) { console.error("Profil " + p.id + " gagal dibuka: " + error.message); }
       await new Promise(resolve => setTimeout(resolve, 3000));

@@ -1,4 +1,5 @@
 import type { WorkspaceData } from './workspace-data';
+import { isRevokedAccount } from './account-slots';
 
 // Business profiles. One Asiko account can run several profiles (per plan), each with its own persona, TikTok
 // account, products, briefs and content, so nothing gets mixed up. They are all stored in the account's one
@@ -82,7 +83,20 @@ export function removeProfile(data: Data, id: string): Data | 'last' | 'not_empt
 }
 export function linkTikTok(data: Data, openId: string | undefined): Data {
   const activeId = activeProfileId(data);
+  // A revoked TikTok account never re-links through this path — including
+  // the dashboard's auto-link of the global active account into an empty
+  // profile. The only way back is an explicit slot re-bind, which clears
+  // the tombstone. Unlinking (openId undefined) always works.
+  if (openId && isRevokedAccount(data.accountSlotTombstones, 'tiktok', activeId, openId)) {
+    return data;
+  }
   return { ...data, profiles: profilesOf(data).map(item => item.id === activeId ? { ...item, tiktokAccountId: openId } : item) };
+}
+
+/** Whether linking this account to the active profile would resurrect a revoked account. */
+export function tiktokLinkRevoked(data: Data, openId: string | undefined): boolean {
+  return !!openId &&
+    isRevokedAccount(data.accountSlotTombstones, 'tiktok', activeProfileId(data), openId);
 }
 // The profile a draft belongs to (its voice and character are used when the video is rendered).
 export function profileForDraft(data: Data, draft: { profileId?: string }) {

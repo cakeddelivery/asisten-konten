@@ -1,6 +1,6 @@
 import { accessMode, denied, privateHeaders } from '@/lib/private-access';
 import { connectorAuthorized } from '@/lib/connector-token';
-import { getConnectorJob } from '@/lib/connector-jobs';
+import { getConnectorJob, verifyConnectorLease } from '@/lib/connector-jobs';
 import { backgroundPhotoForDraft, characterPhotoForDraft, productionConfigForDraft } from '@/lib/connector-deliver';
 import { coverPhoto } from '@/lib/product-look';
 
@@ -16,6 +16,7 @@ export async function GET(request: Request) {
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) return Response.json({ code: 'invalid_job' }, { status: 400, headers: privateHeaders });
   const job = getConnectorJob(id);
   if (!job || (job.state !== 'claimed' && job.state !== 'running')) return Response.json({ code: 'not_found' }, { status: 404, headers: privateHeaders });
+  if (!verifyConnectorLease(id, request.headers.get('x-asko-lease'))) return Response.json({ code: 'lease_lost' }, { status: 409, headers: privateHeaders });
   const kind = new URL(request.url).searchParams.get('kind');
   const photo = kind === 'background' ? backgroundPhotoForDraft(job.draftId) : kind === 'character' ? characterPhotoForDraft(job.draftId)
     : coverPhoto(productionConfigForDraft(job.draftId)?.draft.product?.id);

@@ -36,7 +36,7 @@ export async function POST(request: Request) {
       return reply({ code: 'invalid_clips' }, 422);
     }
     const bytes = await Promise.all(clips.map(clip => clip.arrayBuffer()));
-    return reply(await qualityCheckJob(jobId, bytes.map((buffer, i) => ({ index: indexes[i], bytes: Buffer.from(buffer) }))));
+    return reply(await qualityCheckJob(jobId, bytes.map((buffer, i) => ({ index: indexes[i], bytes: Buffer.from(buffer) })), undefined, request.headers.get('x-asko-lease')));
   } catch (error) {
     if (error instanceof DeliveryError) return reply({ code: error.message }, error.status);
     // ffmpeg missing or a clip it cannot read: the video is not checked, it is not stopped either.
