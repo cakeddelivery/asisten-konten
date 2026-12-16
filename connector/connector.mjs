@@ -111,7 +111,10 @@ function candidates(credits, job) {
     // An account whose balance has not been read yet (just scanned, or never shown) is still tried, after the
     // ones known to afford the job: chooseAccount reads its balance live before trusting it, and the renderer
     // checks Flow's own balance before spending anything.
-    .filter(a => a.credits === null || a.credits === undefined || (typeof a.credits === "number" && a.credits >= credits))
+    // Slot-allowed accounts are never filtered out by a stale recorded
+    // balance: a refill must be seen, so chooseAccount reads them live.
+    // Legacy pool accounts keep the recorded-balance filter.
+    .filter(a => allowed || a.credits === null || a.credits === undefined || (typeof a.credits === "number" && a.credits >= credits))
     // An account whose Flow page is an age/consent gate cannot render; its credits are unusable until its owner
     // verifies the account in the Flow window.
     .filter(a => a.gate !== "AGE_RESTRICTED")
@@ -698,7 +701,10 @@ if (process.env.ASKO_MAINTENANCE !== "0") setInterval(() => {
 // take jobs, so a second machine being set up never takes work away from the one that can do it.
 // Nor while the owner works in the window from the dashboard.
 const canClaim = () => !!renderer.settings.pilot && profiles.length > 0 && !isPosting() && !isControlling() && !maintenanceBusy && !resourceHeld();
-const worker = createWorker({ pendingDir: join(root, "pending-deliveries"), drawCharacter, canClaim, pickProfile: (credits, job) => takeAccount(credits, job), retake: (job, profile, shots) => renderer.retake(job, profile, shots), limit: Number(process.env.ASKO_WORKER_LIMIT || 0), report: () => statusPayload(),
+const worker = createWorker({ machine: () => process.env.ASKO_MACHINE_NAME || hostname(),
+  flowAccounts: () => profiles.filter(p => typeof p.cdpPort === "number" && p.status !== "DISCONNECTED" && p.status !== "NEEDS_LOGIN")
+    .flatMap(p => accountsOf(p).map(a => a.account).filter(Boolean)),
+  pendingDir: join(root, "pending-deliveries"), drawCharacter, canClaim, pickProfile: (credits, job) => takeAccount(credits, job), retake: (job, profile, shots) => renderer.retake(job, profile, shots), limit: Number(process.env.ASKO_WORKER_LIMIT || 0), report: () => statusPayload(),
   postAccounts: () => isControlling() || maintenanceBusy || resourceHeld() ? [] : tiktokWindows().map(p => p.tiktok.username), postVideo });
 // Production never uses a Flow character asset: the Flow media picker for assets is unreliable in some projects, and
 // a picker timeout would block an entire scheduled video. The active character's photo (Karakter), the product photo

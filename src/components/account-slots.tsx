@@ -17,12 +17,15 @@ type Slot = {
   machine?: string; profileRef?: string; accountRef?: string; handle?: string;
   active: boolean; allowFallback?: boolean; credits?: number; creditsReadAt?: string;
   resetAt?: string; lastUsedAt?: string; lastErrorCode?: string;
-  status: SlotUiStatus; liveCredits?: number | null; liveMachine?: string;
+  status: SlotUiStatus; liveCredits?: number | null; liveMachine?: string; overPlanLimit?: boolean; planRetained?: boolean;
   liveProfileRef?: string; note?: string;
 };
 type Machine = { machine: string; reportedAt: number; fresh: boolean; profiles: number; renderer: boolean; busy: boolean; held?: boolean; resourceReason?: string | null; resourceSummary?: string | null };
 type View = {
+  mode?: string;
   plan: string;
+  liveFlowAccounts?: { machine: string; profileRef: string; account: string; credits: number | null; fresh: boolean }[];
+  liveTikTokAccounts?: { openId: string; username?: string; status: string }[];
   profiles: { id: string; name: string; tiktokAccountId?: string }[];
   slots: Slot[];
   machines: Machine[];
@@ -89,6 +92,26 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
       body: JSON.stringify({ platform, label, businessProfileId: profileId }),
     }), 'Slot kosong dibuat. Hubungkan akunnya lewat layar connector.');
     form.reset();
+  }
+
+  function bind(slot: Slot, value: string) {
+    if (!value) return;
+    const [accountRef, machine, profileRef] = value.split('|');
+    void patch(slot, { bind: { accountRef, ...(machine ? { machine } : {}), ...(profileRef ? { profileRef } : {}) } },
+      `Slot “${slot.label}” terhubung ke akun terdeteksi.`);
+  }
+
+  function activate(slot: Slot) {
+    if (slot.overPlanLimit && slot.planRetained !== true) {
+      const limit = view?.limits[slot.platform].limit ?? 0;
+      const others = (view?.slots ?? []).filter(item => item.platform === slot.platform && item.id !== slot.id);
+      const retain = [slot.id, ...others.filter(item => item.planRetained === true || item.active).map(item => item.id),
+        ...others.map(item => item.id)].filter((id, index, all) => all.indexOf(id) === index).slice(0, Math.max(limit, 1));
+      if (!window.confirm(`Slot ${platformLabel[slot.platform]} melebihi batas paket sekarang. Aktifkan “${slot.label}” dan pertahankan ${retain.length} slot terpilih? Slot lain tetap tampil tetapi tidak bisa diaktifkan.`)) return;
+      void patch(slot, { active: true, retainSlotIds: retain }, `Slot “${slot.label}” sekarang aktif dan dipertahankan dalam batas paket.`);
+      return;
+    }
+    void patch(slot, { active: true }, `Slot “${slot.label}” sekarang aktif.`);
   }
 
   function remove(slot: Slot) {
@@ -194,9 +217,28 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
                     <small>Bawaan mati. Bila mati, pekerjaan berhenti dan menunggu Anda mengaktifkan slot lain; Asiko tidak berpindah akun diam-diam.</small>
                   </span>
                 </label>}
+                {slot.overPlanLimit && <p className="compact-help" role="status">
+                  Slot {platformLabel[slot.platform]} melebihi batas paket sekarang.
+                  {slot.planRetained === true ? ' Slot ini dipertahankan dalam batas paket.' : ' Slot ini belum dipertahankan; aktifkan untuk memilih slot yang dipertahankan.'}
+                </p>}
+                {!slot.accountRef && canOpenScreen && <label className="account-slot-bind">
+                  Hubungkan ke akun terdeteksi
+                  <select defaultValue="" disabled={!!busy} onChange={event => bind(slot, event.target.value)}>
+                    <option value="">Pilih akun yang sudah login di connector…</option>
+                    {slot.platform === 'flow'
+                      ? (view.liveFlowAccounts ?? []).filter(item => item.fresh).map(item =>
+                        <option key={`${item.machine}|${item.profileRef}|${item.account}`}
+                          value={`${item.account}|${item.machine}|${item.profileRef}`}>
+                          {item.account} · {item.machine}{item.credits === null ? ' · kredit belum terbaca' : ` · ${item.credits} kredit`}
+                        </option>)
+                      : (view.liveTikTokAccounts ?? []).filter(item => item.status === 'connected').map(item =>
+                        <option key={item.openId} value={item.openId}>@{item.username ?? item.openId}</option>)}
+                  </select>
+                  <small>Login dilakukan di Layar connector. Asiko hanya menyimpan akun terdeteksi, bukan cookie/sesi.</small>
+                </label>}
                 <div className="account-slot-actions">
                   {!slot.active && <button type="button" className="btn btn-dark btn-small" disabled={!!busy}
-                    onClick={() => void patch(slot, { active: true }, `Slot “${slot.label}” sekarang aktif.`)}>Aktifkan</button>}
+                    onClick={() => activate(slot)}>Aktifkan</button>}
                   {href
                     ? <a className="btn btn-outline btn-small" href={href}><Monitor size={15}/> {slotScreenLabel(slot.status)}</a>
                     : <span className="compact-help">

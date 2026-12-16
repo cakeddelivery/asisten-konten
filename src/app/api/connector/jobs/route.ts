@@ -2,10 +2,12 @@ import { z } from 'zod';
 import { accessMode, denied, privateHeaders } from '@/lib/private-access';
 import { connectorAuthorized } from '@/lib/connector-token';
 import {
-  attachSlotConstraint, claimConnectorJob, completeConnectorJob, createConnectorJob, ensureConnectorJob, failConnectorJob,
-  getConnectorJob, heartbeatConnectorJob, listConnectorJobs, recordBilling, recordConnectorStatus, recordSlotUse,
+  attachSlotConstraint, claimConnectorJob, claimConnectorJobById, clearSlotConstraint, completeConnectorJob,
+  createConnectorJob, ensureConnectorJob, failConnectorJob, getConnectorJob, heartbeatConnectorJob,
+  listClaimableConnectorJobs, listConnectorJobs, recordBilling, recordConnectorStatus, recordSlotUse,
   waitConnectorJob,
 } from '@/lib/connector-jobs';
+import { reconcileWaitingSlotJobs } from '@/lib/account-slot-reconcile';
 import { briefForDraft, durationForDraft, productionConfigForDraft, readyProductLook, resolutionForDraft, slotSourceForDraft } from '@/lib/connector-deliver';
 import { accountSlotsEnabled, flowSlotConstraint, isSlotWaitCode } from '@/lib/account-slot-queue';
 import { flowClipDurations, flowCreditEstimate } from '@/lib/domain';
@@ -26,7 +28,14 @@ const requestSchema = z.strictObject({
 });
 // Actions the local connector calls while working on a job. `claim` takes no id: the server picks the next job.
 const actionSchema = z.discriminatedUnion('action', [
-  z.strictObject({ action: z.literal('claim') }),
+  z.strictObject({ action: z.literal('claim'),
+    // Slot capability + affinity: a connector that understands slot
+    // constraints declares it and lists the Flow accounts detected on its
+    // own machine. Legacy connectors send neither and, while the slot flag
+    // is on, are never handed a render job they would run on the wrong account.
+    machine: z.string().min(1).max(80).optional(),
+    capabilities: z.strictObject({ accountSlots: z.literal(1) }).optional(),
+    flowAccounts: z.array(z.string().min(1).max(254)).max(200).optional() }),
   z.strictObject({ action: z.literal('ensure_daily'), draftIds: z.array(z.uuid()).min(1).max(50), duration: z.number().int(), resolution: z.enum(['360p','720p']), profileIds: z.array(z.string()).max(10) }),
   z.strictObject({action:z.literal('get_brief'),id:z.uuid()}),
   z.strictObject({ action: z.literal('heartbeat'), id: z.uuid(),
@@ -85,24 +94,54 @@ export async function POST(request: Request) {
       return Response.json({...job,brief:briefForDraft(job.draftId),duration:durationForDraft(job.draftId)??job.duration,resolution:resolutionForDraft(job.draftId)??job.resolution},{headers:privateHeaders});
     }
     if (a.action === 'claim') {
-      // Always JSON: a 204 may not carry a body, and "queue is empty" is the common case while polling.
-      const claimed = claimConnectorJob();
-      // Account-slot control (flag off by default): attach the active Flow
-      // slot of the draft's business profile, or park the same job before
-      // any credit is spent when there is no usable active slot.
-      let slotJob = claimed;
-      if (claimed && accountSlotsEnabled()) {
-        const source = slotSourceForDraft(claimed.draftId);
-        const decision = source ? flowSlotConstraint(source.data, source.businessProfileId) : undefined;
-        if (!decision?.ok) {
-          waitConnectorJob(claimed.id, decision?.code ?? 'no_active_flow_slot', undefined, source?.businessProfileId);
-          return Response.json({ code: 'no_job', waiting: decision?.code ?? 'no_active_flow_slot' }, { headers: privateHeaders });
+      // Parked slot jobs are reconciled on every poll: rollback releases
+      // them to the legacy queue, a valid active slot resumes the same row.
+      try { reconcileWaitingSlotJobs(); } catch { /* claim still proceeds */ }
+      let slotJob: ReturnType<typeof claimConnectorJob>;
+      let waitingCode: string | undefined;
+      if (accountSlotsEnabled()) {
+        if (a.capabilities?.accountSlots !== 1) {
+          return Response.json({ code: 'no_job', waiting: 'connector_capability_required' }, { headers: privateHeaders });
         }
-        attachSlotConstraint(claimed.id, decision.constraint);
-        slotJob = getConnectorJob(claimed.id) ?? claimed;
+        const detected = new Set((a.flowAccounts ?? []).map(account => account.toLowerCase()));
+        for (const candidate of listClaimableConnectorJobs()) {
+          const source = slotSourceForDraft(candidate.draftId);
+          const decision = source ? flowSlotConstraint(source.data, source.businessProfileId, source.planId) : undefined;
+          if (!decision?.ok) {
+            const claimed = claimConnectorJobById(candidate.id);
+            if (claimed) {
+              waitConnectorJob(claimed.id, decision?.code ?? 'no_active_flow_slot', undefined, source?.businessProfileId);
+              waitingCode = decision?.code ?? 'no_active_flow_slot';
+            }
+            continue;
+          }
+          const allowed = [
+            { accountRef: decision.constraint.accountRef, machine: decision.constraint.machine },
+            ...decision.constraint.fallbackSlots,
+          ];
+          // Affinity: this machine must actually hold an allowed account.
+          // Otherwise the job stays queued for the machine that does.
+          const affinity = allowed.some(item => detected.has(item.accountRef.toLowerCase()) &&
+            (!item.machine || !a.machine || item.machine === a.machine));
+          if (!affinity) continue;
+          const claimed = claimConnectorJobById(candidate.id);
+          if (!claimed) continue; // another connector won this row
+          attachSlotConstraint(claimed.id, decision.constraint);
+          slotJob = getConnectorJob(claimed.id) ?? claimed;
+          break;
+        }
+        if (!slotJob) {
+          return Response.json({ code: 'no_job', ...(waitingCode ? { waiting: waitingCode } : {}) }, { headers: privateHeaders });
+        }
+      } else {
+        slotJob = claimConnectorJob();
+        // Flag rollback: a stale constraint from the slot era is cleared so
+        // the legacy pool really behaves as before.
+        if (slotJob?.slotId) { clearSlotConstraint(slotJob.id); slotJob = getConnectorJob(slotJob.id) ?? slotJob; }
       }
+      const claimed = slotJob;
       // The draft's own length and resolution win: they may have been changed after the job was queued.
-      const job = slotJob ? { ...slotJob, duration: durationForDraft(slotJob.draftId) ?? slotJob.duration, resolution: resolutionForDraft(slotJob.draftId) ?? slotJob.resolution } : undefined;
+      const job = claimed ? { ...claimed, duration: durationForDraft(claimed.draftId) ?? claimed.duration, resolution: resolutionForDraft(claimed.draftId) ?? claimed.resolution } : undefined;
       // The brief is attached so the connector can write the prompt; it is read from the stored draft.
       if (job) await readyProductLook(job.draftId);
       const brief = job ? briefForDraft(job.draftId) : undefined;
@@ -120,6 +159,7 @@ export async function POST(request: Request) {
     if (a.action === 'report') {
       if (JSON.stringify(a.status).length > 50_000) return Response.json({code:'report_too_large'}, {status:413,headers:privateHeaders});
       recordConnectorStatus(a.status);
+      try { reconcileWaitingSlotJobs(); } catch { /* next poll retries */ }
       // The TikTok accounts signed in to the connector's Chrome windows become accounts Asiko can post to.
       const machine = typeof a.status.machine === 'string' ? a.status.machine : 'default';
       adoptBrowserAccount(recordBrowserAccounts(machine, a.status.tiktok));

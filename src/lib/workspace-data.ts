@@ -109,6 +109,8 @@ export const workspaceSchema = z.strictObject({
   // Multi-account slot metadata (see lib/account-slots). Optional so workspaces saved before slots existed still
   // load; their flowAccounts/profiles are presented as slots by slotsOf(). No cookie/session value is stored here.
   accountSlots: z.array(accountSlotSchema).max(500).optional(),
+  // Legacy slot ids the user revoked, so read migration never resurrects them.
+  accountSlotTombstones: z.array(z.string().regex(/^[A-Za-z0-9][A-Za-z0-9:_-]{0,159}$/)).max(500).optional(),
   affiliate: z.string().regex(/^ASKO[A-F0-9]{8}$/).optional(), products: z.array(product).max(300).optional(),
   profiles: z.array(businessProfile).min(1).max(Math.max(...plans.map(plan => plan.profiles))).optional(), activeProfileId: profileId.optional(),
 }).superRefine((workspace, ctx) => {

@@ -49,7 +49,8 @@ function readWorkspace(draftId: string) {
     // The draft's own business profile decides its voice and character, not the profile open in the dashboard.
     return { draft, profile: draft ? profileForDraft(data, draft) : data.profile,
       productionProfiles: data.productionProfiles ?? [], flowAccounts: data.flowAccounts ?? [],
-      accountSlots: data.accountSlots, profiles: data.profiles, activeProfileId: data.activeProfileId };
+      accountSlots: data.accountSlots, accountSlotTombstones: data.accountSlotTombstones,
+      profiles: data.profiles, activeProfileId: data.activeProfileId, plan: data.plan };
   } finally { db.close(); }
 }
 
@@ -72,8 +73,10 @@ export function slotSourceForDraft(draftId: string) {
     if (!value?.draft) return undefined;
     return {
       businessProfileId: value.draft.profileId ?? 'main',
+      planId: value.plan,
       data: {
-        accountSlots: value.accountSlots, profiles: value.profiles,
+        accountSlots: value.accountSlots, accountSlotTombstones: value.accountSlotTombstones,
+        profiles: value.profiles,
         activeProfileId: value.activeProfileId, flowAccounts: value.flowAccounts,
       },
     };

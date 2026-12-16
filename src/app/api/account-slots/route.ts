@@ -1,36 +1,47 @@
 import { randomUUID } from 'node:crypto';
 import { accountRequest, reply } from '@/lib/account-request';
 import { effectivePlan } from '@/lib/accounts';
-import { slotsOf } from '@/lib/account-slots';
-import { combinedSlotStatus, createEmptySlot, createSlotBody, patchSlot, patchSlotBody, removeSlot } from '@/lib/account-slot-status';
+import { legacySlotIds, slotsOf } from '@/lib/account-slots';
+import {
+  bindSlot, combinedSlotStatus, createEmptySlot, createSlotBody, liveFlowAccounts,
+  patchSlot, patchSlotBody, removeSlot,
+} from '@/lib/account-slot-status';
 import { readConnectorMachineStatuses, resumeWaitingSlotJobs } from '@/lib/connector-jobs';
-import { accountSlotsEnabled, flowSlotConstraint } from '@/lib/account-slot-queue';
+import { accountSlotMode, accountSlotsAccess, accountSlotsEnabled, flowSlotConstraint } from '@/lib/account-slot-queue';
 import { profilesOf } from '@/lib/profiles';
 import { listTikTokAccounts } from '@/lib/tiktok';
 import { database, readPayload, readRow, startingWorkspace, updateWorkspace } from '@/lib/workspace-store';
 
-// Account slots of the signed-in account: GET returns slot metadata combined
-// with live connector/TikTok status and plan limits; POST creates an empty
-// slot; PATCH renames, activates, or toggles Flow fallback; DELETE ?id=
-// removes slot metadata only. Sessions stay in the connector Chrome profile:
-// this route never accepts a Google/TikTok cookie, session, or token, and it
-// does not touch the render/posting paths.
+// Account slots of the signed-in account. The ASIKO_ACCOUNT_SLOTS flag gates
+// this API honestly: off hides it for everyone (the legacy pool is in
+// charge), internal is super-admin only, on is every signed-in account.
+// Sessions stay in the connector Chrome profile: this route never accepts a
+// Google/TikTok cookie, session, or token. Binding a slot only stores an
+// account identifier the server itself just detected in a fresh report.
 
 const messages: Record<string, string> = {
   slot_limit: 'Jumlah slot sudah sesuai batas paket Anda. Upgrade paket untuk menambah slot.',
+  slot_limit_downgrade: 'Slot melebihi batas paket sekarang. Pilih slot yang dipertahankan dulu.',
   duplicate_slot: 'Slot sudah ada.',
   duplicate_account: 'Akun itu sudah terhubung pada profil bisnis ini.',
   slot_not_found: 'Slot tidak ditemukan.',
   tiktok_profile_occupied: 'Profil bisnis ini sudah punya slot TikTok.',
   fallback_flow_only: 'Pilihan akun cadangan hanya untuk slot Flow.',
   profile_not_found: 'Profil bisnis tidak ditemukan.',
+  bind_not_detected: 'Akun itu belum terdeteksi di connector. Login dulu lewat Layar connector, lalu muat ulang.',
+  bind_forbidden: 'Pengikatan akun hanya untuk admin produksi.',
+  account_slots_disabled: 'Fitur slot akun belum diaktifkan.',
   invalid: 'Isi slot belum benar.',
   conflict: 'Ruang kerja baru saja berubah. Coba lagi.',
 };
 
-async function view(account: Parameters<typeof effectivePlan>[0], data: ReturnType<typeof startingWorkspace>) {
-  // Connector machines and the server's TikTok accounts belong to the
-  // production side; ordinary accounts only see their own slot metadata.
+function gate(account: { role: string }) {
+  const { allowed } = accountSlotsAccess(process.env, account.role);
+  return allowed ? undefined
+    : reply({ code: 'account_slots_disabled', message: messages.account_slots_disabled }, 404);
+}
+
+async function productionReports(account: { role: string }) {
   const production = account.role === 'super_admin';
   let reports: ReturnType<typeof readConnectorMachineStatuses> = [];
   let tiktokAccounts: Awaited<ReturnType<typeof listTikTokAccounts>> = [];
@@ -38,7 +49,13 @@ async function view(account: Parameters<typeof effectivePlan>[0], data: ReturnTy
     try { reports = readConnectorMachineStatuses(); } catch { reports = []; }
     try { tiktokAccounts = await listTikTokAccounts(); } catch { tiktokAccounts = []; }
   }
+  return { production, reports, tiktokAccounts };
+}
+
+async function view(account: Parameters<typeof effectivePlan>[0], data: ReturnType<typeof startingWorkspace>) {
+  const { reports, tiktokAccounts } = await productionReports(account);
   return {
+    mode: accountSlotMode(),
     plan: effectivePlan(account),
     profiles: profilesOf(data).map(profile => ({ id: profile.id, name: profile.name, tiktokAccountId: profile.tiktokAccountId })),
     ...combinedSlotStatus({ slots: slotsOf(data), planId: effectivePlan(account), reports, tiktokAccounts }),
@@ -48,6 +65,7 @@ async function view(account: Parameters<typeof effectivePlan>[0], data: ReturnTy
 export async function GET(request: Request) {
   const { account, rejection } = accountRequest(request);
   if (rejection) return rejection;
+  const denied = gate(account); if (denied) return denied;
   const db = database();
   try {
     const row = readRow(db, account);
@@ -66,6 +84,7 @@ async function result(outcome: ReturnType<typeof updateWorkspace>, account: Para
 export async function POST(request: Request) {
   const { account, rejection } = accountRequest(request);
   if (rejection) return rejection;
+  const denied = gate(account); if (denied) return denied;
   const parsed = createSlotBody.safeParse(await request.json().catch(() => undefined));
   if (!parsed.success) return reply({ code: 'invalid', message: messages.invalid }, 400);
   const planId = effectivePlan(account);
@@ -79,10 +98,40 @@ export async function POST(request: Request) {
 export async function PATCH(request: Request) {
   const { account, rejection } = accountRequest(request);
   if (rejection) return rejection;
+  const denied = gate(account); if (denied) return denied;
   const parsed = patchSlotBody.safeParse(await request.json().catch(() => undefined));
   if (!parsed.success) return reply({ code: 'invalid', message: messages.invalid }, 400);
+  const planId = effectivePlan(account);
+
+  // Binding is verified against fresh server-side detection, never trusted
+  // from the client: Flow must match a fresh connector report tuple exactly,
+  // TikTok must be a known connected account. Production reports belong to
+  // the shared connector, so only the super-admin may bind from them.
+  let verifiedBind: { accountRef: string; machine?: string; profileRef?: string; handle?: string } | undefined;
+  if (parsed.data.bind) {
+    if (account.role !== 'super_admin') {
+      return reply({ code: 'bind_forbidden', message: messages.bind_forbidden }, 403);
+    }
+    const { reports, tiktokAccounts } = await productionReports(account);
+    const bind = parsed.data.bind;
+    const flow = liveFlowAccounts(reports).find(item => item.fresh &&
+      item.account === bind.accountRef.toLowerCase() &&
+      (!bind.machine || item.machine === bind.machine) &&
+      (!bind.profileRef || item.profileRef === bind.profileRef));
+    const tiktok = tiktokAccounts.find(item => item.openId === bind.accountRef && item.status === 'connected');
+    if (flow) verifiedBind = { accountRef: flow.account, machine: flow.machine, profileRef: flow.profileRef };
+    else if (tiktok) verifiedBind = { accountRef: tiktok.openId, handle: tiktok.username ? `@${tiktok.username.replace(/^@/, '')}` : undefined };
+    else return reply({ code: 'bind_not_detected', message: messages.bind_not_detected }, 422);
+  }
+
   const outcome = updateWorkspace(account, data => {
-    const patched = patchSlot(slotsOf(data), parsed.data);
+    let slots = slotsOf(data);
+    if (verifiedBind) {
+      const bound = bindSlot(slots, parsed.data.id, verifiedBind);
+      if (!bound.ok) return bound.code;
+      slots = bound.slots;
+    }
+    const patched = patchSlot(slots, { ...parsed.data, bind: undefined }, new Date().toISOString(), planId);
     return patched.ok ? { ...data, accountSlots: patched.slots } : patched.code;
   });
   // Activating a Flow slot resumes jobs parked on the previous slot, as the
@@ -90,8 +139,8 @@ export async function PATCH(request: Request) {
   if (typeof outcome !== 'string' && account.role === 'super_admin' && accountSlotsEnabled()) {
     const slot = slotsOf(outcome.data).find(item => item.id === parsed.data.id);
     if (slot?.platform === 'flow' && slot.active) {
-      const decision = flowSlotConstraint(outcome.data, slot.businessProfileId);
-      if (decision.ok) { try { resumeWaitingSlotJobs(decision.constraint); } catch { /* queue resumes on next activation */ } }
+      const decision = flowSlotConstraint(outcome.data, slot.businessProfileId, planId);
+      if (decision.ok) { try { resumeWaitingSlotJobs(decision.constraint); } catch { /* queue reconciles on next claim */ } }
     }
   }
   return result(outcome, account);
@@ -100,10 +149,15 @@ export async function PATCH(request: Request) {
 export async function DELETE(request: Request) {
   const { account, rejection } = accountRequest(request);
   if (rejection) return rejection;
+  const denied = gate(account); if (denied) return denied;
   const id = new URL(request.url).searchParams.get('id') ?? '';
   if (!id) return reply({ code: 'invalid', message: messages.invalid }, 400);
   return result(updateWorkspace(account, data => {
     const removed = removeSlot(slotsOf(data), id);
-    return removed.ok ? { ...data, accountSlots: removed.slots } : removed.code;
+    if (!removed.ok) return removed.code;
+    // A revoked legacy slot is tombstoned so read migration never revives it.
+    const tombstones = new Set(data.accountSlotTombstones ?? []);
+    if (legacySlotIds(data).has(id)) tombstones.add(id);
+    return { ...data, accountSlots: removed.slots, accountSlotTombstones: [...tombstones] };
   }), account);
 }

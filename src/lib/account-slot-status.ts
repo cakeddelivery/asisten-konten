@@ -42,6 +42,7 @@ export type SlotStatusView = AccountSlot & {
   liveMachine?: string;
   liveProfileRef?: string;
   note?: string;
+  overPlanLimit?: boolean;
 };
 
 const text = (value: unknown) => typeof value === 'string' && value ? value : undefined;
@@ -105,9 +106,15 @@ export function combinedSlotStatus(input: {
   const reports = input.reports ?? [];
   const live = liveFlowAccounts(reports);
   const anyFresh = reports.some(report => report.fresh);
-  const slots = normalizeSlots(input.slots).map(slot => slot.platform === 'flow'
-    ? flowStatus(slot, live, anyFresh)
-    : tiktokStatus(slot, input.tiktokAccounts ?? [], anyFresh));
+  const normalized = normalizeSlots(input.slots);
+  const overLimit = (platform: AccountSlotPlatform) =>
+    normalized.filter(slot => slot.platform === platform).length > slotLimit(input.planId, platform);
+  const slots = normalized.map(slot => ({
+    ...(slot.platform === 'flow'
+      ? flowStatus(slot, live, anyFresh)
+      : tiktokStatus(slot, input.tiktokAccounts ?? [], anyFresh)),
+    overPlanLimit: overLimit(slot.platform),
+  }));
   const limit = (platform: AccountSlotPlatform) => {
     const value = slotLimit(input.planId, platform);
     return Number.isFinite(value) ? value : null;
@@ -128,6 +135,7 @@ export function combinedSlotStatus(input: {
         resources: resources ?? null,
       };
     }),
+    liveTikTokAccounts: (input.tiktokAccounts ?? []).map(item => ({ openId: item.openId, username: item.username, status: item.status })),
     liveFlowAccounts: live.map(item => ({ machine: item.machine, profileRef: item.profileRef, account: item.account, credits: item.credits, fresh: item.fresh, activeInWindow: item.activeInWindow })),
     limits: {
       flow: { used: slots.filter(slot => slot.platform === 'flow').length, limit: limit('flow') },
@@ -146,8 +154,6 @@ export const createSlotBody = z.strictObject({
   platform: z.enum(['flow', 'tiktok']),
   label,
   businessProfileId: profileId,
-  machine: shortText.optional(),
-  profileRef: shortText.optional(),
 });
 
 export const patchSlotBody = z.strictObject({
@@ -155,7 +161,19 @@ export const patchSlotBody = z.strictObject({
   label: label.optional(),
   active: z.boolean().optional(),
   allowFallback: z.boolean().optional(),
-}).refine(body => body.label !== undefined || body.active !== undefined || body.allowFallback !== undefined,
+  // Downgrade retention choice: which slots of the platform stay usable.
+  retainSlotIds: z.array(z.string().min(1).max(160)).max(500).optional(),
+  // Bind an empty slot to an account the server itself detected. The route
+  // verifies this exact tuple against fresh connector/TikTok reports before
+  // storing it; no cookie/session value is ever accepted.
+  bind: z.strictObject({
+    accountRef: z.string().trim().min(1).max(254),
+    machine: shortText.optional(),
+    profileRef: shortText.optional(),
+    handle: shortText.optional(),
+  }).optional(),
+}).refine(body => body.label !== undefined || body.active !== undefined ||
+  body.allowFallback !== undefined || body.bind !== undefined || body.retainSlotIds !== undefined,
   { message: 'Tidak ada perubahan.' });
 
 export function createEmptySlot(
@@ -169,7 +187,6 @@ export function createEmptySlot(
   const hasActive = current.some(slot => slot.platform === input.platform && slot.businessProfileId === input.businessProfileId && slot.active);
   return addSlot(current, {
     id, platform: input.platform, label: input.label, businessProfileId: input.businessProfileId,
-    machine: input.machine, profileRef: input.profileRef,
     active: !hasActive, allowFallback: false, createdAt: now, updatedAt: now,
   }, planId);
 }
@@ -178,6 +195,7 @@ export function patchSlot(
   slots: readonly AccountSlot[],
   input: z.infer<typeof patchSlotBody>,
   now = new Date().toISOString(),
+  planId?: PlanId,
 ): SlotResult | { ok: false; code: 'fallback_flow_only' } {
   let current = normalizeSlots(slots);
   const target = current.find(slot => slot.id === input.id);
@@ -190,8 +208,41 @@ export function patchSlot(
     active: input.active === false ? false : slot.active,
     updatedAt: now,
   } : slot);
-  if (input.active === true) return activateSlot(current, input.id, now);
+  if (input.active === true) return activateSlot(current, input.id, now, planId, input.retainSlotIds);
   return { ok: true, slots: normalizeSlots(current) };
+}
+
+/**
+ * Binds a slot to a detected account. The caller (API route) must already
+ * have verified the account/machine/profile tuple against fresh server-side
+ * reports; this function only enforces slot invariants.
+ */
+export function bindSlot(
+  slots: readonly AccountSlot[],
+  id: string,
+  bind: { accountRef: string; machine?: string; profileRef?: string; handle?: string },
+  now = new Date().toISOString(),
+): SlotResult {
+  const current = normalizeSlots(slots);
+  const target = current.find(slot => slot.id === id);
+  if (!target) return { ok: false, code: 'slot_not_found' };
+  if (current.some(slot => slot.id !== id && slot.platform === target.platform &&
+    slot.businessProfileId === target.businessProfileId &&
+    slot.accountRef?.toLowerCase() === bind.accountRef.toLowerCase())) {
+    return { ok: false, code: 'duplicate_account' };
+  }
+  return {
+    ok: true,
+    slots: current.map(slot => slot.id === id ? {
+      ...slot,
+      accountRef: target.platform === 'flow' ? bind.accountRef.toLowerCase() : bind.accountRef,
+      machine: bind.machine ?? slot.machine,
+      profileRef: bind.profileRef ?? slot.profileRef,
+      handle: bind.handle ?? slot.handle,
+      lastErrorCode: undefined,
+      updatedAt: now,
+    } : slot),
+  };
 }
 
 export { removeSlot };

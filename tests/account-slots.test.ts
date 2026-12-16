@@ -62,7 +62,7 @@ test('legacy workspace migrates on read without dropping Flow or TikTok accounts
   assert.equal(tiktok?.active, true);
 });
 
-test('stored slots win over legacy data and normalize to one active per group', () => {
+test('stored slots merge with legacy data and normalize to one active per group', () => {
   const slots = slotsOf({
     flowAccounts: [{ email: 'legacy@example.com', credits: 99, updatedAt: now }],
     accountSlots: [
@@ -71,7 +71,7 @@ test('stored slots win over legacy data and normalize to one active per group', 
       flowSlot('flow-3', 'three@example.com', { active: true, businessProfileId: 'toko' }),
     ],
   });
-  assert.equal(slots.some(slot => slot.accountRef === 'legacy@example.com'), false);
+  assert.equal(slots.some(slot => slot.accountRef === 'legacy@example.com'), true, 'legacy account found later is not lost');
   assert.deepEqual(slots.filter(slot => slot.active).map(slot => slot.id), ['flow-1', 'flow-3']);
 });
 

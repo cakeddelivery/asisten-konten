@@ -185,7 +185,9 @@ export function listConnectorJobs(limit = 50) {
 
 export type JobSlotConstraint = {
   slotId: string; accountRef: string; businessProfileId: string;
-  allowFallback: boolean; fallbackSlots: { slotId: string; accountRef: string }[];
+  machine?: string; profileRef?: string;
+  allowFallback: boolean;
+  fallbackSlots: { slotId: string; accountRef: string; machine?: string; profileRef?: string }[];
 };
 
 /** Attaches the active-slot constraint chosen at claim time to a claimed job. */
@@ -203,19 +205,20 @@ export function attachSlotConstraint(id: string, constraint: JobSlotConstraint) 
  * pay or is not ready. The same job row waits; it is not failed and no second
  * job is created for the draft.
  */
-export function waitConnectorJob(id: string, code: string, constraint?: JobSlotConstraint, businessProfileId?: string) {
+export const SLOT_WAIT_RETRY_MS = 60_000;
+export function waitConnectorJob(id: string, code: string, constraint?: JobSlotConstraint, businessProfileId?: string, now = Date.now()) {
   return dbWork(db => {
     db.exec('BEGIN IMMEDIATE');
     try {
       const changed = constraint
-        ? db.prepare(`UPDATE connector_job SET state='waiting', claim_expires=NULL, slot_id=?,
+        ? db.prepare(`UPDATE connector_job SET state='waiting', claim_expires=?, slot_id=?,
             slot_account_ref=?, slot_business_profile_id=?, slot_allow_fallback=?, slot_fallbacks=?
-            WHERE id=? AND state IN ('claimed','running')`).run(constraint.slotId, constraint.accountRef,
+            WHERE id=? AND state IN ('claimed','running')`).run(now + SLOT_WAIT_RETRY_MS, constraint.slotId, constraint.accountRef,
             constraint.businessProfileId, constraint.allowFallback ? 1 : 0,
             JSON.stringify(constraint.fallbackSlots), id).changes
-        : db.prepare(`UPDATE connector_job SET state='waiting', claim_expires=NULL,
+        : db.prepare(`UPDATE connector_job SET state='waiting', claim_expires=?,
             slot_business_profile_id=COALESCE(?, slot_business_profile_id)
-            WHERE id=? AND state IN ('claimed','running')`).run(businessProfileId ?? null, id).changes;
+            WHERE id=? AND state IN ('claimed','running')`).run(now + SLOT_WAIT_RETRY_MS, businessProfileId ?? null, id).changes;
       if (changed !== 1) { db.exec('ROLLBACK'); return false; }
       db.prepare('INSERT OR REPLACE INTO connector_job_error VALUES(?,?)').run(id, code);
       db.exec('COMMIT');
@@ -246,6 +249,107 @@ export function resumeWaitingSlotJobs(constraint: JobSlotConstraint) {
       }
       db.exec('COMMIT');
       return rows.length;
+    } catch (error) { try { db.exec('ROLLBACK'); } catch { /* already closed */ } throw error; }
+  });
+}
+
+
+/** Jobs a claim may take right now, oldest first, without claiming any. */
+export function listClaimableConnectorJobs(now = Date.now(), limit = 20): ConnectorJob[] {
+  return (dbWork(db => db.prepare(select + ` WHERE (j.state='queued' OR (j.state='claimed' AND j.claim_expires<=?))
+    AND (j.due_at IS NULL OR j.due_at<=?)
+    ORDER BY COALESCE(j.due_at, j.created_at), j.created_at LIMIT ?`).all(now, now + RENDER_AHEAD_MS, limit)) as Row[]).map(toJob);
+}
+
+/** Atomically claims one specific job; false when another connector won it. */
+export function claimConnectorJobById(id: string, now = Date.now()): ConnectorJob | undefined {
+  const row = dbWork(db => db.prepare(`UPDATE connector_job SET state='claimed',
+    started_at=COALESCE(started_at,?), claim_expires=?
+    WHERE id=? AND (state='queued' OR (state='claimed' AND claim_expires<=?))
+    RETURNING *`).get(now, now + CLAIM_MS, id, now) as Row | undefined);
+  return row ? toJob(row) : undefined;
+}
+
+/**
+ * Releases a claimed job back to the queue with its slot constraint cleared:
+ * the claiming machine cannot serve the active account, so another machine
+ * must be offered the same job instead of it parking here.
+ */
+export function releaseConnectorJob(id: string) {
+  return dbWork(db => db.prepare(`UPDATE connector_job SET state='queued', claim_expires=NULL,
+    slot_id=NULL, slot_account_ref=NULL, slot_business_profile_id=NULL,
+    slot_allow_fallback=NULL, slot_fallbacks=NULL,
+    used_slot_id=NULL, used_account_ref=NULL, used_fallback=NULL
+    WHERE id=? AND state='claimed'`).run(id).changes === 1);
+}
+
+/** Clears a stale slot constraint (flag rollback) without touching state. */
+export function clearSlotConstraint(id: string) {
+  return dbWork(db => db.prepare(`UPDATE connector_job SET slot_id=NULL, slot_account_ref=NULL,
+    slot_business_profile_id=NULL, slot_allow_fallback=NULL, slot_fallbacks=NULL
+    WHERE id=? AND state IN ('queued','claimed')`).run(id).changes === 1);
+}
+
+/** Waiting slot jobs, optionally only those whose retry time has come. */
+export function listWaitingSlotJobs(now = Date.now(), dueOnly = true): ConnectorJob[] {
+  return (dbWork(db => db.prepare(select + ` WHERE j.state='waiting'
+    ${dueOnly ? 'AND (j.claim_expires IS NULL OR j.claim_expires<=?)' : ''}
+    ORDER BY j.created_at`).all(...(dueOnly ? [now] : []))) as Row[]).map(toJob);
+}
+
+/**
+ * Flag rollback: every waiting slot job returns to the legacy queue with its
+ * constraint cleared, so turning the flag off never orphans a job.
+ */
+export function releaseWaitingSlotJobs() {
+  return dbWork(db => {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const rows = db.prepare("SELECT id FROM connector_job WHERE state='waiting'").all() as { id: string }[];
+      const update = db.prepare(`UPDATE connector_job SET state='queued', claim_expires=NULL,
+        slot_id=NULL, slot_account_ref=NULL, slot_business_profile_id=NULL,
+        slot_allow_fallback=NULL, slot_fallbacks=NULL,
+        used_slot_id=NULL, used_account_ref=NULL, used_fallback=NULL
+        WHERE id=? AND state='waiting'`);
+      const clear = db.prepare('DELETE FROM connector_job_error WHERE id=?');
+      for (const row of rows) { update.run(row.id); clear.run(row.id); }
+      db.exec('COMMIT');
+      return rows.length;
+    } catch (error) { try { db.exec('ROLLBACK'); } catch { /* already closed */ } throw error; }
+  });
+}
+
+/** Re-parks a waiting job with a fresh reason/profile and a new retry time. */
+export function reparkWaitingSlotJob(id: string, code: string, businessProfileId?: string, now = Date.now()) {
+  return dbWork(db => {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const changed = db.prepare(`UPDATE connector_job SET claim_expires=?,
+        slot_business_profile_id=COALESCE(?, slot_business_profile_id)
+        WHERE id=? AND state='waiting'`).run(now + SLOT_WAIT_RETRY_MS, businessProfileId ?? null, id).changes;
+      if (changed !== 1) { db.exec('ROLLBACK'); return false; }
+      db.prepare('INSERT OR REPLACE INTO connector_job_error VALUES(?,?)').run(id, code);
+      db.exec('COMMIT');
+      return true;
+    } catch (error) { try { db.exec('ROLLBACK'); } catch { /* already closed */ } throw error; }
+  });
+}
+
+/** Resumes one waiting job with a (possibly new) constraint, same row. */
+export function resumeWaitingSlotJob(id: string, constraint: JobSlotConstraint) {
+  return dbWork(db => {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const changed = db.prepare(`UPDATE connector_job SET state='queued', claim_expires=NULL,
+        slot_id=?, slot_account_ref=?, slot_business_profile_id=?, slot_allow_fallback=?, slot_fallbacks=?,
+        used_slot_id=NULL, used_account_ref=NULL, used_fallback=NULL
+        WHERE id=? AND state='waiting'`).run(constraint.slotId, constraint.accountRef,
+        constraint.businessProfileId, constraint.allowFallback ? 1 : 0,
+        JSON.stringify(constraint.fallbackSlots), id).changes;
+      if (changed !== 1) { db.exec('ROLLBACK'); return false; }
+      db.prepare('DELETE FROM connector_job_error WHERE id=?').run(id);
+      db.exec('COMMIT');
+      return true;
     } catch (error) { try { db.exec('ROLLBACK'); } catch { /* already closed */ } throw error; }
   });
 }
