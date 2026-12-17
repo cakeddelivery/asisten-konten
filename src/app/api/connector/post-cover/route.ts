@@ -3,9 +3,10 @@ import { connectorAuthorized } from '@/lib/connector-token';
 import { browserPostDraftId } from '@/lib/tiktok-direct-queue';
 import { browserPostPlan } from '@/lib/production-scheduler';
 import { coverPhoto } from '@/lib/product-look';
+import { renderCoverArt } from '@/lib/cover-art';
 
-// The cover of a post the connector has claimed (action claim_post): the first photo, in Menu Produk, of the product
-// tagged in the video's yellow cart (or of the draft's product). TikTok Studio gets it as the video's cover.
+// Unique authentic cover for this draft: real product photo (aspect untouched) composited
+// server-side with a short hook inside TikTok's safe zone. Raw photo only if ffmpeg fails.
 export async function GET(request: Request) {
   if (accessMode() !== 'private') return denied(503);
   if (!connectorAuthorized(request.headers)) return denied(401);
@@ -16,5 +17,12 @@ export async function GET(request: Request) {
   const plan = await browserPostPlan(draftId);
   const photo = coverPhoto(plan.coverProductId);
   if (!photo) return Response.json({ code: 'no_cover' }, { status: 404, headers: privateHeaders });
-  return new Response(new Uint8Array(photo.bytes), { headers: { ...privateHeaders, 'content-type': photo.mime, 'content-length': String(photo.bytes.length) } });
+  try {
+    const cover = await renderCoverArt(photo, { seed: plan.coverSeed, title: plan.title, caption: plan.coverCaption, goal: plan.coverGoal });
+    return new Response(new Uint8Array(cover.bytes), { headers: { ...privateHeaders, 'content-type': cover.mime,
+      'content-length': String(cover.bytes.length), 'x-asiko-cover': 'unique-safe-zone' } });
+  } catch {
+    return new Response(new Uint8Array(photo.bytes), { headers: { ...privateHeaders, 'content-type': photo.mime,
+      'content-length': String(photo.bytes.length), 'x-asiko-cover': 'raw-fallback' } });
+  }
 }

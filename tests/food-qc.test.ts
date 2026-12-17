@@ -194,7 +194,7 @@ test('a product video is checked against the product photo: a clip with another 
   const prompt = productQcPrompt('Gamis Busui', 'purple gamis with black floral print', 2, true);
   assert.match(prompt, /IMAGE 1 is the real photo of the product being sold: Gamis Busui/);
   assert.match(prompt, /WEARS this product/);
-  assert.match(prompt, /not visible, small, blurred or partly hidden is not a reason to reject/);
+  assert.match(prompt, /Do not pass a clip you cannot verify/);
   const dir = mkdtempSync(join(tmpdir(), 'asko-pqc-'));
   const bytes = clip(dir, 'a.mp4');
   let images = 0;
@@ -203,7 +203,7 @@ test('a product video is checked against the product photo: a clip with another 
     clips: [{ index: 3, bytes }, { index: 2, bytes }] },
     async request => { images = request.images.length; return JSON.stringify({ shots: [{ shot: 1, ok: true }, { shot: 2, ok: false, problems: ['warna maroon, bukan ungu'] }] }); });
   rmSync(dir, { recursive: true, force: true });
-  assert.equal(images, 5);
+  assert.equal(images, 7);
   assert.deepEqual(result, { checked: true, shots: [{ index: 2, ok: true, problems: [] }, { index: 3, ok: false, problems: ['warna maroon, bukan ungu'] }] });
   assert.match(productQcNote({ checked: true, failed: [{ index: 1, problems: ['warna maroon, bukan ungu'] }], retaken: [1] }), /Klip 2: warna maroon/);
 });

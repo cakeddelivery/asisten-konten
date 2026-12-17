@@ -447,7 +447,12 @@ async function deliverClaimedJob(jobId: string, job: NonNullable<ReturnType<type
   // A culinary review whose shots still failed QC after the connector's retake is held for the owner: it is stored
   // with the reason and posted only when the owner says so ("Setujui & posting" in the PC status).
   // The same for an ordinary video whose product did not match its photo (Menu Produk) after the retake.
-  const held = qc?.checked && qc.failed.length ? (food ? qcNote(qc) : productQcNote(qc)) : undefined;
+  // Anti-glitch gate: a product/food video is never silently posted when QC failed OR
+  // could not verify it (Gemini unavailable, legacy connector sent no QC). It is held
+  // for owner review with the reason instead.
+  const qcRequired = !!food || !!(draft.product && hasProductPhoto(draft.product.id));
+  const held = qc?.checked && qc.failed.length ? (food ? qcNote(qc) : productQcNote(qc))
+    : qcRequired && !qc?.checked ? 'QC produk belum terverifikasi, video ditahan untuk dicek pemilik sebelum posting.' : undefined;
   const caption = cleanCaption(freshDraft.caption);
   if (!caption.trim() || caption.length > 2200) throw new DeliveryError('invalid_caption', 422);
   // The account that really rendered is recorded now, while the job is

@@ -64,14 +64,14 @@ export function qcPrompt(look: string, shots: { index: number; id: string }[], h
 }
 
 // A shot the model did not answer for is taken as passed: QC may hold a video back, never invent a failure.
-export function parseVerdicts(text: string, indexes: number[]): QcVerdict[] {
+export function parseVerdicts(text: string, indexes: number[], strict = false): QcVerdict[] {
   const parsed = parseJsonLoose<{ shots?: { shot?: unknown; ok?: unknown; problems?: unknown }[] }>(text);
   const byShot = new Map((parsed?.shots ?? []).map(item => [Number(item.shot), item]));
   return indexes.map(index => {
     const item = byShot.get(index + 1);
     const problems = Array.isArray(item?.problems) ? item.problems.map(p => String(p).replace(/\s+/g, ' ').trim().slice(0, 80)).filter(Boolean).slice(0, 3) : [];
-    const ok = item?.ok === false ? false : true;
-    return { index, ok, problems: ok ? [] : problems.length ? problems : ['tidak sesuai karakter'] };
+    const ok = strict ? item?.ok === true : item?.ok !== false;
+    return { index, ok, problems: ok ? [] : problems.length ? problems : [strict ? 'QC tidak memberi verdict jelas' : 'tidak sesuai karakter'] };
   });
 }
 
@@ -108,14 +108,16 @@ export const qcNote = (summary: QcSummary) => summary.failed.map(item => `Shot $
 export function productQcPrompt(name: string, look: string, clips: number, worn: boolean) {
   return [
     `IMAGE 1 is the real photo of the product being sold: ${name}.` + (look ? ` Written description of it: ${look}.` : ''),
-    `The images after it are stills from ${clips} video clip(s), two per clip, in order (clip 1 first).`,
+    `The images after it are stills from ${clips} video clip(s), three per clip, in order (clip 1 first).`,
     worn ? 'In the video the presenter WEARS this product.' : 'In the video the presenter shows or uses this product.',
     'For each clip, compare the product visible in its stills with IMAGE 1 (ignore the person, pose, background and lighting in IMAGE 1).',
-    'Reject a clip ONLY when the product is clearly visible and clearly different from IMAGE 1:',
-    '- another main colour (e.g. maroon instead of purple), or a different pattern or print (plain instead of floral);',
-    '- another type or cut of product (a plain dress instead of the layered gamis, a bottle instead of a jar);',
-    '- details that are obviously different (no lace where the photo has lace, a different packaging colour).',
-    'A still where the product is not visible, small, blurred or partly hidden is not a reason to reject. Small differences in shade from lighting are fine.',
+    'Reject a clip when ANY still clearly shows:',
+    '- product shape, silhouette, dimensions or size relative to hand/body different from IMAGE 1, or size changing between stills;',
+    '- another colour, pattern/print, type/cut, logo/text placement, fastening, lace/detail or packaging;',
+    '- product morphing/melting, duplicated or missing parts, floating, clipping through hand/body, impossible grip or contact;',
+    '- deformed/extra/missing fingers, extra limbs, warped face, or garbled invented text;',
+    '- the product absent from every still of a clip that should show it.',
+    'Lighting shade and normal perspective are fine. Do not pass a clip you cannot verify: ok=false with problem "produk tidak terverifikasi".',
     'Answer only JSON: {"shots":[{"shot": number, "ok": boolean, "problems": [short Indonesian description, max 8 words]}]} with one entry per clip (shot = clip number).',
   ].join('\n');
 }
@@ -123,11 +125,11 @@ export async function checkProductClips(input: { name: string; look: string; wor
   if (!input.clips.length) return { checked: true, shots: [] };
   const images: QcImage[] = [input.photo];
   const ordered = [...input.clips].sort((a, b) => a.index - b.index);
-  for (const clip of ordered) for (const frame of await clipFrames(clip.bytes)) images.push({ mimeType: 'image/jpeg', data: frame });
-  const answer = await ask({ system: 'You check that an AI video shows exactly the product in its photo. Be fair: only clear differences fail a clip.',
+  for (const clip of ordered) for (const frame of await clipFrames(clip.bytes, 3)) images.push({ mimeType: 'image/jpeg', data: frame });
+  const answer = await ask({ system: 'You are a strict product-fidelity and anti-glitch QC. Pass only clips clearly matching the reference photo with plausible physics.',
     prompt: productQcPrompt(input.name, input.look, ordered.length, input.worn), images });
   // Gemini numbers the clips 1..n in the order sent; the verdicts are mapped back to the clips' own indexes.
-  const verdicts = parseVerdicts(answer, ordered.map((_, n) => n));
+  const verdicts = parseVerdicts(answer, ordered.map((_, n) => n), true);
   return { checked: true, shots: verdicts.map((verdict, n) => ({ ...verdict, index: ordered[n].index, problems: verdict.ok ? [] : verdict.problems.length && verdict.problems[0] !== 'tidak sesuai karakter' ? verdict.problems : ['produk beda dengan foto'] })) };
 }
 // What the owner reads about a held product video: "Klip 2: warna maroon, bukan ungu".
