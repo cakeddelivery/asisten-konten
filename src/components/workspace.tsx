@@ -42,6 +42,7 @@ import { merge3 } from '@/lib/workspace-merge';
 import { workspaceSchema, safeTarget, type WorkspaceData } from '@/lib/workspace-data';
 import { CountUp } from './count-up';
 import { UrgentAlerts } from './urgent-alerts';
+import { ErrorCleanup } from './error-cleanup';
 
 export type Viewer = { id: string; role: 'super_admin' | 'user'; plan: 'FREE'|'BASIC'|'PRO'|'BUSINESS'; username: string; fullName: string;
   email: string; whatsapp: string; planUntil: number | null; planSource: 'free' | 'paid' | 'gift' };
@@ -578,7 +579,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
       <main className="app-main" id="konten">
       <div className="page" key={section}>
       <header className="page-head"><div><h1>{title}</h1><p>{sectionHints[section] ?? (privateMode?'Ruang kerja privat Asiko':'Ruang kerja lokal Asiko')}</p></div>{section==='content'&&<div className="btn-row">{addButton}</div>}</header>
-      {ops && <UrgentAlerts blockers={section==='overview'?flowStatus?.health?.filter(item=>!['render-failed','post-stopped','held','ready-late'].includes(item.key)):flowStatus?.health} showWarnings={section==='overview'||section==='review'} onStart={startConnector}/>}
+      {ops && <UrgentAlerts blockers={section==='overview'?flowStatus?.health?.filter(item=>!['render-failed','post-stopped','held','ready-late'].some(key=>item.key===key||item.key.startsWith(key+':'))):flowStatus?.health} showWarnings={section==='overview'||section==='review'} onStart={startConnector}/>}
       {ops && pcOffline && (section==='overview'||section==='review') && !flowStatus?.health?.some(item=>item.key==='pc-offline') && <section className="work-card compact-status" role="status" aria-live="polite"><span className="pill pill-bad">PC atau Connector offline</span><p className="compact-help">{flowStatus?.production?.message ?? 'Produksi perlu PC dan Asiko Connector menyala. Antrean dilanjutkan setelah PC aktif.'}</p><ConnectorStart onStart={startConnector}/></section>}
       {busy&&<p role="status" className="compact-help">Menyimpan…</p>}
       {loadError ? <p role="alert" className="work-notice">{notice || 'Ruang kerja gagal dimuat. Coba muat ulang halaman.'}</p> : !demo ? <div className="skeleton-page" role="status" aria-label="Memuat ruang kerja"><span className="skel skel-hero"/><div className="skel-row"><span className="skel"/><span className="skel"/><span className="skel"/></div><span className="skel skel-card"/></div> : <>
@@ -596,6 +597,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
             {stopped.slice(0,5).map(item=>{const title=demo?.drafts.find(draft=>draft.id===item.draftId)?.brief.title??item.title??'Video';const held=item.reason==='qc_failed';const failed=item.state==='post_failed';return <div key={item.draftId} className="pc-pop-item" data-failed><p className="compact-help"><b>{title}</b> · jadwal {wib.format(new Date(item.scheduledAt))} WIB · {failed?queueLabel(item,pcState)?.text:'Terlewat, belum terposting'+(item.reason?' · '+queueLabel(item,pcState)?.text:'')}</p>
               <div className="missed-actions">{failed&&<RetryButton id={item.draftId} title={title} post={!held} approve={held} strong quiet={!!item.suggest?.length}/>}{!!item.suggest?.length&&<RescheduleButton id={item.draftId} title={title} suggest={item.suggest}/>}</div></div>;})}
             <p className="compact-help">Sebelum menekan tombolnya, pastikan video itu belum muncul di akun TikTok supaya tidak tayang dua kali. Videonya bisa ditonton di CCTV Office.</p></section>:null;})()}
+          {superAdmin&&<ErrorCleanup/>}
           <section className="welcome">
             <div>
               <span className="eyebrow" style={{color:'#FF7A33'}}>{upcoming[0]?'Berikutnya tayang':'Halo, '+demo.profile.name}</span>

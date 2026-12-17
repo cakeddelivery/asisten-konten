@@ -9,7 +9,7 @@
 
 import { failCode, failName } from './fail-code';
 
-export type HealthQueueItem = { draftId: string; scheduledAt: string; state: string; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string };
+export type HealthQueueItem = { draftId: string; scheduledAt: string; state: string; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; accountRef?: string };
 export type HealthInput = {
   now: number;
   queue: HealthQueueItem[];
@@ -42,7 +42,7 @@ export type MaintenanceItem = { id: string; label: string; state: 'ok' | 'repair
 export type MaintenanceReport = { machine?: string; at?: string | null; items?: MaintenanceItem[]; events?: (MaintenanceItem & { at: string })[] };
 export type Blocker = { key: string; level: 'urgent' | 'warn'; title: string; body: string; href: string; action: string;
   // Every production warning is scoped: one business profile (and its account), or a genuinely shared machine/server.
-  scope: 'profile' | 'shared'; profileId?: string; profileName?: string; account?: string;
+  scope: 'profile' | 'shared'; profileId?: string; profileName?: string; account?: string; accountRef?: string;
   // False when lib/notifier already pushes this one with its own wording.
   push: boolean;
   // A warning that still goes to the owner's phone (urgent ones always do).
@@ -60,12 +60,12 @@ const list = (titles: (string | undefined)[]) => {
   return names.slice(0, 3).join(', ') + (names.length > 3 ? ` dan ${names.length - 3} lainnya` : '');
 };
 const PENDING = new Set(['queued', 'rendering']);
-type Scoped = { profileId?: string; profileName?: string; account?: string };
-const scopeOf = (item: Scoped) => ({ scope: 'profile' as const, profileId: item.profileId, profileName: item.profileName, account: item.account });
+type Scoped = { profileId?: string; profileName?: string; account?: string; accountRef?: string };
+const scopeOf = (item: Scoped) => ({ scope: 'profile' as const, profileId: item.profileId, profileName: item.profileName, account: item.account, accountRef: item.accountRef });
 const profileLabel = (item: Scoped) => item.profileName ? `Profil ${item.profileName}${item.account ? ` (${item.account})` : ''}` : item.account ? `Akun ${item.account}` : 'Profil ini';
 const groupByProfile = <T extends Scoped>(items: T[]) => {
   const groups = new Map<string, T[]>();
-  for (const item of items) { const key = item.profileId ?? item.profileName ?? item.account ?? 'unknown'; groups.set(key, [...(groups.get(key) ?? []), item]); }
+  for (const item of items) { const key = `${item.profileId ?? item.profileName ?? 'profile'}\0${item.accountRef ?? item.account ?? ''}`; groups.set(key, [...(groups.get(key) ?? []), item]); }
   return [...groups.values()];
 };
 const scopedTitle = (items: Scoped[], title: string) => `${profileLabel(items[0])}: ${title}`;
@@ -123,7 +123,7 @@ export function productionBlockers(input: HealthInput): Blocker[] {
   if (!offline && code && needsPc.length && !failedRenders.length && !QUIET.has(code) && !code.startsWith('posting: '))
     for (const items of groupByProfile(needsPc)) add({ key: 'worker-error:' + (items[0].profileId ?? items[0].profileName ?? 'profile'), level: 'warn', ...scopeOf(items[0]),
       title: scopedTitle(items, 'connector melaporkan masalah'), body: `${failName(code).slice(0, 160)} Masalah mesin bersama ini menahan video ${profileLabel(items[0])}.`, href: '/dashboard/review', action: 'Lihat CCTV' });
-  for (const items of groupByProfile(failedRenders)) add({ key: 'render-failed:' + (items[0].profileId ?? items[0].profileName ?? 'profile'), level: 'urgent', push: false, ...scopeOf(items[0]),
+  for (const items of groupByProfile(failedRenders)) add({ key: 'render-failed:' + (items[0].profileId ?? items[0].profileName ?? 'profile') + (items[0].accountRef || items[0].account ? ':' + (items[0].accountRef ?? items[0].account) : ''), level: 'urgent', push: false, ...scopeOf(items[0]),
     title: scopedTitle(items, `${items.length} render gagal`),
     body: `${list(items.map(item => item.title))} gagal dibuat untuk ${profileLabel(items[0])}. Tekan Coba lagi di bawah video itu untuk merender ulang (memakai kredit Flow lagi).`, href: '/dashboard?pc=1', action: 'Lihat video' });
   const CART = new Set(['cart_unavailable', 'shop_creator_disconnected']);
@@ -137,7 +137,7 @@ export function productionBlockers(input: HealthInput): Blocker[] {
       href: disconnected ? '/dashboard/settings#tiktok-shop' : '/dashboard/catalog', action: disconnected ? 'Sambungkan TikTok Shop' : 'Buka Produk' });
   }
   const stopped = queue.filter(item => item.state === 'post_failed' && item.reason !== 'qc_failed' && !CART.has(item.reason ?? ''));
-  for (const items of groupByProfile(stopped)) add({ key: 'post-stopped:' + (items[0].profileId ?? items[0].profileName ?? 'profile'), level: 'urgent', push: false, ...scopeOf(items[0]),
+  for (const items of groupByProfile(stopped)) add({ key: 'post-stopped:' + (items[0].profileId ?? items[0].profileName ?? 'profile') + (items[0].accountRef || items[0].account ? ':' + (items[0].accountRef ?? items[0].account) : ''), level: 'urgent', push: false, ...scopeOf(items[0]),
     title: scopedTitle(items, `${items.length} posting TikTok berhenti`),
     body: `${list(items.map(item => item.title))} sudah jadi tapi belum tayang di ${items[0].account ?? profileLabel(items[0])}. Sebabnya dan tombol “Coba posting lagi” ada di Beranda profil ini.`, href: '/dashboard', action: 'Buka Beranda' });
   const held = queue.filter(item => item.state === 'post_failed' && item.reason === 'qc_failed');
