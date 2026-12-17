@@ -9,7 +9,7 @@
 
 import { failCode, failName } from './fail-code';
 
-export type HealthQueueItem = { draftId: string; scheduledAt: string; state: string; reason: string | null; retry?: boolean; detail?: string; title?: string };
+export type HealthQueueItem = { draftId: string; scheduledAt: string; state: string; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string };
 export type HealthInput = {
   now: number;
   queue: HealthQueueItem[];
@@ -23,14 +23,14 @@ export type HealthInput = {
   autopilotDiagnostics?: Record<string, { code: string; account: string; profiles: string[]; detail: string }>;
   drafts?: { count: number; cap: number };
   // TikTok Shop creators: when their sign-in (refresh token) runs out.
-  shop?: { username: string; refreshUntil: number }[];
+  shop?: { username: string; refreshUntil: number; profileId?: string; profileName?: string; account?: string }[];
   // Videos of the next two days posted with the yellow cart whose product has no TikTok Shop ID.
-  cartGaps?: string[];
+  cartGaps?: (string | { title: string; profileId?: string; profileName?: string; account?: string })[];
   // Yellow-cart videos of the next two days whose brief has no product at all (posted without a cart).
-  cartless?: string[];
+  cartless?: (string | { title: string; profileId?: string; profileName?: string; account?: string })[];
   // Accounts signed out of a connector window (connector statusPayload `signedOut`): TikTok stops posting for that
   // account, a Flow account stops rendering. Already filtered by the server (signed in elsewhere, too old).
-  signedOut?: { kind: 'tiktok' | 'flow'; account: string; machine?: string; since?: string }[];
+  signedOut?: { kind: 'tiktok' | 'flow'; account: string; machine?: string; since?: string; profileId?: string; profileName?: string }[];
   // When the newest daily database copy was made (lib/db-backup); null when there is none. Undefined: not known.
   backupAt?: number | null;
   // How long the server has been running, so a fresh install is not told off for having no copy yet.
@@ -41,6 +41,8 @@ export type HealthInput = {
 export type MaintenanceItem = { id: string; label: string; state: 'ok' | 'repaired' | 'adapted' | 'failed'; note: string };
 export type MaintenanceReport = { machine?: string; at?: string | null; items?: MaintenanceItem[]; events?: (MaintenanceItem & { at: string })[] };
 export type Blocker = { key: string; level: 'urgent' | 'warn'; title: string; body: string; href: string; action: string;
+  // Every production warning is scoped: one business profile (and its account), or a genuinely shared machine/server.
+  scope: 'profile' | 'shared'; profileId?: string; profileName?: string; account?: string;
   // False when lib/notifier already pushes this one with its own wording.
   push: boolean;
   // A warning that still goes to the owner's phone (urgent ones always do).
@@ -58,6 +60,15 @@ const list = (titles: (string | undefined)[]) => {
   return names.slice(0, 3).join(', ') + (names.length > 3 ? ` dan ${names.length - 3} lainnya` : '');
 };
 const PENDING = new Set(['queued', 'rendering']);
+type Scoped = { profileId?: string; profileName?: string; account?: string };
+const scopeOf = (item: Scoped) => ({ scope: 'profile' as const, profileId: item.profileId, profileName: item.profileName, account: item.account });
+const profileLabel = (item: Scoped) => item.profileName ? `Profil ${item.profileName}${item.account ? ` (${item.account})` : ''}` : item.account ? `Akun ${item.account}` : 'Profil ini';
+const groupByProfile = <T extends Scoped>(items: T[]) => {
+  const groups = new Map<string, T[]>();
+  for (const item of items) { const key = item.profileId ?? item.profileName ?? item.account ?? 'unknown'; groups.set(key, [...(groups.get(key) ?? []), item]); }
+  return [...groups.values()];
+};
+const scopedTitle = (items: Scoped[], title: string) => `${profileLabel(items[0])}: ${title}`;
 const waitNames: Record<string, string> = {
   no_tiktok: 'belum ada akun TikTok untuk video ini', tiktok_disconnected: 'akun TikTok video ini sudah tidak tersambung',
   no_production: 'produksi akun TikTok ini belum diatur', production_off: 'produksi otomatis akun ini dimatikan',
@@ -75,133 +86,140 @@ const autopilotText: Record<string, [string, string, string]> = {
 export function productionBlockers(input: HealthInput): Blocker[] {
   const { now, queue } = input;
   const out: Blocker[] = [];
-  const add = (blocker: Omit<Blocker, 'push'> & { push?: boolean }) => out.push({ push: true, ...blocker });
+  const add = (blocker: Omit<Blocker, 'push' | 'scope'> & { push?: boolean; scope?: Blocker['scope'] }) =>
+    out.push({ push: true, scope: blocker.profileId || blocker.profileName || blocker.account ? 'profile' : 'shared', ...blocker });
   const future = (item: HealthQueueItem) => Date.parse(item.scheduledAt) > now;
   const dueWithin = (item: HealthQueueItem, ms: number) => Date.parse(item.scheduledAt) - now < ms;
-  // Videos that still need the PC: waiting for a render, rendering, or about to be queued.
   const needsPc = queue.filter(item => PENDING.has(item.state) || item.state === 'not_queued' && item.reason === 'waiting_scheduler');
+  const affected = (items: Scoped[]) => [...new Set(items.map(profileLabel))].join(', ');
 
-  // 1. The server's own scheduler (every 5 seconds) must be running, or nothing is queued at all.
   if (input.scheduler) {
     const { lastRun, error } = input.scheduler;
-    if (error === 'workspace_unreadable') add({ key: 'scheduler-unreadable', level: 'urgent', title: 'Penjadwal tidak bisa membaca data',
-      body: 'Server tidak bisa membaca ruang kerja, jadi tidak ada video yang masuk antrean. Periksa kunci penyimpanan dan database di VPS.', href: '/dashboard/review', action: 'Lihat CCTV' });
-    else if (lastRun === null || now - lastRun > 2 * 60_000) add({ key: 'scheduler-stopped', level: 'urgent', title: 'Penjadwal produksi berhenti',
-      body: 'Server tidak memasukkan video ke antrean sejak ' + (lastRun === null ? 'menyala' : Math.round((now - lastRun) / 60_000) + ' menit lalu') + '. Mulai ulang layanan Asiko di VPS.', href: '/dashboard/review', action: 'Lihat CCTV' });
+    if (error === 'workspace_unreadable') add({ key: 'scheduler-unreadable', level: 'urgent', scope: 'shared', title: 'Server bersama: penjadwal tidak bisa membaca data',
+      body: 'Server tidak bisa membaca ruang kerja, jadi tidak ada video profil mana pun yang masuk antrean. Periksa kunci penyimpanan dan database di VPS.', href: '/dashboard/review', action: 'Lihat CCTV' });
+    else if (lastRun === null || now - lastRun > 2 * 60_000) add({ key: 'scheduler-stopped', level: 'urgent', scope: 'shared', title: 'Server bersama: penjadwal produksi berhenti',
+      body: 'Server tidak memasukkan video profil mana pun ke antrean sejak ' + (lastRun === null ? 'menyala' : Math.round((now - lastRun) / 60_000) + ' menit lalu') + '. Mulai ulang layanan Asiko di VPS.', href: '/dashboard/review', action: 'Lihat CCTV' });
   }
 
-  // 2. PC or connector off while videos are due in the next 6 hours.
   const offline = input.lastReportAt === null || now - input.lastReportAt > OFFLINE_AFTER_MS;
   const dueSoon = needsPc.filter(item => future(item) && dueWithin(item, 6 * HOUR));
-  if (offline && dueSoon.length) add({ key: 'pc-offline', level: 'urgent', push: false, title: 'PC atau connector mati',
-    body: `${dueSoon.length} video tayang dalam 6 jam (${list(dueSoon.map(item => item.title))}) belum bisa dirender. Nyalakan PC dan Asiko Connector.`,
+  for (const items of offline ? groupByProfile(dueSoon) : []) add({ key: 'pc-offline:' + (items[0].profileId ?? items[0].profileName ?? 'profile'), level: 'urgent', push: false, ...scopeOf(items[0]),
+    title: scopedTitle(items, 'PC atau connector mati'),
+    body: `${items.length} video ${profileLabel(items[0])} tayang dalam 6 jam (${list(items.map(item => item.title))}) belum bisa dirender. Nyalakan PC dan Asiko Connector.`,
     href: 'asiko-connector://start', action: 'Nyalakan connector' });
 
-  // 3. Google Flow: no account, or no credit left, while videos wait for a render in the next day.
   const nextDay = needsPc.filter(item => dueWithin(item, 24 * HOUR));
   if (!offline && nextDay.length && input.credits) {
     const known = input.credits.filter((value): value is number => typeof value === 'number');
-    if (!input.credits.length) add({ key: 'flow-no-account', level: 'urgent', title: 'Belum ada akun Google Flow di connector',
-      body: `Connector menyala tapi tidak ada akun Flow yang login, jadi ${nextDay.length} video tidak bisa dirender. Login Google di jendela Flow connector.`, href: '/dashboard/settings#flow', action: 'Buka Google Flow' });
-    else if (known.length === input.credits.length && known.every(value => value <= 0)) add({ key: 'flow-no-credit', level: 'urgent', title: 'Kredit Google Flow habis',
-      body: `Semua akun Flow tidak punya kredit; ${nextDay.length} video dalam 24 jam akan tertunda. Tambah akun Flow atau tunggu kredit diisi ulang.`, href: '/dashboard/settings#flow', action: 'Cek kredit Flow' });
+    const problem = !input.credits.length ? ['flow-no-account', 'belum ada akun Google Flow di connector', 'Connector menyala tapi tidak ada akun Flow yang login']
+      : known.length === input.credits.length && known.every(value => value <= 0) ? ['flow-no-credit', 'kredit Google Flow habis', 'Semua akun Flow tidak punya kredit'] : undefined;
+    if (problem) for (const items of groupByProfile(nextDay)) add({ key: problem[0] + ':' + (items[0].profileId ?? items[0].profileName ?? 'profile'), level: 'urgent', ...scopeOf(items[0]),
+      title: scopedTitle(items, problem[1]), body: `${problem[2]}, jadi ${items.length} video ${profileLabel(items[0])} tidak bisa dirender. Login/tambah akun Flow atau tunggu kredit diisi ulang.`,
+      href: '/dashboard/settings#flow', action: 'Buka Google Flow' });
   }
-  // 4. Per video: stopped posts, failed renders, held videos, videos stuck on their way out.
+
   const failedRenders = queue.filter(item => item.state === 'failed' && item.retry);
-  // The connector's last problem, in words, only when no other notice already covers it: a failed video has its own
-  // notice, and readiness problems (no credit, Flow not ready) are retried by themselves and shown on each video.
   const code = failCode(input.workerError);
-  if (!offline && code && needsPc.length && !failedRenders.length && !QUIET.has(code) && !code.startsWith('posting: ')) add({ key: 'worker-error', level: 'warn',
-    title: 'Connector melaporkan masalah', body: failName(code).slice(0, 160), href: '/dashboard/review', action: 'Lihat CCTV' });
-  if (failedRenders.length) add({ key: 'render-failed', level: 'urgent', push: false, title: `${failedRenders.length} render gagal`,
-    body: `${list(failedRenders.map(item => item.title))} gagal dibuat. Tekan Coba lagi di bawah video itu untuk merender ulang (memakai kredit Flow lagi).`, href: '/dashboard?pc=1', action: 'Lihat video' });
-  // A yellow-cart video whose cart cannot be attached is held, never posted without it: the owner fixes the product.
+  if (!offline && code && needsPc.length && !failedRenders.length && !QUIET.has(code) && !code.startsWith('posting: '))
+    for (const items of groupByProfile(needsPc)) add({ key: 'worker-error:' + (items[0].profileId ?? items[0].profileName ?? 'profile'), level: 'warn', ...scopeOf(items[0]),
+      title: scopedTitle(items, 'connector melaporkan masalah'), body: `${failName(code).slice(0, 160)} Masalah mesin bersama ini menahan video ${profileLabel(items[0])}.`, href: '/dashboard/review', action: 'Lihat CCTV' });
+  for (const items of groupByProfile(failedRenders)) add({ key: 'render-failed:' + (items[0].profileId ?? items[0].profileName ?? 'profile'), level: 'urgent', push: false, ...scopeOf(items[0]),
+    title: scopedTitle(items, `${items.length} render gagal`),
+    body: `${list(items.map(item => item.title))} gagal dibuat untuk ${profileLabel(items[0])}. Tekan Coba lagi di bawah video itu untuk merender ulang (memakai kredit Flow lagi).`, href: '/dashboard?pc=1', action: 'Lihat video' });
   const CART = new Set(['cart_unavailable', 'shop_creator_disconnected']);
   const noCart = queue.filter(item => item.state === 'post_failed' && CART.has(item.reason ?? ''));
-  if (noCart.length) add({ key: 'cart-held', level: 'urgent', push: false, title: `${noCart.length} video ditahan: keranjang kuning tidak bisa dipasang`,
-    body: noCart.some(item => item.reason === 'shop_creator_disconnected')
-      ? `${list(noCart.map(item => item.title))} belum diposting karena akun TikTok Shop profilnya tidak tersambung. Sambungkan ulang, lalu tekan Coba posting lagi.`
-      : `${list(noCart.map(item => item.title))} belum diposting karena ID produk TikTok Shop tidak ditemukan. Isi ID produk (angka 17…) di menu Produk, lalu tekan Coba posting lagi.`,
-    href: noCart.some(item => item.reason === 'shop_creator_disconnected') ? '/dashboard/settings#tiktok-shop' : '/dashboard/catalog',
-    action: noCart.some(item => item.reason === 'shop_creator_disconnected') ? 'Sambungkan TikTok Shop' : 'Buka Produk' });
+  for (const items of groupByProfile(noCart)) {
+    const disconnected = items.some(item => item.reason === 'shop_creator_disconnected');
+    add({ key: 'cart-held:' + (items[0].profileId ?? items[0].profileName ?? 'profile'), level: 'urgent', push: false, ...scopeOf(items[0]),
+      title: scopedTitle(items, `${items.length} video ditahan: keranjang kuning tidak bisa dipasang`),
+      body: disconnected ? `${list(items.map(item => item.title))} belum diposting karena akun TikTok Shop ${profileLabel(items[0])} tidak tersambung. Sambungkan ulang, lalu tekan Coba posting lagi.`
+        : `${list(items.map(item => item.title))} belum diposting karena ID produk TikTok Shop ${profileLabel(items[0])} tidak ditemukan. Isi ID produk (angka 17…) di menu Produk, lalu tekan Coba posting lagi.`,
+      href: disconnected ? '/dashboard/settings#tiktok-shop' : '/dashboard/catalog', action: disconnected ? 'Sambungkan TikTok Shop' : 'Buka Produk' });
+  }
   const stopped = queue.filter(item => item.state === 'post_failed' && item.reason !== 'qc_failed' && !CART.has(item.reason ?? ''));
-  if (stopped.length) add({ key: 'post-stopped', level: 'urgent', push: false, title: `${stopped.length} posting TikTok berhenti`,
-    body: `${list(stopped.map(item => item.title))} sudah jadi tapi belum tayang. Sebabnya dan tombol “Coba posting lagi” ada di Beranda, di bawah peringatan ini.`, href: '/dashboard', action: 'Buka Beranda' });
+  for (const items of groupByProfile(stopped)) add({ key: 'post-stopped:' + (items[0].profileId ?? items[0].profileName ?? 'profile'), level: 'urgent', push: false, ...scopeOf(items[0]),
+    title: scopedTitle(items, `${items.length} posting TikTok berhenti`),
+    body: `${list(items.map(item => item.title))} sudah jadi tapi belum tayang di ${items[0].account ?? profileLabel(items[0])}. Sebabnya dan tombol “Coba posting lagi” ada di Beranda profil ini.`, href: '/dashboard', action: 'Buka Beranda' });
   const held = queue.filter(item => item.state === 'post_failed' && item.reason === 'qc_failed');
-  if (held.length) add({ key: 'held', level: 'warn', push: false, title: `${held.length} video ditahan cek visual`,
-    body: `${list(held.map(item => item.title))}: tonton dulu, lalu tekan Setujui & posting.`, href: '/dashboard?pc=1', action: 'Tonton video' });
+  for (const items of groupByProfile(held)) add({ key: 'held:' + (items[0].profileId ?? items[0].profileName ?? 'profile'), level: 'warn', push: false, ...scopeOf(items[0]),
+    title: scopedTitle(items, `${items.length} video ditahan cek visual`), body: `${list(items.map(item => item.title))}: tonton dulu, lalu tekan Setujui & posting.`, href: '/dashboard?pc=1', action: 'Tonton video' });
   const stuckPosting = queue.filter(item => item.state === 'posting' && now - Date.parse(item.scheduledAt) > 90 * 60_000);
-  if (stuckPosting.length) add({ key: 'posting-stuck', level: 'urgent', title: 'Posting macet',
-    body: `${list(stuckPosting.map(item => item.title))} sudah lebih dari 90 menit dalam proses posting. Periksa jendela Chrome connector atau TikTok Studio.`, href: '/dashboard?pc=1', action: 'Lihat video' });
+  for (const items of groupByProfile(stuckPosting)) add({ key: 'posting-stuck:' + (items[0].profileId ?? items[0].profileName ?? 'profile'), level: 'urgent', ...scopeOf(items[0]),
+    title: scopedTitle(items, 'posting macet'), body: `${list(items.map(item => item.title))} sudah lebih dari 90 menit dalam proses posting ke ${items[0].account ?? profileLabel(items[0])}. Periksa jendela Chrome connector atau TikTok Studio.`, href: '/dashboard?pc=1', action: 'Lihat video' });
   const readyLate = queue.filter(item => item.state === 'ready' && now - Date.parse(item.scheduledAt) > 45 * 60_000);
-  if (readyLate.length) add({ key: 'ready-late', level: 'urgent', title: 'Video siap tapi belum diposting',
-    body: `${list(readyLate.map(item => item.title))} sudah jadi, tapi lewat jadwal tanpa diposting${readyLate[0].reason ? ' (' + readyLate[0].reason + ')' : ''}. Periksa akun TikTok dan pekerja posting.`, href: '/dashboard?pc=1', action: 'Lihat video' });
+  for (const items of groupByProfile(readyLate)) add({ key: 'ready-late:' + (items[0].profileId ?? items[0].profileName ?? 'profile'), level: 'urgent', ...scopeOf(items[0]),
+    title: scopedTitle(items, 'video siap tapi belum diposting'), body: `${list(items.map(item => item.title))} sudah jadi, tapi lewat jadwal tanpa diposting ke ${items[0].account ?? profileLabel(items[0])}${items[0].reason ? ' (' + items[0].reason + ')' : ''}. Periksa akun TikTok dan pekerja posting profil ini.`, href: '/dashboard?pc=1', action: 'Lihat video' });
   const slow = queue.filter(item => item.state === 'rendering' && now - Date.parse(item.scheduledAt) > HOUR);
-  if (slow.length) add({ key: 'render-late', level: 'warn', title: 'Render melewati jadwal',
-    body: `${list(slow.map(item => item.title))} masih dirender lebih dari 1 jam setelah jadwalnya. Video akan dipindah ke jam posting berikutnya.`, href: '/dashboard/review', action: 'Lihat CCTV' });
+  for (const items of groupByProfile(slow)) add({ key: 'render-late:' + (items[0].profileId ?? items[0].profileName ?? 'profile'), level: 'warn', ...scopeOf(items[0]),
+    title: scopedTitle(items, 'render melewati jadwal'), body: `${list(items.map(item => item.title))} masih dirender lebih dari 1 jam setelah jadwalnya. Video akan dipindah ke jam posting berikutnya.`, href: '/dashboard/review', action: 'Lihat CCTV' });
 
-  // 5. Videos that will never be made: no TikTok account, production off...
   const waiting = new Map<string, HealthQueueItem[]>();
-  for (const item of queue) if (item.state === 'not_queued' && item.reason && waitNames[item.reason] && future(item)) waiting.set(item.reason, [...(waiting.get(item.reason) ?? []), item]);
-  for (const [reason, items] of waiting) add({ key: 'not-queued:' + reason, level: 'urgent', title: `${items.length} video tidak akan diproduksi`,
-    body: `${list(items.map(item => item.title))}: ${waitNames[reason]}.`, href: waitFix[reason][0], action: waitFix[reason][1] });
+  for (const item of queue) if (item.state === 'not_queued' && item.reason && waitNames[item.reason] && future(item)) {
+    const key = item.reason + ':' + (item.profileId ?? item.profileName ?? item.account ?? 'profile');
+    waiting.set(key, [...(waiting.get(key) ?? []), item]);
+  }
+  for (const [key, items] of waiting) { const reason = items[0].reason!; add({ key: 'not-queued:' + key, level: 'urgent', ...scopeOf(items[0]),
+    title: scopedTitle(items, `${items.length} video tidak akan diproduksi`), body: `${list(items.map(item => item.title))}: ${waitNames[reason]}.`, href: waitFix[reason][0], action: waitFix[reason][1] }); }
 
-  // 6. Autopilot and the content quota.
-  for (const [accountId, code] of Object.entries(input.autopilotProblems ?? {})) {
-    const text = autopilotText[code];
+  for (const [accountId, problemCode] of Object.entries(input.autopilotProblems ?? {})) {
+    const text = autopilotText[problemCode];
     const diagnostic = input.autopilotDiagnostics?.[accountId];
-    if (text) add({ key: 'autopilot:' + code + ':' + (diagnostic?.account ?? accountId), level: text[0] as Blocker['level'], title: text[1],
-      body: diagnostic?.detail ?? text[2], href: code === 'quota_full' ? '/dashboard/content' : code === 'no_business_profile' ? '/dashboard/settings#profil' : '/dashboard/catalog',
-      action: code === 'quota_full' ? 'Buka Draft' : code === 'no_business_profile' ? 'Buka Profil bisnis' : 'Buka Produk' });
+    if (!text) continue;
+    const account = diagnostic?.account;
+    const profileName = diagnostic?.profiles?.[0]?.replace(/\s*\([^)]*\)\s*$/, '');
+    add({ key: 'autopilot:' + problemCode + ':' + (account ?? accountId), level: text[0] as Blocker['level'], scope: 'profile', profileName, account,
+      title: `${profileName ? `Profil ${profileName}` : 'Profil bisnis'}${account ? ` (${account})` : ''}: ${text[1].replace(/^Autopilot\s*/, 'Autopilot ')}`,
+      body: diagnostic?.detail ?? text[2], href: problemCode === 'quota_full' ? '/dashboard/content' : problemCode === 'no_business_profile' ? '/dashboard/settings#profil' : '/dashboard/catalog',
+      action: problemCode === 'quota_full' ? 'Buka Draft' : problemCode === 'no_business_profile' ? 'Buka Profil bisnis' : 'Buka Produk' });
   }
   if (input.drafts && input.drafts.count >= input.drafts.cap - 10 && !Object.values(input.autopilotProblems ?? {}).includes('quota_full'))
-    add({ key: 'drafts-full', level: input.drafts.count >= input.drafts.cap ? 'urgent' : 'warn', title: 'Kuota konten hampir penuh',
-      body: `${input.drafts.count} dari ${input.drafts.cap} konten terpakai. Konten lama yang sudah tayang dibersihkan otomatis; bila tetap penuh, hapus draft yang tidak dipakai.`, href: '/dashboard/content', action: 'Buka Draft' });
+    add({ key: 'drafts-full', level: input.drafts.count >= input.drafts.cap ? 'urgent' : 'warn', scope: 'shared', title: 'Ruang kerja bersama: kuota konten hampir penuh',
+      body: `${input.drafts.count} dari ${input.drafts.cap} konten semua profil terpakai. Konten lama yang sudah tayang dibersihkan otomatis; bila tetap penuh, hapus draft yang tidak dipakai.`, href: '/dashboard/content', action: 'Buka Draft' });
 
-  // 7. Yellow cart: TikTok Shop sign-in running out, products without a Shop ID.
   for (const creator of input.shop ?? []) {
     const left = creator.refreshUntil - now;
     if (left > 7 * 24 * HOUR) continue;
     const name = creator.username ? '@' + creator.username : 'TikTok Shop';
-    add({ key: 'shop-expiry:' + (creator.username || 'shop'), level: left < 3 * 24 * HOUR ? 'urgent' : 'warn',
-      title: left <= 0 ? `Sambungan TikTok Shop ${name} kedaluwarsa` : `Sambungan TikTok Shop ${name} segera habis`,
-      body: left <= 0 ? 'Video dengan keranjang kuning tidak bisa diposting lewat TikTok Shop. Sambungkan ulang sekarang.'
-        : `Berakhir dalam ${Math.max(1, Math.round(left / (24 * HOUR)))} hari. Sambungkan ulang agar keranjang kuning tetap terpasang.`,
+    add({ key: 'shop-expiry:' + (creator.profileId ?? creator.username ?? 'shop'), level: left < 3 * 24 * HOUR ? 'urgent' : 'warn', ...scopeOf({ ...creator, account: creator.account ?? name }),
+      title: `${profileLabel({ ...creator, account: creator.account ?? name })}: sambungan TikTok Shop ${name} ${left <= 0 ? 'kedaluwarsa' : 'segera habis'}`,
+      body: left <= 0 ? `Video keranjang kuning ${profileLabel(creator)} tidak bisa diposting lewat TikTok Shop. Sambungkan ulang sekarang.`
+        : `Berakhir dalam ${Math.max(1, Math.round(left / (24 * HOUR)))} hari. Sambungkan ulang agar keranjang kuning ${profileLabel(creator)} tetap terpasang.`,
       href: '/dashboard/settings#tiktok-shop', action: 'Sambungkan ulang' });
   }
   const since = (value?: string) => { const at = Date.parse(value ?? ''); return Number.isFinite(at) ? ' sejak ' + new Date(at).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) + ' WIB' : ''; };
   const where = (machine?: string) => machine ? ` (${machine})` : '';
   for (const item of input.signedOut ?? []) {
-    if (item.kind === 'tiktok') add({ key: 'signed-out:tiktok:' + item.account.toLowerCase(), level: 'urgent', title: `TikTok @${item.account} keluar dari jendela connector`,
-      body: `TikTok @${item.account} tidak lagi login di jendela Chrome connector${where(item.machine)}${since(item.since)}, jadi videonya tidak bisa diposting. Buka Lihat layar → TikTok lalu login lagi (atau selesaikan “Verify it's really you” dengan aplikasi TikTok di HP).`,
+    if (item.kind === 'tiktok') add({ key: 'signed-out:tiktok:' + item.account.toLowerCase(), level: 'urgent', ...scopeOf({ ...item, account: '@' + item.account }),
+      title: `${profileLabel({ ...item, account: '@' + item.account })}: TikTok @${item.account} keluar dari jendela connector`,
+      body: `TikTok @${item.account} tidak lagi login di jendela Chrome connector${where(item.machine)}${since(item.since)}, jadi video ${profileLabel(item)} tidak bisa diposting. Buka Lihat layar → TikTok lalu login lagi.`,
       href: '/dashboard/layar?for=tiktok' + (item.machine ? '&machine=' + encodeURIComponent(item.machine) : ''), action: 'Login TikTok' });
-    else add({ key: 'signed-out:flow:' + item.account.toLowerCase(), level: 'warn', notify: true, title: `Akun Flow ${item.account} keluar dari jendela connector`,
-      body: `${item.account} tidak lagi login di jendela Chrome connector${where(item.machine)}${since(item.since)}, jadi kreditnya tidak dipakai untuk render. Buka Lihat layar → Tambah akun Google (Flow) lalu login lagi. Bila memang sengaja dikeluarkan, abaikan saja: pesan ini hilang sendiri setelah 3 hari.`,
+    else add({ key: 'signed-out:flow:' + item.account.toLowerCase(), level: 'warn', notify: true, scope: 'shared',
+      title: `Mesin bersama${where(item.machine)}: akun Flow ${item.account} keluar dari jendela connector`,
+      body: `${item.account} tidak lagi login di jendela Chrome connector${where(item.machine)}${since(item.since)}, jadi kreditnya tidak dipakai untuk render${needsPc.length ? ` profil terdampak: ${affected(needsPc)}` : ''}. Buka Lihat layar → Tambah akun Google (Flow) lalu login lagi.`,
       href: '/dashboard/layar?for=flow' + (item.machine ? '&machine=' + encodeURIComponent(item.machine) : ''), action: 'Login Flow' });
   }
-  if (input.cartGaps?.length) add({ key: 'cart-gap', level: 'warn', title: 'Keranjang kuning bisa tidak terpasang',
-    body: `${list(input.cartGaps)}: produknya belum punya ID TikTok Shop. Asiko mencoba membaca ID dari tautannya saat posting; bila tidak ketemu, video ditahan. Isi ID produk (angka 17…) di menu Produk supaya pasti.`, href: '/dashboard/catalog', action: 'Buka Produk' });
-  if (input.cartless?.length) add({ key: 'cart-none', level: 'warn', title: 'Video tanpa produk di akun keranjang kuning',
-    body: `${list(input.cartless)}: briefnya tidak memilih produk, jadi tayang tanpa keranjang kuning. Pilih produknya di Draft bila video ini untuk jualan.`, href: '/dashboard/content', action: 'Buka Draft' });
+  const cartItems = (values: HealthInput['cartGaps']) => (values ?? []).map(value => typeof value === 'string' ? { title: value } : value);
+  for (const items of groupByProfile(cartItems(input.cartGaps))) add({ key: 'cart-gap:' + (items[0].profileId ?? items[0].profileName ?? 'profile'), level: 'warn', ...scopeOf(items[0]),
+    title: scopedTitle(items, 'keranjang kuning bisa tidak terpasang'),
+    body: `${list(items.map(item => item.title))}: produk ${profileLabel(items[0])} belum punya ID TikTok Shop. Isi ID produk (angka 17…) di menu Produk profil ini supaya pasti.`, href: '/dashboard/catalog', action: 'Buka Produk' });
+  for (const items of groupByProfile(cartItems(input.cartless))) add({ key: 'cart-none:' + (items[0].profileId ?? items[0].profileName ?? 'profile'), level: 'warn', ...scopeOf(items[0]),
+    title: scopedTitle(items, 'video tanpa produk di akun keranjang kuning'),
+    body: `${list(items.map(item => item.title))}: brief ${profileLabel(items[0])} tidak memilih produk, jadi tayang tanpa keranjang kuning. Pilih produknya di Draft bila video ini untuk jualan.`, href: '/dashboard/content', action: 'Buka Draft' });
 
-  // 8. The daily database copy (made by the server itself).
   if (input.backupAt !== undefined && now - (input.upSince ?? 0) > 2 * HOUR && (input.backupAt === null || now - input.backupAt > 48 * HOUR))
-    add({ key: 'backup-stale', level: 'warn', title: 'Backup database tidak berjalan',
+    add({ key: 'backup-stale', level: 'warn', scope: 'shared', title: 'Server bersama: backup database tidak berjalan',
       body: input.backupAt === null ? 'Belum ada salinan harian database di server. Periksa ruang disk dan folder asko-backup di VPS.'
         : `Salinan database terakhir dibuat ${Math.round((now - input.backupAt) / (24 * HOUR))} hari lalu. Periksa ruang disk dan folder asko-backup di VPS.`,
       href: '/dashboard/review', action: 'Lihat CCTV' });
 
-  // 9. The maintenance agents: what they could not repair is urgent; what they repaired or adapted to by themselves in
-  // the last day is reported (once to the phone).
-  out.push(...maintenanceBlockers(input.maintenance ?? [], now));
-
+  out.push(...maintenanceBlockers(input.maintenance ?? [], now, affected(queue)));
   return out.sort((a, b) => (a.level === b.level ? 0 : a.level === 'urgent' ? -1 : 1));
 }
 
 const MAINTENANCE_REPORT_MS = 24 * HOUR;
 const wib = (at: number) => new Date(at).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) + ' WIB';
 const LAYAR = /tiktok|flow|chrome|jendela/i;
-export function maintenanceBlockers(reports: MaintenanceReport[], now: number): Blocker[] {
+export function maintenanceBlockers(reports: MaintenanceReport[], now: number, affectedProfiles = ''): Blocker[] {
   const out: Blocker[] = [];
   const seen = new Set<string>();
   for (const report of reports) {
@@ -215,16 +233,16 @@ export function maintenanceBlockers(reports: MaintenanceReport[], now: number): 
       if (seen.has(key)) continue;
       seen.add(key);
       const at = Date.parse(item.at ?? '');
-      out.push({ key, level: 'urgent', push: true, title: `Agent perawatan gagal: ${item.label}${where}`,
-        body: item.note + (Number.isFinite(at) ? ` Diperiksa ${wib(at)}.` : ''), ...fix(item.id) });
+      out.push({ key, level: 'urgent', push: true, scope: 'shared', title: `Mesin bersama${where}: agent perawatan gagal: ${item.label}`,
+        body: item.note + (affectedProfiles ? ` Profil terdampak: ${affectedProfiles}.` : '') + (Number.isFinite(at) ? ` Diperiksa ${wib(at)}.` : ''), ...fix(item.id) });
     }
     for (const event of report.events ?? []) {
       const at = Date.parse(event.at);
       if ((event.state !== 'repaired' && event.state !== 'adapted') || !Number.isFinite(at) || now - at > MAINTENANCE_REPORT_MS) continue;
       // A later failure of the same thing is what counts.
       if (seen.has('maintenance-failed:' + machine + ':' + event.id)) continue;
-      out.push({ key: `maintenance-done:${machine}:${event.id}:${at}`, level: 'warn', push: true, notify: true, report: true,
-        title: `Agent perawatan ${event.state === 'adapted' ? 'menyesuaikan diri' : 'berhasil memperbaiki'}: ${event.label}${where}`,
+      out.push({ key: `maintenance-done:${machine}:${event.id}:${at}`, level: 'warn', push: true, notify: true, report: true, scope: 'shared',
+        title: `Mesin bersama${where}: agent perawatan ${event.state === 'adapted' ? 'menyesuaikan diri' : 'berhasil memperbaiki'}: ${event.label}`,
         body: `${event.note} ${wib(at)}.`, ...fix(event.id) });
     }
   }

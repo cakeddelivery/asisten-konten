@@ -123,8 +123,8 @@ test('Beranda: what the agent could not repair is urgent, what it repaired is a 
       { at: '2026-12-05T01:00:00Z', id: 'chrome', label: 'Jendela Chrome connector', state: 'repaired' as const, note: 'Lama.' }] }];
   const blockers = maintenanceBlockers(reports, now);
   assert.deepEqual(blockers.map(item => [item.level, item.title, !!item.report]), [
-    ['urgent', 'Agent perawatan gagal: Google Flow (magy)', false],
-    ['warn', 'Agent perawatan menyesuaikan diri: Tampilan TikTok Studio (magy)', true],
+    ['urgent', 'Mesin bersama (magy): agent perawatan gagal: Google Flow', false],
+    ['warn', 'Mesin bersama (magy): agent perawatan menyesuaikan diri: Tampilan TikTok Studio', true],
   ]);
   assert.match(blockers[0].body, /belum siap\. Diperiksa .*WIB\./);
   assert.match(blockers[0].href, /^\/dashboard\/layar\?machine=magy/);

@@ -198,7 +198,7 @@ function postStates(draftIds: string[]) {
 // `profileId`: the business profile the video belongs to; the dashboard only shows the open profile's videos.
 // `suggest`: for a finished video that missed its time, the next free posting times of its profile (Asiko's advice
 // for "Jadwalkan ulang").
-export type QueueItem = { draftId: string; scheduledAt: string; state: QueueState; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; suggest?: string[] };
+export type QueueItem = { draftId: string; scheduledAt: string; state: QueueState; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; suggest?: string[] };
 // The next `count` free posting times of a profile after `now` (times already taken by other videos are skipped).
 export function suggestSlots(now: number, times: string[], taken: string[], count = 3) {
   const out: string[] = [];
@@ -242,7 +242,10 @@ export function productionQueue(now = Date.now(), profile?: string): QueueItem[]
   function itemOf(draft: Draft): QueueItem {
       const own = jobs.filter(job => job.draftId === draft.id);
       const live = own.find(job => job.state !== 'failed');
-      const base = { draftId: draft.id, scheduledAt: draft.scheduledAt!, title: draft.brief.title, profileId: draft.profileId ?? 'main' };
+      const business = profilesOf(data as never).find(item => item.id === (draft.profileId ?? 'main'));
+      const accountId = draftTikTokAccountId(data as never, draft) ?? business?.tiktokAccountId;
+      const base = { draftId: draft.id, scheduledAt: draft.scheduledAt!, title: draft.brief.title, profileId: draft.profileId ?? 'main',
+        profileName: business?.name, account: accountId && isBrowserAccount(accountId) ? '@' + browserUsername(accountId) : undefined };
       const post = posts.get(draft.id);
       if (live?.state === 'done' && post) {
         if (post.state === 'PUBLISH_COMPLETE') return { ...base, state: 'posted', reason: null } as QueueItem;
@@ -281,11 +284,25 @@ export function workspaceFacts(now = Date.now(), profileId?: string) {
   });
   // A product with neither an ID nor a link that holds one (a share link is looked up when it is posted).
   // Named once per product (not once per video), as Produk is where it is fixed.
-  const cartGaps = [...new Set(soon.map(draft => liveProduct(data, draft))
-    .flatMap(product => product && !shopIdFrom(product.shopId) && !shopIdFrom(product.target ?? '') ? [product.name] : []))];
-  // A brief written by hand without a product: it is posted without a yellow cart, which may be what the owner wants.
-  const cartless = soon.filter(draft => !draft.product).map(draft => draft.brief.title);
-  return { draftCount: data.drafts.length, shopCreators, cartGaps, cartless };
+  const business = profilesOf(data as never);
+  const scope = (draft: Draft) => { const profile = business.find(item => item.id === (draft.profileId ?? 'main'));
+    const accountId = draftTikTokAccountId(data as never, draft) ?? profile?.tiktokAccountId;
+    return { profileId: draft.profileId ?? 'main', profileName: profile?.name,
+      account: accountId && isBrowserAccount(accountId) ? '@' + browserUsername(accountId) : undefined }; };
+  const seenCart = new Set<string>();
+  const cartGaps = soon.flatMap(draft => { const product = liveProduct(data, draft);
+    if (!product || shopIdFrom(product.shopId) || shopIdFrom(product.target ?? '')) return [];
+    const item = { title: product.name, ...scope(draft) }; const key = item.profileId + ':' + item.title;
+    if (seenCart.has(key)) return []; seenCart.add(key); return [item]; });
+  const cartless = soon.filter(draft => !draft.product).map(draft => ({ title: draft.brief.title, ...scope(draft) }));
+  const businessProfiles = business.map(profile => ({ id: profile.id, name: profile.name,
+    account: profile.tiktokAccountId && isBrowserAccount(profile.tiktokAccountId) ? '@' + browserUsername(profile.tiktokAccountId) : undefined }));
+  const shopProfiles = profiles.filter(item => item.enabled && item.shopAnchor && item.shopCreatorId).map(item => {
+    const profile = business.find(candidate => candidate.tiktokAccountId === item.accountId);
+    return { creatorId: item.shopCreatorId!, profileId: profile?.id, profileName: profile?.name,
+      account: item.accountId && isBrowserAccount(item.accountId) ? '@' + browserUsername(item.accountId) : undefined };
+  });
+  return { draftCount: data.drafts.length, shopCreators, cartGaps, cartless, businessProfiles, shopProfiles };
 }
 
 // A draft keeps a copy of its product from the day it was written. The product as it is NOW in Produk is used for

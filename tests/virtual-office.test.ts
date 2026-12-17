@@ -4,7 +4,7 @@ import { crewOf, divisions, handoffs, type OfficeStatus } from '../src/lib/virtu
 import type { Blocker } from '../src/lib/production-health';
 
 const now = Date.parse('2026-12-05T03:00:00Z');
-const blocker = (key: string, level: Blocker['level']): Blocker => ({ key, level, title: 'T ' + key, body: 'B ' + key, href: '/x', action: 'Fix', push: true });
+const blocker = (key: string, level: Blocker['level']): Blocker => ({ key, level, title: 'T ' + key, body: 'B ' + key, href: '/x', action: 'Fix', push: true, scope: 'shared' });
 const item = (draftId: string, state: string, minutes = 60, title = 'Video ' + draftId) =>
   ({ draftId, state, reason: null, title, scheduledAt: new Date(now + minutes * 60_000).toISOString() });
 const of = (status: OfficeStatus | undefined, id: string) => crewOf(status, now).find(crew => crew.id === id)!;
