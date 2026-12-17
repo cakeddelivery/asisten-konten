@@ -75,3 +75,23 @@ export async function renderCoverArt(photo: { bytes: Buffer; mime: string }, inp
     return { bytes, mime: 'image/jpeg', lines, design };
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
+
+/** Hook text composited over a Flow-drawn thumbnail: the picture is Flow's
+ * (drawn from the real product photo), the words are placed server-side so
+ * they always sit inside the TikTok safe zone and never get cropped. */
+export async function overlayCoverHook(image: { bytes: Buffer; mime: string }, input: { seed: string; hook: string }) {
+  const design = coverDesign(input.seed);
+  const lines = coverLines(input.hook);
+  const dir = await mkdtemp(join(tmpdir(), 'asiko-thumb-'));
+  try {
+    const ext = /png/.test(image.mime) ? 'png' : /webp/.test(image.mime) ? 'webp' : 'jpg';
+    await writeFile(join(dir, `in.${ext}`), image.bytes);
+    await writeFile(join(dir, 'cover.ass'), assCover(lines, design.accent, design.textTop));
+    const filter = `[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,${assFilter('cover.ass')},format=yuv420p[out]`;
+    await run('ffmpeg', ['-nostdin', '-v', 'error', '-y', '-i', `in.${ext}`, '-filter_complex', filter,
+      '-map', '[out]', '-frames:v', '1', '-q:v', '3', 'thumb.jpg'], { cwd: dir, timeout: 30_000, windowsHide: true });
+    const bytes = await readFile(join(dir, 'thumb.jpg'));
+    if (!bytes.length) throw new Error('thumbnail_empty');
+    return { bytes, mime: 'image/jpeg', lines, design };
+  } finally { await rm(dir, { recursive: true, force: true }); }
+}

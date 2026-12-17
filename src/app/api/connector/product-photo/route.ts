@@ -3,6 +3,8 @@ import { connectorAuthorized } from '@/lib/connector-token';
 import { getConnectorJob, verifyConnectorLease } from '@/lib/connector-jobs';
 import { backgroundPhotoForDraft, characterPhotoForDraft, productionConfigForDraft } from '@/lib/connector-deliver';
 import { coverPhoto } from '@/lib/product-look';
+import { storyboardSceneLeaseOk } from '@/lib/storyboard-store';
+import { productionConfigForDraft as draftConfig } from '@/lib/connector-deliver';
 
 // The product photo of a render the connector has claimed: the first photo of the draft's product in Menu Produk.
 // The connector gives it to Flow as a reference image, so the video shows that very product.
@@ -14,6 +16,15 @@ export async function GET(request: Request) {
   if (!connectorAuthorized(request.headers)) return denied(401);
   const id = new URL(request.url).searchParams.get('id') ?? '';
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) return Response.json({ code: 'invalid_job' }, { status: 400, headers: privateHeaders });
+  // Storyboard scene still: the connector claimed the scene and fetches the
+  // real product photo as Flow's reference for that still.
+  if (new URL(request.url).searchParams.get('kind') === 'storyboard') {
+    const draftId = storyboardSceneLeaseOk(id, request.headers.get('x-asko-lease'));
+    if (!draftId) return Response.json({ code: 'lease_lost' }, { status: 409, headers: privateHeaders });
+    const photo = coverPhoto(draftConfig(draftId)?.draft.product?.id);
+    if (!photo) return Response.json({ code: 'no_photo' }, { status: 404, headers: privateHeaders });
+    return new Response(new Uint8Array(photo.bytes), { headers: { ...privateHeaders, 'content-type': photo.mime, 'content-length': String(photo.bytes.length) } });
+  }
   const job = getConnectorJob(id);
   if (!job || (job.state !== 'claimed' && job.state !== 'running')) return Response.json({ code: 'not_found' }, { status: 404, headers: privateHeaders });
   if (!verifyConnectorLease(id, request.headers.get('x-asko-lease'))) return Response.json({ code: 'lease_lost' }, { status: 409, headers: privateHeaders });

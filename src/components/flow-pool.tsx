@@ -100,7 +100,7 @@ export function TikTokProductionProfile({accountId,current,save,shopCreators=[],
   const [shopAnchor,setShopAnchor]=useState(current?.shopAnchor??false);
   const [shopCreatorId,setShopCreatorId]=useState(current?.shopCreatorId??shopCreators.find(item=>item.canPost)?.openId??'');
   const [quantity,setQuantity]=useState<1|3|5|10>(current?.videosPerDay??1); const [duration,setDuration]=useState<FlowDuration>(current?.duration??'20'); const [resolution,setResolution]=useState<FlowResolution>(current?.resolution??'720p'); const [enabled,setEnabled]=useState(current?.enabled??true); const [autopilot,setAutopilot]=useState(current?.autopilot??false); const [subtitles,setSubtitles]=useState(current?.subtitles??false);
-  const [greeting,setGreeting]=useState<string>(current?.greeting??''); const [commentAsk,setCommentAsk]=useState(current?.commentAsk!==false);
+  const [greeting,setGreeting]=useState<string>(current?.greeting??''); const [commentAsk,setCommentAsk]=useState(current?.commentAsk!==false); const [storyboardMode,setStoryboardMode]=useState<'auto'|'owner'|'off'>(current?.storyboardMode??'auto');
   // Posting times (WIB): one per video a day. They start as Asiko's suggestion and can be changed freely.
   const [times,setTimes]=useState<string[]>(()=>current?.recommendedTimes?.length===(current?.videosPerDay??1)?[...current!.recommendedTimes]:recommendedTimes(current?.videosPerDay??1));
   const [notice,setNotice]=useState('');
@@ -111,7 +111,7 @@ export function TikTokProductionProfile({accountId,current,save,shopCreators=[],
   async function submit(){
     if(clean.length!==quantity)return setNotice('Setiap jam posting harus berbeda dan terisi.');
     if(shopAnchor&&!browser&&!shopCreators.some(item=>item.openId===shopCreatorId))return setNotice('Pilih akun TikTok Shop untuk keranjang kuning, atau sambungkan dulu di tab TikTok Shop.');
-    if(await save({accountId,videosPerDay:quantity,duration,resolution,recommendedTimes:clean,enabled,...(autopilot?{autopilot:true}:{}),...(subtitles?{subtitles:true}:{}),...(greeting?{greeting:greeting as NonNullable<WorkspaceData['productionProfiles']>[number]['greeting']}:{}),...(commentAsk?{}:{commentAsk:false}),
+    if(await save({accountId,videosPerDay:quantity,duration,resolution,recommendedTimes:clean,enabled,...(autopilot?{autopilot:true}:{}),...(subtitles?{subtitles:true}:{}),...(greeting?{greeting:greeting as NonNullable<WorkspaceData['productionProfiles']>[number]['greeting']}:{}),...(commentAsk?{}:{commentAsk:false}),...(storyboardMode==='auto'?{}:{storyboardMode}),
       ...(shopAnchor?(browser?{shopAnchor:true}:{shopAnchor:true,shopCreatorId}):{}),...(browser&&privacy!=='public'?{browserPrivacy:privacy}:{})}))setNotice(autopilot?'Tersimpan. Autopilot menulis dan menjadwalkan konten akun ini sendiri, mulai dalam 10 menit.':'Pengaturan produksi tersimpan. Brief berikutnya diposting di jam ini.');
   }
   return <div className="form-grid">
@@ -132,6 +132,12 @@ export function TikTokProductionProfile({accountId,current,save,shopCreators=[],
       </select></label>
       <p className="compact-help">Dipakai di ajakan penutup, misalnya “Cek keranjang kuning, Bun!”. Otomatis: produk ibu & anak atau busana muslimah memakai “Bun”/“Kak”, produk anak muda “Guys”, produk pria “Bang”, lainnya “Kak”.</p>
       <label className="check-field"><input type="checkbox" checked={commentAsk} onChange={e=>setCommentAsk(e.target.checked)}/> Ajak penonton berkomentar (video 15 detik ke atas)</label>
+      <label>Storyboard sebelum render<select value={storyboardMode} onChange={e=>setStoryboardMode(e.target.value as 'auto'|'owner'|'off')}>
+        <option value="auto">Otomatis — gambar scene + thumbnail di Flow, QC lulus langsung render</option>
+        <option value="owner">Setujui dulu — render terkunci sampai kamu setujui tiap scene</option>
+        <option value="off">Mati — render langsung tanpa storyboard</option>
+      </select></label>
+      <p className="compact-help">Gambar tiap scene (Hook Close-Up, Model Ngomong, Try On, Detail, CTA) dan thumbnail dibuat di Flow dari foto produk asli, lalu di-QC kemiripan/dimensinya sebelum kredit video Flow dipakai.</p>
       <p className="compact-help">Penutup ditambah pertanyaan, misalnya “Komen warna favoritmu!”. Video 8–10 detik tidak cukup waktunya untuk kalimat ini; caption buatan autopilot dan Gemini sudah berisi ajakan komentar. Asiko tidak membalas komentar; balas sendiri dari aplikasi TikTok.</p>
       <p className="compact-help">Setiap video juga menyebut fakta produk dari deskripsi di menu Produk (bahan, ukuran, jumlah warna, busui/wudhu friendly, BPOM, halal) dan menampilkan close-up produk. Makin lengkap deskripsinya, makin berisi videonya. Storyboard tiap video bisa dilihat di jendela draft.</p>
     </fieldset>

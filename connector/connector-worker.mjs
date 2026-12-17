@@ -183,6 +183,9 @@ export function createWorker(options = {}) {
   const validCharacterJob = job => isObject(job) && !("code" in job) && UUID.test(job.id ?? "") &&
     typeof job.prompt === "string" && job.prompt.trim().length > 0 &&
     (job.leaseToken === undefined || validLeaseToken(job.leaseToken));
+  const validStoryboardJob = job => isObject(job) && !("code" in job) && UUID.test(job.id ?? "") &&
+    typeof job.prompt === "string" && job.prompt.trim().length > 0 &&
+    (job.leaseToken === undefined || validLeaseToken(job.leaseToken));
   const validPostJob = job => isObject(job) && !("code" in job) && UUID.test(job.id ?? "") &&
     typeof job.username === "string" && job.username.trim().length > 0 &&
     typeof job.caption === "string" && job.caption.trim().length > 0 &&
@@ -351,6 +354,45 @@ export function createWorker(options = {}) {
       state.lastError = "character: " + String(error?.message ?? "failed").slice(0, 80);
       return { outcome: "character_failed", id: picture.id, error: undefined };
     } finally { stopLease(); exitRender(); }
+  }
+
+  // One storyboard scene still / Flow thumbnail, if one is waiting. Images
+  // cost 0 Flow credits and unlock the video render gate, so they are drawn
+  // before any video claim. The real product photo is fetched as reference.
+  async function drawNextStoryboard() {
+    if (!config.drawStoryboard) return undefined;
+    const claimed = await callClaim({ action: "claim_storyboard",
+      machine: config.machine?.(), capabilities: { accountSlots: 1 } }, validStoryboardJob,
+      false, { action: "claim_storyboard" });
+    if (claimed.error) return claimed.error;
+    if (claimed.empty) return undefined;
+    const scene = claimed.job;
+    enterRender();
+    const stopLease = keepLeaseAlive("heartbeat_storyboard", scene.id, scene.leaseToken);
+    let reference;
+    try {
+      reference = await productReference(scene, "storyboard");
+      const made = await config.drawStoryboard(scene.prompt, reference);
+      const info = config.connectorInfo?.() ?? {};
+      const saved = await call("/api/connector/jobs", { action: "finish_storyboard", id: scene.id,
+        ...(scene.leaseToken ? { leaseToken: scene.leaseToken } : {}),
+        ...(config.machine?.() ? { machine: config.machine() } : {}),
+        ...(Number.isInteger(info.release) ? { connectorRelease: info.release } : {}),
+        ...(typeof info.briefVersion === "string" ? { briefVersion: info.briefVersion } : {}),
+        image: Buffer.from(made.bytes).toString("base64") });
+      if (!saved?.id) throw new Error("storyboard_" + (saved?.error ?? saved?.code ?? "not_saved"));
+      state.lastError = null;
+      return { outcome: "storyboard", id: scene.id, error: undefined };
+    } catch (error) {
+      await call("/api/connector/jobs", { action: "fail_storyboard", id: scene.id,
+        ...(scene.leaseToken ? { leaseToken: scene.leaseToken } : {}),
+        code: failCodeOf(error?.message, "storyboard_failed") }).catch(() => {});
+      state.lastError = "storyboard: " + String(error?.message ?? "failed").slice(0, 80);
+      return { outcome: "storyboard_failed", id: scene.id, error: undefined };
+    } finally {
+      stopLease(); exitRender();
+      if (reference) await rm(reference, { force: true }).catch(() => {});
+    }
   }
 
   // Posts one finished video whose time has come, for a TikTok account signed in to one of this machine's Chrome
@@ -605,6 +647,12 @@ export function createWorker(options = {}) {
       if (posted) return posted;
       const late = await deliverPending();
       if (late) return late;
+      // Storyboard stills/thumbnail first: 0 credits, and the video render
+      // gate stays locked until they pass QC.
+      if (!config.canClaim || config.canClaim()) {
+        const drawn = await drawNextStoryboard();
+        if (drawn) return drawn;
+      }
       if (config.canClaim && !config.canClaim()) { state.lastError = "not_ready_to_render"; return { outcome: "not_ready", error: undefined, id: undefined }; }
       const claim = await callClaim({ action: "claim",
         // Slot capability + affinity: this connector understands account-slot
