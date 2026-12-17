@@ -66,7 +66,11 @@ test('a video held because its yellow cart cannot be attached is urgent, and not
 });
 
 test('Autopilot, quota and the yellow cart', () => {
-  assert.deepEqual(keys(base({ autopilotProblems: { acc: 'quota_full' }, drafts: { count: 400, cap: 400 } })), ['autopilot:quota_full'], 'one alarm for a full quota');
+  assert.deepEqual(keys(base({ autopilotProblems: { acc: 'quota_full' }, drafts: { count: 400, cap: 400 } })), ['autopilot:quota_full:acc'], 'one alarm for a full quota');
+  const mismatch = productionBlockers(base({ autopilotProblems: { opaque: 'no_business_profile' }, autopilotDiagnostics: { opaque: { code: 'no_business_profile', account: '@diana.livina', profiles: ['Diana (@versho_7)'], detail: 'Produksi Autopilot @diana.livina tidak cocok; profil terhubung: Diana (@versho_7).' } } }));
+  assert.equal(mismatch[0].href, '/dashboard/settings#profil');
+  assert.match(mismatch[0].body, /@diana\.livina.*Diana \(@versho_7\)/);
+  assert.doesNotMatch(mismatch[0].body, /opaque/);
   assert.deepEqual(keys(base({ drafts: { count: 395, cap: 400 } })), ['drafts-full']);
   const shop = productionBlockers(base({ shop: [{ username: 'toko', refreshUntil: NOW + 2 * 86_400_000 }, { username: 'lain', refreshUntil: NOW + 20 * 86_400_000 }], cartGaps: ['Sepatu'] }));
   assert.deepEqual(shop.map(item => [item.key, item.level]), [['shop-expiry:toko', 'urgent'], ['cart-gap', 'warn']]);

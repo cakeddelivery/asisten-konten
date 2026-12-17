@@ -20,6 +20,7 @@ export type HealthInput = {
   workerError?: string | null;
   scheduler?: { lastRun: number | null; error: string | null };
   autopilotProblems?: Record<string, string>;
+  autopilotDiagnostics?: Record<string, { code: string; account: string; profiles: string[]; detail: string }>;
   drafts?: { count: number; cap: number };
   // TikTok Shop creators: when their sign-in (refresh token) runs out.
   shop?: { username: string; refreshUntil: number }[];
@@ -146,9 +147,12 @@ export function productionBlockers(input: HealthInput): Blocker[] {
     body: `${list(items.map(item => item.title))}: ${waitNames[reason]}.`, href: waitFix[reason][0], action: waitFix[reason][1] });
 
   // 6. Autopilot and the content quota.
-  for (const code of new Set(Object.values(input.autopilotProblems ?? {}))) {
+  for (const [accountId, code] of Object.entries(input.autopilotProblems ?? {})) {
     const text = autopilotText[code];
-    if (text) add({ key: 'autopilot:' + code, level: text[0] as Blocker['level'], title: text[1], body: text[2], href: code === 'quota_full' ? '/dashboard/content' : '/dashboard/catalog', action: code === 'quota_full' ? 'Buka Draft' : 'Buka Produk' });
+    const diagnostic = input.autopilotDiagnostics?.[accountId];
+    if (text) add({ key: 'autopilot:' + code + ':' + (diagnostic?.account ?? accountId), level: text[0] as Blocker['level'], title: text[1],
+      body: diagnostic?.detail ?? text[2], href: code === 'quota_full' ? '/dashboard/content' : code === 'no_business_profile' ? '/dashboard/settings#profil' : '/dashboard/catalog',
+      action: code === 'quota_full' ? 'Buka Draft' : code === 'no_business_profile' ? 'Buka Profil bisnis' : 'Buka Produk' });
   }
   if (input.drafts && input.drafts.count >= input.drafts.cap - 10 && !Object.values(input.autopilotProblems ?? {}).includes('quota_full'))
     add({ key: 'drafts-full', level: input.drafts.count >= input.drafts.cap ? 'urgent' : 'warn', title: 'Kuota konten hampir penuh',

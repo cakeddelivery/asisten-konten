@@ -14,6 +14,7 @@ import { ADMIN_SPACE, browserMode, geminiConnected, geminiText, tryServerMode } 
 import { MAIN_PROFILE, profilesOf, type BusinessProfile } from './profiles';
 import { readPayload, writePayload } from './workspace-store';
 import { workspaceSchema, type WorkspaceData } from './workspace-data';
+import { listTikTokAccountIdentities } from './tiktok';
 
 // Autopilot: every day each TikTok account whose production profile has `autopilot` on gets its videos made without
 // anyone writing a brief. For every posting time of the account (today's that are still far enough ahead, and all
@@ -89,20 +90,46 @@ export function templateDirection(slot: AutopilotSlot) {
     product_notes: slot.product.knowledge.replace(/\s+/g, ' ').trim().slice(0, 300) };
 }
 export type AutopilotProblem = 'no_business_profile' | 'no_products' | 'quota_full';
+export type TikTokAccountIdentity = { accountId: string; username?: string };
+export type AutopilotDiagnostic = { code: AutopilotProblem; account: string; profiles: string[]; detail: string };
 
 const ownerOf = (item: { profileId?: string }) => item.profileId ?? MAIN_PROFILE;
 const wibDay = (instant: number) => new Date(instant + 7 * 3600_000).toISOString().slice(0, 10);
+const cleanUsername = (value?: string) => {
+  const username = value?.trim().replace(/^@/, '').toLowerCase();
+  return username && /^[a-z0-9_.]{2,24}$/.test(username) ? username : undefined;
+};
+const usernameOf = (accountId: string, identities: TikTokAccountIdentity[]) =>
+  cleanUsername(accountId.startsWith('browser:') ? accountId.slice('browser:'.length)
+    : identities.find(item => item.accountId === accountId)?.username);
+const accountLabel = (accountId: string, identities: TikTokAccountIdentity[]) => {
+  const username = usernameOf(accountId, identities);
+  return username ? '@' + username : 'akun TikTok terpilih';
+};
+const sameTikTokAccount = (a: string, b: string, identities: TikTokAccountIdentity[]) => {
+  if (a === b) return true;
+  const left = usernameOf(a, identities), right = usernameOf(b, identities);
+  return !!left && left === right;
+};
+const activeProductsFor = (data: Data, profile: BusinessProfile) =>
+  (data.products ?? []).filter(item => ownerOf(item) === profile.id && item.weight > 0 && item.persona === profile.persona);
 
-// The business profile that posts to this TikTok account: the one linked to it, or the only profile there is.
-function businessProfileFor(data: Data, accountId: string) {
+// Business profiles for this TikTok account. The same account may be stored as an OAuth open_id in one place and
+// browser:<username> in another; those match only when a known username proves they are the same account. When
+// several profiles point at the account, Autopilot uses one with active products in its own persona, never a
+// zero-product profile merely because it appears first.
+function businessProfilesFor(data: Data, accountId: string, identities: TikTokAccountIdentity[]) {
   const list = profilesOf(data);
-  return list.find(item => item.tiktokAccountId === accountId) ?? (list.length === 1 ? list[0] : undefined);
+  const linked = list.filter(item => item.tiktokAccountId && sameTikTokAccount(item.tiktokAccountId, accountId, identities));
+  const candidates = linked.length ? linked : list.length === 1 ? list : [];
+  return candidates.sort((a, b) => activeProductsFor(data, b).length - activeProductsFor(data, a).length);
 }
 
 // Which drafts Autopilot should create now. Pure: reads the workspace, changes nothing.
-export function planAutopilot(data: Data, now = Date.now(), limit = AUTOPILOT_BATCH) {
+export function planAutopilot(data: Data, now = Date.now(), limit = AUTOPILOT_BATCH, identities: TikTokAccountIdentity[] = []) {
   const slots: AutopilotSlot[] = [];
   const problems: Record<string, AutopilotProblem> = {};
+  const diagnostics: Record<string, AutopilotDiagnostic> = {};
   const taken = new Set(data.drafts.flatMap(item => item.scheduledAt ? [Math.floor(Date.parse(item.scheduledAt) / 60_000)] : []));
   let room = MAX_DRAFTS - data.drafts.length;
   const today = wibDay(now);
@@ -110,10 +137,24 @@ export function planAutopilot(data: Data, now = Date.now(), limit = AUTOPILOT_BA
   for (const production of data.productionProfiles ?? []) {
     if (!production.enabled || !production.autopilot) continue;
     const accountId = production.accountId;
-    const profile = businessProfileFor(data, accountId);
-    if (!profile) { problems[accountId] = 'no_business_profile'; continue; }
-    const products = (data.products ?? []).filter(item => ownerOf(item) === profile.id && item.weight > 0 && item.persona === profile.persona);
-    if (!products.length) { problems[accountId] = 'no_products'; continue; }
+    const candidates = businessProfilesFor(data, accountId, identities);
+    const profile = candidates[0];
+    const account = accountLabel(accountId, identities);
+    if (!profile) {
+      problems[accountId] = 'no_business_profile';
+      const linked = profilesOf(data).filter(item => item.tiktokAccountId)
+        .map(item => `${item.name} (${accountLabel(item.tiktokAccountId!, identities)})`);
+      diagnostics[accountId] = { code: 'no_business_profile', account, profiles: linked,
+        detail: `Produksi Autopilot ${account} tidak cocok dengan profil bisnis mana pun${linked.length ? '; profil terhubung: ' + linked.join(', ') : ''}. Pilih akun ini secara eksplisit pada profil bisnis yang benar.` };
+      continue;
+    }
+    const products = activeProductsFor(data, profile);
+    if (!products.length) {
+      problems[accountId] = 'no_products';
+      diagnostics[accountId] = { code: 'no_products', account, profiles: candidates.map(item => item.name),
+        detail: `Profil ${candidates.map(item => item.name).join(', ')} terhubung ke ${account}, tetapi tidak ada produk aktif dengan persona yang cocok.` };
+      continue;
+    }
     const mine = data.drafts.filter(item => item.tiktokAccountId === accountId);
     const used = mine.flatMap(item => item.automatedAt && item.product ? [item.product.id] : []);
     const times = [...new Set(production.recommendedTimes)].sort().slice(0, production.videosPerDay);
@@ -125,7 +166,7 @@ export function planAutopilot(data: Data, now = Date.now(), limit = AUTOPILOT_BA
         const instant = Date.parse(`${day}T${time}:00+07:00`);
         const minute = Math.floor(instant / 60_000);
         if (instant < now + AUTOPILOT_LEAD_MS || taken.has(minute)) continue;
-        if (room <= 0) { problems[accountId] = 'quota_full'; break; }
+        if (room <= 0) { problems[accountId] = 'quota_full'; diagnostics[accountId] = { code: 'quota_full', account, profiles: [profile.name], detail: `Kuota konten profil ${profile.name} untuk ${account} penuh.` }; break; }
         const product = nextProduct(products, used) as Product | undefined;
         if (!product) break;
         // The angle follows how many videos of this product Autopilot made before, so consecutive ones differ.
@@ -135,7 +176,7 @@ export function planAutopilot(data: Data, now = Date.now(), limit = AUTOPILOT_BA
       }
     }
   }
-  return { slots, problems };
+  return { slots, problems, diagnostics };
 }
 
 // The brief Autopilot writes for a product, in the same shape as the one-click "Buat otomatis" in Produk.
@@ -237,8 +278,8 @@ function readOwnerWorkspace() {
 }
 
 // What the dashboard shows about Autopilot.
-const holder = globalThis as typeof globalThis & { __asikoAutopilot?: { lastRun: number | null; created: number; lastCreatedAt: number | null; problems: Record<string, AutopilotProblem> } };
-export const autopilotState = holder.__asikoAutopilot ??= { lastRun: null, created: 0, lastCreatedAt: null, problems: {} };
+const holder = globalThis as typeof globalThis & { __asikoAutopilot?: { lastRun: number | null; created: number; lastCreatedAt: number | null; problems: Record<string, AutopilotProblem>; diagnostics?: Record<string, AutopilotDiagnostic> } };
+export const autopilotState = holder.__asikoAutopilot ??= { lastRun: null, created: 0, lastCreatedAt: null, problems: {}, diagnostics: {} };
 
 // Drafts written before angles existed: every video of a product had the same brief, so with the template writer
 // the same caption and script, i.e. one video posted several times. Those not rendered yet are rewritten: the first
@@ -334,8 +375,9 @@ export async function runAutopilot(now = Date.now(), write?: Writer) {
   const data = readOwnerWorkspace();
   autopilotState.lastRun = now;
   if (!data) return 0;
-  const { slots, problems } = planAutopilot(data, now);
+  const { slots, problems, diagnostics } = planAutopilot(data, now, AUTOPILOT_BATCH, listTikTokAccountIdentities());
   autopilotState.problems = problems;
+  autopilotState.diagnostics = diagnostics;
   if (!slots.length) return 0;
   const writer = write ?? await ownerWriter(now);
   const drafts: Draft[] = [];

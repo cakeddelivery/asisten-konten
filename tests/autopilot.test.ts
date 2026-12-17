@@ -138,3 +138,23 @@ test('drafts written before angles, still waiting to render, are rewritten so th
   assert.ok(workspaceSchema.safeParse(data).success);
   assert.equal(rewriteRepeatedDrafts(data, NOW, started), 0, 'once only');
 });
+
+test('Autopilot matches OAuth and browser IDs only through a known username, and prefers the profile with products', () => {
+  const data = workspace({
+    profiles: [
+      { id: 'cak-ed', name: 'Cak Ed Delivery', persona: 'UMKM_OFFLINE', category: 'Jasa', address: 'Lamongan', hours: '07.00-22.00', tiktokAccountId: 'browser:diana.livina' },
+      { id: 'diana', name: 'Diana', persona: 'AFFILIATOR', category: 'Fashion', address: '', hours: '', tiktokAccountId: 'browser:diana.livina' },
+    ] as WorkspaceData['profiles'],
+    productionProfiles: [{ accountId: 'oauth-open-id', videosPerDay: 3, duration: '15', resolution: '720p', recommendedTimes: ['19:00'], enabled: true, autopilot: true }],
+  });
+  const matched = planAutopilot(data, NOW, 3, [{ accountId: 'oauth-open-id', username: 'diana.livina' }]);
+  assert.deepEqual(matched.problems, {});
+  assert.ok(matched.slots.length > 0);
+  assert.ok(matched.slots.every(slot => slot.profile.id === 'diana'));
+  const unknown = planAutopilot(data, NOW, 3, [{ accountId: 'oauth-open-id', username: 'versho_7' }]);
+  assert.equal(unknown.slots.length, 0);
+  assert.equal(unknown.problems['oauth-open-id'], 'no_business_profile');
+  assert.match(unknown.diagnostics['oauth-open-id'].detail, /@versho_7/);
+  assert.match(unknown.diagnostics['oauth-open-id'].detail, /Diana \(@diana\.livina\)/);
+  assert.doesNotMatch(unknown.diagnostics['oauth-open-id'].detail, /oauth-open-id/);
+});

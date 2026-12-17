@@ -291,18 +291,6 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
     void moveBrowserPhotos().then(moved => { if (moved) { setNotice(moved + ' foto dari browser ini dipindahkan ke server Asiko.'); dispatchEvent(new Event('asiko:photos')); } }).catch(() => undefined);
   }, [privateMode]);
 
-  // A profile without its own TikTok account takes the active one, so its briefs go to that account.
-  useEffect(() => {
-    if (!ops || !tiktokAccountId || !demo || !demo.profiles) return;
-    const active = demo.profiles.find(item => item.id === demo.activeProfileId);
-    if (!active || active.tiktokAccountId) return;
-    void fetch('/api/profiles', { method: 'PATCH', headers: {'content-type':'application/json'}, body: JSON.stringify({link: tiktokAccountId}) }).then(async response => {
-      if (!response.ok) return;
-      const snapshot = await fetch('/dashboard/workspace-data', {cache:'no-store'}).then(r => r.json());
-      version.current = snapshot.version; base.current = workspaceSchema.parse(snapshot.data); setDemo(base.current);
-    }).catch(() => undefined);
-  }, [ops, tiktokAccountId, demo?.activeProfileId]); // eslint-disable-line react-hooks/exhaustive-deps
-
   async function save(next: Demo) {
     if (saving.current) return false;
     const valid = workspaceSchema.safeParse(next);

@@ -71,6 +71,7 @@ export function serverBlockers(now = Date.now(), options: { live?: Status; queue
     workerError: status?.worker?.lastError ?? null,
     scheduler: { lastRun: schedulerState.lastRun, error: schedulerState.error },
     autopilotProblems: autopilotState.problems,
+    autopilotDiagnostics: autopilotState.diagnostics,
     drafts: facts ? { count: facts.draftCount, cap: Math.max(...plans.map(plan => plan.videos)) } : undefined,
     shop: listShopConnections().filter(item => creators.has(item.openId)).map(item => ({ username: item.username, refreshUntil: item.refreshUntil })),
     cartGaps: facts?.cartGaps,
