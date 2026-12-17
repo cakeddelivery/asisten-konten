@@ -57,6 +57,8 @@ test('strict product QC rejects dimensions, glitches, hands and missing verdicts
   const prompt = productQcPrompt('Gamis', 'ungu layer', 1, true);
   assert.match(prompt, /dimensions or size relative/); assert.match(prompt, /morphing\/melting/);
   assert.match(prompt, /extra\/missing fingers/); assert.match(prompt, /Do not pass a clip you cannot verify/);
+  assert.match(prompt, /four per clip/); assert.match(prompt, /frame by frame/); assert.match(prompt, /spinning on its own/);
+  assert.match(prompt, /switching hands/); assert.match(prompt, /black\/blank still/); assert.match(prompt, /identical frozen stills/);
   assert.deepEqual(parseVerdicts('{"shots":[]}', [0], true), [{ index: 0, ok: false, problems: ['QC tidak memberi verdict jelas'] }]);
   const dir = mkdtempSync(join(tmpdir(), 'asko-qc-test-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'clip.mp4');
@@ -65,6 +67,6 @@ test('strict product QC rejects dimensions, glitches, hands and missing verdicts
   const result = await checkProductClips({ name: 'Gamis', look: 'ungu', worn: true,
     photo: { mimeType: 'image/jpeg', data: Buffer.from('photo') }, clips: [{ index: 0, bytes: readFileSync(path) }] },
     async req => { images = req.images.length; return '{"shots":[{"shot":1,"ok":false,"problems":["ukuran produk berubah"]}]}'; });
-  assert.equal(images, 4, 'reference + 3 stills');
+  assert.equal(images, 5, 'reference + 4 stills');
   assert.ok(result.checked && !result.shots[0].ok);
 });

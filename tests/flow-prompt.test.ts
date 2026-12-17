@@ -406,3 +406,26 @@ test('the presenter\'s photo is the FIRST reference; then only the concept is wr
   assert.match(words.scenes[0].prompt, /Hijab hitam/);
   assert.deepEqual(words.scenes[0].reference_images, ['/refs/gamis.jpg', '/refs/bg.jpg']);
 });
+
+
+test('affiliate video rules: hook question/fact/benefit, fast visual change, no black/freeze, CTA cap', () => {
+  for (const duration of [8, 10, 15, 20, 25, 30]) {
+    const { scenes, hookLine, storyboard } = buildScenes({ ...brief, persona: 'AFFILIATOR' }, { duration, voice: 'female' });
+    assert.match(hookLine, /\?|Ternyata|Manfaat|beda|Stop scroll/, 'hook is a question, surprising fact or benefit: ' + hookLine);
+    for (const scene of scenes) {
+      assert.match(scene.prompt, /one video sells one product with one message/);
+      assert.match(scene.prompt, /hook lands at second 0 as a question, a surprising fact or a clear benefit/);
+      assert.match(scene.prompt, /visual visibly changes every 3-5 seconds by adding short shots, never by stretching/);
+      assert.match(scene.prompt, /close-up, medium, wide, product detail, process\/use, honest reaction and cutaway/);
+      assert.match(scene.prompt, /first frame is bright and readable, never black or blank/);
+      assert.match(scene.prompt, /final frame is still moving, never a freeze/);
+      assert.match(scene.prompt, /final CTA beat lasts at most about 2 seconds/);
+      assert.match(scene.prompt, /No sentence is ever cut by a transition/);
+      assert.match(scene.prompt, /never a silent gap longer than 1 second/);
+      assert.match(scene.prompt, /spins on its own, appears\/disappears, switches hands without cause/);
+      assert.doesNotMatch(scene.prompt, /30-50|lip-sync|subtitle/i, 'story-only rules are not adopted');
+    }
+    const cta = storyboard![storyboard!.length - 1];
+    assert.ok(cta.end - cta.start <= 5, 'CTA beat stays short');
+  }
+});

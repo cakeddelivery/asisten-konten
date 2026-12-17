@@ -30,20 +30,14 @@ export function LogoMark() {
 
 type Theme = 'light' | 'dark';
 function currentTheme(): Theme {
-  const set = document.documentElement.dataset.theme;
-  if (set === 'light' || set === 'dark') return set;
-  return matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
 }
 
-// Light/dark switch. The choice is kept per browser; without one the page follows the system setting.
+// Light/dark switch. Default light; the explicit choice is kept per browser.
 export function ThemeToggle({ label = false, className }: { label?: boolean; className?: string }) {
   const [theme, setTheme] = useState<Theme>();
   useEffect(() => {
     setTheme(currentTheme());
-    const media = matchMedia('(prefers-color-scheme: dark)');
-    const follow = () => setTheme(currentTheme());
-    media.addEventListener('change', follow);
-    return () => media.removeEventListener('change', follow);
   }, []);
   function toggle() {
     const next: Theme = currentTheme() === 'dark' ? 'light' : 'dark';

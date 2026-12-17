@@ -10,7 +10,7 @@ export const metadata: Metadata = {
   appleWebApp: { capable: true, title: 'Asiko', statusBarStyle: 'default' },
 };
 export const viewport: Viewport = {
-  themeColor: [{ media: '(prefers-color-scheme: light)', color: '#F8F7F4' }, { media: '(prefers-color-scheme: dark)', color: '#181A1F' }],
+  themeColor: '#F8F7F4',
   viewportFit: 'cover',
 };
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

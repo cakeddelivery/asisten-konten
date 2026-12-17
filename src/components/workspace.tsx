@@ -20,6 +20,7 @@ import { AccountSlots } from './account-slots';
 import { DurationPicker } from './duration-picker';
 import { Storyboard } from './storyboard';
 import { CharacterPage } from './character';
+import { BeginnerWizard } from './beginner-wizard';
 import { AdminUsers } from './admin-users';
 import { AdminReports } from './admin-reports';
 import { BrandingKit } from './branding-kit';
@@ -48,7 +49,7 @@ import { StaleTikTokAccounts } from './stale-tiktok-account';
 export type Viewer = { id: string; role: 'super_admin' | 'user'; plan: 'FREE'|'BASIC'|'PRO'|'BUSINESS'; username: string; fullName: string;
   email: string; whatsapp: string; planUntil: number | null; planSource: 'free' | 'paid' | 'gift' };
 type Draft = { id: string; brief: Brief; caption: string; scheduledAt?: string; tiktokAccountId?: string; direction?: {lines: string[]; product_notes: string}; product?: Product; automatedAt?: number; trend?: boolean; qualityOverride?: boolean };
-type Profile = { name: string; persona: string; category: string; address: string; hours: string; voice?: string; characterName?: string; dialect?: string };
+type Profile = { name: string; persona: string; category: string; address: string; hours: string; voice?: string; characterName?: string; characterMode?: 'faceless' | 'hands' | 'model'; characterLock?: string; dialect?: string };
 type Demo = { profile: Profile; drafts: Draft[]; plan?: 'FREE'|'BASIC'|'PRO'|'BUSINESS'; affiliate?: string; products?: Product[]; flowAccounts?: WorkspaceData['flowAccounts']; production?: WorkspaceData['production']; productionProfiles?: WorkspaceData['productionProfiles']; profiles?: WorkspaceData['profiles']; activeProfileId?: string };
 // voice: who speaks in this account's videos (the character). Stored with the profile, so every draft follows it.
 const initial: Demo = {profile: {name: 'Toko saya', persona: 'SELLER', category: 'Kuliner', address: '', hours: '', voice: 'female', dialect: ''}, drafts: []};
@@ -77,7 +78,7 @@ const navItems: Record<string, NavItem> = {
   more: { href: '/dashboard/more', label: 'Lainnya', hint: 'Semua menu', icon: LayoutGrid },
 };
 const sideGroups = [
-  { label: 'Kerja', ids: ['overview', 'review', 'content', 'schedule', 'catalog'] },
+  { label: 'Kerja', ids: ['overview', 'brief', 'review', 'content', 'schedule', 'catalog'] },
   { label: 'Bisnis', ids: ['affiliate', 'billing'] },
   { label: 'Alat', ids: ['character', 'visual'] },
   { label: 'Akun', ids: ['settings'] },
@@ -577,10 +578,10 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
             tiktokNames={Object.fromEntries((tiktokAccounts ?? []).map(item => [item.openId, '@' + (item.username ?? item.displayName ?? 'tiktok')]))}/>}
         </div>
       </header>
-      <main className="app-main" id="konten">
+      <a className="skip-link" href="#konten">Lewati ke konten</a><main className="app-main" id="konten">
       <div className="page" key={section}>
       <header className="page-head"><div><h1>{title}</h1><p>{sectionHints[section] ?? (privateMode?'Ruang kerja privat Asiko':'Ruang kerja lokal Asiko')}</p></div>{section==='content'&&<div className="btn-row">{addButton}</div>}</header>
-      {ops && <UrgentAlerts blockers={section==='overview'?flowStatus?.health?.filter(item=>!['render-failed','post-stopped','held','ready-late'].some(key=>item.key===key||item.key.startsWith(key+':'))):flowStatus?.health} showWarnings={section==='overview'||section==='review'} onStart={startConnector}/>}
+      {ops && <UrgentAlerts blockers={section==='overview'?flowStatus?.health?.filter(item=>!['render-failed','post-stopped','held','ready-late'].some(key=>item.key===key||item.key.startsWith(key+':'))):flowStatus?.health} showWarnings onStart={startConnector}/>}
       {ops && pcOffline && (section==='overview'||section==='review') && !flowStatus?.health?.some(item=>item.key==='pc-offline') && <section className="work-card compact-status" role="status" aria-live="polite"><span className="pill pill-bad">PC atau Connector offline</span><p className="compact-help">{flowStatus?.production?.message ?? 'Produksi perlu PC dan Asiko Connector menyala. Antrean dilanjutkan setelah PC aktif.'}</p><ConnectorStart onStart={startConnector}/></section>}
       {busy&&<p role="status" className="compact-help">Menyimpan…</p>}
       {loadError ? <p role="alert" className="work-notice">{notice || 'Ruang kerja gagal dimuat. Coba muat ulang halaman.'}</p> : !demo ? <div className="skeleton-page" role="status" aria-label="Memuat ruang kerja"><span className="skel skel-hero"/><div className="skel-row"><span className="skel"/><span className="skel"/><span className="skel"/></div><span className="skel skel-card"/></div> : <>
@@ -611,6 +612,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           <div className="work-stats">
             {([['Konten dibuat',String(demo.drafts.length),Clapperboard],['Terjadwal',String(scheduled.length),CalendarDays],['Produk',hasProducts?String((demo.products??[]).length):'Belum ada',Package]] as const).map(([label,value,Icon])=><article className="stat" key={label}><span className="stat-icon"><Icon size={20}/></span><div><strong><CountUp value={value}/></strong><span>{label}</span></div></article>)}
           </div>
+          <BeginnerWizard profileName={demo.profile.name} persona={demo.profile.persona} products={products} scheduled={scheduled.length} autopilot={(demo.productionProfiles??[]).some(item=>item.autopilot)}/>
           {ops&&(()=>{const broken=(flowStatus?.queue??[]).filter(fixable);return broken.length?<section className="work-card compact-status" role="status"><span className="pill pill-warn">{broken.length} video belum diproduksi</span><p className="compact-help">{queueLabel(broken[0],pcState)?.text}. Asiko bisa memindahkannya ke akun TikTok profil ini dan langsung memasukkannya ke antrean render.</p><FixButton ids={broken.map(item=>item.draftId)}/></section>:null;})()}
           {upcoming.length>0&&<><div className="section-h"><h2>Akan tayang</h2><Link href="/dashboard/schedule" className="text-link">Lihat jadwal</Link></div>
             <div className="hscroll">{upcoming.slice(0,10).map(item=><button type="button" className="vcard" key={item.id} onClick={()=>setCalendarDraft(item)}>
@@ -632,7 +634,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
         </>}
         {section==='catalog'&&<Catalog key={demo.profile.persona+demo.profile.category} privateMode={privateMode} label={catalogName} persona={demo.profile.persona} category={demo.profile.category} products={products} save={product=>save({...demo,products:[...(demo.products??[]).filter(item=>item.id!==product.id),product]})}/>}
         {section==='brief'&&privateMode&&<IdeaFinder persona={demo.profile.persona} business={demo.profile.name} category={demo.profile.category} products={products}
-          use={idea=>{setBriefSeed(idea);setShowBriefForm(true);requestAnimationFrame(()=>document.getElementById('brief-form')?.scrollIntoView({behavior:'smooth',block:'start'}))}}/>}
+          use={idea=>{setBriefSeed(idea);setShowBriefForm(true);requestAnimationFrame(()=>document.getElementById('brief-form')?.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'start'}))}}/>}
         {section==='brief'&&!showBriefForm&&<section className="work-card add-product-card"><div><h2>Buat briefing</h2><p>Isi beberapa hal penting. Asiko akan membuat dan menjadwalkan konten.</p></div><button type="button" className="btn btn-primary" onClick={()=>setShowBriefForm(true)}><Plus size={18}/> Buat briefing</button></section>}
         {section==='brief'&&showBriefForm&&<form onSubmit={createBrief} className="work-card form-grid" id="brief-form" key={briefSeed?.title??'blank'}>
           {briefSeed&&<p className="full work-notice">Ide dari Raka: <b>{briefSeed.title}</b>. Ubah isinya bila perlu.</p>}
@@ -657,8 +659,8 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           <div className="aff-tiles"><div className="aff-tile"><b>1 tingkat</b><span>Komisi dari pembayaran pertama</span></div><div className="aff-tile"><b>7 hari</b><span>Masa tahan komisi</span></div><div className="aff-tile"><b>Rp100.000</b><span>Minimal pencairan</span></div></div>
           {demo.affiliate?<div className="aff-code"><div><span className="compact-help">Kode latihan</span><br/><strong>{demo.affiliate}</strong></div><button type="button" className="btn btn-outline btn-small" onClick={()=>void copyDraftText(demo.affiliate!,'Kode affiliate')}><Copy size={15}/> Salin kode</button></div>:<p><button type="button" className="btn btn-primary" onClick={()=>save({...demo,affiliate:'ASIKO'+crypto.randomUUID().slice(0,8).toUpperCase()})}>Buat kode demo</button></p>}
           <p className="compact-help">Referral, komisi, dan pencairan nyata memerlukan akun produksi.</p></section>}
-        {section==='character'&&<CharacterPage profileName={demo.profile.name} ops={ops} plan={planId} voice={demo.profile.voice ?? 'female'} characterName={demo.profile.characterName ?? ''} production={ops}
-          save={value=>save({...demo,profile:{...demo.profile,voice:value.voice,characterName:value.characterName}})}/>}
+        {section==='character'&&<CharacterPage profileName={demo.profile.name} ops={ops} plan={planId} voice={demo.profile.voice ?? 'female'} characterName={demo.profile.characterName ?? ''} characterMode={demo.profile.characterMode} characterLock={demo.profile.characterLock ?? ''} production={ops}
+          save={value=>save({...demo,profile:{...demo.profile,voice:value.voice,characterName:value.characterName,characterMode:value.characterMode,characterLock:value.characterLock}})}/>}
         {section==='layar'&&superAdmin&&privateMode&&<RemoteScreen embedded initialMachine={screen?.machine} guide={screen?.guide}/>}
         {section==='users'&&superAdmin&&<AdminUsers/>}
         {section==='reports'&&superAdmin&&<AdminReports/>}
@@ -669,7 +671,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
         </>}
         {section==='billing'&&<><section className="work-card"><h2>Paket saat ini · {superAdmin?'Super admin (Business)':planName}</h2><p>{demo.drafts.length} dari {currentPlan.videos} video terpakai{viewer?.planUntil?' · berlaku sampai '+new Date(viewer.planUntil).toLocaleDateString('id-ID',{dateStyle:'long'}):''}{viewer?.planSource==='gift'?' · diberikan gratis oleh admin':''}.</p>{!superAdmin&&<p className="compact-help">Upgrade lewat transfer bank atau QRIS. Admin mengirim detail pembayaran dan invoice ke WhatsApp dan email akun Anda.</p>}</section>{!superAdmin&&<Pricing compact/>}</>}
       {section==='settings'&&<div className="settings-stack">
-        <nav className="seg settings-tabs" aria-label="Bagian pengaturan">{settingsTabs.map(([id,label])=><a key={id} href={'#'+id} onClick={()=>setSettingsTab(id)} aria-pressed={settingsTab===id} aria-current={settingsTab===id?'page':undefined}>{label}</a>)}</nav>
+        <nav className="seg settings-tabs" aria-label="Bagian pengaturan">{settingsTabs.map(([id,label])=><a key={id} href={'#'+id} onClick={()=>setSettingsTab(id)} aria-current={settingsTab===id?'page':undefined}>{label}</a>)}</nav>
         {settingsTab==='akun'&&<>
           {viewer && viewer.id !== 'owner' && <section className="work-card" aria-labelledby="identity-heading">
             <div className="section-title-row"><div><h2 id="identity-heading">Identitas akun</h2><p className="compact-help">Dipakai untuk login, konfirmasi pembayaran, pengingat, dan invoice.</p></div><Link href="/daftar?next=/dashboard/settings" className="btn btn-outline btn-small">Ubah identitas</Link></div>
@@ -872,13 +874,13 @@ function Agenda({items,open}:{items:Draft[];open:(draft:Draft)=>void}) {
       <VideoThumb size="sm" draftId={item.id} title={item.brief.title} productId={item.product?.id}/>
       <span className="row-body"><span className="row-title">{item.brief.title}</span><span className="row-meta">{item.brief.duration} detik · {item.brief.resolution ?? '720p'}</span></span>
       <span className="row-when"><b>{time.format(new Date(item.scheduledAt!))}</b><small>{day.format(new Date(item.scheduledAt!))}</small></span>
-    </button></li>)}</ul>}
+    </button></li>)}</ul>}{items.length>12&&<p className="compact-help">+{items.length-12} video lain ada di kalender di bawah.</p>}
   </section>;
 }
 function ContentCalendar({items,month,setMonth,open}:{items:Draft[];month:Date;setMonth:(date:Date)=>void;open:(draft:Draft)=>void}) {
   const year=month.getFullYear(), mon=month.getMonth(); const first=new Date(year,mon,1); const start=(first.getDay()+6)%7; const days=new Date(year,mon+1,0).getDate();
-  const byDay=new Map<number,Draft[]>();items.forEach(item=>{const date=new Date(item.scheduledAt!);if(date.getFullYear()===year&&date.getMonth()===mon){const day=date.getDate();byDay.set(day,[...(byDay.get(day)??[]),item].slice(0,5))}});
-  return <section className="work-card content-calendar"><div className="calendar-head"><div><h2>Kalender konten</h2><p>Klik konten untuk melihat caption dan waktu posting.</p></div><div><button className="btn btn-outline" type="button" aria-label="Bulan sebelumnya" onClick={()=>setMonth(new Date(year,mon-1,1))}>‹</button><b>{month.toLocaleDateString('id-ID',{month:'long',year:'numeric'})}</b><button className="btn btn-outline" type="button" aria-label="Bulan berikutnya" onClick={()=>setMonth(new Date(year,mon+1,1))}>›</button></div></div><div className="calendar-grid">{['Sen','Sel','Rab','Kam','Jum','Sab','Min'].map(day=><b key={day}>{day}</b>)}{Array.from({length:start+days},(_,index)=>{const day=index-start+1;const dayItems=day>0?(byDay.get(day)??[]):[];const today=new Date();const isToday=day>0&&today.getFullYear()===year&&today.getMonth()===mon&&today.getDate()===day;return <div className={'calendar-day '+(day<1?'is-empty':'')+(isToday?' is-today':'')} key={index}>{day>0&&<><strong>{day}</strong>{dayItems.map(item=><button key={item.id} type="button" className="calendar-item" onClick={()=>open(item)} title={item.brief.title}><VideoThumb draftId={item.id} title={item.brief.title} productId={item.product?.id}/><span>{item.brief.title}</span></button>)}{(byDay.get(day)?.length??0)>5&&<small>+ lainnya</small>}</>}</div>})}</div></section>;
+  const byDay=new Map<number,Draft[]>();items.forEach(item=>{const date=new Date(item.scheduledAt!);if(date.getFullYear()===year&&date.getMonth()===mon){const day=date.getDate();byDay.set(day,[...(byDay.get(day)??[]),item])}});
+  return <section className="work-card content-calendar"><div className="calendar-head"><div><h2>Kalender konten</h2><p>Klik konten untuk melihat caption dan waktu posting.</p></div><div><button className="btn btn-outline" type="button" aria-label="Bulan sebelumnya" onClick={()=>setMonth(new Date(year,mon-1,1))}>‹</button><b>{month.toLocaleDateString('id-ID',{month:'long',year:'numeric'})}</b><button className="btn btn-outline" type="button" aria-label="Bulan berikutnya" onClick={()=>setMonth(new Date(year,mon+1,1))}>›</button></div></div><div className="calendar-grid">{['Sen','Sel','Rab','Kam','Jum','Sab','Min'].map(day=><b key={day}>{day}</b>)}{Array.from({length:start+days},(_,index)=>{const day=index-start+1;const dayItems=day>0?(byDay.get(day)??[]):[];const today=new Date();const isToday=day>0&&today.getFullYear()===year&&today.getMonth()===mon&&today.getDate()===day;return <div className={'calendar-day '+(day<1?'is-empty':'')+(isToday?' is-today':'')} key={index}>{day>0&&<><strong>{day}</strong>{dayItems.slice(0,5).map(item=><button key={item.id} type="button" className="calendar-item" onClick={()=>open(item)} title={item.brief.title}><VideoThumb draftId={item.id} title={item.brief.title} productId={item.product?.id}/><span>{item.brief.title}</span></button>)}{dayItems.length>5&&<small>+{dayItems.length-5} lainnya</small>}</>}</div>})}</div></section>;
 }
 // THE PRODUCT OF A BRIEF: the products already in Asiko (Menu Produk, including those taken from TikTok Shop). Picking one
 // fills the topic, the benefit and who it is for from the product's own description (each can still be changed); its

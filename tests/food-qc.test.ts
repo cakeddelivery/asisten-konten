@@ -203,7 +203,7 @@ test('a product video is checked against the product photo: a clip with another 
     clips: [{ index: 3, bytes }, { index: 2, bytes }] },
     async request => { images = request.images.length; return JSON.stringify({ shots: [{ shot: 1, ok: true }, { shot: 2, ok: false, problems: ['warna maroon, bukan ungu'] }] }); });
   rmSync(dir, { recursive: true, force: true });
-  assert.equal(images, 7);
+  assert.equal(images, 9); // foto produk + 4 still per klip (QC affiliate)
   assert.deepEqual(result, { checked: true, shots: [{ index: 2, ok: true, problems: [] }, { index: 3, ok: false, problems: ['warna maroon, bukan ungu'] }] });
   assert.match(productQcNote({ checked: true, failed: [{ index: 1, problems: ['warna maroon, bukan ungu'] }], retaken: [1] }), /Klip 2: warna maroon/);
 });

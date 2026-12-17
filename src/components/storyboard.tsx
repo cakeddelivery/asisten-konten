@@ -58,7 +58,7 @@ export function Storyboard({ draftId, version, fallback }: { draftId: string; ve
   return <div className="draft-preview storyboard">
     <h3>Storyboard · {state.duration} detik</h3>
     <p className="compact-help">Gambar tiap scene + thumbnail dibuat di Flow dari foto produk asli dan di-QC sebelum kredit video Flow dipakai. Render video terkunci sampai storyboard lulus{state.mode === 'owner' ? ' dan kamu setujui' : ''}.</p>
-    {state.applies && state.gate && <p className={state.gate.ok ? 'compact-help' : 'compact-help storyboard-locked'}>
+    {state.applies && state.gate && <p role="status" className={state.gate.ok ? 'compact-help' : 'compact-help storyboard-locked'}>
       {state.gate.ok ? 'Storyboard lulus — render video boleh jalan.' : `Render video terkunci: ${state.gate.detail ?? state.gate.code}`}
     </p>}
     {!!state.scenes?.length && <div className="storyboard-scenes">
@@ -72,9 +72,9 @@ export function Storyboard({ draftId, version, fallback }: { draftId: string; ve
           <span>{qcLabel(scene)}</span>
           <small>{sourceLabel(scene)}{scene.owner === 'approved' ? ' · disetujui pemilik' : ''}</small>
           <span className="storyboard-actions">
-            <button type="button" className="btn btn-small" disabled={busy === scene.id || scene.state !== 'ready' || scene.owner === 'approved'}
+            <button type="button" className="btn btn-primary btn-small" disabled={busy === scene.id || scene.state !== 'ready' || scene.owner === 'approved'}
               onClick={() => act('approve', scene.id)}>Setujui</button>
-            <button type="button" className="btn btn-small btn-ghost" disabled={busy === scene.id}
+            <button type="button" className="btn btn-small btn-outline" disabled={busy === scene.id}
               onClick={() => act('regenerate', scene.id)}>Regenerate scene</button>
           </span>
         </figcaption>

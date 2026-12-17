@@ -140,3 +140,19 @@ test('store: scenes queue, Flow finish + QC state, approve unlocks, regenerate r
   assert.equal(after.source, 'server-fallback');
   assert.match(after.error ?? '', /flow:flow_not_ready/);
 });
+
+test('storyboard/QC adopt affiliate craft: varied shots, anti-glitch physics, safe thumbnail', () => {
+  const plans = storyboardScenePlans({ seed: 'diana|draft-x', productName: 'Gamis X', rows: [] });
+  const all = plans.map(plan => plan.prompt).join('\n');
+  assert.match(all, /one video, one product, one message/);
+  assert.match(all, /wider process\/use shot/);
+  assert.match(all, /honest reaction/);
+  assert.match(all, /macro detail cutaway insert/);
+  assert.match(all, /never floating, spinning on its own, appearing\/disappearing or switching hands/);
+  assert.match(all, /no text covering the face or chest-to-head/);
+  assert.match(all, /never a black or blank frame/);
+  const qc = storyboardQcPrompt({ productName: 'Gamis X', key: 'thumbnail' });
+  assert.match(qc, /spinning on its own, appearing\/disappearing, switching hands/);
+  assert.match(qc, /black or blank still/);
+  assert.match(qc, /top safe zone/);
+});

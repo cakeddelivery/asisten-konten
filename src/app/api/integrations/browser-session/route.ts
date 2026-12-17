@@ -1,36 +1,27 @@
-import { z } from 'zod';
-import { accessMode, denied, privateHeaders } from '@/lib/private-access';
+import { accessMode, authorizedHeaders, denied, privateHeaders } from '@/lib/private-access';
 import { connectorAuthorized } from '@/lib/connector-token';
-import { listBrowserSessions, storeBrowserSession } from '@/lib/browser-session';
+import { listBrowserSessions, purgeBrowserSessions } from '@/lib/browser-session';
 
-// The ASIKO Chrome extension (extension/popup.js) hands over the sessions of the owner's own browser here:
-// the TikTok session cookie and Google's sign-in cookies. Allowed to the owner, a super admin, or a connector
-// token (the extension uses the token of the dashboard's installer). The sessions are stored encrypted
-// (lib/browser-session). Storing a session never adopts its TikTok account or links it to a profile:
-// the owner must choose the account explicitly in the dashboard first.
-const cookie = z.strictObject({ name: z.string().min(1).max(200), value: z.string().min(1).max(2000), domain: z.string().max(200), path: z.string().max(100) });
-const bodySchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('tiktok'), sessionid: z.string().min(10).max(200), handle: z.string().max(64).optional(), name: z.string().max(80).optional() }),
-  z.strictObject({ kind: z.literal('google'), cookies: z.array(cookie).min(1).max(80) }),
-]);
-
+// Cookie/session storage is disabled. Login stays inside the connector Chrome
+// profile on the owner's PC/VPS; Asiko never receives or stores Google/TikTok
+// cookies or session IDs. This endpoint only reports/purges legacy metadata.
 export async function POST(request: Request) {
   if (accessMode() !== 'private') return denied(503);
   if (!connectorAuthorized(request.headers)) return denied(401);
-  const body = await request.json().catch(() => undefined);
-  const parsed = bodySchema.safeParse(body);
-  if (!parsed.success) return Response.json({ code: 'invalid_session' }, { status: 400, headers: privateHeaders });
-  try {
-    const stored = storeBrowserSession(parsed.data);
-    return Response.json({ ok: true, id: stored.id, kind: stored.kind, account: stored.account }, { headers: privateHeaders });
-  } catch {
-    return Response.json({ code: 'session_not_stored' }, { status: 500, headers: privateHeaders });
-  }
+  return Response.json({ code: 'session_storage_disabled', message: 'Login dilakukan langsung di Chrome connector; Asiko tidak menyimpan cookie/sesi.' },
+    { status: 410, headers: privateHeaders });
 }
 
-// What is stored, without the sessions themselves (they are the owner's logins and never leave the server again).
 export async function GET(request: Request) {
   if (accessMode() !== 'private') return denied(503);
-  if (!connectorAuthorized(request.headers)) return denied(401);
-  return Response.json({ sessions: listBrowserSessions() }, { headers: privateHeaders });
+  if (!authorizedHeaders(request.headers)) return denied(401);
+  return Response.json({ sessions: listBrowserSessions(), storageDisabled: true }, { headers: privateHeaders });
+}
+
+export async function DELETE(request: Request) {
+  if (accessMode() !== 'private') return denied(503);
+  if (!authorizedHeaders(request.headers)) return denied(401);
+  const body = await request.json().catch(() => undefined) as { confirm?: unknown } | undefined;
+  if (body?.confirm !== true) return Response.json({ code: 'confirm_required' }, { status: 400, headers: privateHeaders });
+  return Response.json({ ok: true, purged: purgeBrowserSessions() }, { headers: privateHeaders });
 }

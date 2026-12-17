@@ -159,8 +159,16 @@ export function linkTikTok(data: Data, openId: string | undefined, username?: st
   // re-bind, which clears the tombstone. Unlinking (openId undefined) always works.
   if (openId && isRevokedAccount(data.accountSlotTombstones, 'tiktok', targetId, openId)) return data;
   const canonical = openId ? usernameOfAccount(openId, [], username) : undefined;
-  const profiles = profilesOf(data).map(item => item.id === targetId
-    ? { ...item, tiktokAccountId: openId, tiktokUsername: canonical } : item);
+  const profiles = profilesOf(data).map(item => {
+    if (item.id === targetId)
+      return { ...item, tiktokAccountId: openId, tiktokUsername: canonical };
+    // One TikTok account belongs to exactly one business profile: linking it
+    // here clears the stale link on any other profile.
+    if (openId && item.tiktokAccountId &&
+      sameTikTokAccount(item.tiktokAccountId, openId, [], item.tiktokUsername, canonical))
+      return { ...item, tiktokAccountId: undefined, tiktokUsername: undefined };
+    return item;
+  });
   // The production profile for this account follows the chosen business profile; production settings
   // bound to other profiles are never touched by a global active-account switch.
   const productionProfiles = (data.productionProfiles ?? []).map(item => {

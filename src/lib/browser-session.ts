@@ -88,3 +88,8 @@ export function readBrowserSession(id: string) {
 export function deleteBrowserSession(id: string) {
   return withDatabase(db => db.prepare('DELETE FROM browser_session WHERE id=?').run(id).changes === 1);
 }
+// Legacy rows only: new cookie/session storage is disabled at the API boundary.
+// Super admins can purge anything an old extension stored; payloads are never read back.
+export function purgeBrowserSessions() {
+  return withDatabase(db => Number(db.prepare('DELETE FROM browser_session').run().changes));
+}

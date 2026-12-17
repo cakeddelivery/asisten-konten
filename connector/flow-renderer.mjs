@@ -191,7 +191,7 @@ export function createRenderer(options = {}) {
       const brief = job.brief;
       const fallbacks = [];
       let dropped = {};
-      for (const key of ["backgroundReference", "characterReference", "productReference"]) {
+      for (const key of ["backgroundReference", "characterReference", "productReference", "firstFrameReference"]) {
         if (!brief[key]) continue;
         dropped = { ...dropped, [key]: undefined };
         fallbacks.push(dropped);

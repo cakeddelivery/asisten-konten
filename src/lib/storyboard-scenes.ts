@@ -26,9 +26,9 @@ export const SCENE_PARTS: Record<SceneKey, string> = {
 // no two scenes may collapse into the same long shot of the model talking.
 export const SCENE_SHOTS: Record<SceneKey, string> = {
   hook: 'extreme close-up of the product filling most of the frame, held toward the lens, model face absent or only at the edge',
-  model: 'medium shot of the presenter speaking to camera while clearly holding or wearing the product',
-  tryon: 'the presenter trying on / using the product in action, full product visible on the body or in use',
-  detail: 'macro detail shot of the product material, stitching, fastening or key feature, fingers pointing at the detail',
+  model: 'medium shot of the presenter speaking to camera while clearly holding or wearing the product, expression matching the line',
+  tryon: 'wider process/use shot: the presenter trying on / using the product in action with an honest reaction, full product visible on the body or in use',
+  detail: 'macro detail cutaway insert of the product material, stitching, fastening or key feature, fingers pointing at the detail without covering it',
   cta: 'presenter smiling and pointing down toward the comment / yellow-cart area, product clearly visible beside them',
   thumbnail: 'bold vertical cover composition: product large and sharp in the centre-lower frame, presenter reacting beside it, clean empty space in the top safe zone for the hook text',
 };
@@ -62,8 +62,10 @@ export type StoryboardScenePlan = {
 
 const PRODUCT_LOCK = 'PRODUCT LOCK: the product must be EXACTLY the product in the reference photo — same shape, silhouette, ' +
   'dimensions and size relative to hand/body, same colour, pattern, logo/text placement and fastening. Never redesign, ' +
-  'stretch, shrink, duplicate, morph or invent parts of it. Photorealistic, natural hands with five fingers, no warped ' +
-  'face, no garbled invented text, no watermark. Vertical 9:16 composition.';
+  'stretch, shrink, duplicate, morph or invent parts of it. The product is clearly held or resting on a surface, never ' +
+  'floating, spinning on its own, appearing/disappearing or switching hands. Photorealistic, natural hands with five ' +
+  'fingers, intact feet and head, no warped face, no garbled invented text, no text covering the face or chest-to-head ' +
+  'of the subject, no watermark, never a black or blank frame. Vertical 9:16 composition.';
 
 export function storyboardScenePlans(input: {
   seed: string; productName: string; title?: string; caption?: string; goal?: string;
@@ -89,7 +91,7 @@ export function storyboardScenePlans(input: {
     return {
       key, part: SCENE_PARTS[key], sort, visual, line: row?.line ?? '',
       ...(key === 'thumbnail' ? { hook } : {}),
-      prompt: `Storyboard still for a TikTok product video, scene "${SCENE_PARTS[key]}" of the product "${input.productName}". ` +
+      prompt: `Storyboard still for a TikTok affiliate product video (one video, one product, one message), scene "${SCENE_PARTS[key]}" of the product "${input.productName}". ` +
         `Use the attached real product photo as the exact reference. Shot: ${visual} ` +
         (row?.line ? `The presenter is about to say: "${row.line}". ` : '') + PRODUCT_LOCK,
     };
@@ -106,7 +108,8 @@ export function storyboardQcPrompt(input: { productName: string; key: SceneKey; 
     'Reject (ok=false) when IMAGE 2 clearly shows any of:',
     '- product shape, silhouette, dimensions or size relative to hand/body different from IMAGE 1;',
     '- another colour, pattern/print, type/cut, logo/text placement, fastening or detail;',
-    '- product duplicated, floating, clipping through hand/body, impossible grip, deformed/extra fingers, warped face, garbled invented text;',
+    '- product duplicated, floating, spinning on its own, appearing/disappearing, switching hands, clipping through hand/body/surface, impossible grip or contact, deformed/extra/missing fingers or limbs, warped face, garbled invented text;',
+    '- a black or blank still, or text/graphics covering the face or chest-to-head of the subject;',
     '- the product absent or too small to verify;',
     `- the shot is not "${SCENE_PARTS[input.key]}" (for example a generic long shot of the model talking instead of the required framing);`,
     ...(input.key === 'thumbnail'
