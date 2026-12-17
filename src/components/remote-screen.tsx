@@ -39,8 +39,9 @@ export function machineFreshnessLabel(item: ScreenMachine, now = Date.now()): st
  * - a machine named in the link opens only when it is eligible (screen +
  *   fresh); otherwise nothing opens and the warning names the reason —
  *   never a fallback to another machine's Chrome;
- * - without a named machine, only a single eligible machine opens by
- *   itself; with several, the user picks explicitly.
+ * - without a named machine, the machine currently working opens by
+ *   default; if none is working, the VPS opens; never an empty picker
+ *   while a fresh eligible machine exists.
  */
 export function chooseScreenMachine(
   machines: readonly ScreenMachine[],
@@ -57,9 +58,11 @@ export function chooseScreenMachine(
     return { machine: initialMachine, warning: '' };
   }
   const eligible = machines.filter(item => screenMachineEligible(item));
-  if (eligible.length === 1) return { machine: eligible[0].machine, warning: '' };
-  if (eligible.length > 1) return { machine: '', warning:
-    'Ada beberapa mesin connector yang melapor segar. Pilih mesin yang benar di bawah; layar tidak dibuka ke mesin pertama begitu saja.' };
+  if (eligible.length) {
+    const working = eligible.find(item => item.busy);
+    const vps = eligible.find(item => /^(VM-|VPS)/i.test(item.machine) || /vps/i.test(item.machine));
+    return { machine: (working ?? vps ?? eligible[0]).machine, warning: '' };
+  }
   if (machines.length) return { machine: '', warning:
     'Belum ada mesin connector yang melapor segar dengan fitur layar, jadi layar tidak dibuka. Nyalakan connector, lalu tunggu laporannya segar.' };
   return { machine: '', warning: '' };
@@ -303,6 +306,7 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
       </section>
 
       <div className="screen-tools">
+        <button type="button" className="btn btn-primary btn-small" disabled={!!busy} onClick={() => void send({ type: 'open_chrome' })}>Buka Chrome/Flow</button>
         {guide !== 'tiktok' && <>
           <button type="button" className={'btn btn-small ' + (guide ? 'btn-outline' : 'btn-primary')} disabled={!!busy} onClick={() => void send({ type: 'open', target: 'add_google' })}><UserPlus size={15}/> Tambah akun Google (Flow)</button>
           <button type="button" className="btn btn-outline btn-small" disabled={!!busy} onClick={() => void send({ type: 'scan' })}>Pindai akun Flow</button>
@@ -333,7 +337,8 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
         {frame?.image
           // eslint-disable-next-line @next/next/no-img-element
           ? <img src={'data:image/jpeg;base64,' + frame.image} alt={'Layar ' + (current?.title ?? 'Chrome')} width={frame.width} height={frame.height} onClick={onClick} onWheel={onWheel} draggable={false} data-busy={!!busy}/>
-          : <div className="screen-empty">{frame ? frame.note ?? 'Tidak ada gambar dari tab ini.' : 'Menunggu gambar pertama…'}</div>}
+          : <div className="screen-empty"><p>{frame ? frame.note ?? 'Tidak ada gambar dari tab ini.' : 'Menunggu gambar pertama…'}</p>
+              <button type="button" className="btn btn-primary btn-small" disabled={!!busy} onClick={() => void send({ type: 'open_chrome' })}>Buka Chrome/Flow</button></div>}
       </div>
 
       <div className="screen-type">

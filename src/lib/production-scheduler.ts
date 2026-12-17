@@ -264,15 +264,23 @@ export function productionQueue(now = Date.now(), profile?: string): QueueItem[]
         if (post.state === 'review' || post.state === 'FAILED') return { ...base, state: 'post_failed', reason: post.error ?? 'publication_uncertain', ...(post.detail ? { detail: post.detail } : {}) } as QueueItem;
         if (post.error) return { ...base, state: 'ready', reason: post.error, ...(post.detail ? { detail: post.detail } : {}) } as QueueItem;
       }
-      if (live) return { ...base, state: live.state === 'done' ? 'ready' : live.state === 'queued' || live.state === 'waiting' ? 'queued' : 'rendering',
-        reason: live.state === 'waiting' ? live.error : null } as QueueItem;
+      if (live) {
+        // A queued render still locked by the storyboard gate must say so,
+        // not look like an ordinary queue while the chip claims PC ready.
+        const gate = live.state === 'queued' || live.state === 'waiting' ? storyboardGateForDraft(draft.id) : { ok: true as const };
+        return { ...base, state: live.state === 'done' ? 'ready' : live.state === 'queued' || live.state === 'waiting' ? 'queued' : 'rendering',
+          reason: !gate.ok ? gate.code : live.state === 'waiting' ? live.error : null,
+          ...(!gate.ok ? { detail: gate.detail } : {}) } as QueueItem;
+      }
       if (own[0]) return { ...base, state: 'failed', reason: own[0].error ? failCode(own[0].error) : 'failed', retry: spentFailures(own).length > 0 } as QueueItem;
       const profile = draft.tiktokAccountId ? profiles.find(item => item.accountId === draft.tiktokAccountId) : profiles.find(item => item.enabled);
       // A draft made for a TikTok account that is no longer connected (reconnected with another app, removed)
       // never matches the current account's production settings.
       const gone = !!draft.tiktokAccountId && !connected.includes(draft.tiktokAccountId);
-      const reason = gone ? 'tiktok_disconnected' : !draft.tiktokAccountId && !profile ? 'no_tiktok' : !profile ? 'no_production' : !profile.enabled ? 'production_off' : 'waiting_scheduler';
-      return { ...base, state: 'not_queued', reason } as QueueItem;
+      const gate = storyboardGateForDraft(draft.id);
+      const reason = gone ? 'tiktok_disconnected' : !draft.tiktokAccountId && !profile ? 'no_tiktok' : !profile ? 'no_production' : !profile.enabled ? 'production_off'
+        : !gate.ok ? gate.code : 'waiting_scheduler';
+      return { ...base, state: 'not_queued', reason, ...(!gate.ok && reason === gate.code ? { detail: gate.detail } : {}) } as QueueItem;
   }
 }
 

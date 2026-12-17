@@ -1,6 +1,6 @@
 // Where the connector keeps its data and which Chrome it starts, on Windows (the owner's PC) and on Linux (a VPS
 // with a desktop reached over VNC). ASKO_CONNECTOR_HOME and ASKO_CHROME_PATH override both.
-import { existsSync } from "node:fs";
+import { existsSync, readlinkSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -41,4 +41,20 @@ export async function stopChrome(dir) {
   }
   try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
   return true;
+}
+
+/**
+ * Removes stale Chrome Singleton locks (Cookie/Socket/Lock) only when the
+ * browser process named by SingletonLock is dead. Profile/session files
+ * are never touched; a live Chrome keeps its locks.
+ */
+export function clearStaleSingletonLocks(dir, pidAlive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } }) {
+  let pid;
+  try { pid = Number(/-(\d+)$/.exec(readlinkSync(join(dir, "SingletonLock")))?.[1]); } catch { pid = undefined; }
+  if (Number.isInteger(pid) && pid > 1 && pidAlive(pid)) return [];
+  const removed = [];
+  for (const name of ["SingletonCookie", "SingletonSocket", "SingletonLock"]) {
+    try { rmSync(join(dir, name), { force: true }); removed.push(name); } catch { /* best effort */ }
+  }
+  return removed;
 }

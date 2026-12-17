@@ -51,7 +51,7 @@ test('audit: connector local API rejects foreign host and cross-site origin', ()
   assert.match(connector, /forbidden_host/);
   assert.match(connector, /forbidden_origin/);
   assert.match(connector, /sec-fetch-site/);
-  assert.equal(read('connector/VERSION').trim(), '2026121706');
+  assert.equal(read('connector/VERSION').trim(), '2026121707');
 });
 
 test('audit: calendar overflow count is truthful', () => {

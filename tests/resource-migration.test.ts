@@ -74,17 +74,38 @@ test('chooseScreenMachine: named stale/unknown machine never opens, no silent fa
   assert.equal(chooseScreenMachine([fresh], 'VM-9').machine, '', 'unknown machine never falls back');
 });
 
-test('chooseScreenMachine: unnamed opens only a single eligible machine', () => {
+test('chooseScreenMachine: unnamed opens working machine, else VPS, never empty picker', () => {
   const a = { machine: 'VM-1', busy: false, screen: true, fresh: true, reportedAt: Date.now() };
   const b = { machine: 'DESKTOP-1', busy: true, screen: true, fresh: true, reportedAt: Date.now() };
   const stale = { machine: 'VM-2', busy: false, screen: true, fresh: false };
   assert.deepEqual(chooseScreenMachine([a, stale]), { machine: 'VM-1', warning: '' },
     'exactly one eligible machine opens');
-  const several = chooseScreenMachine([a, b]);
-  assert.equal(several.machine, '', 'several eligible: user picks, not silently the first');
-  assert.match(several.warning, /Pilih mesin/);
+  assert.equal(chooseScreenMachine([a, b]).machine, 'DESKTOP-1', 'working machine is the default');
+  assert.equal(chooseScreenMachine([b, a]).machine, 'DESKTOP-1');
+  const idle = { ...b, busy: false };
+  assert.equal(chooseScreenMachine([idle, a]).machine, 'VM-1', 'none working: VPS default');
+  assert.equal(chooseScreenMachine([idle]).machine, 'DESKTOP-1', 'only PC fresh: PC opens, picker not empty');
   assert.equal(chooseScreenMachine([stale]).machine, '');
   assert.deepEqual(chooseScreenMachine([]), { machine: '', warning: '' });
   assert.equal(machineFreshnessLabel(a), 'laporan segar');
   assert.match(machineFreshnessLabel({ ...stale, reportedAt: Date.now() - 90_000 }), /basi \(90 detik lalu\)/);
+});
+
+test('open_chrome input parses and stale Singleton locks clear only when Chrome dead', async () => {
+  const { parseInput } = await import('../src/lib/remote-screen');
+  assert.deepEqual(parseInput({ type: 'open_chrome' }), { type: 'open_chrome' });
+  const { clearStaleSingletonLocks } = await import('../connector/platform.mjs');
+  const { mkdtempSync, writeFileSync, symlinkSync, existsSync, lstatSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'asiko-singleton-'));
+  writeFileSync(join(dir, 'Cookies'), 'session-data');
+  writeFileSync(join(dir, 'SingletonCookie'), 'x');
+  writeFileSync(join(dir, 'SingletonSocket'), 'x');
+  symlinkSync('host-4242', join(dir, 'SingletonLock'));
+  assert.deepEqual(clearStaleSingletonLocks(dir, () => true), [], 'live Chrome keeps locks');
+  assert.ok(lstatSync(join(dir, 'SingletonLock')).isSymbolicLink());
+  assert.equal(clearStaleSingletonLocks(dir, () => false).length, 3);
+  assert.throws(() => lstatSync(join(dir, 'SingletonLock')));
+  assert.ok(existsSync(join(dir, 'Cookies')), 'profile/session untouched');
 });

@@ -144,9 +144,12 @@ export function createWorker(options = {}) {
   // The authoritative revoked-account list may ride on an empty answer
   // too: `excludedAccounts` is the one extra key a no_job may carry, and
   // only as a list. Any other extra key still makes it a claim error.
+  // A waiting code is legitimate on EVERY claim kind: priorityWait answers
+  // claim_post/claim_storyboard/claim_character with no_job+waiting too.
+  // Rejecting it there turned a normal priority wait into
+  // claim_invalid_empty + backoff that held the whole queue.
   const emptyClaim = (body, allowWaiting) => isObject(body) && body.code === "no_job" &&
-    Object.keys(body).every(key => key === "code" || key === "excludedAccounts" ||
-      (allowWaiting && key === "waiting")) &&
+    Object.keys(body).every(key => key === "code" || key === "excludedAccounts" || key === "waiting") &&
     (body.waiting === undefined || safeCode(body.waiting) !== undefined) &&
     (body.excludedAccounts === undefined || Array.isArray(body.excludedAccounts));
   // The render job as route.ts sends it: the stored job (id/draftId UUIDs, duration, resolution) plus brief/credits.

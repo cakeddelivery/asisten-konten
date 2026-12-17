@@ -28,7 +28,7 @@ export type StoryboardScene = {
   owner: 'pending' | 'approved' | 'regenerate';
   source: 'flow' | 'server-fallback' | null;
   machine: string | null; release: number | null; briefVersion: string | null;
-  error: string | null; updatedAt: number; hasImage: boolean;
+  error: string | null; attempts: number; updatedAt: number; hasImage: boolean;
 };
 
 function table<T>(work: (db: DatabaseSync) => T) {
@@ -43,6 +43,10 @@ function table<T>(work: (db: DatabaseSync) => T) {
       created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
       UNIQUE(draft_id, scene_key));
       CREATE INDEX IF NOT EXISTS asiko_storyboard_queue ON asiko_storyboard_scene(state, created_at)`);
+    // Bounded automatic Flow retries before a scene falls back / owner decides.
+    const cols = db.prepare('PRAGMA table_info(asiko_storyboard_scene)').all() as { name: string }[];
+    if (!cols.some(col => col.name === 'attempts'))
+      db.exec('ALTER TABLE asiko_storyboard_scene ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0');
     return work(db);
   });
 }
@@ -60,11 +64,11 @@ const toScene = (row: Row): StoryboardScene => ({
   machine: row.machine ? String(row.machine) : null,
   release: row.release === null || row.release === undefined ? null : Number(row.release),
   briefVersion: row.brief_version ? String(row.brief_version) : null,
-  error: row.error ? String(row.error) : null, updatedAt: Number(row.updated_at),
+  error: row.error ? String(row.error) : null, attempts: Number(row.attempts ?? 0), updatedAt: Number(row.updated_at),
   hasImage: !!row.has_image,
 });
 const COLUMNS = `id, draft_id, profile_id, scene_key, part, sort, visual, line, hook, variant, state, qc,
-  qc_reason, owner, source, machine, release, brief_version, error, updated_at, (image IS NOT NULL) AS has_image`;
+  qc_reason, owner, source, machine, release, brief_version, error, attempts, updated_at, (image IS NOT NULL) AS has_image`;
 
 // The stored workspace draft + its production profile, read directly (the
 // scheduler and claim route need this without importing the deliver module).
@@ -271,9 +275,12 @@ export async function fallbackStoryboardScene(id: string, code: string) {
       title: context.draft.brief.title, caption: context.draft.caption, goal: context.draft.brief.goal,
     });
     await storeSceneImage(id, cover, 'server-fallback', {});
-    table(db => db.prepare('UPDATE asiko_storyboard_scene SET error=? WHERE id=?')
-      .run(`flow:${code.slice(0, 40)}`, id));
-    await runStoryboardQc(id);
+    // The composite is the SAME product photo for every scene: it can never
+    // pass as this scene's shot. Mark QC fix with the Flow failure reason;
+    // only the owner may approve it after seeing it, or regenerate.
+    table(db => db.prepare(`UPDATE asiko_storyboard_scene SET error=?, qc='fix', qc_reason=? WHERE id=?`)
+      .run(`flow:${code.slice(0, 40)}`,
+        `Fallback foto produk yang sama untuk semua scene, bukan shot ${String(scene.part)}; Flow gagal (${code.slice(0, 40)}) sesudah percobaan otomatis. Regenerate scene atau setujui sadar.`, id));
     return { id, fallback: true as const };
   } catch {
     table(db => db.prepare(`UPDATE asiko_storyboard_scene SET state='failed', error=?, lease_token=NULL,
@@ -282,10 +289,20 @@ export async function fallbackStoryboardScene(id: string, code: string) {
   }
 }
 
+export const STORYBOARD_MAX_ATTEMPTS = 3;
 export async function failStoryboardScene(id: string, code: string, leaseToken: string | null | undefined) {
-  const owned = table(db => Number((db.prepare(`SELECT COUNT(*) AS n FROM asiko_storyboard_scene
-    WHERE id=? AND state='claimed' AND lease_token=? AND claim_expires>?`).get(id, leaseToken ?? '', Date.now()) as { n: number }).n) > 0);
-  if (!owned) return { error: 'lease_lost' as const };
+  const scene = table(db => db.prepare(`SELECT ${COLUMNS} FROM asiko_storyboard_scene
+    WHERE id=? AND state='claimed' AND lease_token=? AND claim_expires>?`).get(id, leaseToken ?? '', Date.now()) as Row | undefined);
+  if (!scene) return { error: 'lease_lost' as const };
+  const attempts = Number(scene.attempts ?? 0) + 1;
+  table(db => db.prepare('UPDATE asiko_storyboard_scene SET attempts=? WHERE id=?').run(attempts, id));
+  // Retry in Flow first (new variant = new background/pose/composition),
+  // bounded, before any fallback or owner decision is asked.
+  if (attempts < STORYBOARD_MAX_ATTEMPTS && regenerateStoryboardScene(id, Date.now(), false)) {
+    table(db => db.prepare('UPDATE asiko_storyboard_scene SET attempts=?, error=? WHERE id=?')
+      .run(attempts, `flow:${code.slice(0, 40)}`, id));
+    return { id, retry: true as const, attempts };
+  }
   return fallbackStoryboardScene(id, code);
 }
 
@@ -297,6 +314,12 @@ export async function runStoryboardQc(id: string, ask?: (request: {
 }) => Promise<string>) {
   const scene = table(db => db.prepare(`SELECT ${COLUMNS} FROM asiko_storyboard_scene WHERE id=?`).get(id) as Row | undefined);
   if (!scene || scene.state !== 'ready') return { qc: 'pending' as const };
+  if (scene.source === 'server-fallback') {
+    table(db => db.prepare(`UPDATE asiko_storyboard_scene SET qc='fix',
+      qc_reason=COALESCE(qc_reason, 'Fallback foto produk sama, bukan shot scene ini'), updated_at=? WHERE id=?`)
+      .run(Date.now(), id));
+    return { qc: 'fix' as const };
+  }
   const context = readDraftContext(String(scene.draft_id));
   const photo = context?.draft.product ? coverPhoto(context.draft.product.id) : undefined;
   const image = storyboardSceneImage(id);
@@ -337,7 +360,7 @@ export function approveStoryboardScene(id: string, now = Date.now()) {
 
 /** Owner asks for a new take of one scene: variant bumps (new background /
  * pose / composition), the still is redrawn in Flow and QC'd again. */
-export function regenerateStoryboardScene(id: string, now = Date.now()) {
+export function regenerateStoryboardScene(id: string, now = Date.now(), resetAttempts = true) {
   const scene = table(db => db.prepare(`SELECT ${COLUMNS} FROM asiko_storyboard_scene WHERE id=?`).get(id) as Row | undefined);
   if (!scene) return false;
   const context = readDraftContext(String(scene.draft_id));
@@ -353,6 +376,7 @@ export function regenerateStoryboardScene(id: string, now = Date.now()) {
   if (!plan) return false;
   return table(db => Number(db.prepare(`UPDATE asiko_storyboard_scene SET variant=?, prompt=?, hook=?,
       visual=?, state='queued', qc='pending', qc_reason=NULL, owner='pending', source=NULL,
-      error=NULL, image=NULL, mime=NULL, lease_token=NULL, claim_expires=NULL, updated_at=?
-    WHERE id=?`).run(variant, plan.prompt, plan.hook ?? null, plan.visual, now, id).changes) > 0);
+      error=NULL, image=NULL, mime=NULL, lease_token=NULL, claim_expires=NULL,
+      attempts=CASE WHEN ? THEN 0 ELSE attempts END, updated_at=?
+    WHERE id=?`).run(variant, plan.prompt, plan.hook ?? null, plan.visual, resetAttempts ? 1 : 0, now, id).changes) > 0);
 }

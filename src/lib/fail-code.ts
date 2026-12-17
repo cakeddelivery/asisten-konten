@@ -50,6 +50,13 @@ const failNames: Record<string, string> = {
   tiktok_slot_revoked: 'akun TikTok tujuan sudah dicabut; posting berhenti — aktifkan slot lain di Akun Terhubung',
   account_slot_revoked: 'akun slot sudah dicabut; hasilnya tidak diposting',
   delivery_direct_review: 'video sudah jadi tetapi postingnya berhenti untuk ditinjau',
+  claim_invalid_empty: 'jawaban antrean dari server tidak dikenali connector (versi connector/server belum selaras); perbarui connector mesin ini, antrean dicoba lagi otomatis',
+  higher_priority_machine_available: 'menunggu mesin prioritas (PC) mengambil pekerjaan; VPS fallback bila PC tidak siap',
+  storyboard_pending: 'menunggu storyboard scene selesai digambar di Flow',
+  storyboard_qc_fix: 'storyboard perlu perbaiki (QC scene belum lulus)',
+  storyboard_qc_unverified: 'storyboard belum terverifikasi QC',
+  storyboard_owner_pending: 'storyboard menunggu persetujuan pemilik',
+  storyboard_regenerate: 'scene storyboard menunggu regenerate',
 };
 // A failure as the owner reads it: known codes by name, a raw tool error (JSON from the pilot) unwrapped.
 export function failName(reason: string | null | undefined) {

@@ -21,7 +21,7 @@ import { createProductGrab } from "./product-grab.mjs";
 // Several Google accounts live in ONE Chrome window (the user signs in to each of them once); this module moves
 // the window from account to account, so a few windows can serve many accounts.
 import { authUserOf, closeGateTabs, closeOverlays, discoverAccounts, flowTabs, lastOpen, mergeScannedAccounts, openFirstProject, readActiveAccount, signInPending, switchAccount } from "./flow-accounts.mjs";
-import { connectorHome, chromePath, stopChrome } from "./platform.mjs";
+import { clearStaleSingletonLocks, connectorHome, chromePath, stopChrome } from "./platform.mjs";
 import { createResourceGuard, readResources, resourceGuardConfig } from "./resource-guard.mjs";
 import { maintenanceOnlyWhileHeld, nextGuardReopen, planIdleWindowClose } from "./guard-recovery.mjs";
 
@@ -110,6 +110,10 @@ async function open(profile, { manual = false } = {}) {
     const response=await fetch(`http://127.0.0.1:${profile.cdpPort}/json/version`,{signal:AbortSignal.timeout(700)});
     if(response.ok){ profile.status="OPEN"; profile.lastSeen=new Date().toISOString(); delete profile.guardClosed; delete profile.guardReopenFailedAt; save(); return false; }
   } catch { /* start it below */ }
+  // A dead Chrome can leave Singleton locks that block relaunch; clear
+  // only those three lock files (never profile/session data).
+  const staleLocks = clearStaleSingletonLocks(dir);
+  if (staleLocks.length) console.log(`Kunci Singleton basi profil ${profile.id} dibersihkan (${staleLocks.join(", ")}); profil/sesi utuh.`);
   profile.status="OPEN"; profile.lastSeen=new Date().toISOString(); save();
   // Google numbers the accounts of a window afresh in every browser session (/u/2/ was one account yesterday and
   // another one after a restart), so the remembered list is void once Chrome starts again: it is read again below.
@@ -1103,6 +1107,17 @@ const screen = createScreen({
   windows: () => profiles.filter(p => typeof p.cdpPort === "number" && p.status !== "DISCONNECTED").map(p => ({ id: p.id, port: p.cdpPort })),
   busy: () => isPosting() ? "post" : isRendering() ? "render" : null,
   commands: { scan: () => scanNow(), scan_cancel: () => scanCancel(),
+    // Dashboard "Buka Chrome/Flow": opens the first disconnected profile
+    // (vps-1 on the VPS) without terminal; session/profile untouched.
+    open_chrome: async () => {
+      const profile = profiles.find(item => item.id === "vps-1" && item.status === "DISCONNECTED")
+        ?? profiles.find(item => item.status === "DISCONNECTED")
+        ?? profiles[0];
+      if (!profile) throw Error("belum ada profil connector di mesin ini");
+      await open(profile, { manual: true });
+      rescan().catch(() => {}); checkTikTok().catch(() => {});
+      return profile.id;
+    },
     tiktok: async () => { if (loadHeld()) throw Error("Baca akun TikTok ditahan: " + heldReason()); return checkTikTok(true); } },
   // The owner is done: Flow's tab goes back in front, since Flow ignores clicks in a hidden tab.
   // The window is scanned again right away, so an account just signed in there is used (with its balance) at once.

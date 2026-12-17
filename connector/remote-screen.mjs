@@ -133,6 +133,14 @@ export function createScreen({ server, auth, machine, windows, busy, commands = 
     // Commands that move tabs or type are refused while a render or post works in the window.
     if (isBusy && input.type !== "scan" && input.type !== "scan_cancel" && input.type !== "tiktok") { note = "Sedang " + (isBusy === "post" ? "memposting" : "merender") + ": tunggu sampai selesai."; return; }
     if (input.type === "release") { releaseControl(); chosen = null; await onRelease().catch(() => {}); return; }
+    if (input.type === "open_chrome") {
+      const run = commands.open_chrome;
+      if (!run) { note = "Connector versi ini belum bisa membuka Chrome dari dashboard; perbarui connector."; return; }
+      note = "Membuka Chrome/Flow connector…";
+      Promise.resolve(run()).then(id => { note = "Chrome/Flow profil " + id + " dibuka; tunggu gambar layar muncul."; },
+        error => { note = "Chrome belum bisa dibuka: " + String(error?.message ?? error).slice(0, 120); });
+      return;
+    }
     heldUntil = Date.now() + HOLD_MS;
     if (input.type === "tab") {
       chosen = input.tabId;
@@ -170,7 +178,7 @@ export function createScreen({ server, auth, machine, windows, busy, commands = 
 
   async function frame() {
     const win = window0();
-    if (!win) return { image: "", width: 0, height: 0, tabs: [], tabId: null, note: "Belum ada jendela Chrome connector yang berjalan." };
+    if (!win) return { image: "", width: 0, height: 0, tabs: [], tabId: null, note: "Chrome connector mati/belum berjalan di mesin ini (profil DISCONNECTED). Tekan Buka Chrome/Flow — profil dan sesi tidak dihapus." };
     const { pages, tab } = await currentTab(win.port);
     if (!tab) return { image: "", width: 0, height: 0, tabs: [], tabId: null, note: "Jendela Chrome tidak punya tab." };
     const page = await attach(tab);

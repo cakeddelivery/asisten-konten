@@ -27,7 +27,7 @@ export type ScreenInput =
   | { type: 'tab'; tabId: string }
   | { type: 'open'; target: (typeof TARGETS)[number] }
   | { type: 'back' } | { type: 'reload' } | { type: 'close'; tabId: string }
-  | { type: 'scan' } | { type: 'scan_cancel' } | { type: 'tiktok' } | { type: 'release' };
+  | { type: 'scan' } | { type: 'scan_cancel' } | { type: 'tiktok' } | { type: 'release' } | { type: 'open_chrome' };
 
 export const KEYS = ['Enter', 'Backspace', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Delete'] as const;
 // Pages the dashboard may open in the connector window: only the ones this feature is for. The connector maps each
@@ -108,7 +108,7 @@ export function parseInput(value: unknown): ScreenInput | undefined {
     case 'tab': return tabId(v.tabId) ? { type: 'tab', tabId: v.tabId as string } : undefined;
     case 'close': return tabId(v.tabId) ? { type: 'close', tabId: v.tabId as string } : undefined;
     case 'open': return TARGETS.includes(v.target as (typeof TARGETS)[number]) ? { type: 'open', target: v.target as (typeof TARGETS)[number] } : undefined;
-    case 'back': case 'reload': case 'scan': case 'scan_cancel': case 'tiktok': case 'release': return { type: v.type };
+    case 'back': case 'reload': case 'scan': case 'scan_cancel': case 'tiktok': case 'release': case 'open_chrome': return { type: v.type };
     default: return undefined;
   }
 }

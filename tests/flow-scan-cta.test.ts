@@ -4,7 +4,7 @@ import { mergeScannedAccounts } from '../connector/flow-accounts.mjs';
 import { CTA_ROTATION, captionCta, ctaLineFor, ctaVariant, ctaVariantIndex, shortCtaLine } from '../connector/product-lexicon.mjs';
 import { buildScenes } from '../connector/flow-prompt.mjs';
 import { sanitizeConnectorReport, flowReadyOf } from '../src/lib/connector-jobs';
-import { flowAccountsOf, pcStateOf, profileFlowReady } from '../src/components/pc-status';
+import { chipLabelOf, flowAccountsOf, pcStateOf, profileFlowReady, queueLabel } from '../src/components/pc-status';
 
 test('scan merge keeps remembered balance read-time and records why rescan failed', () => {
   const previous = [{ account: 'a@example.com', credits: 120, creditsReadAt: '2026-12-17T01:00:00.000Z' }];
@@ -86,4 +86,37 @@ test('final spoken CTA uses the rotated variant, not always keranjang kuning', (
   });
   assert.ok(spoken.some(text => /komen|komentar/i.test(text)), 'comment CTA appears in rotation');
   assert.ok(spoken.every(text => /komen|komentar|keranjang kuning|checkout|simpan/i.test(text)), 'every video still ends with a CTA');
+});
+
+test('queued video waiting on storyboard: chip is not PC siap and label names the blocker', () => {
+  const ready = { id: 'pc-1', status: 'READY', account: 'a@example.com', credits: 500,
+    accounts: [{ account: 'a@example.com', credits: 500, creditsReadAt: new Date().toISOString(), scanState: 'ready' }] };
+  const status = { worker: { running: true, configured: true, renderer: true, busy: false, lastError: null },
+    profiles: [ready],
+    queue: [{ draftId: 'd1', scheduledAt: new Date(Date.now() + 3600_000).toISOString(), state: 'not_queued' as const,
+      reason: 'storyboard_qc_fix', detail: 'Scene Hook close-up produk perlu perbaiki (QC storyboard).' }] };
+  assert.equal(pcStateOf(status), 'queue');
+  assert.match(chipLabelOf(status), /storyboard\/QC/);
+  assert.match(queueLabel(status.queue[0], 'queue')?.text ?? '', /Menunggu storyboard\/QC scene/);
+  assert.equal(pcStateOf({ ...status, queue: [] }), 'ok', 'no held queue: PC siap is honest');
+});
+
+test('production check summary: autopilot, jobs, working machine, next schedule, waiting reason', async () => {
+  const { productionCheckSummary } = await import('../src/components/pc-status');
+  const summary = productionCheckSummary({
+    autopilot: { lastRun: 1000, created: 3, lastCreatedAt: 900, problems: {} },
+    scheduler: { lastRun: 2000, error: null },
+    machines: [{ machine: 'DESKTOP-1', profiles: 1, renderer: true, busy: true }],
+    queue: [
+      { draftId: 'a', scheduledAt: '2026-12-17T12:00:00.000Z', state: 'rendering', reason: null, title: 'A' },
+      { draftId: 'b', scheduledAt: '2026-12-17T13:00:00.000Z', state: 'not_queued', reason: 'storyboard_qc_fix', detail: 'Scene Hook perlu perbaiki', title: 'B' },
+      { draftId: 'c', scheduledAt: '2026-12-17T11:00:00.000Z', state: 'ready', reason: null, title: 'C' },
+      { draftId: 'd', scheduledAt: '2026-12-17T10:00:00.000Z', state: 'failed', reason: 'render_failed', title: 'D' },
+    ],
+  } as never);
+  assert.equal(summary.autopilotCreated, 3);
+  assert.deepEqual([summary.queued, summary.running, summary.done, summary.failed], [1, 1, 1, 1]);
+  assert.deepEqual(summary.workingMachines, ['DESKTOP-1']);
+  assert.equal(summary.nextTitle, 'C');
+  assert.match(summary.waiting ?? '', /storyboard\/QC/);
 });

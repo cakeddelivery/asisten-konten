@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -131,14 +131,27 @@ test('store: scenes queue, Flow finish + QC state, approve unlocks, regenerate r
   const detail = ready.find(s => s.key === 'detail')!;
   assert.equal(store.regenerateStoryboardScene(detail.id), true);
   assert.equal(store.storyboardGateForDraft(draftId).ok, false);
-  const reclaimed = store.claimStoryboardScene('VM-TEST');
-  assert.equal(reclaimed?.id, detail.id);
-  const failed = await store.failStoryboardScene(detail.id, 'flow_not_ready', reclaimed!.leaseToken);
-  assert.ok('fallback' in failed && failed.fallback);
-  const after = store.storyboardScenes(draftId).find(s => s.key === 'detail')!;
-  assert.equal(after.state, 'ready');
-  assert.equal(after.source, 'server-fallback');
-  assert.match(after.error ?? '', /flow:flow_not_ready/);
+  // Flow failure retries automatically (bounded, new variant) before any
+  // fallback or owner decision; only the 3rd failure falls back.
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const reclaimed = store.claimStoryboardScene('VM-TEST');
+    assert.equal(reclaimed?.id, detail.id);
+    const failed = await store.failStoryboardScene(detail.id, 'flow_not_ready', reclaimed!.leaseToken);
+    const scene = store.storyboardScenes(draftId).find(s => s.key === 'detail')!;
+    if (attempt < 3) {
+      assert.ok('retry' in failed && failed.retry, `attempt ${attempt} requeues in Flow`);
+      assert.equal(scene.state, 'queued');
+      assert.equal(scene.attempts, attempt);
+      assert.match(scene.error ?? '', /flow:flow_not_ready/);
+    } else {
+      assert.ok('fallback' in failed && failed.fallback);
+      assert.equal(scene.state, 'ready');
+      assert.equal(scene.source, 'server-fallback');
+      assert.equal(scene.qc, 'fix', 'same-photo fallback never claims QC pass for this shot');
+      assert.match(scene.qcReason ?? '', /bukan shot Detail produk/);
+      assert.match(scene.error ?? '', /flow:flow_not_ready/);
+    }
+  }
 });
 
 test('storyboard/QC adopt affiliate craft: varied shots, anti-glitch physics, safe thumbnail', () => {
@@ -155,4 +168,10 @@ test('storyboard/QC adopt affiliate craft: varied shots, anti-glitch physics, sa
   assert.match(qc, /spinning on its own, appearing\/disappearing, switching hands/);
   assert.match(qc, /black or blank still/);
   assert.match(qc, /top safe zone/);
+});
+
+test('storyboard Setujui + Regenerate scene stay one row without overflow', () => {
+  const css = readFileSync(new URL('../src/app/globals.css', import.meta.url), 'utf8');
+  assert.match(css, /\.storyboard-actions\{[^}]*flex-wrap:nowrap/);
+  assert.match(css, /\.storyboard-actions \.btn\{[^}]*flex:1 1 0;min-width:0;white-space:nowrap/);
 });
