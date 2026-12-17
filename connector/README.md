@@ -316,3 +316,23 @@ Catatan nama mesin: nama yang berubah oleh sanitasi (mis. `PC O'Brien`,
 `Café-PC`) kini memakai suffix hash nama mentahnya agar tidak bertabrakan
 dengan mesin lain yang sanitasinya sama. Slot yang terikat ke nama lama
 tanpa suffix perlu diikat ulang sekali sesudah connector diperbarui.
+
+## Prioritas mesin connector (opsional)
+
+Server web dapat mengutamakan satu mesin connector untuk claim render dan
+posting TikTok lewat env:
+
+```text
+ASIKO_CONNECTOR_MACHINE_PRIORITY=DESKTOP-TU2JAL8,VM-18-187-ubuntu
+```
+
+Urutan daftar adalah urutan prioritas. Mesin berprioritas lebih rendah hanya
+menunggu (`higher_priority_machine_available`) selama mesin yang lebih
+diutamakan melapor segar (≤90 detik), tidak sibuk/dikendalikan manual, tidak
+ditahan penjaga sumber daya, dan benar-benar siap untuk pekerjaan itu:
+render memerlukan renderer + akun Flow terdeteksi (dan, saat flag slot
+menyala, affinity akun/mesin/jendela yang sama), posting memerlukan username
+TikTok yang sama. Bila mesin utama mati, stale, sibuk, atau tidak siap,
+mesin berikutnya mengambil pekerjaan seperti biasa. Env tidak diset berarti
+perilaku lama (siapa claim duluan). Prioritas tidak memindahkan job yang
+sudah ter-claim; lease tetap berlaku.
