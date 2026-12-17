@@ -39,7 +39,7 @@ export type ScanProgress = { state: 'scanning' | 'done' | 'timeout' | 'cancelled
   done?: number; total?: number | null; currentAuthUser?: number | null; currentAccount?: string | null; reason?: string | null;
   results?: { authUser?: number; account?: string | null; state?: string; reason?: string | null }[] };
 export type FlowAccount = { authUser?: number; account?: string; credits?: number | null; creditsReadAt?: string | null; problem?: string; gate?: string; refresh?: string | null; refreshKind?: string | null; refreshAt?: string | null; scanState?: string | null; scanReason?: string | null; scannedAt?: string | null };
-export type PcState = 'wait' | 'off' | 'warn' | 'busy' | 'ok';
+export type PcState = 'wait' | 'off' | 'warn' | 'busy' | 'ok' | 'queue';
 
 export { failName };
 // Why a post through the connector's Chrome window (TikTok Studio) stopped.
@@ -156,6 +156,9 @@ export function pcStateOf(status: FlowStatus | undefined): PcState {
   if (status.resources?.held || status.machines?.some(item => item.resources?.held)) return 'warn';
   if (worker && (!worker.running || !worker.configured || !worker.renderer)) return 'warn';
   if (status.profiles && !status.profiles.some(item => profileFlowReady(item))) return 'warn';
+  // Videos waiting on storyboard/QC/credits/priority: the machine may be
+  // healthy, but "PC siap" would lie — it cannot take the next job yet.
+  if ((status.queue ?? []).some(item => queueWaitReason(item))) return 'queue';
   return 'ok';
 }
 /** Machines whose screen may be linked: screen present AND report fresh.
@@ -183,7 +186,24 @@ export function renderProvenanceText(item: QueueItem) {
   const state = briefStateOf({ briefVersion: render.briefVersion, release: render.release });
   return `Dirender ${when} · mesin ${render.machine ?? 'tidak tercatat'} · connector rilis ${render.release ?? 'tidak tercatat'}${render.hash ? ` · hash ${render.hash}` : ''} · brief ${render.briefVersion ?? 'tidak tercatat'} (${briefStateText(state)}).`;
 }
-const chipText: Record<PcState, string> = { wait: 'Memeriksa PC…', off: 'Connector mati', warn: 'Flow belum siap', busy: 'Merender video', ok: 'PC siap' };
+const chipText: Record<PcState, string> = { wait: 'Memeriksa PC…', off: 'Connector mati', warn: 'Flow belum siap', busy: 'Merender video', ok: 'PC siap', queue: 'Antrean tertahan' };
+/** Why a queued video cannot be taken by a ready machine yet, in plain words. */
+export function queueWaitReason(item: QueueItem): string | null {
+  const reason = item.reason ?? '';
+  if (reason.startsWith('storyboard_')) return 'menunggu storyboard/QC scene';
+  if (['insufficient_credits', 'no_profile'].includes(failCode(reason))) return 'menunggu saldo kredit Flow';
+  if (reason === 'higher_priority_machine_available') return 'menunggu mesin prioritas (PC)';
+  if (reason === 'active_flow_slot_on_other_machine' || reason.startsWith('active_flow_slot_')) return 'menunggu akun Flow aktif di mesinnya';
+  if (item.state === 'queued' && reason) return 'menunggu ' + failName(reason).toLowerCase();
+  return null;
+}
+export function chipLabelOf(status: FlowStatus | undefined): string {
+  const state = pcStateOf(status);
+  if (state !== 'queue') return chipText[state];
+  const waiting = (status?.queue ?? []).find(item => queueWaitReason(item));
+  const why = waiting ? queueWaitReason(waiting) : null;
+  return why ? 'Antrean ' + why : chipText.queue;
+}
 
 // A short label for one upcoming video: made, being made, waiting for the PC, or why it is not queued.
 // The soonest moment any Flow account refills, as "07:52 WIB" (today) or "besok 07:52 WIB", in the viewer's zone.
@@ -224,9 +244,13 @@ export function queueLabel(item: QueueItem | undefined, pc: PcState, refill = ''
   // Rendering may start RENDER_AHEAD_MS before the post (a week); a post further away simply waits its turn.
   const renderFrom = Date.parse(item.scheduledAt) - RENDER_AHEAD_MS;
   if (item.state === 'queued' && renderFrom > Date.now()) return { tone: 'ok', text: 'Dirender mulai ' + new Date(renderFrom).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) + ' WIB' };
-  if (item.state === 'queued') return pc === 'off' ? { tone: 'bad', text: 'Menunggu connector menyala' } : pc === 'warn' ? { tone: 'warn', text: 'Menunggu Flow siap' } : { tone: 'warn', text: 'Antre render' };
+  if ((item.reason ?? '').startsWith('storyboard_'))
+    return { tone: 'warn', text: 'Menunggu storyboard/QC scene' + (item.detail ? ': ' + item.detail : '') + ' — render belum jalan, kredit video belum dipakai' };
+  if (item.state === 'queued' && item.reason === 'higher_priority_machine_available')
+    return { tone: 'warn', text: 'Menunggu mesin prioritas (PC) mengambil render; VPS fallback bila PC tidak siap' };
+  if (item.state === 'queued') return pc === 'off' ? { tone: 'bad', text: 'Menunggu connector menyala' } : pc === 'warn' ? { tone: 'warn', text: 'Menunggu Flow siap' } : { tone: 'warn', text: 'Antre render' + (item.reason ? ': menunggu ' + failName(item.reason).toLowerCase() : '') };
   if (item.state === 'failed') return { tone: 'bad', text: 'Gagal: ' + failName(item.reason) + (item.retry ? ' · tekan “Coba lagi”' : '') };
-  return { tone: 'warn', text: 'Belum diproduksi: ' + (waitNames[item.reason ?? ''] ?? 'menunggu') };
+  return { tone: 'warn', text: 'Belum diproduksi: ' + (waitNames[item.reason ?? ''] ?? queueWaitReason(item) ?? 'menunggu') };
 }
 
 // "Nyalakan connector" starts the connector on THIS Windows PC (an asiko-connector:// link set up by the installer).
@@ -286,17 +310,18 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
   const worker = status?.worker;
   const heading = state === 'off' ? 'Connector belum menyala'
     : state === 'warn' ? (worker && !worker.configured ? 'Connector belum tersambung ke Asiko' : worker && !worker.renderer ? 'Renderer Flow belum diatur' : 'Google Flow belum siap')
-    : state === 'busy' ? (worker?.posting ? 'Connector sedang memposting ke TikTok' : 'Connector sedang membuat video') : state === 'ok' ? 'PC dan Google Flow siap' : 'Memeriksa PC…';
+    : state === 'busy' ? (worker?.posting ? 'Connector sedang memposting ke TikTok' : 'Connector sedang membuat video') : state === 'queue' ? chipLabelOf(status) : state === 'ok' ? 'PC dan Google Flow siap' : 'Memeriksa PC…';
   const text = state === 'off' ? 'Video hanya dibuat dan diposting selama Asiko Connector menyala (di PC Windows atau VPS).'
     : state === 'warn' ? (worker && !worker.configured ? 'Pasang ulang connector di PC ini agar tersambung ke akun Asiko Anda.' : 'Tekan “Lihat layar”, login Google di jendela Flow, lalu buka satu proyek Flow.')
     : state === 'busy' ? (worker?.posting ? 'Video diunggah lewat TikTok Studio di jendela Chrome connector. Jangan klik apa pun di jendela itu sampai selesai.' : 'Biarkan PC menyala dan jangan klik apa pun di jendela Flow sampai selesai.')
+    : state === 'queue' ? 'Mesin sehat, tetapi video berikutnya belum bisa diambil: ' + ((status?.queue ?? []).find(item => queueWaitReason(item))?.detail ?? queueWaitReason((status?.queue ?? []).find(item => queueWaitReason(item))!) ?? 'menunggu giliran') + '.'
     : 'Video terjadwal dibuat otomatis begitu masuk antrean, lalu diposting pada jamnya.';
   const start = () => { setStarted(true); onStart(); };
 
   return <div className="account-menu pc-menu" ref={box}>
     <button type="button" className="status-chip" data-state={state} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(value => !value)}
-      aria-label={`Status connector: ${worker?.posting ? 'Memposting ke TikTok' : chipText[state]}${heldCount ? `, ${heldCount} video menunggu persetujuan` : ''}. Ketuk untuk detail`}
-      title={worker?.posting ? 'Memposting ke TikTok' : chipText[state]}><i/><span>{worker?.posting ? 'Memposting ke TikTok' : chipText[state]}</span>
+      aria-label={`Status connector: ${worker?.posting ? 'Memposting ke TikTok' : chipLabelOf(status)}${heldCount ? `, ${heldCount} video menunggu persetujuan` : ''}. Ketuk untuk detail`}
+      title={worker?.posting ? 'Memposting ke TikTok' : chipLabelOf(status)}><i/><span>{worker?.posting ? 'Memposting ke TikTok' : chipLabelOf(status)}</span>
       {heldCount > 0 && <b className="chip-badge" title={heldCount + ' video menunggu persetujuan'}>{heldCount}</b>}</button>
     {open && <div className="account-pop pc-pop" role="dialog" aria-label="Status PC dan connector">
       <button type="button" className="account-close" aria-label="Tutup" onClick={() => setOpen(false)}><X size={18}/></button>
@@ -321,7 +346,7 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
       </>}
 
       {(status?.machines?.length ?? 0) > 0 && <div className="pc-pop-list"><b>Mesin connector</b>{status?.connectorBundle && <p><span>Bundle server</span><small>rilis {status.connectorBundle.release ?? 'tidak tercatat'}{status.connectorBundle.hash ? ` · hash ${status.connectorBundle.hash}` : ''} · brief {status.connectorBundle.briefVersion}</small></p>}
-        {status!.machines!.map(item => <p key={item.machine}><span>{item.machine} {item.screen && item.fresh && <RescanButton machine={item.machine} busy={item.busy} progress={item.scanProgress}/>}</span><small data-tone={item.renderer && item.flowReady ? (item.busy ? 'busy' : 'ok') : 'bad'}>{item.resources?.held ? 'pekerjaan baru ditahan: ' + (item.resources.reason ?? 'sumber daya mesin menipis') : item.busy ? 'merender' : item.renderer && item.flowReady ? 'siap merender (saldo akun aktif terbaca)' : item.renderer && item.profiles ? 'belum siap: saldo akun aktif belum terbaca / Flow belum siap' : 'belum bisa merender'} · {item.profiles} jendela Flow · {machineFreshnessText(item)} · {machineVersionText(item)}</small></p>)}
+        {status!.machines!.map(item => <p key={item.machine}><span>{item.machine} {item.screen && item.fresh && <RescanButton machine={item.machine} busy={item.busy} progress={item.scanProgress}/>}</span><small data-tone={item.renderer && item.flowReady ? (item.busy ? 'busy' : 'ok') : 'bad'}>{item.resources?.held ? 'pekerjaan baru ditahan: ' + (item.resources.reason ?? 'sumber daya mesin menipis') : item.busy ? 'sedang bekerja (render/storyboard/posting)' : item.renderer && item.flowReady ? 'siap merender (saldo akun aktif terbaca)' : item.renderer && item.profiles ? 'belum siap: saldo akun aktif belum terbaca / Flow belum siap' : 'belum bisa merender'} · {item.profiles} jendela Flow · {machineFreshnessText(item)} · {machineVersionText(item)}</small></p>)}
       </div>}
       {/* The connector's Chrome window, live: a render's progress, and signing in to another Flow account there. */}
       {screenLinkMachines(status).length > 0 && <div className="pc-pop-screens">

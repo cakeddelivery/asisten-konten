@@ -8,20 +8,21 @@ type Scene = {
   id: string; key: string; part: string; visual: string; line: string; hook?: string | null;
   state: string; qc: string; qcReason?: string | null; owner: string;
   source?: string | null; machine?: string | null; release?: number | null; briefVersion?: string | null;
-  error?: string | null; image?: string;
+  error?: string | null; attempts?: number; image?: string;
 };
 type StoryboardData = {
   duration: number; rows: StoryboardRow[]; applies?: boolean; mode?: string;
   gate?: { ok: boolean; code?: string; detail?: string }; scenes?: Scene[];
 };
 
-const qcLabel = (scene: Scene) => scene.state !== 'ready' ? 'Menunggu gambar Flow…'
+const qcLabel = (scene: Scene) => scene.state !== 'ready'
+  ? `Menunggu gambar Flow${scene.attempts ? ` · percobaan otomatis ${scene.attempts + 1} dari 3` : ''}${scene.error ? ` · gagal sebelumnya: ${scene.error.replace(/^flow:/, '')}` : ''}…`
   : scene.qc === 'pass' ? 'QC lulus'
   : scene.qc === 'fix' ? `Perlu perbaiki: ${scene.qcReason ?? 'produk beda dengan foto'}`
   : `Belum terverifikasi: ${scene.qcReason ?? 'QC belum jalan'}`;
 const sourceLabel = (scene: Scene) => scene.source === 'flow'
   ? `Dibuat di Flow${scene.machine ? ` · ${scene.machine}` : ''}${scene.release ? ` · rilis ${scene.release}` : ''}${scene.briefVersion ? ` · brief ${scene.briefVersion}` : ''}`
-  : scene.source === 'server-fallback' ? 'Fallback komposit server dari foto produk asli (Flow gagal)'
+  : scene.source === 'server-fallback' ? `Fallback komposit foto produk yang sama untuk semua scene — bukan shot ini. Flow gagal${scene.error ? ': ' + scene.error.replace(/^flow:/, '') : ''}${scene.attempts ? ` sesudah ${scene.attempts} percobaan` : ''}. Regenerate scene untuk gambar Flow yang berbeda.`
   : 'Belum digambar';
 
 // The storyboard of a saved draft: script rows plus one still image per scene

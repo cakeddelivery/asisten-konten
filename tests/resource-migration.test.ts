@@ -74,15 +74,17 @@ test('chooseScreenMachine: named stale/unknown machine never opens, no silent fa
   assert.equal(chooseScreenMachine([fresh], 'VM-9').machine, '', 'unknown machine never falls back');
 });
 
-test('chooseScreenMachine: unnamed opens only a single eligible machine', () => {
+test('chooseScreenMachine: unnamed opens working machine, else VPS, never empty picker', () => {
   const a = { machine: 'VM-1', busy: false, screen: true, fresh: true, reportedAt: Date.now() };
   const b = { machine: 'DESKTOP-1', busy: true, screen: true, fresh: true, reportedAt: Date.now() };
   const stale = { machine: 'VM-2', busy: false, screen: true, fresh: false };
   assert.deepEqual(chooseScreenMachine([a, stale]), { machine: 'VM-1', warning: '' },
     'exactly one eligible machine opens');
-  const several = chooseScreenMachine([a, b]);
-  assert.equal(several.machine, '', 'several eligible: user picks, not silently the first');
-  assert.match(several.warning, /Pilih mesin/);
+  assert.equal(chooseScreenMachine([a, b]).machine, 'DESKTOP-1', 'working machine is the default');
+  assert.equal(chooseScreenMachine([b, a]).machine, 'DESKTOP-1');
+  const idle = { ...b, busy: false };
+  assert.equal(chooseScreenMachine([idle, a]).machine, 'VM-1', 'none working: VPS default');
+  assert.equal(chooseScreenMachine([idle]).machine, 'DESKTOP-1', 'only PC fresh: PC opens, picker not empty');
   assert.equal(chooseScreenMachine([stale]).machine, '');
   assert.deepEqual(chooseScreenMachine([]), { machine: '', warning: '' });
   assert.equal(machineFreshnessLabel(a), 'laporan segar');
