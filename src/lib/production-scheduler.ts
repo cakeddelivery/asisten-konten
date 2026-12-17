@@ -198,7 +198,7 @@ function postStates(draftIds: string[]) {
 // `profileId`: the business profile the video belongs to; the dashboard only shows the open profile's videos.
 // `suggest`: for a finished video that missed its time, the next free posting times of its profile (Asiko's advice
 // for "Jadwalkan ulang").
-export type QueueItem = { draftId: string; scheduledAt: string; state: QueueState; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; suggest?: string[] };
+export type QueueItem = { draftId: string; scheduledAt: string; state: QueueState; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; accountRef?: string; suggest?: string[] };
 // The next `count` free posting times of a profile after `now` (times already taken by other videos are skipped).
 export function suggestSlots(now: number, times: string[], taken: string[], count = 3) {
   const out: string[] = [];
@@ -243,9 +243,9 @@ export function productionQueue(now = Date.now(), profile?: string): QueueItem[]
       const own = jobs.filter(job => job.draftId === draft.id);
       const live = own.find(job => job.state !== 'failed');
       const business = profilesOf(data as never).find(item => item.id === (draft.profileId ?? 'main'));
-      const accountId = draftTikTokAccountId(data as never, draft) ?? business?.tiktokAccountId;
+      const accountId = draft.tiktokAccountId ?? draftTikTokAccountId(data as never, draft) ?? business?.tiktokAccountId;
       const base = { draftId: draft.id, scheduledAt: draft.scheduledAt!, title: draft.brief.title, profileId: draft.profileId ?? 'main',
-        profileName: business?.name, account: accountId && isBrowserAccount(accountId) ? '@' + browserUsername(accountId) : undefined };
+        profileName: business?.name, account: accountId && isBrowserAccount(accountId) ? '@' + browserUsername(accountId) : undefined, accountRef: accountId };
       const post = posts.get(draft.id);
       if (live?.state === 'done' && post) {
         if (post.state === 'PUBLISH_COMPLETE') return { ...base, state: 'posted', reason: null } as QueueItem;
