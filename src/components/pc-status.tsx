@@ -295,6 +295,7 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
 
   return <div className="account-menu pc-menu" ref={box}>
     <button type="button" className="status-chip" data-state={state} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(value => !value)}
+      aria-label={`Status connector: ${worker?.posting ? 'Memposting ke TikTok' : chipText[state]}${heldCount ? `, ${heldCount} video menunggu persetujuan` : ''}. Ketuk untuk detail`}
       title={worker?.posting ? 'Memposting ke TikTok' : chipText[state]}><i/><span>{worker?.posting ? 'Memposting ke TikTok' : chipText[state]}</span>
       {heldCount > 0 && <b className="chip-badge" title={heldCount + ' video menunggu persetujuan'}>{heldCount}</b>}</button>
     {open && <div className="account-pop pc-pop" role="dialog" aria-label="Status PC dan connector">

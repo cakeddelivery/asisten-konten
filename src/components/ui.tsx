@@ -1,5 +1,5 @@
 'use client';
-import {ArrowUpRight, Sparkles, X, Check, Play, ChevronRight} from 'lucide-react';
+import {ArrowUpRight, Sparkles, X, Check, Play, ChevronRight, ChevronDown} from 'lucide-react';
 import {useEffect, useRef} from 'react';
 export { Logo, Monogram, ThemeToggle } from './brand';
 export function Arrow({size=18}:{size?:number}) {return <ArrowUpRight size={size}/>}
@@ -12,3 +12,7 @@ export function Modal({title,children,onClose,wide=false}:{title:string;children
 export function CheckItem({children}:{children:React.ReactNode}) {return <li className="check-item"><Check size={16}/>{children}</li>}
 export function Empty({icon:Icon=Sparkles,title,description,action}:{icon?:typeof Sparkles;title:string;description:string;action?:React.ReactNode}){return <div className="empty"><span className="empty-icon"><Icon size={28}/></span><h3>{title}</h3><p>{description}</p>{action}</div>}
 export {Play, ChevronRight};
+
+export function HelpDetails({title='Penjelasan',children,defaultOpen=false}:{title?:string;children:React.ReactNode;defaultOpen?:boolean}){
+ return <details className="help-details" open={defaultOpen||undefined}><summary><span>{title}</span><ChevronDown size={16}/></summary><div className="help-details-body"><div>{children}</div></div></details>
+}

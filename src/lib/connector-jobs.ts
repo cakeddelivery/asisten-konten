@@ -685,21 +685,29 @@ export function createConnectorJob(draftId: string, duration: number, resolution
 
 export function ensureConnectorJob(draftId: string, duration: number, resolution: string, profileIds: string[]) {
   return dbWork(db => {
-    const existing = db.prepare("SELECT id FROM connector_job WHERE draft_id=? AND state IN ('queued','claimed','running','waiting','done') LIMIT 1").get(draftId) as {id:string}|undefined;
-    if (existing) return getConnectorJob(existing.id);
-    const job = {id:randomUUID(),draftId,duration,resolution,profileIds};
-    db.prepare(`INSERT INTO connector_job(id,draft_id,duration,resolution,profile_ids,state,created_at) VALUES(?,?,?,?,?,'queued',?)`).run(job.id,draftId,duration,resolution,JSON.stringify(profileIds),Date.now());
-    return job;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const existing = db.prepare("SELECT id FROM connector_job WHERE draft_id=? AND state IN ('queued','claimed','running','waiting','done') ORDER BY created_at LIMIT 1").get(draftId) as {id:string}|undefined;
+      if (existing) { db.exec('COMMIT'); return getConnectorJob(existing.id); }
+      const job = {id:randomUUID(),draftId,duration,resolution,profileIds};
+      db.prepare(`INSERT INTO connector_job(id,draft_id,duration,resolution,profile_ids,state,created_at) VALUES(?,?,?,?,?,'queued',?)`).run(job.id,draftId,duration,resolution,JSON.stringify(profileIds),Date.now());
+      db.exec('COMMIT');
+      return job;
+    } catch (error) { try { db.exec('ROLLBACK'); } catch { /* closed */ } throw error; }
   });
 }
 
 export function ensureScheduledConnectorJob(draftId:string,duration:number,resolution:string,profileIds:string[],dueAt:number){
   return dbWork(db=>{
-    const existing=db.prepare("SELECT id FROM connector_job WHERE draft_id=? AND state IN ('queued','claimed','running','waiting','done') LIMIT 1").get(draftId) as {id:string}|undefined;
-    if(existing){db.prepare('UPDATE connector_job SET due_at=? WHERE id=? AND state=\'queued\'').run(dueAt,existing.id);return getConnectorJob(existing.id)}
-    const job={id:randomUUID(),draftId,duration,resolution,profileIds};
-    db.prepare(`INSERT INTO connector_job(id,draft_id,duration,resolution,profile_ids,state,created_at,due_at) VALUES(?,?,?,?,?,'queued',?,?)`).run(job.id,draftId,duration,resolution,JSON.stringify(profileIds),Date.now(),dueAt);
-    return {...job,dueAt};
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const existing=db.prepare("SELECT id FROM connector_job WHERE draft_id=? AND state IN ('queued','claimed','running','waiting','done') ORDER BY created_at LIMIT 1").get(draftId) as {id:string}|undefined;
+      if(existing){db.prepare('UPDATE connector_job SET due_at=? WHERE id=? AND state=\'queued\'').run(dueAt,existing.id);db.exec('COMMIT');return getConnectorJob(existing.id)}
+      const job={id:randomUUID(),draftId,duration,resolution,profileIds};
+      db.prepare(`INSERT INTO connector_job(id,draft_id,duration,resolution,profile_ids,state,created_at,due_at) VALUES(?,?,?,?,?,'queued',?,?)`).run(job.id,draftId,duration,resolution,JSON.stringify(profileIds),Date.now(),dueAt);
+      db.exec('COMMIT');
+      return {...job,dueAt};
+    } catch (error) { try { db.exec('ROLLBACK'); } catch { /* closed */ } throw error; }
   });
 }
 

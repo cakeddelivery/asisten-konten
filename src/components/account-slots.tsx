@@ -7,6 +7,7 @@ import {
   revokeLimitText, slotCreditView, slotScreenHref, slotScreenLabel,
   slotStatusLabel, slotStatusTone, type SlotLimitView, type SlotUiStatus,
 } from '@/lib/account-slot-ui';
+import { HelpDetails } from './ui';
 
 // Akun Terhubung: user-controlled account slots over sessions that stay inside
 // the connector Chrome profile. This page only talks to /api/account-slots; it
@@ -283,7 +284,8 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
     <div className="section-title-row">
       <div>
         <h2 id="account-slots-heading">Akun Terhubung</h2>
-        <p className="compact-help">
+        <p className="compact-help">Slot aktif menentukan akun render/posting tiap profil. Sesi login tetap di Chrome connector; Asiko tidak menyimpan cookie/sesi.</p>
+        <HelpDetails title="Cara kerja & keamanan slot"><p className="compact-help">
           Slot Flow aktif mengendalikan antrean render; akun cadangan hanya di mesin yang sama
           bila saldo akun aktif terbukti tidak cukup. Slot TikTok aktif adalah akun posting
           profil bisnisnya (dan akun global bila profil itu sedang terbuka): draft baru dan
@@ -294,7 +296,7 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
           dihitung terposting — proses yang terlanjur jalan di Chrome connector mungkin selesai
           di sana, jadi periksa akunnya. Sesi login tetap di profil
           Chrome connector; Asiko tidak meminta cookie/sesi dan tidak menyimpannya sebagai field — yang disimpan nama slot, akun terdeteksi, status, dan saldo terakhir terbaca. Laporan connector hanya diterima lewat daftar field/kode/templat yang dikenal dan teks bebas lain disaring sebelum disimpan; pemegang token connector yang jahat tetap bisa menyamarkan teks ke field identifier/teks yang sah, jadi jaga token connector seperti kata sandi.
-        </p>
+        </p></HelpDetails>
       </div>
       <button type="button" className="btn btn-outline btn-small" disabled={loading || !!busy} onClick={() => void load()}>
         <RefreshCw size={15}/> Muat ulang
@@ -306,13 +308,13 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
       Produksi lewat VPS bisa jalan saat PC Anda mati, tetapi jumlah jendela Chrome yang aktif bersamaan
       bergantung kapasitas RAM VPS.
     </p>
-    {view.emergency && <p className="compact-help" role="status">
+    {view.emergency && <p className="work-notice" role="status"><span className="pill pill-warn">Perlu dicek</span> 
       Fitur slot akun sedang mati (flag off), tetapi slot yang pernah dibuat tetap mengendalikan
       tujuan posting secara aman: posting tidak dialihkan diam-diam ke akun lama. Di halaman ini
       Anda tetap bisa mencabut/menonaktifkan slot dan memilih kembali akun lama secara eksplisit;
       membuat, menghubungkan, atau mengaktifkan slot menunggu flag dinyalakan.
     </p>}
-    {(view.tiktokTargetHeld ?? []).map(held => <p key={held.profileId} className="compact-help" role="status">
+    {(view.tiktokTargetHeld ?? []).map(held => <p key={held.profileId} className="work-notice" role="status"><span className="pill pill-warn">Posting berhenti</span> 
       Posting TikTok profil {profileName(held.profileId)} berhenti: {held.code === 'tiktok_slot_revoked'
         ? 'akun tujuannya sudah dicabut'
         : 'belum ada slot TikTok aktif yang terhubung'} — dan tidak dialihkan ke akun lama.
@@ -401,26 +403,7 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
                             : 'Langkah berikutnya: minta admin membuka Layar connector untuk menghubungkan akun ini.'}
                         </span>}
                 </div>
-                <details className="account-slot-detail" open={slot.active || undefined}>
-                  <summary>Detail slot</summary>
-                  <p className="compact-help">
-                    {machineName ? `Mesin ${machineName}. ` : 'Mesin connector belum diketahui. '}
-                    {slot.note ?? ''}
-                  </p>
-                  {fallbackControlVisible(slot) && canControl && <label className="account-slot-fallback">
-                    <input type="checkbox" checked={slot.allowFallback === true} disabled={!!busy}
-                      onChange={event => void patch(slot, { allowFallback: event.target.checked },
-                        event.target.checked
-                          ? 'Akun Flow lain di mesin yang sama boleh dipakai hanya bila saldo terbaca akun aktif tidak cukup. Akun cadangan di mesin lain tidak dipakai. Akun yang dipakai akan dicatat.'
-                          : 'Hanya akun Flow aktif yang boleh dipakai.')}/>
-                    <span>
-                      {fallbackPromiseText}
-                      <small>{fallbackLimitText}</small>
-                    </span>
-                  </label>}
-                  {slot.platform === 'flow' && !slot.active && slot.allowFallback === true &&
-                    <p className="compact-help">Akun cadangan diizinkan untuk slot ini; berlaku bila slot ini diaktifkan dan saldonya tidak cukup.</p>}
-                  {slot.overPlanLimit && <p className="compact-help" role="status">
+                  {slot.overPlanLimit && <p className="work-notice" role="status"><span className="pill pill-warn">Melebihi batas paket</span> 
                     Slot {platformLabel[slot.platform]} melebihi batas paket sekarang.
                     {slot.planRetained === true ? ' Slot ini dipertahankan dalam batas paket.' : ' Slot ini belum dipertahankan; aktifkan untuk memilih slot yang dipertahankan.'}
                   </p>}
@@ -445,6 +428,25 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
                     </select>
                     <small>Login dilakukan di Layar connector. Asiko tidak meminta cookie/sesi dan tidak menyimpannya sebagai field; yang disimpan akun terdeteksi, dan laporan connector disaring lewat daftar field/kode/templat yang dikenal sebelum disimpan (token connector tetap harus dijaga seperti kata sandi). Akun bermasalah, diistirahatkan, saldo habis, atau tanpa izin posting yang jelas tidak ditawarkan. Slot yang baru dihubungkan menjadi aktif bila belum ada slot aktif di profil ini.</small>
                   </label>}
+                <details className="account-slot-detail" open={slot.active || undefined}>
+                  <summary>Detail slot</summary>
+                  <p className="compact-help">
+                    {machineName ? `Mesin ${machineName}. ` : 'Mesin connector belum diketahui. '}
+                    {slot.note ?? ''}
+                  </p>
+                  {fallbackControlVisible(slot) && canControl && <label className="account-slot-fallback">
+                    <input type="checkbox" checked={slot.allowFallback === true} disabled={!!busy}
+                      onChange={event => void patch(slot, { allowFallback: event.target.checked },
+                        event.target.checked
+                          ? 'Akun Flow lain di mesin yang sama boleh dipakai hanya bila saldo terbaca akun aktif tidak cukup. Akun cadangan di mesin lain tidak dipakai. Akun yang dipakai akan dicatat.'
+                          : 'Hanya akun Flow aktif yang boleh dipakai.')}/>
+                    <span>
+                      {fallbackPromiseText}
+                      <small>{fallbackLimitText}</small>
+                    </span>
+                  </label>}
+                  {slot.platform === 'flow' && !slot.active && slot.allowFallback === true &&
+                    <p className="compact-help">Akun cadangan diizinkan untuk slot ini; berlaku bila slot ini diaktifkan dan saldonya tidak cukup.</p>}
                   <div className="account-slot-actions">
                     {slot.platform === 'tiktok' && slot.active && <button type="button" className="btn btn-ghost btn-small" disabled={!!busy}
                       onClick={() => deactivate(slot, true)}>Nonaktifkan &amp; kembali ke akun lama</button>}

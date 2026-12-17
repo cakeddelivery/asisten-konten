@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import type { WorkspaceData } from '@/lib/workspace-data';
+import { HelpDetails } from './ui';
 import { cleanTimes, defaultFlowDuration, durationLabel, flowClipDurations, type FlowDuration, flowCreditEstimate, flowMaxClips, recommendedTimes, type FlowResolution } from '@/lib/domain';
 
 type Accounts = NonNullable<WorkspaceData['flowAccounts']>;
@@ -122,7 +123,7 @@ export function TikTokProductionProfile({accountId,current,save,shopCreators=[],
     <fieldset className="full subtitle-option"><legend>Subtitle</legend>
       <label className="check-field"><input type="checkbox" checked={subtitles} onChange={e=>setSubtitles(e.target.checked)}/> Tampilkan subtitle di video</label>
       <div className="subtitle-sample" aria-hidden="true"><span className="subtitle-sample-text">Cek keranjang</span><span className="subtitle-sample-caption">@akun · caption TikTok…</span><span className="subtitle-sample-icons"/></div>
-      <p className="compact-help">Ucapan di video muncul sebagai teks putih berhuruf Poppins, potongan pendek (paling banyak 3 kata) mengikuti suara. Letaknya di atas area caption, nama akun, dan keranjang kuning TikTok, dan tidak terhalang tombol di sisi kanan. Berlaku untuk video yang selesai dirender setelah disimpan. Teks mengikuti naskah; kalau Flow mengucapkan kata sedikit berbeda, subtitle bisa beda sedikit. Review kuliner selalu memakai subtitle.</p>
+      <HelpDetails title="Penjelasan subtitle">      <p className="compact-help">Ucapan di video muncul sebagai teks putih berhuruf Poppins, potongan pendek (paling banyak 3 kata) mengikuti suara. Letaknya di atas area caption, nama akun, dan keranjang kuning TikTok, dan tidak terhalang tombol di sisi kanan. Berlaku untuk video yang selesai dirender setelah disimpan. Teks mengikuti naskah; kalau Flow mengucapkan kata sedikit berbeda, subtitle bisa beda sedikit. Review kuliner selalu memakai subtitle.</p></HelpDetails>
     </fieldset>
     <fieldset className="full"><legend>Naskah video</legend>
       <label>Sapaan ke penonton<select value={greeting} onChange={e=>setGreeting(e.target.value)}>
@@ -130,20 +131,20 @@ export function TikTokProductionProfile({accountId,current,save,shopCreators=[],
         {['Kak','Bun','Sis','Guys','Bestie','Bang','Gan'].map(word=><option key={word} value={word}>{word}</option>)}
         <option value="none">Tanpa sapaan</option>
       </select></label>
-      <p className="compact-help">Dipakai di ajakan penutup, misalnya “Cek keranjang kuning, Bun!”. Otomatis: produk ibu & anak atau busana muslimah memakai “Bun”/“Kak”, produk anak muda “Guys”, produk pria “Bang”, lainnya “Kak”.</p>
+      <HelpDetails title="Penjelasan sapaan">      <p className="compact-help">Dipakai di ajakan penutup, misalnya “Cek keranjang kuning, Bun!”. Otomatis: produk ibu & anak atau busana muslimah memakai “Bun”/“Kak”, produk anak muda “Guys”, produk pria “Bang”, lainnya “Kak”.</p></HelpDetails>
       <label className="check-field"><input type="checkbox" checked={commentAsk} onChange={e=>setCommentAsk(e.target.checked)}/> Ajak penonton berkomentar (video 15 detik ke atas)</label>
       <label>Storyboard sebelum render<select value={storyboardMode} onChange={e=>setStoryboardMode(e.target.value as 'auto'|'owner'|'off')}>
         <option value="auto">Otomatis — gambar scene + thumbnail di Flow, QC lulus langsung render</option>
         <option value="owner">Setujui dulu — render terkunci sampai kamu setujui tiap scene</option>
         <option value="off">Mati — render langsung tanpa storyboard</option>
       </select></label>
-      <p className="compact-help">Gambar tiap scene (Hook Close-Up, Model Ngomong, Try On, Detail, CTA) dan thumbnail dibuat di Flow dari foto produk asli, lalu di-QC kemiripan/dimensinya sebelum kredit video Flow dipakai.</p>
+      <HelpDetails title="Penjelasan storyboard, komentar & fakta produk">      <p className="compact-help">Gambar tiap scene (Hook Close-Up, Model Ngomong, Try On, Detail, CTA) dan thumbnail dibuat di Flow dari foto produk asli, lalu di-QC kemiripan/dimensinya sebelum kredit video Flow dipakai.</p>
       <p className="compact-help">Penutup ditambah pertanyaan, misalnya “Komen warna favoritmu!”. Video 8–10 detik tidak cukup waktunya untuk kalimat ini; caption buatan autopilot dan Gemini sudah berisi ajakan komentar. Asiko tidak membalas komentar; balas sendiri dari aplikasi TikTok.</p>
-      <p className="compact-help">Setiap video juga menyebut fakta produk dari deskripsi di menu Produk (bahan, ukuran, jumlah warna, busui/wudhu friendly, BPOM, halal) dan menampilkan close-up produk. Makin lengkap deskripsinya, makin berisi videonya. Storyboard tiap video bisa dilihat di jendela draft.</p>
+      <p className="compact-help">Setiap video juga menyebut fakta produk dari deskripsi di menu Produk (bahan, ukuran, jumlah warna, busui/wudhu friendly, BPOM, halal) dan menampilkan close-up produk. Makin lengkap deskripsinya, makin berisi videonya. Storyboard tiap video bisa dilihat di jendela draft.</p></HelpDetails>
     </fieldset>
     <fieldset className="full autopilot"><legend>Autopilot</legend>
       <label className="check-field"><input type="checkbox" checked={autopilot} disabled={!enabled} onChange={e=>setAutopilot(e.target.checked)}/> Buat konten sendiri setiap hari</label>
-      <p className="compact-help">Asiko menulis konten untuk setiap jam posting di bawah, hari ini (yang masih lebih dari 3 jam lagi) dan besok: produk bergiliran dari menu Produk profil ini, caption dan naskah tanpa harga, ada ajakan komentar, dan hashtag yang berganti setiap video. Konten muncul di Jadwal dan bisa diubah atau dihapus sebelum dirender.</p>
+      <HelpDetails title="Cara Autopilot bekerja">      <p className="compact-help">Asiko menulis konten untuk setiap jam posting di bawah, hari ini (yang masih lebih dari 3 jam lagi) dan besok: produk bergiliran dari menu Produk profil ini, caption dan naskah tanpa harga, ada ajakan komentar, dan hashtag yang berganti setiap video. Konten muncul di Jadwal dan bisa diubah atau dihapus sebelum dirender.</p></HelpDetails>
     </fieldset>
     <fieldset className="full post-times"><legend>Jam posting (WIB)</legend>
       <div>{times.map((time,index)=><input key={index} type="time" step={300} value={time} aria-label={'Jam posting '+(index+1)} onChange={e=>setTimes(list=>list.map((item,at)=>at===index?e.target.value:item))}/>)}</div>
@@ -152,8 +153,8 @@ export function TikTokProductionProfile({accountId,current,save,shopCreators=[],
     {browser?<fieldset className="full shop-anchor"><legend>Posting lewat Chrome (TikTok Studio)</legend>
       <label>Siapa yang bisa menonton<select value={privacy} onChange={e=>setPrivacy(e.target.value as 'public'|'friends'|'private')}><option value="public">Semua orang</option><option value="friends">Teman</option><option value="private">Hanya saya</option></select></label>
       <label className="check-field"><input type="checkbox" checked={shopAnchor} onChange={e=>setShopAnchor(e.target.checked)}/> Tambahkan produk (keranjang kuning)</label>
-      <p className="compact-help"><b>Jadwal di TikTok:</b> begitu video selesai dirender, connector langsung mengunggahnya ke TikTok Studio dan menjadwalkannya di sana untuk jam posting Asiko (menit dibulatkan ke kelipatan 5, aturan TikTok). Pantau dan ubah di aplikasi TikTok Studio › Postingan › Terjadwal; setelah itu video tidak disimpan lagi di Asiko. TikTok yang menayangkannya, jadi PC/VPS boleh mati di jam posting. Video yang jamnya kurang dari 30 menit lagi, atau yang tidak bisa dijadwalkan TikTok Studio, diposting langsung dari jendela Chrome tepat di jamnya seperti biasa.</p>
-      <p className="compact-help">Connector mengunggah video di jendela Chrome tempat akun ini login, dengan jeda klik dan ketikan seperti orang. Produk konten dicari di etalase akun: lewat ID produk TikTok Shop bila diisi di Produk, kalau tidak lewat namanya. Bila tombol &quot;Add link&quot; tidak ada (akun belum bisa menautkan produk) atau produk tidak ditemukan, video tidak diposting dan muncul sebagai &quot;Perlu diperiksa&quot; di status.</p>
+      <HelpDetails title="Cara posting & keranjang kuning">      <p className="compact-help"><b>Jadwal di TikTok:</b> begitu video selesai dirender, connector langsung mengunggahnya ke TikTok Studio dan menjadwalkannya di sana untuk jam posting Asiko (menit dibulatkan ke kelipatan 5, aturan TikTok). Pantau dan ubah di aplikasi TikTok Studio › Postingan › Terjadwal; setelah itu video tidak disimpan lagi di Asiko. TikTok yang menayangkannya, jadi PC/VPS boleh mati di jam posting. Video yang jamnya kurang dari 30 menit lagi, atau yang tidak bisa dijadwalkan TikTok Studio, diposting langsung dari jendela Chrome tepat di jamnya seperti biasa.</p>
+      <p className="compact-help">Connector mengunggah video di jendela Chrome tempat akun ini login, dengan jeda klik dan ketikan seperti orang. Produk konten dicari di etalase akun: lewat ID produk TikTok Shop bila diisi di Produk, kalau tidak lewat namanya. Bila tombol &quot;Add link&quot; tidak ada (akun belum bisa menautkan produk) atau produk tidak ditemukan, video tidak diposting dan muncul sebagai &quot;Perlu diperiksa&quot; di status.</p></HelpDetails>
     </fieldset>:<fieldset className="full shop-anchor"><legend>Keranjang kuning (TikTok Shop)</legend>
       <label className="check-field"><input type="checkbox" checked={shopAnchor} disabled={!shopCreators.length} onChange={e=>setShopAnchor(e.target.checked)}/> Posting dengan keranjang kuning</label>
       {shopCreators.length>0&&shopAnchor&&<label>Akun TikTok Shop<select value={shopCreatorId} onChange={e=>setShopCreatorId(e.target.value)}>{shopCreators.map(item=><option key={item.openId} value={item.openId} disabled={!item.canPost}>@{item.username||item.openId}{item.canPost?'':' (izin posting belum diberikan)'}</option>)}</select></label>}

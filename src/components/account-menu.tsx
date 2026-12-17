@@ -43,7 +43,7 @@ export function AccountMenu({ profileName, persona, username, label, privateMode
   const others = data?.profiles.filter(item => item.id !== data.active) ?? [];
   const full = data ? data.profiles.length >= data.limit : false;
   return <div className="account-menu" ref={box}>
-    <button type="button" className="topbar-profile" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+    <button type="button" className="topbar-profile" aria-haspopup="dialog" aria-expanded={open} aria-label={`Profil bisnis ${profileName}, ketuk untuk ganti profil`} onClick={() => setOpen(value => !value)}>
       <span className="avatar">{initial(profileName)}</span><span className="topbar-profile-name">{profileName}</span> <small>· {personaNames[persona] ?? persona}</small>
     </button>
     {open && <div className="account-pop" role="dialog" aria-label="Profil bisnis">

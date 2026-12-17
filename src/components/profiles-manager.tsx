@@ -24,10 +24,11 @@ export function ProfilesManager({ tiktokNames = {} }: { tiktokNames?: Record<str
     {message && <p className="work-notice" role="alert">{message}</p>}
     <ul className="profile-list">{data.profiles.map(item => <li key={item.id} data-active={item.id === data.active}>
       <span className="avatar">{item.name.charAt(0).toUpperCase()}</span>
-      <div><strong>{item.name}</strong><small>{personaNames[item.persona] ?? item.persona} · {item.tiktokUsername ? '@' + item.tiktokUsername : item.tiktokAccountId ? (tiktokNames[item.tiktokAccountId] ?? 'TikTok tersambung') : 'belum ada TikTok'}{item.binding === 'locked' && item.tiktokAccountId ? ' · terkunci/sinkron' : item.binding === 'mismatch' ? ' · binding tidak sinkron, pilih akun lagi untuk profil ini' : ''} · {item.products} produk · {item.drafts} konten</small></div>
+      <div className="profile-list-main"><strong>{item.name}</strong>{item.binding === 'mismatch' && <span className="pill pill-warn">Binding tidak sinkron</span>}<small>{personaNames[item.persona] ?? item.persona} · {item.tiktokUsername ? '@' + item.tiktokUsername : item.tiktokAccountId ? (tiktokNames[item.tiktokAccountId] ?? 'TikTok tersambung') : 'belum ada TikTok'}{item.binding === 'locked' && item.tiktokAccountId ? ' · terkunci/sinkron' : ''} · {item.products} produk · {item.drafts} konten</small></div>
       {item.id === data.active ? <span className="pill pill-ok">Sedang dibuka</span>
         : <button type="button" className="btn btn-outline btn-small" onClick={() => send('PATCH', '/api/profiles', { id: item.id })}>Buka</button>}
-      {data.profiles.length > 1 && <button type="button" className="btn btn-ghost btn-small" aria-label={'Hapus ' + item.name} title={item.drafts || item.products ? 'Hapus brief dan produknya dulu' : 'Hapus profil'}
+      {item.binding === 'mismatch' && <a className="btn btn-outline btn-small" href="/dashboard/settings#tiktok">Pilih akun</a>}
+      {data.profiles.length > 1 && <button type="button" className="btn btn-ghost btn-small" disabled={!!(item.drafts || item.products)} aria-label={'Hapus ' + item.name} title={item.drafts || item.products ? 'Hapus brief dan produknya dulu' : 'Hapus profil'}
         onClick={() => { if (window.confirm(`Hapus profil ${item.name}?`)) void send('DELETE', '/api/profiles?id=' + encodeURIComponent(item.id)); }}><Trash2 size={15}/></button>}
     </li>)}</ul>
   </section>;

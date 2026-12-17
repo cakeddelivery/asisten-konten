@@ -209,7 +209,7 @@ export function storyboardSceneLeaseOk(id: string, leaseToken: string | null | u
 
 export function heartbeatStoryboardScene(id: string, leaseToken: string | null | undefined, now = Date.now()) {
   return table(db => Number(db.prepare(`UPDATE asiko_storyboard_scene SET claim_expires=?, updated_at=?
-    WHERE id=? AND state='claimed' AND lease_token=?`).run(now + 10 * 60_000, now, id, leaseToken ?? '').changes) > 0);
+    WHERE id=? AND state='claimed' AND lease_token=? AND claim_expires>?`).run(now + 10 * 60_000, now, id, leaseToken ?? '', now).changes) > 0);
 }
 
 async function storeSceneImage(id: string, image: { bytes: Buffer; mime: string },
@@ -230,13 +230,13 @@ export async function finishStoryboardScene(id: string, bytes: Buffer,
   const mime = imageType(bytes);
   if (!mime || bytes.length > 12_000_000) return { error: 'image' as const };
   const scene = table(db => db.prepare(`SELECT ${COLUMNS}, hook FROM asiko_storyboard_scene
-    WHERE id=? AND state='claimed' AND lease_token=?`).get(id, leaseToken ?? '') as Row | undefined);
+    WHERE id=? AND state='claimed' AND lease_token=? AND claim_expires>?`).get(id, leaseToken ?? '', Date.now()) as Row | undefined);
   if (!scene) return { error: 'lease_lost' as const };
   let image: { bytes: Buffer; mime: string } = { bytes, mime };
   if (scene.scene_key === 'thumbnail' && scene.hook) {
     try {
       image = await overlayCoverHook(image, { seed: `${scene.draft_id}|thumbnail|${scene.variant}`, hook: String(scene.hook) });
-    } catch { /* Flow image without composited text still beats no thumbnail; QC judges the safe zone */ }
+    } catch { return { error: 'thumbnail_overlay_failed' as const }; }
   }
   await storeSceneImage(id, image, 'flow', provenance);
   await runStoryboardQc(id);
@@ -274,7 +274,7 @@ export async function fallbackStoryboardScene(id: string, code: string) {
 
 export async function failStoryboardScene(id: string, code: string, leaseToken: string | null | undefined) {
   const owned = table(db => Number((db.prepare(`SELECT COUNT(*) AS n FROM asiko_storyboard_scene
-    WHERE id=? AND state='claimed' AND lease_token=?`).get(id, leaseToken ?? '') as { n: number }).n) > 0);
+    WHERE id=? AND state='claimed' AND lease_token=? AND claim_expires>?`).get(id, leaseToken ?? '', Date.now()) as { n: number }).n) > 0);
   if (!owned) return { error: 'lease_lost' as const };
   return fallbackStoryboardScene(id, code);
 }

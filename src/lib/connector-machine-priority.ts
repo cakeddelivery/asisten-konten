@@ -53,10 +53,12 @@ function flowAccountReady(account: Record<string, unknown>): boolean {
   if (typeof account.account !== 'string' || !account.account.includes('@')) return false;
   if (account.gate || account.problem || account.resting === true) return false;
   if (typeof account.restingUntil === 'number' && account.restingUntil > Date.now()) return false;
-  // Credits may be unread right after login/scan; the connector still reads
-  // the live balance before spending. A known zero balance is not ready.
-  return account.credits === null || account.credits === undefined ||
-    (typeof account.credits === 'number' && account.credits > 0);
+  // Ready means a known positive balance; when the read time is reported it
+  // must be fresh (5 min, same as slot status) so a stale balance never
+  // blocks fallback to another machine.
+  if (typeof account.credits !== 'number' || account.credits <= 0) return false;
+  const readAt = account.creditsReadAt;
+  return typeof readAt !== 'number' || Date.now() - readAt <= 5 * 60_000;
 }
 
 export function machineReadyForRender(report: ConnectorMachineReport): boolean {
@@ -82,7 +84,7 @@ export function machineReadyForPost(
   if (listed) return true;
   return (report.profiles ?? []).some(profile => {
     const tiktok = record(profile.tiktok);
-    return tiktok.loggedIn !== false && typeof tiktok.username === 'string' &&
+    return tiktok.loggedIn === true && typeof tiktok.username === 'string' &&
       wanted.has(tiktok.username.trim().toLowerCase());
   });
 }

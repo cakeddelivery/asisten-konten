@@ -150,10 +150,10 @@ export function CharacterPage({ plan, voice, characterName, production, ops, sav
       </section>
       <section className="work-card" aria-labelledby="char-new">
         <h2 id="char-new">Tambah karakter</h2>
-        <div className="seg" role="tablist" aria-label="Cara membuat karakter">
-          {listing?.flow && <button type="button" role="tab" aria-selected={mode === 'flow'} aria-pressed={mode === 'flow'} onClick={() => setMode('flow')}><Sparkles size={15}/> Buat lewat Google Flow</button>}
-          <button type="button" role="tab" aria-selected={mode === 'generate'} aria-pressed={mode === 'generate'} onClick={() => setMode('generate')}><Wand2 size={15}/> Buat dengan Gemini</button>
-          <button type="button" role="tab" aria-selected={mode === 'upload'} aria-pressed={mode === 'upload'} onClick={() => setMode('upload')}><ImagePlus size={15}/> Upload dari galeri</button>
+        <div className="seg" role="group" aria-label="Cara membuat karakter">
+          {listing?.flow && <button type="button" aria-pressed={mode === 'flow'} onClick={() => setMode('flow')}><Sparkles size={15}/> Buat lewat Google Flow</button>}
+          <button type="button" aria-pressed={mode === 'generate'} onClick={() => setMode('generate')}><Wand2 size={15}/> Buat dengan Gemini</button>
+          <button type="button" aria-pressed={mode === 'upload'} onClick={() => setMode('upload')}><ImagePlus size={15}/> Upload dari galeri</button>
         </div>
         {mode === 'generate' && listing && !listing.gemini ? <p className="work-notice">Membuat karakter dari prompt memakai Gemini dengan API key Anda sendiri. <Link className="text-link" href="/dashboard/settings#gemini">Sambungkan Gemini <ArrowUpRight size={14}/></Link></p>
           : <form className="form-grid" onSubmit={create} key={mode}>

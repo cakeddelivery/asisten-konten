@@ -1125,6 +1125,13 @@ const productGrab = createProductGrab({ server: () => screenSettings.server,
 if (process.env.ASKO_PRODUCT_GRAB !== "0") productGrab.start();
 
 const server=http.createServer(async(req,res)=>{const url=new URL(req.url,"http://127.0.0.1:"+port); try {
+  // Local API hardening: only loopback Host headers (anti DNS-rebinding) and
+  // no cross-site browser calls. Local curl/scripts send no Origin and pass.
+  const host=String(req.headers.host||"").toLowerCase();
+  if(![`127.0.0.1:${port}`,`localhost:${port}`,"127.0.0.1","localhost"].includes(host)) return send(res,403,{code:"forbidden_host"});
+  const origin=req.headers.origin;
+  if(origin){ let ok=false; try{const o=new URL(origin); ok=(o.hostname==="127.0.0.1"||o.hostname==="localhost")&&(!o.port||Number(o.port)===port);}catch{} if(!ok) return send(res,403,{code:"forbidden_origin"}); }
+  if(req.headers["sec-fetch-site"]==="cross-site") return send(res,403,{code:"forbidden_origin"});
   // Worker control: status always available; start needs the server URL and owner password.
   if(url.pathname==="/worker"){ const settings=await readWorkerSettings(join(root,"worker.json"));
     if(req.method==="POST"){ const x=await read(req);

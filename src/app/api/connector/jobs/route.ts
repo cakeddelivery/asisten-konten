@@ -3,7 +3,7 @@ import { accessMode, denied, privateHeaders } from '@/lib/private-access';
 import { connectorAuthorized } from '@/lib/connector-token';
 import {
   attachSlotConstraint, claimConnectorJobById, clearSlotConstraint, completeConnectorJob,
-  createConnectorJob, ensureConnectorJob, failConnectorJob, getConnectorJob, heartbeatConnectorJob,
+  ensureConnectorJob, failConnectorJob, getConnectorJob, heartbeatConnectorJob,
   listClaimableConnectorJobs, listConnectorJobs, readConnectorMachineStatuses, recordBilling,
   recordConnectorStatus, recordSlotUse, releaseConnectorJob, verifyConnectorLease, waitConnectorJob,
   waitOrFailChargedConnectorJob,
@@ -21,6 +21,18 @@ import { claimBrowserPost, extendBrowserPostLease, finishBrowserPost } from '@/l
 import { browserPostPlan } from '@/lib/production-scheduler';
 import { coverPhoto } from '@/lib/product-look';
 import { sanitizeMachineName, sanitizeTikTokPublishUrl } from '@/lib/connector-resources';
+import { higherPriorityMachine, machineReadyForPost, machineReadyForRender, type ConnectorMachineReport } from '@/lib/connector-machine-priority';
+
+// PC-first machine priority: a lower-priority claimant waits while a
+// higher-priority machine reports fresh and ready for this kind of work.
+// Slot-affinity claims skip this: the bound active account decides.
+function priorityWait(claimant: string | undefined, ready: (r: ConnectorMachineReport) => boolean) {
+  try {
+    return higherPriorityMachine(claimant, readConnectorMachineStatuses(), ready)
+      ? Response.json({ code: 'no_job', waiting: 'higher_priority_machine_available' }, { headers: privateHeaders })
+      : undefined;
+  } catch { return undefined; }
+}
 
 const requestSchema = z.strictObject({
   draftId: z.uuid(),
@@ -341,6 +353,8 @@ export async function POST(request: Request) {
           return Response.json({ code: 'no_job', ...(waitingCode ? { waiting: waitingCode } : {}), ...excludedField() }, { headers: privateHeaders });
         }
       } else {
+        const priority = priorityWait(a.machine, machineReadyForRender);
+        if (priority) return priority;
         // Legacy pool, same pre-claim validation: a brief-less job is
         // skipped (later jobs still claim) and named, never handed out to
         // be refused by the connector guard every poll.
@@ -376,6 +390,8 @@ export async function POST(request: Request) {
       if (accountSlotsEnabled() && a.capabilities?.accountSlots !== 1) {
         return Response.json({ code: 'no_job', ...excludedField() }, { headers: privateHeaders });
       }
+      const priority = priorityWait(a.machine, machineReadyForRender);
+      if (priority) return priority;
       const picture = claimCharacterJob();
       return Response.json(picture ? { ...picture, ...excludedField() }
         : { code: 'no_job', ...excludedField() }, { headers: privateHeaders });
@@ -421,6 +437,8 @@ export async function POST(request: Request) {
       const usernames = a.usernames.filter(validUsername).filter(username =>
         !profileIds.some(profileId => revoked.has(
           revokedAccountTombstone('tiktok', profileId, browserAccountId(username)))));
+      const priority = priorityWait(a.machine, report => machineReadyForPost(report, usernames));
+      if (priority) return priority;
       const post = claimBrowserPost(usernames.map(browserAccountId));
       if (!post) return Response.json({ code: 'no_job', ...(excluded ? { excludedAccounts: excluded } : {}) }, { headers: privateHeaders });
       const plan = await browserPostPlan(post.draftId);
@@ -442,6 +460,8 @@ export async function POST(request: Request) {
       if (accountSlotsEnabled() && a.capabilities?.accountSlots !== 1) {
         return Response.json({ code: 'no_job', ...excludedField() }, { headers: privateHeaders });
       }
+      const priority = priorityWait(a.machine, machineReadyForRender);
+      if (priority) return priority;
       const scene = claimStoryboardScene(a.machine);
       return Response.json(scene ? { ...scene, ...excludedField() }
         : { code: 'no_job', ...excludedField() }, { headers: privateHeaders });
@@ -520,7 +540,8 @@ export async function POST(request: Request) {
   if (!parsed.success) return Response.json({code:'invalid_job'}, {status:400,headers:privateHeaders});
   // The draft's own resolution wins: the video must match what the user picked and what they were told it costs.
   const resolution = resolutionForDraft(parsed.data.draftId) ?? parsed.data.resolution;
-  const { id } = createConnectorJob(parsed.data.draftId, parsed.data.duration, resolution, parsed.data.profileIds);
+  const ensured = ensureConnectorJob(parsed.data.draftId, parsed.data.duration, resolution, parsed.data.profileIds);
+  const id = ensured!.id;
   return Response.json(getConnectorJob(id),{status:202,headers:privateHeaders});
 }
 

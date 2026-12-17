@@ -119,10 +119,18 @@ function businessProfilesFor(data: Data, production: ProductionProfile, identiti
   const list = profilesOf(data);
   // Locked binding first: the production profile names its business profile explicitly.
   const bound = production.businessProfileId ? list.find(item => item.id === production.businessProfileId) : undefined;
-  if (bound && (!production.tiktokUsername || !bound.tiktokUsername || production.tiktokUsername === bound.tiktokUsername)) return [bound];
+  if (bound) {
+    // Explicit binding with a proven username mismatch is a blocker, never
+    // a reason to silently pick another profile.
+    return (!production.tiktokUsername || !bound.tiktokUsername ||
+      production.tiktokUsername === bound.tiktokUsername) ? [bound] : [];
+  }
   const linked = list.filter(item => item.tiktokAccountId &&
     sameTikTokAccount(item.tiktokAccountId, production.accountId, identities, item.tiktokUsername, production.tiktokUsername));
-  const candidates = linked.length ? linked : list.length === 1 ? list : [];
+  // Single-profile legacy fallback only when no username proves this is a
+  // different (foreign) account.
+  const candidates = linked.length ? linked
+    : list.length === 1 && !production.tiktokUsername ? list : [];
   return candidates.sort((a, b) => activeProductsFor(data, b).length - activeProductsFor(data, a).length);
 }
 
