@@ -306,6 +306,7 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
       </section>
 
       <div className="screen-tools">
+        <button type="button" className="btn btn-primary btn-small" disabled={!!busy} onClick={() => void send({ type: 'open_chrome' })}>Buka Chrome/Flow</button>
         {guide !== 'tiktok' && <>
           <button type="button" className={'btn btn-small ' + (guide ? 'btn-outline' : 'btn-primary')} disabled={!!busy} onClick={() => void send({ type: 'open', target: 'add_google' })}><UserPlus size={15}/> Tambah akun Google (Flow)</button>
           <button type="button" className="btn btn-outline btn-small" disabled={!!busy} onClick={() => void send({ type: 'scan' })}>Pindai akun Flow</button>
@@ -336,7 +337,8 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
         {frame?.image
           // eslint-disable-next-line @next/next/no-img-element
           ? <img src={'data:image/jpeg;base64,' + frame.image} alt={'Layar ' + (current?.title ?? 'Chrome')} width={frame.width} height={frame.height} onClick={onClick} onWheel={onWheel} draggable={false} data-busy={!!busy}/>
-          : <div className="screen-empty">{frame ? frame.note ?? 'Tidak ada gambar dari tab ini.' : 'Menunggu gambar pertama…'}</div>}
+          : <div className="screen-empty"><p>{frame ? frame.note ?? 'Tidak ada gambar dari tab ini.' : 'Menunggu gambar pertama…'}</p>
+              <button type="button" className="btn btn-primary btn-small" disabled={!!busy} onClick={() => void send({ type: 'open_chrome' })}>Buka Chrome/Flow</button></div>}
       </div>
 
       <div className="screen-type">

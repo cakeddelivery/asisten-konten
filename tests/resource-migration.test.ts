@@ -90,3 +90,22 @@ test('chooseScreenMachine: unnamed opens working machine, else VPS, never empty 
   assert.equal(machineFreshnessLabel(a), 'laporan segar');
   assert.match(machineFreshnessLabel({ ...stale, reportedAt: Date.now() - 90_000 }), /basi \(90 detik lalu\)/);
 });
+
+test('open_chrome input parses and stale Singleton locks clear only when Chrome dead', async () => {
+  const { parseInput } = await import('../src/lib/remote-screen');
+  assert.deepEqual(parseInput({ type: 'open_chrome' }), { type: 'open_chrome' });
+  const { clearStaleSingletonLocks } = await import('../connector/platform.mjs');
+  const { mkdtempSync, writeFileSync, symlinkSync, existsSync, lstatSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'asiko-singleton-'));
+  writeFileSync(join(dir, 'Cookies'), 'session-data');
+  writeFileSync(join(dir, 'SingletonCookie'), 'x');
+  writeFileSync(join(dir, 'SingletonSocket'), 'x');
+  symlinkSync('host-4242', join(dir, 'SingletonLock'));
+  assert.deepEqual(clearStaleSingletonLocks(dir, () => true), [], 'live Chrome keeps locks');
+  assert.ok(lstatSync(join(dir, 'SingletonLock')).isSymbolicLink());
+  assert.equal(clearStaleSingletonLocks(dir, () => false).length, 3);
+  assert.throws(() => lstatSync(join(dir, 'SingletonLock')));
+  assert.ok(existsSync(join(dir, 'Cookies')), 'profile/session untouched');
+});
