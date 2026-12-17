@@ -10,12 +10,15 @@ import { parseInput } from '../src/lib/remote-screen';
 
 test('status panel cannot overflow at 1920/1366/390 viewports', () => {
   const css = readFileSync(join(process.cwd(), 'src/app/globals.css'), 'utf8');
-  assert.match(css, /\.pc-pop\{box-sizing:border-box;width:min\(420px,calc\(100dvw - 24px\)\);max-width:calc\(100dvw - 24px\);overflow-x:hidden/);
-  assert.match(css, /\.pc-pop,\.pc-pop \*\{min-width:0;max-width:100%\}/);
+  assert.match(css, /\.pc-pop\{box-sizing:border-box;width:420px;max-width:calc\(100dvw - 24px\);overflow-x:hidden/);
+  assert.match(css, /\.pc-pop \*\{min-width:0;max-width:100%\}/);
+  // Regression: max-width:100% on .pc-pop itself caps it at the chip width.
+  assert.doesNotMatch(css, /\.pc-pop,\.pc-pop \*\{[^}]*max-width:100%/);
   assert.match(css, /\.pc-pop-list p\{display:grid;grid-template-columns:minmax\(0,1fr\) minmax\(0,1\.25fr\)/);
   assert.match(css, /\.pc-pop \.text-link\{display:inline;white-space:normal;overflow-wrap:anywhere\}/);
   for (const viewport of [1920, 1366, 390]) {
-    const panel = Math.min(420, viewport - 24);
+    const panel = viewport <= 760 ? viewport - 24 : Math.min(420, viewport - 24);
+    if (viewport > 760) assert.equal(panel, 420, 'desktop panel stays a comfortable 420px');
     assert.ok(panel <= viewport - 24, `panel ${panel} fits ${viewport}`);
     assert.ok(panel - 32 > 0, 'inner content width positive');
   }
