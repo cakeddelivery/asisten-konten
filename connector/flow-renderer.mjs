@@ -67,14 +67,19 @@ export function createRenderer(options = {}) {
   // (the pilot cannot attach over CDP, Chrome does not answer, the MCP server crashes) has cost no credits: it is
   // reported as flow_unreachable, which the server retries by itself, instead of a raw error the server must treat
   // as a render that may have been paid for.
-  const knownBeforeSpend = new Set(["flow_not_ready", "insufficient_credits", "pilot_not_configured", "profile_port_missing"]);
+  const knownBeforeSpend = new Set(["flow_not_ready", "insufficient_credits", "flow_balance_wait", "pilot_not_configured", "profile_port_missing"]);
   async function openFlow(profile, needed) {
     let client;
     try {
       client = await connect(settings, profile);
       const { flow } = await callTool(client, "flow_status");
       if (!flow?.signedIn || !flow?.inProject) throw fail("flow_not_ready", { signedIn: !!flow?.signedIn, inProject: !!flow?.inProject });
-      if (needed !== undefined && (!Number.isFinite(flow.credits_remaining) || flow.credits_remaining < needed)) throw fail("insufficient_credits");
+      // An unreadable balance is not a proven-insufficient one: it parks
+      // as flow_balance_wait (retry after the next scan) instead of the
+      // permanent-looking insufficient_credits failure.
+      if (needed !== undefined && !Number.isFinite(flow.credits_remaining))
+        throw fail("flow_balance_wait", { wait: true, charged: 0 });
+      if (needed !== undefined && flow.credits_remaining < needed) throw fail("insufficient_credits");
       return { client, flow };
     } catch (error) {
       await client?.close().catch(() => {});

@@ -39,6 +39,7 @@ const failNames: Record<string, string> = {
   active_flow_slot_unconnected: 'slot Flow aktif belum terhubung ke akun; hubungkan dulu di Akun Terhubung',
   active_flow_slot_insufficient: 'saldo slot Flow aktif tidak cukup; aktifkan slot lain di Akun Terhubung',
   active_flow_slot_not_ready: 'slot Flow aktif belum siap (login/sesi); periksa di Akun Terhubung',
+  flow_balance_wait: 'menunggu saldo kredit Flow terbaca/terisi ulang',
   brief_invalid: 'data video belum lengkap untuk dirender; periksa brief-nya',
   slot_constraint_invalid: 'pengaturan slot Flow tidak valid; periksa di Akun Terhubung',
   account_not_ready: 'akun Flow aktif belum siap di mesin connector; periksa di Akun Terhubung',

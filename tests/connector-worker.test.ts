@@ -75,8 +75,8 @@ test('the worker is idle on an empty queue, reports a missing profile, and never
   const noProfile = createWorker({ pickProfile: () => undefined });
   noProfile.configure(origin, password, async () => [{ bytes: new Uint8Array([1]), duration: 4 }]);
   const outcome = await noProfile.tick();
-  assert.equal(outcome.outcome, 'error');
-  assert.equal(outcome.error, 'no_profile', 'a job is never rendered without a Flow account that can pay for it');
+  assert.equal(outcome.outcome, 'waiting');
+  assert.equal(outcome.error, 'flow_balance_wait', 'no account can pay yet: the job parks waiting for a readable/refilled balance, never rendered and never permanently failed');
 
   const bare = createWorker();
   assert.equal((await bare.tick()).outcome, 'fatal', 'no server configured is fatal');

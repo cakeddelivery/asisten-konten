@@ -934,7 +934,7 @@ export const SLOT_WAIT_RETRY_MS = 60_000;
 // server-side check that never touches a connector window.
 const SLOT_WAIT_BACKOFF_MS = [60_000, 120_000, 300_000, 600_000, 900_000];
 export function slotWaitRetryMs(code: string, attempts: number): number {
-  if (!['active_flow_slot_insufficient', 'active_flow_slot_not_ready', 'brief_invalid',
+  if (!['active_flow_slot_insufficient', 'active_flow_slot_not_ready', 'flow_balance_wait', 'brief_invalid',
     'slot_constraint_invalid', 'draft_not_found'].includes(code)) {
     return SLOT_WAIT_RETRY_MS;
   }

@@ -106,7 +106,7 @@ export function createWorker(options = {}) {
     "chrome_not_found", "chrome_not_started", "chrome_unreachable",
     "cdp_unreachable", "connector_error", "resource_held",
     "no_active_flow_slot", "active_flow_slot_unconnected",
-    "active_flow_slot_insufficient", "active_flow_slot_not_ready",
+    "active_flow_slot_insufficient", "active_flow_slot_not_ready", "flow_balance_wait",
     "account_slot_revoked", "tiktok_slot_revoked", "tiktok_no_active_slot",
     "browser_post_failed", "caption_not_set", "schedule_unavailable",
     "publication_uncertain", "tiktok_login_required", "captcha",
@@ -742,7 +742,11 @@ export function createWorker(options = {}) {
         // The connector's own account pool picks a Flow account with enough credits for this job, and moves
         // that account's window onto the account first.
         const profile = config.pickProfile ? await config.pickProfile(Number(job.credits ?? 0), job) : undefined;
-        if (!profile) throw Object.assign(new Error("no_profile"), { fail: true });
+        // No account could pay right now (balances unreadable, every
+        // account resting, or proven insufficient): nothing was spent, so
+        // the job parks waiting for a readable/refilled balance instead of
+        // failing permanently ("Render gagal: tidak ada akun Flow siap").
+        if (!profile) throw Object.assign(new Error("flow_balance_wait"), { fail: true, wait: true, charged: 0 });
         // Record the account that will render (slot or legacy pool alike,
         // so revoking that account can stop this in-flight job) and
         // re-verify the lease after the window move, before any spend.
@@ -827,7 +831,7 @@ export function createWorker(options = {}) {
           .filter(value => Number.isFinite(value));
         const charged = attested.length ? Math.max(...attested) : undefined;
         const waitCodes = ["no_active_flow_slot", "active_flow_slot_unconnected",
-          "active_flow_slot_insufficient", "active_flow_slot_not_ready"];
+          "active_flow_slot_insufficient", "active_flow_slot_not_ready", "flow_balance_wait"];
         if (charged === 0 && waitCodes.includes(error.message)) {
           // The attestation travels with the wait, billing synthesized as
           // {charged:0} when the error carried none (flow_not_ready /

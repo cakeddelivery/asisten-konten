@@ -20,7 +20,7 @@ import { createGeminiRelay } from "./gemini-relay.mjs";
 import { createProductGrab } from "./product-grab.mjs";
 // Several Google accounts live in ONE Chrome window (the user signs in to each of them once); this module moves
 // the window from account to account, so a few windows can serve many accounts.
-import { authUserOf, closeGateTabs, closeOverlays, discoverAccounts, flowTabs, lastOpen, mergeScannedAccounts, openFirstProject, readActiveAccount, signInPending, switchAccount } from "./flow-accounts.mjs";
+import { authUserOf, closeDuplicateFlowTabs, closeGateTabs, closeOverlays, discoverAccounts, flowTabs, lastOpen, mergeScannedAccounts, openFirstProject, readActiveAccount, signInPending, switchAccount } from "./flow-accounts.mjs";
 import { clearStaleSingletonLocks, connectorHome, chromePath, stopChrome } from "./platform.mjs";
 import { createResourceGuard, readResources, resourceGuardConfig } from "./resource-guard.mjs";
 import { maintenanceOnlyWhileHeld, nextGuardReopen, planIdleWindowClose } from "./guard-recovery.mjs";
@@ -317,6 +317,9 @@ async function inspect(profile, { forceScan = false, generation = scanGeneration
     const port = profile.cdpPort;
     // A gate tab (age/consent) in this window would be picked by the pilot in place of the real Flow tab.
     if (await closeGateTabs(port)) save();
+    // Duplicate Flow tabs make the pilot land on a home tab while another
+    // tab sits in a project (balance unreadable) and load Chrome twice.
+    if (await closeDuplicateFlowTabs(port).catch(() => 0)) save();
     // Not signed in yet, or signing in right now (Flow's /about page, Google's sign-in pages): no tab is opened or
     // moved, so the person typing their email and password in the VNC window is never interrupted.
     if (!(await flowTabs(port)).length && await signInPending(port)) { profile.status = "NEEDS_LOGIN"; profile.scanState = "needs_login"; profile.scanReason = "needs_login"; profile.scannedAt = new Date().toISOString(); profile.credits = null; profile.lastSeen = new Date().toISOString(); return; }
@@ -412,7 +415,12 @@ function refresh(forceScan = false) {
   if (isRendering() || isPosting() || isControlling() || maintenanceBusy) return null;
   // Inspecting windows (account scan, balance reads, pilot reads) is load:
   // while held, the last known state is reported as-is and nothing is read.
-  if (loadHeld()) return null;
+  // Exception: a swap-only hold must not block the balance refresh itself,
+  // or scan and render lock each other (swap stays high because Chrome
+  // stays loaded, balances stay unreadable, the queue waits forever).
+  // Claiming new work stays held either way (canClaim).
+  const heldReasons = resourceGuard.current().reasons ?? [];
+  if (loadHeld() && !heldReasons.every(reason => reason.code === "swap_used_high")) return null;
   if (cycle) return cycle;
   if (Date.now() - lastCycle < REFRESH_MS) return null;
   cycle = (async () => {
@@ -760,7 +768,11 @@ async function renderJob(job, profile) {
       // Google's usage limit on this account (nothing was charged): the account rests until its credits refill (or
       // 6 hours when that time is not known) and the next account that can pay makes the video right away.
       const limited = error?.message === "flow_usage_limit";
-      if (error?.message !== "flow_not_ready" && !limited) throw error;
+      // Proven-insufficient / unreadable balance on this account: try the
+      // next account; when none can pay the job parks waiting for a
+      // refill/readable balance (charged:0), never a permanent failure.
+      const balanceWait = error?.message === "insufficient_credits" || error?.message === "flow_balance_wait";
+      if (error?.message !== "flow_not_ready" && !limited && !balanceWait) throw error;
       const owner = profiles.find(p => p.id === current.id);
       const known = (owner?.accounts ?? []).find(a => a.authUser === current.authUser);
       const refill = limited ? Date.parse(refreshAtOf(known?.refresh, known?.refreshKind) ?? "") : NaN;
@@ -788,13 +800,17 @@ async function renderJob(job, profile) {
         throw Object.assign(new Error("active_flow_slot_not_ready"),
           { fail: true, wait: true, charged: 0, ...(error?.billing ? { billing: error.billing } : {}) });
       }
-      if (tries >= 3) throw error;
+      if (tries >= 3) throw balanceWait
+        ? Object.assign(new Error("flow_balance_wait"), { fail: true, wait: true, charged: 0 })
+        : error;
       console.log(limited ? `Akun Flow ${current.account ?? current.id} mencapai batas pemakaian Google; mencoba akun lain.` : `Akun Flow ${current.account ?? current.id} belum siap (login/proyek); mencoba akun lain.`);
       const next = await takeAccount(Number(job.credits ?? 0), job).catch(error2 => {
         if (error2?.wait) throw error2;
         return undefined;
       });
-      if (!next) throw error;
+      if (!next) throw balanceWait
+        ? Object.assign(new Error("flow_balance_wait"), { fail: true, wait: true, charged: 0 })
+        : error;
       current = next;
     }
   }
