@@ -93,7 +93,7 @@ export function resetText(item: FlowAccount, now = new Date()) {
 
 export const scanReasonNames: Record<string, string> = {
   needs_login: 'belum login Google di jendela ini',
-  no_project: 'belum ada proyek Flow di akun ini',
+  no_project: 'belum ada proyek Flow di akun ini — pindai ulang membuat proyek kosong gratis lalu membaca kredit',
   credits_not_shown: 'kredit belum terbaca (Flow tidak menampilkan saldo)',
   project_open_failed: 'proyek Flow tidak bisa dibuka untuk membaca kredit',
   no_account_button: 'tombol akun Flow tidak ditemukan (halaman belum siap)',
@@ -375,7 +375,8 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
       {waiting.length > 0 && <div className="pc-pop-list"><b>Video berikutnya</b>
         {/* A failed video always shows, with its "Coba lagi" button right under it, even when it is not among the next four. */}
         {[...waiting.slice(0, 4), ...waiting.slice(4).filter(item => item.retry)].map(item => { const label = queueLabel(item, state, nextRefill(status))!; const title = titles[item.draftId] ?? item.title ?? 'Video'; return <div key={item.draftId} className="pc-pop-item" data-failed={item.retry || undefined}><p><span>{item.profileName ? `Profil ${item.profileName}${item.account ? ` (${item.account})` : ''}: ` : ''}{title}</span><small data-tone={label.tone}>{new Date(item.scheduledAt).toLocaleString('id-ID', { weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false })} · {label.text}</small></p>
-          {item.retry && <RetryButton id={item.draftId} title={title} strong/>}</div>; })}
+          {item.retry && <RetryButton id={item.draftId} title={title} strong/>}
+          {(item.reason ?? '').startsWith('storyboard_') && <StoryboardActionButton draftId={item.draftId} reason={item.reason} title={title}/>}</div>; })}
       </div>}
       {/* Installing on another PC or a VPS is possible in every state, also while this connector is busy. */}
       {state !== 'off' && state !== 'warn' && <details className="pc-more"><summary>Pasang connector di PC lain atau VPS</summary>
@@ -459,6 +460,7 @@ export function productionCheckSummary(status: FlowStatus | undefined) {
     workingMachines: working,
     nextAt: next?.scheduledAt ?? null, nextTitle: next?.title ?? null,
     waiting: waitingItem ? (queueWaitReason(waitingItem) + (waitingItem.detail ? ': ' + waitingItem.detail : '')) : null,
+    waitingDraftId: waitingItem?.draftId ?? null, waitingReason: waitingItem?.reason ?? null, waitingTitle: waitingItem?.title ?? null,
   };
 }
 export function ProductionCheck({ status }: { status: FlowStatus | undefined }) {
@@ -471,7 +473,30 @@ export function ProductionCheck({ status }: { status: FlowStatus | undefined }) 
     <p><span>Mesin pekerja</span><small>{check.workingMachines.length ? check.workingMachines.join(', ') + ' sedang bekerja' : 'tidak ada mesin yang sedang bekerja'}</small></p>
     <p><span>Jadwal berikutnya</span><small>{check.nextAt ? new Date(check.nextAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) + ' WIB' + (check.nextTitle ? ' · ' + check.nextTitle : '') : 'belum ada'}</small></p>
     {check.waiting && <p><span>Alasan menunggu</span><small data-tone="bad">{check.waiting}</small></p>}
+    {check.waitingDraftId && (check.waitingReason ?? '').startsWith('storyboard_') && <StoryboardActionButton draftId={check.waitingDraftId} reason={check.waitingReason} title={check.waitingTitle ?? 'video'}/>}
   </div>;
+}
+
+// Direct action on a storyboard waiting reason: approve the whole storyboard
+// and render now, or regenerate only the blocking scenes. No dead-end text.
+export function StoryboardActionButton({ draftId, reason, title }: { draftId: string; reason?: string | null; title: string }) {
+  const [state, setState] = useState<'idle' | 'busy' | 'done' | 'error'>('idle');
+  const pending = reason === 'storyboard_pending' || reason === 'storyboard_regenerate';
+  async function act(action: 'approve_all' | 'regenerate_blocking') {
+    if (action === 'approve_all' && !confirm(`Setujui storyboard "${title}" dan render sekarang? Scene yang QC-nya perlu perbaiki ikut disetujui sadar.`)) return;
+    setState('busy');
+    const response = await fetch('/api/production/storyboard', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action, draftId }) }).catch(() => undefined);
+    setState(response?.ok ? 'done' : 'error');
+    if (response?.ok) setTimeout(() => location.reload(), 1200);
+  }
+  if (state === 'done') return <p className="compact-help">Storyboard disetujui — antrean render jalan sekarang.</p>;
+  return <span className="storyboard-actions">
+    {!pending && <button type="button" className="btn btn-primary btn-small" disabled={state === 'busy'}
+      onClick={() => void act('approve_all')}>{state === 'busy' ? 'Memproses…' : state === 'error' ? 'Gagal, coba lagi' : 'Setujui storyboard & render'}</button>}
+    <button type="button" className="btn btn-outline btn-small" disabled={state === 'busy'}
+      onClick={() => void act('regenerate_blocking')}>Regenerate</button>
+  </span>;
 }
 
 // Pindai ulang akun Flow per mesin: same scan command as Layar connector,

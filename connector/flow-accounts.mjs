@@ -262,7 +262,10 @@ async function openProject(port, authUser, { create = true, deadline = Infinity 
   await clickUntilGone(first.tab, CLOSE_PANEL);
   // The project list loads after the page does ("Loading ..." shows first), so it is given time to appear.
   const FIRST_PROJECT = `[...document.querySelectorAll('a[href*="/project/"]')][0]?.getAttribute('href') ?? ''`;
-  const NEW_PROJECT = `(() => { const e = [...document.querySelectorAll('button,[role=button]')].find(e => /^(add\\s*)?New project$/i.test((e.getAttribute('aria-label') ?? e.innerText ?? '').replace(/\\s+/g,' ').trim())); if (!e) return false; e.click(); return true; })()`;
+  const NEW_PROJECT = `(() => { const label = e => (e.getAttribute('aria-label') ?? e.innerText ?? '').replace(/\\s+/g,' ').trim();
+    const e = [...document.querySelectorAll('button,[role=button],a')].find(e => /^(add\\s*)?(new|create|buat|tambah)\\s*(project|proyek)$/i.test(label(e)) || /^(new|create|buat)\\s+(project|proyek)\\b/i.test(label(e)));
+    if (!e) return false; e.click(); return true; })()`;
+  const PROJECTS_TAB = `(() => { const e = [...document.querySelectorAll('button,[role=button],a')].find(e => /^(projects|proyek)$/i.test((e.getAttribute('aria-label') ?? e.innerText ?? '').replace(/\\s+/g,' ').trim())); if (!e) return false; e.click(); return true; })()`;
   let href = '';
   for (let i = 0; i < 20 && !href; i++) {
     if (Date.now() > deadline) { lastOpen.steps.push('timeout membuka proyek'); return false; }
@@ -280,12 +283,21 @@ async function openProject(port, authUser, { create = true, deadline = Infinity 
   } else {
     // No project yet for this account: create one (not while only reading balances).
     if (!create) { lastOpen.steps.push('belum ada proyek'); return false; }
-    if (!(await onTab(first.tab, cdp => cdp.eval(NEW_PROJECT)).catch(() => false))) { lastOpen.steps.push('tombol New project tidak ada'); return false; }
+    let created = await onTab(first.tab, cdp => cdp.eval(NEW_PROJECT)).catch(() => false);
+    if (!created) {
+      // Newer Flow home: no New project button until the Projects tab is open.
+      await onTab(first.tab, cdp => cdp.eval(PROJECTS_TAB)).catch(() => false);
+      await sleep(1200);
+      const retryHref = await onTab(first.tab, cdp => cdp.eval(FIRST_PROJECT)).catch(() => '');
+      if (retryHref) { lastOpen.steps.push('proyek ditemukan di tab Projects'); return openProject(port, authUser, { create, deadline }); }
+      created = await onTab(first.tab, cdp => cdp.eval(NEW_PROJECT)).catch(() => false);
+    }
+    if (!created) { lastOpen.steps.push('tombol New project tidak ada'); return false; }
     lastOpen.steps.push('buat proyek baru');
     await sleep(1500);
   }
   for (let i = 0; i < 30; i++) {
-    if (Date.now() > deadline) return { state: 'SCAN_TIMEOUT', href: tab.url };
+    if (Date.now() > deadline) { lastOpen.steps.push('timeout membuka proyek'); return false; }
     await sleep(700);
     const current = (await listTabs(port)).find(item => item.id === first.tab.id);
     if (!current) return false;
@@ -362,7 +374,7 @@ export async function discoverAccounts(port, { limit = 30, balance, onProgress, 
     // home page hid is read again inside its first project (no project is created for this).
     let projectState = null;
     if (!Number.isFinite(state.credits)) {
-      const opened = Date.now() > deadline ? false : await openFirstProject(port, authUser, { create: false, deadline }).catch(() => false);
+      const opened = Date.now() > deadline ? false : await openFirstProject(port, authUser, { create: true, deadline }).catch(() => false);
       projectState = opened ? 'project_open' : Date.now() > deadline ? 'scan_timeout' : lastOpen.steps.some(step => step.includes('belum ada proyek')) ? 'no_project' : 'project_open_failed';
       if (opened) {
       await closeOverlays(port).catch(() => false);
