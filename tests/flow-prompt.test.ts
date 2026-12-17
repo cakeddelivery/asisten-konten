@@ -183,7 +183,7 @@ test('every spoken line is Indonesian, quoted at its moment, and short enough fo
           // The LAST clip of a video must end on the call to action; middle clips carry their own content.
           if (scene === scenes[scenes.length - 1]) {
             const last = lines[lines.length - 1];
-            assert.ok(/keranjang kuning|whatsapp|website|lokasi|mampir|reservasi/i.test(last), 'the final clip ends on the call to action: "' + last + '"');
+            assert.ok(/keranjang kuning|komen|komentar|checkout|simpan|whatsapp|website|lokasi|mampir|reservasi/i.test(last), 'the final clip ends on the call to action: "' + last + '"');
           }
         }
       }
@@ -231,7 +231,7 @@ test('AI creative direction replaces the generic lines while keeping every speec
     // The AI's product facts reach the opening clip, and its lines are spoken at their own timed moments.
     assert.ok(planned.scenes[0].prompt.includes(direction.product_notes), 'product facts are stated in the opening clip');
     const spoken = quoted(text);
-    assert.ok(spoken.some(line => line.includes('keranjang kuning')), 'the video still closes on a call to action');
+    assert.ok(spoken.some(line => /keranjang kuning|komen|komentar|checkout|simpan/i.test(line)), 'the video still closes on a rotated call to action');
     for (const scene of planned.scenes) {
       for (const [, from, to, line] of [...scene.prompt.matchAll(/(\d+\.\d)-(\d+\.\d) s: \w+ says in Indonesian, "([^"]+)"/g)]) {
         const seconds = Math.round((Number(to) - Number(from)) * 10) / 10;
@@ -267,7 +267,7 @@ test('8 s is one clip of 24 credits whose three short lines are all said in full
         }
         for (let i = 1; i < speech.length; i++) assert.ok(speech[i][0] >= speech[i - 1][1], 'no line talks over another');
         assert.ok(speech[2][1] <= 7.5, 'the last line ends before the silent last half second');
-        assert.ok(/keranjang kuning|whatsapp|website|lokasi|mampir|reservasi|link/i.test(speech[2][2]), 'and it is the call to action: ' + speech[2][2]);
+        assert.ok(/keranjang kuning|komen|komentar|checkout|simpan|whatsapp|website|lokasi|mampir|reservasi|link/i.test(speech[2][2]), 'and it is the call to action: ' + speech[2][2]);
         // No long silence: every gap between lines (and after the last) is short or has its own move written for it.
         for (let i = 1; i < speech.length; i++) assert.ok(speech[i][0] - speech[i - 1][1] <= 2.2, 'gap of ' + (speech[i][0] - speech[i - 1][1]) + ' s');
       }
@@ -337,9 +337,8 @@ test('the call to action names the viewer as the market does, asks for a comment
     assert.equal(plan.error, undefined, `${duration} s`);
     const rows = plan.storyboard ?? [];
     const last = rows[rows.length - 1];
-    assert.match(last.line, duration >= 15 ? /keranjang kuning, Bun!/ : /keranjang kuning/i, `${duration} s: ${last.line}`);
-    if (duration >= 15) assert.match(last.line, /komen|tulis/i, 'a comment question from 15 s');
-    else assert.doesNotMatch(last.line, /komen/i, 'no room for it in 8-10 s');
+    assert.match(last.line, /keranjang kuning|komen|komentar|checkout|simpan/i, `${duration} s rotated CTA: ${last.line}`);
+    if (duration >= 15) assert.match(last.line, /komen|komentar|tulis/i, 'a comment invitation from 15 s (rotated CTA or comment ask)');
     // The storyboard is exactly the spoken script, in order, with its seconds covering the whole video.
     assert.deepEqual(rows.map(row => row.line).filter(Boolean), (plan.speech ?? []).flat().map(line => line.text));
     assert.equal(rows[0].start, 0);

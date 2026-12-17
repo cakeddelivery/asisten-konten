@@ -31,7 +31,7 @@ export type ConnectorMachineReport = {
   screen?: unknown;
   profiles?: {
     id?: unknown; status?: unknown; account?: unknown; credits?: unknown;
-    accounts?: { account?: unknown; credits?: unknown; creditsReadAt?: unknown; refreshAt?: unknown; gate?: unknown; problem?: unknown;
+    accounts?: { account?: unknown; credits?: unknown; creditsReadAt?: unknown; refreshAt?: unknown; gate?: unknown; problem?: unknown; scanState?: unknown; scanReason?: unknown; scannedAt?: unknown;
       resting?: unknown; restingUntil?: unknown }[];
     tiktok?: { accountId?: unknown; username?: unknown } | null;
   }[];
@@ -63,7 +63,7 @@ const num = (value: unknown) => typeof value === 'number' && Number.isFinite(val
 
 type LiveFlow = {
   machine: string; profileRef: string; account: string; credits: number | null;
-  creditsReadAt?: number;
+  creditsReadAt?: number; scanState?: string; scanReason?: string; scannedAt?: string;
   fresh: boolean; reportedAt: number; problem?: string; profileStatus?: string;
   activeInWindow: boolean; resting: boolean; restingUntil?: number;
   held: boolean; busy: boolean; renderer: boolean | undefined;
@@ -102,7 +102,7 @@ export function liveFlowAccounts(
       return list.flatMap(item => {
         const account = text(item.account);
         if (!account) return [];
-        const entry = item as { gate?: unknown; problem?: unknown; resting?: unknown; restingUntil?: unknown; creditsReadAt?: unknown };
+        const entry = item as { gate?: unknown; problem?: unknown; resting?: unknown; restingUntil?: unknown; creditsReadAt?: unknown; scanState?: unknown; scanReason?: unknown; scannedAt?: unknown };
         const creditsReadMs = typeof entry.creditsReadAt === 'string'
           ? Date.parse(entry.creditsReadAt) : NaN;
         return [{
@@ -111,6 +111,9 @@ export function liveFlowAccounts(
           creditsReadAt: Number.isFinite(creditsReadMs) ? creditsReadMs : undefined,
           fresh: report.fresh, reportedAt: report.reportedAt,
           problem: codeText(entry.gate) ?? codeText(entry.problem),
+          scanState: typeof entry.scanState === 'string' && ['ready','needs_login','no_project','credits_unreadable','age_restricted','scan_failed','disconnected'].includes(entry.scanState) ? entry.scanState : undefined,
+          scanReason: typeof entry.scanReason === 'string' && ['needs_login','no_project','credits_not_shown','project_open_failed','no_account_button','chrome_unreachable','age_restricted'].includes(entry.scanReason) ? entry.scanReason : undefined,
+          scannedAt: typeof entry.scannedAt === 'string' ? entry.scannedAt : undefined,
           profileStatus: codeText(profile.status),
           activeInWindow: account === text(profile.account),
           resting: entry.resting === true,
@@ -179,7 +182,13 @@ function flowStatus(slot: AccountSlot, live: LiveFlow[], anyFresh: boolean, now:
       ...liveFields, liveCredits: null,
       note: match.profileStatus === 'DISCONNECTED'
         ? 'Jendela Flow connector terputus. Buka Layar connector untuk menghubungkan ulang.'
-        : 'Jendela Flow connector belum siap. Buka Layar connector untuk memeriksa.' };
+        : match.profileStatus === 'NEEDS_LOGIN'
+          ? 'Akun Flow belum login di jendela connector. Login lewat Layar connector, lalu Pindai ulang.'
+          : match.profileStatus === 'NO_ACCOUNT_BUTTON'
+            ? 'Pindai akun Flow gagal: tombol akun tidak ditemukan. Buka Flow di Layar connector, lalu Pindai ulang.'
+            : match.profileStatus === 'NO_CREDIT_LINK'
+              ? 'Kredit Flow belum terbaca: Flow tidak menampilkan saldo. Tekan Pindai ulang di mesin ini.'
+              : 'Jendela Flow connector belum siap. Buka Layar connector untuk memeriksa.' };
   }
   if (match.problem) return { ...slot, status: 'kedaluwarsa', ...liveFields, liveCredits: null, note: flowProblemNote(match.problem) };
   if (match.resting || (match.restingUntil !== undefined && match.restingUntil > now)) {
@@ -190,9 +199,17 @@ function flowStatus(slot: AccountSlot, live: LiveFlow[], anyFresh: boolean, now:
     return { ...slot, status: 'kredit_belum_terbaca', ...liveFields, liveCredits: null,
       note: 'Data saldo dari connector sudah lama, bukan saldo sekarang. Menunggu laporan terbaru.' };
   }
-  if (match.credits === null) {
+  if (match.credits === null || (match.scanState && match.scanState !== 'ready')) {
+    const notes: Record<string, string> = {
+      no_project: 'Belum ada proyek Flow di akun ini, jadi kredit belum terbaca. Buka/buat proyek di Layar connector, lalu Pindai ulang.',
+      credits_not_shown: 'Kredit Flow belum terbaca: Flow tidak menampilkan saldo. Tekan Pindai ulang di mesin ini.',
+      project_open_failed: 'Proyek Flow tidak bisa dibuka untuk membaca kredit. Periksa di Layar connector, lalu Pindai ulang.',
+      needs_login: 'Akun Flow belum login di jendela connector.',
+    };
     return { ...slot, status: 'kredit_belum_terbaca', liveCredits: null, ...liveFields,
-      note: 'Saldo Flow belum terbaca dari connector.' };
+      credits: match.credits === null ? slot.credits : Math.max(0, match.credits),
+      creditsReadAt: match.creditsReadAt !== undefined ? new Date(match.creditsReadAt).toISOString() : slot.creditsReadAt,
+      note: notes[match.scanReason ?? ''] ?? 'Saldo Flow belum terbaca dari connector. Tekan Pindai ulang di mesin ini.' };
   }
   // The balance's age is when it was READ, not when the report carrying
   // the remembered figure arrived: a balance read long ago (or never
@@ -397,7 +414,7 @@ export function combinedSlotStatus(input: {
     liveTikTokAccounts: productionVisible
       ? (input.tiktokAccounts ?? []).map(item => ({ openId: item.openId, username: item.username, status: item.status, canPublish: item.canPublish, browser: item.browser === true }))
       : [],
-    liveFlowAccounts: live.map(item => ({ machine: item.machine, profileRef: item.profileRef, account: item.account, credits: item.credits, fresh: item.fresh, activeInWindow: item.activeInWindow, problem: item.problem, profileStatus: item.profileStatus, reportedAt: item.reportedAt, resting: item.resting || (item.restingUntil !== undefined && item.restingUntil > (input.now ?? Date.now())), held: item.held, busy: item.busy })),
+    liveFlowAccounts: live.map(item => ({ machine: item.machine, profileRef: item.profileRef, account: item.account, credits: item.credits, creditsReadAt: item.creditsReadAt, scanState: item.scanState, scanReason: item.scanReason, scannedAt: item.scannedAt, fresh: item.fresh, activeInWindow: item.activeInWindow, problem: item.problem, profileStatus: item.profileStatus, reportedAt: item.reportedAt, resting: item.resting || (item.restingUntil !== undefined && item.restingUntil > (input.now ?? Date.now())), held: item.held, busy: item.busy })),
     limits: {
       flow: { used: slots.filter(slot => slot.platform === 'flow').length, limit: limit('flow') },
       tiktok: { used: slots.filter(slot => slot.platform === 'tiktok').length, limit: limit('tiktok') },

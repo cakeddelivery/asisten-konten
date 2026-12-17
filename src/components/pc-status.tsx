@@ -6,17 +6,20 @@ import { disablePush, enablePush, pushDeviceList, pushState, sendTestPush, stand
 import type { Blocker } from '@/lib/production-health';
 import { failCode, failName } from '@/lib/fail-code';
 import { RENDER_AHEAD_MS } from '@/lib/render-ahead';
+import { briefStateOf, briefStateText } from '@/lib/connector-brief';
 
-export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued'; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; suggest?: string[] };
+export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued'; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; suggest?: string[];
+  render?: { renderedAt?: number | null; machine?: string | null; release?: number | null; hash?: string | null; briefVersion?: string | null } };
 export type FlowStatus = {
   code?: string; online?: boolean;
   production?: { requiresPcOn: boolean; message: string };
   sessions?: unknown[];
   worker?: { running: boolean; configured: boolean; renderer: boolean; busy: boolean; posting?: boolean; lastError: string | null; handled?: number; failed?: number; posted?: number };
-  profiles?: { id: string; status: string; credits: number | null; account?: string | null; accounts?: FlowAccount[] }[];
+  profiles?: { id: string; status: string; credits: number | null; account?: string | null; accounts?: FlowAccount[]; scanState?: string | null; scanReason?: string | null; scannedAt?: string | null }[];
   queue?: QueueItem[];
   lastReportAt?: number | null;
-  machines?: { machine: string; profiles: number; renderer: boolean; busy: boolean; screen?: boolean; fresh?: boolean; reportedAt?: number; resources?: MachineResources }[];
+  machines?: { machine: string; profiles: number; renderer: boolean; busy: boolean; screen?: boolean; fresh?: boolean; reportedAt?: number; resources?: MachineResources; version?: string; release?: number; briefVersion?: string; flowReady?: boolean }[];
+  connectorBundle?: { release?: number | null; hash?: string | null; briefVersion?: string };
   resources?: MachineResources;
   autopilot?: { lastRun: number | null; created: number; lastCreatedAt: number | null; problems: Record<string, string>; diagnostics?: Record<string, { code: string; account: string; profiles: string[]; detail: string }> };
   // What stops production now (lib/production-health), worked out by the server.
@@ -32,7 +35,7 @@ export type MachineResources = {
   disk?: { freeBytes?: number | null; usedPercent?: number | null };
   openWindows?: number; activeWindows?: number; maxActiveWindows?: number;
 };
-export type FlowAccount = { authUser?: number; account?: string; credits?: number | null; problem?: string; gate?: string; refresh?: string | null; refreshKind?: string | null; refreshAt?: string | null };
+export type FlowAccount = { authUser?: number; account?: string; credits?: number | null; creditsReadAt?: string | null; problem?: string; gate?: string; refresh?: string | null; refreshKind?: string | null; refreshAt?: string | null; scanState?: string | null; scanReason?: string | null; scannedAt?: string | null };
 export type PcState = 'wait' | 'off' | 'warn' | 'busy' | 'ok';
 
 export { failName };
@@ -84,18 +87,46 @@ export function resetText(item: FlowAccount, now = new Date()) {
   return (item.refreshKind === 'date' ? 'reset ' : 'reset harian ') + clock24(item.refresh);
 }
 
+export const scanReasonNames: Record<string, string> = {
+  needs_login: 'belum login Google di jendela ini',
+  no_project: 'belum ada proyek Flow di akun ini',
+  credits_not_shown: 'kredit belum terbaca (Flow tidak menampilkan saldo)',
+  project_open_failed: 'proyek Flow tidak bisa dibuka untuk membaca kredit',
+  no_account_button: 'tombol akun Flow tidak ditemukan (halaman belum siap)',
+  chrome_unreachable: 'Chrome connector tidak menjawab',
+  age_restricted: 'perlu verifikasi umur di Google',
+};
+export function creditsReadText(item: FlowAccount) {
+  if (!item.creditsReadAt) return typeof item.credits === 'number' ? 'waktu baca saldo tidak tercatat' : '';
+  const at = new Date(item.creditsReadAt);
+  if (Number.isNaN(at.getTime())) return '';
+  return 'saldo dibaca ' + at.toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) + ' WIB';
+}
 // Every Google account the connector found in its Flow windows, with its balance and what is wrong with it, if anything.
-export function flowAccountsOf(status: FlowStatus | undefined) {
+export type FlowAccountView = { window: string; account: string; credits: number | null; active: boolean; reset: string; note: string; readAt?: string };
+export function flowAccountsOf(status: FlowStatus | undefined): FlowAccountView[] {
   return (status?.profiles ?? []).flatMap(profile => {
     // A window nobody is signed in to yet still shows, so it is clear a sign-in is waiting there.
-    if (!profile.accounts?.length && !profile.account && profile.status === 'NEEDS_LOGIN')
-      return [{ window: profile.id, account: profile.id, credits: null, active: false, reset: '', note: 'perlu login Google di jendela Chrome (VNC)' }];
-    const list = profile.accounts?.length ? profile.accounts : profile.account ? [{ account: profile.account, credits: profile.credits }] : [];
+    if (!profile.accounts?.length && !profile.account && ['NEEDS_LOGIN', 'NO_ACCOUNT_BUTTON', 'DISCONNECTED'].includes(profile.status))
+      return [{ window: profile.id, account: profile.id, credits: null, active: false, reset: '', readAt: '',
+        note: scanReasonNames[profile.scanReason ?? ''] ?? (profile.status === 'NEEDS_LOGIN' ? 'perlu login Google di jendela Chrome (VNC)' : 'jendela Flow belum siap') }];
+    const list = profile.accounts?.length ? profile.accounts : profile.account ? [{ account: profile.account, credits: profile.credits, scanState: profile.scanState, scanReason: profile.scanReason }] : [];
     return list.map((item: FlowAccount) => ({ window: profile.id, account: item.account ?? profile.id, credits: typeof item.credits === 'number' ? item.credits : null,
-      // When Flow refills this account, as Flow's own panel says it ("daily at 11:21" or a date once it ran out).
-      reset: resetText(item),
-      active: item.account === profile.account, note: item.gate === 'AGE_RESTRICTED' ? problemNames.account_age_restricted : item.problem ? (problemNames[item.problem] ?? item.problem) : '' }));
+      reset: resetText(item), readAt: creditsReadText(item),
+      active: item.account === profile.account,
+      note: item.gate === 'AGE_RESTRICTED' ? problemNames.account_age_restricted
+        : item.problem ? (problemNames[item.problem] ?? item.problem)
+        : item.scanState && item.scanState !== 'ready' ? (scanReasonNames[item.scanReason ?? ''] ?? 'kredit belum terbaca') : '' }));
   });
+}
+// Siap render requires the ACTIVE account's balance actually read recently.
+export function profileFlowReady(profile: NonNullable<FlowStatus['profiles']>[number], now = Date.now()) {
+  if (profile.status !== 'READY') return false;
+  const active = profile.accounts?.find(item => item.account === profile.account);
+  const credits = active ? active.credits : profile.credits;
+  const readAt = active?.creditsReadAt ? Date.parse(active.creditsReadAt) : NaN;
+  return typeof credits === 'number' && Number.isFinite(readAt) && Math.abs(now - readAt) <= 20 * 60_000 &&
+    (!active?.scanState || active.scanState === 'ready');
 }
 
 export function pcStateOf(status: FlowStatus | undefined): PcState {
@@ -105,7 +136,7 @@ export function pcStateOf(status: FlowStatus | undefined): PcState {
   if (worker?.busy) return 'busy';
   if (status.resources?.held || status.machines?.some(item => item.resources?.held)) return 'warn';
   if (worker && (!worker.running || !worker.configured || !worker.renderer)) return 'warn';
-  if (status.profiles && !status.profiles.some(item => item.status === 'READY')) return 'warn';
+  if (status.profiles && !status.profiles.some(item => profileFlowReady(item))) return 'warn';
   return 'ok';
 }
 /** Machines whose screen may be linked: screen present AND report fresh.
@@ -121,6 +152,17 @@ export function machineFreshnessText(item: { fresh?: boolean; reportedAt?: numbe
     ? Math.max(0, Math.round((now - item.reportedAt) / 1000)) : null;
   if (item.fresh === false) return age === null ? 'laporan basi' : `laporan basi (${age} detik lalu)`;
   return 'kesegaran laporan tidak diketahui';
+}
+export function machineVersionText(item: { version?: string; release?: number; briefVersion?: string }) {
+  const state = briefStateOf({ briefVersion: item.briefVersion, release: item.release });
+  return `connector rilis ${item.release ?? 'tidak tercatat'}${item.version ? ` · hash ${item.version}` : ''} · ${briefStateText(state)}`;
+}
+export function renderProvenanceText(item: QueueItem) {
+  const render = item.render;
+  if (!render) return 'Provenance render tidak tercatat (video lama/connector lama); tidak bisa diklaim memakai brief terbaru.';
+  const when = render.renderedAt ? new Date(render.renderedAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) + ' WIB' : 'waktu tidak tercatat';
+  const state = briefStateOf({ briefVersion: render.briefVersion, release: render.release });
+  return `Dirender ${when} · mesin ${render.machine ?? 'tidak tercatat'} · connector rilis ${render.release ?? 'tidak tercatat'}${render.hash ? ` · hash ${render.hash}` : ''} · brief ${render.briefVersion ?? 'tidak tercatat'} (${briefStateText(state)}).`;
 }
 const chipText: Record<PcState, string> = { wait: 'Memeriksa PC…', off: 'Connector mati', warn: 'Flow belum siap', busy: 'Merender video', ok: 'PC siap' };
 
@@ -258,8 +300,8 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
         </div>}
       </>}
 
-      {((status?.machines?.length ?? 0) > 1 || status?.machines?.some(item => item.resources?.held)) && <div className="pc-pop-list"><b>Mesin connector</b>
-        {status!.machines!.map(item => <p key={item.machine}><span>{item.machine}</span><small data-tone={item.renderer && item.profiles ? (item.busy ? 'busy' : 'ok') : 'bad'}>{item.resources?.held ? 'pekerjaan baru ditahan: ' + (item.resources.reason ?? 'sumber daya mesin menipis') : item.busy ? 'merender' : item.renderer && item.profiles ? 'siap merender' : 'belum bisa merender'} · {item.profiles} jendela Flow · {machineFreshnessText(item)}</small></p>)}
+      {(status?.machines?.length ?? 0) > 0 && <div className="pc-pop-list"><b>Mesin connector</b>{status?.connectorBundle && <p><span>Bundle server</span><small>rilis {status.connectorBundle.release ?? 'tidak tercatat'}{status.connectorBundle.hash ? ` · hash ${status.connectorBundle.hash}` : ''} · brief {status.connectorBundle.briefVersion}</small></p>}
+        {status!.machines!.map(item => <p key={item.machine}><span>{item.machine} {item.screen && item.fresh && <RescanButton machine={item.machine} busy={item.busy}/>}</span><small data-tone={item.renderer && item.flowReady ? (item.busy ? 'busy' : 'ok') : 'bad'}>{item.resources?.held ? 'pekerjaan baru ditahan: ' + (item.resources.reason ?? 'sumber daya mesin menipis') : item.busy ? 'merender' : item.renderer && item.flowReady ? 'siap merender (saldo akun aktif terbaca)' : item.renderer && item.profiles ? 'belum siap: saldo akun aktif belum terbaca / Flow belum siap' : 'belum bisa merender'} · {item.profiles} jendela Flow · {machineFreshnessText(item)} · {machineVersionText(item)}</small></p>)}
       </div>}
       {/* The connector's Chrome window, live: a render's progress, and signing in to another Flow account there. */}
       {screenLinkMachines(status).length > 0 && <div className="pc-pop-screens">
@@ -273,14 +315,14 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
         {Object.entries(status.autopilot.problems ?? {}).map(([accountId, code]) => { const diagnostic = status.autopilot?.diagnostics?.[accountId]; return <p key={accountId}><span>{diagnostic?.profiles?.[0] ?? 'Profil bisnis'}{diagnostic?.account ? ` (${diagnostic.account})` : ''}</span><small data-tone="bad">{diagnostic?.detail ?? autopilotProblems[code] ?? code}</small></p>; })}
       </div>}
       {flowAccountsOf(status).length > 0 && <div className="pc-pop-list"><b>Akun Flow (terdeteksi otomatis)</b>
-        {flowAccountsOf(status).map(item => <p key={item.window + item.account}><span>{item.account}</span><small data-tone={item.note ? 'bad' : undefined}>{item.window.includes('/') ? item.window.split('/')[0] + ' · ' : ''}{item.note || (item.credits !== null ? item.credits + ' kredit' : 'kredit belum terbaca')}{item.reset ? ' · ' + item.reset : ''}{item.active ? ' · aktif' : ''}</small></p>)}
+        {flowAccountsOf(status).map(item => <p key={item.window + item.account}><span>{item.account}</span><small data-tone={item.note ? 'bad' : undefined}>{item.window.includes('/') ? item.window.split('/')[0] + ' · ' : ''}{item.credits !== null ? item.credits + ' kredit' : 'kredit belum terbaca'}{item.note ? ' · ' + item.note : ''}{item.readAt ? ' · ' + item.readAt : ''}{item.reset ? ' · ' + item.reset : ''}{item.active ? ' · aktif' : ''}</small></p>)}
       </div>}
       {waiting.some(fixable) && <FixButton ids={waiting.filter(fixable).map(item => item.draftId)}/>}
       {heldCount > 0 && <p className="pc-pop-title pc-held-title" data-state="warn"><i/>{heldCount} video menunggu persetujuan Anda</p>}
       {stopped.filter(item => item.reason === 'qc_failed').slice(0, 3).map(item => <div key={'held-' + item.draftId} className="pc-held">
         <a className="text-link" href={'/api/integrations/tiktok/schedule?preview=' + encodeURIComponent(item.draftId)} target="_blank" rel="noreferrer">Tonton video: {titles[item.draftId] ?? item.title ?? 'video'}</a>
-        {item.detail && <p className="compact-help">{item.detail}</p>}
-        <RetryButton id={item.draftId} title={titles[item.draftId] ?? item.title ?? 'video'} approve/>
+        {item.detail && <p className="compact-help">{item.detail}</p>}<p className="compact-help">{renderProvenanceText(item)}</p>
+        <div className="pc-held-actions"><RetryButton id={item.draftId} title={titles[item.draftId] ?? item.title ?? 'video'} approve/><RetryButton id={item.draftId} title={titles[item.draftId] ?? item.title ?? 'video'} regenerate/></div>
       </div>)}
       {stopped.filter(item => item.reason !== 'qc_failed').slice(0, 3).map(item => <RetryButton key={'post-' + item.draftId} id={item.draftId} title={titles[item.draftId] ?? item.title ?? 'video'} post/>)}
       {waiting.length > 0 && <div className="pc-pop-list"><b>Video berikutnya</b>
@@ -353,6 +395,21 @@ export function PushSetup() {
   </div>;
 }
 
+// Pindai ulang akun Flow per mesin: same scan command as Layar connector,
+// without opening the screen. Disabled while that machine renders/posts.
+export function RescanButton({ machine, busy }: { machine: string; busy?: boolean }) {
+  const [state, setState] = useState<'idle' | 'busy' | 'done' | 'error'>('idle');
+  async function scan() {
+    setState('busy');
+    const response = await fetch('/api/screen', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ machine, input: { type: 'scan' } }) }).catch(() => undefined);
+    setState(response?.ok ? 'done' : 'error');
+  }
+  return <button type="button" className="btn btn-outline btn-small" disabled={busy || state === 'busy'} onClick={scan}
+    title={busy ? 'Tunggu render/posting selesai' : 'Pindai ulang akun Flow di mesin ini'}>
+    {state === 'busy' ? 'Memindai…' : state === 'done' ? 'Pindai terkirim' : state === 'error' ? 'Gagal, coba lagi' : 'Pindai ulang'}</button>;
+}
+
 export function FixButton({ ids }: { ids: string[] }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -368,18 +425,18 @@ export function FixButton({ ids }: { ids: string[] }) {
 // TikTok when the post stopped after "Post" was pressed, so the owner checks the account first.
 // `approve`: a culinary review held by its visual check (karakter berubah) is posted once the owner watched it.
 // `quiet`: the short label of `strong`, in the outline style (a second button next to the main one).
-export function RetryButton({ id, title, post = false, approve = false, strong = false, quiet = false }: { id: string; title: string; post?: boolean; approve?: boolean; strong?: boolean; quiet?: boolean }) {
+export function RetryButton({ id, title, post = false, approve = false, regenerate = false, strong = false, quiet = false }: { id: string; title: string; post?: boolean; approve?: boolean; regenerate?: boolean; strong?: boolean; quiet?: boolean }) {
   const [state, setState] = useState<'idle' | 'busy' | 'done' | 'error'>('idle');
   async function retry() {
-    if (!confirm(approve ? `Posting "${title}"? Pastikan videonya sudah Anda tonton dan layak tayang.` : post ? `Posting ulang "${title}" sekarang? Pastikan video ini belum muncul di akun TikTok, supaya tidak tayang dua kali.` : `Render ulang "${title}"? Ini memakai kredit Flow lagi.`)) return;
+    if (!confirm(regenerate ? `Regenerate "${title}"? Ini memakai kredit Flow lagi. Alasan QC dibawa ke prompt perbaikan, video lama tidak akan diposting, dan hasil baru dicek QC lagi.` : approve ? `Posting "${title}"? Pastikan videonya sudah Anda tonton dan layak tayang.` : post ? `Posting ulang "${title}" sekarang? Pastikan video ini belum muncul di akun TikTok, supaya tidak tayang dua kali.` : `Render ulang "${title}"? Ini memakai kredit Flow lagi.`)) return;
     setState('busy');
-    const response = await fetch('/api/production/schedule', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(approve ? { draftId: id, approvePost: true } : post ? { draftId: id, retryPost: true } : { draftId: id, retry: true }) }).catch(() => undefined);
+    const response = await fetch('/api/production/schedule', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(regenerate ? { draftId: id, regenerateHeld: true } : approve ? { draftId: id, approvePost: true } : post ? { draftId: id, retryPost: true } : { draftId: id, retry: true }) }).catch(() => undefined);
     setState(response?.ok ? 'done' : 'error');
   }
   // `strong`: shown right under the failed video, so the button says only what it does, in the primary colour.
   return <button type="button" className={`btn ${strong && !quiet ? 'btn-primary' : 'btn-outline'} btn-small retry-btn`} disabled={state === 'busy' || state === 'done'} onClick={retry}>
     {state !== 'done' && state !== 'busy' && <RotateCcw size={15}/>}
-    {state === 'done' ? (post || approve ? 'Diposting sebentar lagi' : 'Masuk antrean lagi') : state === 'busy' ? 'Memproses…' : state === 'error' ? 'Gagal, coba lagi' : approve ? 'Setujui & posting' : strong ? (post ? 'Coba posting lagi' : 'Coba lagi') : `${post ? 'Coba posting lagi' : 'Coba lagi'}: ${title}`}</button>;
+    {state === 'done' ? (regenerate ? 'Regenerate masuk antrean' : post || approve ? 'Diposting sebentar lagi' : 'Masuk antrean lagi') : state === 'busy' ? 'Memproses…' : state === 'error' ? 'Gagal, coba lagi' : regenerate ? 'Regenerate' : approve ? 'Setujui & posting' : strong ? (post ? 'Coba posting lagi' : 'Coba lagi') : `${post ? 'Coba posting lagi' : 'Coba lagi'}: ${title}`}</button>;
 }
 
 // "Jadwalkan ulang" for a finished video that missed its time: Asiko's next free posting time is offered first, the

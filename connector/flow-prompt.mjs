@@ -473,6 +473,7 @@ export function buildScenes(brief, options = {}) {
   const goal = unquote(clean(brief.goal)).slice(0, 200);
   const audience = unquote(clean(brief.audience)).slice(0, 160);
   const restrictions = unquote(clean(brief.restrictions)).slice(0, 300);
+  const repairNote = unquote(clean(options.repairNote ?? brief.repairNote)).slice(0, 600);
   const mood = moods.find(([pattern]) => pattern.test(brief.tone ?? ''))?.[1] ?? 'natural and grounded';
   const pace = paceFor(brief, product);
   // WHAT IS SOLD decides the words: a drink is "seger" and drunk, food is "enak" and eaten, a service is "rapi"
@@ -483,7 +484,7 @@ export function buildScenes(brief, options = {}) {
   // FASHION THAT IS WORN: the presenter wears the product being sold, in place of that part of the reference outfit.
   const worn = wornSlot(kind, brief.product?.name ?? product, brief.product?.knowledge);
   const h = hook(persona, product, member, kind, seed, worn);
-  const cta = ctaLineFor(kind, brief.cta, seed) ?? ctaLine(brief.cta);
+  const cta = brief.commentAsk === false && (!brief.cta || brief.cta === 'Keranjang kuning') ? ctaLine(brief.cta) : ctaLineFor(kind, brief.cta, seed) ?? ctaLine(brief.cta);
   // WHAT THE PRODUCT IS WORTH, from its own name and description (the material, a feature): said in the payoff
   // (or the first product beat) and one more beat at most, starting at a different fact for each video, so the
   // angle's own lines still get their turn. Only facts the seller wrote.
@@ -531,7 +532,7 @@ export function buildScenes(brief, options = {}) {
   const shownLook = characterPhoto ? '' : look;
   const shownProduct = productPhoto ? '' : productLook;
   // From 15 s the call to action asks for a comment itself (below), so a writer's line that asks too is not used.
-  const ask = brief.commentAsk !== false && duration >= 15 ? commentAsk(brief.product?.name ?? product, brief.product?.knowledge, seed) : undefined;
+  const ask = brief.commentAsk !== false && duration >= 15 && !/\bkomen(tar)?\b/i.test(cta) ? commentAsk(brief.product?.name ?? product, brief.product?.knowledge, seed) : undefined;
   const usedLines = new Set(ask ? aiLines.filter(line => /\bkomen/i.test(line)) : []);
   const aiLine = () => {
     const next = aiLines.find(line => !usedLines.has(line));
@@ -553,9 +554,12 @@ export function buildScenes(brief, options = {}) {
   // off) and, from 15 s, asks for a comment. Each is dropped again when the plan has no room for it.
   const greeting = greetingFor({ greeting: brief.greeting, kind, name: brief.product?.name ?? product, knowledge: brief.product?.knowledge, audience: brief.audience }, seed);
   const ctaOptions = tight
-    ? [{ 'Keranjang kuning': 'Cek keranjang kuning!', WhatsApp: 'Chat WhatsApp ya!', Website: 'Cek website ya!', 'Lokasi outlet': 'Mampir outlet ya!', Reservasi: 'Reservasi link bawah!' }[brief.cta] ?? 'Cek link bawah!', shortCtaLine(brief.cta, seed), cta]
+    ? [brief.commentAsk === false ? ctaLine(brief.cta) : shortCtaLine(brief.cta, seed), { WhatsApp: 'Chat WhatsApp ya!', Website: 'Cek website ya!', 'Lokasi outlet': 'Mampir outlet ya!', Reservasi: 'Reservasi link bawah!' }[brief.cta] ?? 'Cek link bawah!', cta]
     : [greeting && ask ? `${withGreeting(cta, greeting)} ${ask}` : undefined, greeting && ask ? `${shortCtaWithGreeting(brief.cta, greeting, seed)} ${ask}` : undefined,
-      ask ? `${cta} ${ask}` : undefined, greeting ? withGreeting(cta, greeting) : undefined, cta];
+      ask ? `${cta} ${ask}` : undefined, greeting ? withGreeting(cta, greeting) : undefined, cta,
+      // A long rotated CTA must never make the whole plan invalid: the
+      // same variant in short form, then the classic cart line.
+      shortCtaLine(brief.cta, seed), ctaLine(brief.cta)];
   // An 8 s video says each line in at most four words, so all three are said in full: a longer line is swapped
   // for a short one that says the same thing.
   const fit = list => tight ? list.map(beat => beat.visualOnly || wordCount(beat.line) <= 3 ? beat
@@ -596,6 +600,7 @@ export function buildScenes(brief, options = {}) {
         clipIndex === 0 && aiProduct ? `Product facts to show, never to invent beyond: ${aiProduct}.` : '',
         audience ? `Made for ${audience}.` : '',
         restrictions ? `Hard limits: ${restrictions}.` : '',
+        repairNote ? `REPAIR REGENERATION: the previous render was held by QC for this reason: ${repairNote} Fix exactly that in this render: the product must match its reference photo in shape, dimensions/proportions, colour, pattern, logo/text placement and details in every shot, with a clear hook close-up, try-on/use shot, extreme product-detail close-up and CTA; no morphing, floating, clipping, extra fingers/limbs or garbled text.` : '',
       ].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim(),
     };
   });

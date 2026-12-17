@@ -8,6 +8,7 @@ import { homedir, hostname } from "node:os";
 import { dirname, join, isAbsolute } from "node:path";
 import { spawn } from "node:child_process";
 import { createWorker, readWorkerSettings } from "./connector-worker.mjs";
+import { CONNECTOR_BRIEF_VERSION } from "./brief-version.mjs";
 import { createRenderer, readRenderSettings } from "./flow-renderer.mjs";
 import { enterPost, exitPost, isPosting, isRendering } from "./connector-worker.mjs";
 import { postToTikTok, probeUploadPage, readTikTokAccount } from "./tiktok-poster.mjs";
@@ -306,12 +307,12 @@ async function inspect(profile) {
     if (await closeGateTabs(port)) save();
     // Not signed in yet, or signing in right now (Flow's /about page, Google's sign-in pages): no tab is opened or
     // moved, so the person typing their email and password in the VNC window is never interrupted.
-    if (!(await flowTabs(port)).length && await signInPending(port)) { profile.status = "NEEDS_LOGIN"; profile.credits = null; profile.lastSeen = new Date().toISOString(); return; }
+    if (!(await flowTabs(port)).length && await signInPending(port)) { profile.status = "NEEDS_LOGIN"; profile.scanState = "needs_login"; profile.scanReason = "needs_login"; profile.scannedAt = new Date().toISOString(); profile.credits = null; profile.lastSeen = new Date().toISOString(); return; }
     // Chrome may be running on a fresh window with no Flow tab yet: open one, as the old inspector did.
     if (!(await flowTabs(port)).length) {
       await fetch(`http://127.0.0.1:${port}/json/new?https://flow.google.com/?hl=en`, { method: "PUT", signal: AbortSignal.timeout(3000) }).catch(() => {});
       for (let i = 0; i < 20 && !(await flowTabs(port)).length; i++) await new Promise(r => setTimeout(r, 500));
-      if (!(await flowTabs(port)).length) { profile.status = "DISCONNECTED"; profile.credits = null; return; }
+      if (!(await flowTabs(port)).length) { profile.status = "DISCONNECTED"; profile.scanState = "disconnected"; profile.scanReason = "chrome_unreachable"; profile.scannedAt = new Date().toISOString(); profile.credits = null; return; }
     }
     // The list of a window's accounts is read once, when it is not known yet: the scan opens each account's
     // address in turn, which takes a while, so it is not repeated every cycle. Afterwards only the active
@@ -319,7 +320,7 @@ async function inspect(profile) {
     if (!Array.isArray(profile.accounts) || !profile.accounts.length) {
       profile.accounts = mergeScannedAccounts(profile.accounts, await discoverAccounts(port, { limit: FLOW_ACCOUNT_SCAN_LIMIT, balance: () => pilotBalance(profile) }));
       noteFlowAccounts(profile);
-      if (!profile.accounts.length) { profile.status = "NO_ACCOUNT_BUTTON"; return; }
+      if (!profile.accounts.length) { profile.status = "NO_ACCOUNT_BUTTON"; profile.scanState = "scan_failed"; profile.scanReason = "no_account_button"; profile.scannedAt = new Date().toISOString(); return; }
       profile.account = profile.accounts[0].account;
     }
     const active = await readActiveAccount(port);
@@ -340,7 +341,9 @@ async function inspect(profile) {
     if (s.account && Array.isArray(profile.accounts)) {
       const known = profile.accounts.find(a => a.account === s.account);
       if (known) {
-        Object.assign(known, { credits: s.credits ?? known.credits, refresh: s.refresh ?? known.refresh, refreshKind: s.refreshKind ?? known.refreshKind });
+        Object.assign(known, { credits: s.credits ?? known.credits, refresh: s.refresh ?? known.refresh, refreshKind: s.refreshKind ?? known.refreshKind,
+          scanState: Number.isFinite(s.credits) ? "ready" : profile.status === "NO_CREDIT_LINK" ? "credits_unreadable" : known.scanState ?? "credits_unreadable",
+          scanReason: Number.isFinite(s.credits) ? null : "credits_not_shown", scannedAt: new Date().toISOString() });
         // When this balance was actually read, so the server can tell a
         // fresh read from a remembered figure reported again every poll.
         if (Number.isFinite(s.credits)) known.creditsReadAt = new Date().toISOString();
@@ -350,8 +353,13 @@ async function inspect(profile) {
         if (profile.status === "READY") { delete known.problem; delete known.problemAt; delete known.restingUntil; delete known.gate; resting.delete(restKey(profile, known)); }
       }
     }
+    profile.scanState = profile.status === "READY" && Number.isFinite(profile.credits) ? "ready"
+      : profile.status === "READY" ? "credits_unreadable"
+      : profile.status === "NEEDS_LOGIN" ? "needs_login" : profile.status === "NO_CREDIT_LINK" ? "credits_unreadable" : "scan_failed";
+    profile.scanReason = profile.scanState === "ready" ? null : profile.scanState === "needs_login" ? "needs_login" : "credits_not_shown";
+    profile.scannedAt = new Date().toISOString();
     profile.lastSeen = new Date().toISOString();
-  } catch { profile.status = "DISCONNECTED"; profile.credits = null; }
+  } catch { profile.status = "DISCONNECTED"; profile.scanState = "disconnected"; profile.scanReason = "chrome_unreachable"; profile.scannedAt = new Date().toISOString(); profile.credits = null; }
 }
 
 // Profiles are inspected one at a time: each check opens Flow's account panel, and overlapping checks on one
@@ -616,11 +624,11 @@ function recoverProblems() {
 
 function statusPayload() {
   recoverProblems();
-  return { ok: true, online: true, machine: machineName(), version: connectorVersionInfo().version, release: connectorVersionInfo().release,
+  return { ok: true, online: true, machine: machineName(), version: connectorVersionInfo().version, release: connectorVersionInfo().release, briefVersion: CONNECTOR_BRIEF_VERSION,
     resources: resourceGuard.current(),
     // Revoked accounts this connector is honouring (server-sent, persisted).
     excludedAccounts: [...excludedAccounts],
-    profiles: profiles.map(p => ({ id: p.id, status: p.status, credits: p.credits, account: p.account, lastSeen: p.lastSeen,
+    profiles: profiles.map(p => ({ id: p.id, status: p.status, credits: p.credits, account: p.account, lastSeen: p.lastSeen, scanState: p.scanState ?? null, scanReason: p.scanReason ?? null, scannedAt: p.scannedAt ?? null,
       accounts: Array.isArray(p.accounts) ? p.accounts.map(a => {
         const restingUntil = restingUntilOf(p, a);
         return { ...a, refreshAt: refreshAtOf(a.refresh, a.refreshKind),
@@ -987,6 +995,7 @@ void refreshResources();
 setInterval(() => { void refreshResources(); }, 15_000).unref();
 const canClaim = () => !!renderer.settings.pilot && profiles.length > 0 && !isPosting() && !isControlling() && !maintenanceBusy && !resourceHeld();
 const worker = createWorker({ machine: machineName,
+  connectorInfo: () => ({ release: connectorVersionInfo().release, hash: connectorVersionInfo().version, briefVersion: CONNECTOR_BRIEF_VERSION }),
   // Only accounts that could actually render right now are claimed for: a
   // resting, age-gated, or signed-out account must not pull a slot job onto
   // this machine only to park it (review PR #59, Tinggi 4). Recorded balance
@@ -1080,7 +1089,7 @@ const server=http.createServer(async(req,res)=>{const url=new URL(req.url,"http:
   if(req.method==="POST"&&url.pathname==="/scan"){ if(loadHeld()) return send(res,409,{code:"resource_held",reason:heldReason()}); lastCycle = 0; clearAccounts(); const run = refresh(); if (run) await run; return send(res,200,profiles); }
   // Reads the TikTok account of every window now (e.g. right after signing in to TikTok in the VNC window).
   if(req.method==="POST"&&url.pathname==="/tiktok"){ if(loadHeld()) return send(res,409,{code:"resource_held",reason:heldReason()}); if(isRendering()||isPosting()) return send(res,409,{code:"busy"}); await checkTikTok(); return send(res,200,profiles.map(p=>({id:p.id,tiktok:p.tiktok??null}))); }
-  if(req.method==="GET"&&url.pathname==="/health"){ kick(); return send(res,200,{ok:true,machine:machineName(),version:connectorVersionInfo().version,release:connectorVersionInfo().release,profiles:profiles.map(p=>({id:p.id,status:p.status,credits:p.credits,account:p.account,accounts:p.accounts,tiktok:p.tiktok??null,lastSeen:p.lastSeen}))}); }
+  if(req.method==="GET"&&url.pathname==="/health"){ kick(); return send(res,200,{ok:true,machine:machineName(),version:connectorVersionInfo().version,release:connectorVersionInfo().release,briefVersion:CONNECTOR_BRIEF_VERSION,profiles:profiles.map(p=>({id:p.id,status:p.status,credits:p.credits,account:p.account,accounts:p.accounts,tiktok:p.tiktok??null,lastSeen:p.lastSeen}))}); }
   if(req.method==="GET"&&url.pathname==="/status"){ kick(); return send(res,200,statusPayload()); }
   if(req.method==="GET"&&url.pathname==="/profiles"){ kick(); return send(res,200,profiles); }
   if(req.method==="POST"&&url.pathname==="/profiles"){const x=await read(req); const dir=x.profileDir?String(x.profileDir):undefined; const cdpPort=Number(x.cdpPort); if(!x.id||!/^[A-Za-z0-9_-]{1,40}$/.test(String(x.id))||!String(x.email).includes("@")||(dir!==undefined&&!isAbsolute(dir))||(x.cdpPort!==undefined&&!(Number.isInteger(cdpPort)&&cdpPort>=1024&&cdpPort<65536&&cdpPort!==port&&!profiles.some(p=>p.cdpPort===cdpPort)))) return send(res,400,{code:"invalid_profile"}); if(profiles.some(p=>p.id===x.id)) return send(res,409,{code:"duplicate_profile"}); const p={id:String(x.id),email:String(x.email).toLowerCase(),status:"DISCONNECTED",credits:null,plan:null,lastSeen:null,...(dir?{profileDir:dir}:{}),...(x.cdpPort!==undefined?{cdpPort}:{})}; profiles.push(p);save();return send(res,201,p);}

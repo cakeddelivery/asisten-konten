@@ -4,8 +4,8 @@ import { profileForDraft } from '@/lib/profiles';
 import { activeTikTokAccountId, tiktokAccountIds } from '@/lib/tiktok';
 import { flowClipDurations } from '@/lib/domain';
 import { autoEnqueueScheduledDrafts } from '@/lib/production-scheduler';
-import { ensureScheduledConnectorJob } from '@/lib/connector-jobs';
-import { productionConfigForDraft } from '@/lib/connector-deliver';
+import { ensureScheduledConnectorJob, regenerateHeldConnectorJob } from '@/lib/connector-jobs';
+import { durationForDraft, productionConfigForDraft, resolutionForDraft } from '@/lib/connector-deliver';
 import { approveHeldPost, retryPost } from '@/lib/tiktok-direct-queue';
 import { rescheduleMissedPost } from '@/lib/production-scheduler';
 
@@ -31,6 +31,20 @@ export async function POST(request: Request) {
     catch { return Response.json({code: 'production_schedule_unavailable'}, {status: 503, headers: privateHeaders}); }
   }
   // "Jadwalkan ulang": a finished video that missed its time is posted at a new time (one Asiko suggested).
+  // "Regenerate": render a QC-held video again with the QC reason as the
+  // repair prompt. The held post is superseded atomically, so the old
+  // video can never also be approved/posted; the new render is QC'd again
+  // on delivery and held again if it still fails.
+  if (body?.regenerateHeld === true) {
+    try {
+      const duration = durationForDraft(draftId) ?? Number(context.draft.brief.duration) ?? 15;
+      const resolution = resolutionForDraft(draftId) ?? context.draft.brief.resolution ?? '720p';
+      const regenerated = regenerateHeldConnectorJob(draftId, duration, resolution,
+        Math.max(Date.now(), Date.parse(context.draft.scheduledAt)));
+      return regenerated ? Response.json({ ok: true, queued: 1, repairNote: regenerated.repairNote }, {headers: privateHeaders})
+        : Response.json({code: 'post_not_held'}, {status: 409, headers: privateHeaders});
+    } catch { return Response.json({code: 'production_schedule_unavailable'}, {status: 503, headers: privateHeaders}); }
+  }
   if (body?.reschedulePost === true) {
     const at = typeof body.at === 'string' ? body.at : '';
     try { return rescheduleMissedPost(draftId, at) ? Response.json({ ok: true, scheduledAt: new Date(Date.parse(at)).toISOString() }, {headers: privateHeaders}) : Response.json({code: 'post_not_reschedulable'}, {status: 409, headers: privateHeaders}); }

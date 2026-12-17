@@ -347,7 +347,11 @@ export async function discoverAccounts(port, { limit = 30, balance } = {}) {
     seen.add(state.account);
     // Flow's home page no longer shows the balance; a project page still does. So an account whose balance the
     // home page hid is read again inside its first project (no project is created for this).
-    if (!Number.isFinite(state.credits) && await openFirstProject(port, authUser, { create: false }).catch(() => false)) {
+    let projectState = null;
+    if (!Number.isFinite(state.credits)) {
+      const opened = await openFirstProject(port, authUser, { create: false }).catch(() => false);
+      projectState = opened ? 'project_open' : lastOpen.steps.some(step => step.includes('belum ada proyek')) ? 'no_project' : 'project_open_failed';
+      if (opened) {
       await closeOverlays(port).catch(() => false);
       for (let i = 0; i < 8; i++) {
         const inside = await readActiveAccount(port).catch(() => undefined);
@@ -357,12 +361,18 @@ export async function discoverAccounts(port, { limit = 30, balance } = {}) {
         }
         await sleep(1000);
       }
+      }
     }
     if (!Number.isFinite(state.credits) && balance) {
       const credits = await balance().catch(() => undefined);
       if (Number.isFinite(credits)) state.credits = credits;
     }
-    found.push({ authUser, ...state });
+    const read = Number.isFinite(state.credits);
+    found.push({ authUser, ...state,
+      scanState: state.state === 'AGE_RESTRICTED' ? 'age_restricted' : read ? 'ready' : projectState === 'no_project' ? 'no_project' : 'credits_unreadable',
+      scanReason: read ? null : state.state === 'AGE_RESTRICTED' ? 'age_restricted' : projectState === 'no_project' ? 'no_project' : projectState === 'project_open_failed' ? 'project_open_failed' : 'credits_not_shown',
+      scannedAt: new Date().toISOString(),
+      ...(read ? { creditsReadAt: new Date().toISOString() } : {}) });
   }
   await onTab(first.tab, cdp => cdp.call('Page.navigate', { url: home })).catch(() => {});
   return found;

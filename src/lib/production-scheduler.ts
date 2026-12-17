@@ -198,7 +198,8 @@ function postStates(draftIds: string[]) {
 // `profileId`: the business profile the video belongs to; the dashboard only shows the open profile's videos.
 // `suggest`: for a finished video that missed its time, the next free posting times of its profile (Asiko's advice
 // for "Jadwalkan ulang").
-export type QueueItem = { draftId: string; scheduledAt: string; state: QueueState; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; accountRef?: string; suggest?: string[] };
+export type RenderProvenanceView = { renderedAt?: number | null; machine?: string | null; release?: number | null; hash?: string | null; briefVersion?: string | null };
+export type QueueItem = { draftId: string; scheduledAt: string; state: QueueState; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; accountRef?: string; suggest?: string[]; render?: RenderProvenanceView };
 // The next `count` free posting times of a profile after `now` (times already taken by other videos are skipped).
 export function suggestSlots(now: number, times: string[], taken: string[], count = 3) {
   const out: string[] = [];
@@ -244,7 +245,10 @@ export function productionQueue(now = Date.now(), profile?: string): QueueItem[]
       const live = own.find(job => job.state !== 'failed');
       const business = profilesOf(data as never).find(item => item.id === (draft.profileId ?? 'main'));
       const accountId = draft.tiktokAccountId ?? draftTikTokAccountId(data as never, draft) ?? business?.tiktokAccountId;
+      const renderJob = live?.state === 'done' ? live : own.find(job => job.state === 'done');
       const base = { draftId: draft.id, scheduledAt: draft.scheduledAt!, title: draft.brief.title, profileId: draft.profileId ?? 'main',
+        ...(renderJob ? { render: { renderedAt: renderJob.finishedAt, machine: renderJob.renderMachine ?? null,
+          release: renderJob.renderRelease ?? null, hash: renderJob.renderHash ?? null, briefVersion: renderJob.renderBrief ?? null } } : {}),
         profileName: business?.name, account: accountId && isBrowserAccount(accountId) ? '@' + browserUsername(accountId) : undefined, accountRef: accountId };
       const post = posts.get(draft.id);
       if (live?.state === 'done' && post) {

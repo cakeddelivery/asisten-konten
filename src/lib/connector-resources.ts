@@ -394,7 +394,7 @@ export const KNOWN_FAIL_CODES = new Set([
   'product_link_unavailable', 'product_not_attached', 'product_not_found',
   'invalid_video_metadata', 'invalid_upload', 'invalid_upload_url',
   'direct_post_disabled', 'direct_post_init_failed', 'account_changed',
-  'publish_scope_required', 'qc_failed', 'video_unavailable',
+  'publish_scope_required', 'qc_failed', 'qc_regenerated', 'video_unavailable',
   'finish_post_not_confirmed', 'token_failed', 'api_failed',
   // Character / misc
   'character_failed', 'character_not_saved', 'busy', 'invalid_account',

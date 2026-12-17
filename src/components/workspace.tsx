@@ -28,7 +28,7 @@ import { TrendWords } from './trend-words';
 import { captionInBrowser, geminiErrorMessage } from '@/lib/gemini-browser';
 import { AccountMenu } from './account-menu';
 import { TikTokShopSettings } from './tiktok-shop-settings';
-import { ConnectorStart, FixButton, PcStatus, RescheduleButton, RetryButton, fixable, flowAccountsOf, nextRefill, pcStateOf, queueLabel, type FlowStatus } from './pc-status';
+import { ConnectorStart, FixButton, PcStatus, RescheduleButton, RetryButton, fixable, flowAccountsOf, nextRefill, pcStateOf, queueLabel, renderProvenanceText, type FlowStatus } from './pc-status';
 import { BackgroundLibrary } from './background-library';
 import { moveBrowserPhotos } from '@/lib/media-client';
 import { ProfilesManager } from './profiles-manager';
@@ -596,7 +596,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           {ops&&(()=>{const stopped=(flowStatus?.queue??[]).filter(item=>item.state==='post_failed'||item.state==='ready'&&!!item.suggest?.length);return stopped.length?<section className="work-card compact-status failed-videos" role="alert"><span className="pill pill-bad">{stopped.length} video sudah jadi tapi belum tayang</span>
             <p className="compact-help">Kredit Flow untuk video ini sudah terpakai. Supaya tidak sia-sia, posting sekarang atau pilih jadwal baru (Asiko menyarankan jam posting berikutnya yang masih kosong).</p>
             {stopped.slice(0,5).map(item=>{const title=demo?.drafts.find(draft=>draft.id===item.draftId)?.brief.title??item.title??'Video';const held=item.reason==='qc_failed';const failed=item.state==='post_failed';return <div key={item.draftId} className="pc-pop-item" data-failed><p className="compact-help"><b>{title}</b> · jadwal {wib.format(new Date(item.scheduledAt))} WIB · {failed?queueLabel(item,pcState)?.text:'Terlewat, belum terposting'+(item.reason?' · '+queueLabel(item,pcState)?.text:'')}</p>
-              <div className="missed-actions">{failed&&<RetryButton id={item.draftId} title={title} post={!held} approve={held} strong quiet={!!item.suggest?.length}/>}{!!item.suggest?.length&&<RescheduleButton id={item.draftId} title={title} suggest={item.suggest}/>}</div></div>;})}
+              {held&&<p className="compact-help">{renderProvenanceText(item)}</p>}<div className="missed-actions">{failed&&<RetryButton id={item.draftId} title={title} post={!held} approve={held} strong quiet={!!item.suggest?.length}/>}{held&&<RetryButton id={item.draftId} title={title} regenerate strong/>}{!!item.suggest?.length&&<RescheduleButton id={item.draftId} title={title} suggest={item.suggest}/>}</div></div>;})}
             <p className="compact-help">Sebelum menekan tombolnya, pastikan video itu belum muncul di akun TikTok supaya tidak tayang dua kali. Videonya bisa ditonton di CCTV Office.</p></section>:null;})()}
           {superAdmin&&<ErrorCleanup/>}
           <section className="welcome">

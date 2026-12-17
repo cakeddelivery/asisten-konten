@@ -29,6 +29,7 @@ import { isBrowserAccount } from './browser-tiktok';
 import { activeTikTokAccountId } from './tiktok';
 import { excludedAccountsFromTombstones, resolveTikTokDeliverTarget, type ExcludedAccountEntry } from './account-slots';
 import { productKind, wornSlot } from '../../connector/product-lexicon.mjs';
+import { CONNECTOR_BRIEF_VERSION, briefStateOf } from './connector-brief';
 
 export class DeliveryError extends Error {
   readonly status: number;
@@ -182,7 +183,7 @@ export function briefForDraft(draftId: string) {
         ...(hasProductPhoto(draft.product.id) ? { photo: true } : {})} : undefined,
       // What KIND of product (drink, food, fashion, service…) decides its words and actions; the draft id keeps the
       // template choices stable for this video and different from the next one (connector/product-lexicon.mjs).
-      category: draft.product?.category || profile?.category, seed: draftId,
+      category: draft.product?.category || profile?.category, seed: `${draft.profileId ?? 'main'}|${draft.scheduledAt ?? ''}|${draftId}`,
       kind: productKind({ persona: draft.brief.persona, category: draft.product?.category || profile?.category,
         name: draft.product?.name ?? draft.brief.title, knowledge: draft.product?.knowledge }),
       // Review kuliner: the outlet's price, name and place, and the creator's dialect (connector/food-review.mjs).
@@ -451,8 +452,10 @@ async function deliverClaimedJob(jobId: string, job: NonNullable<ReturnType<type
   // could not verify it (Gemini unavailable, legacy connector sent no QC). It is held
   // for owner review with the reason instead.
   const qcRequired = !!food || !!(draft.product && hasProductPhoto(draft.product.id));
-  const held = qc?.checked && qc.failed.length ? (food ? qcNote(qc) : productQcNote(qc))
-    : qcRequired && !qc?.checked ? 'QC produk belum terverifikasi, video ditahan untuk dicek pemilik sebelum posting.' : undefined;
+  const briefState = briefStateOf({ briefVersion: job.renderBrief, release: job.renderRelease });
+  const provenance = `Render: ${job.renderMachine ?? 'mesin tidak tercatat'} · connector rilis ${job.renderRelease ?? 'tidak tercatat'}${job.renderHash ? ` (hash ${job.renderHash})` : ''} · brief ${job.renderBrief ?? 'tidak tercatat'} (${briefState === 'active' ? 'brief terbaru' : briefState === 'outdated' ? 'bukan brief terbaru ' + CONNECTOR_BRIEF_VERSION : 'tidak bisa diklaim brief terbaru'}).`;
+  const held = qc?.checked && qc.failed.length ? ((food ? qcNote(qc) : productQcNote(qc)) + ' ' + provenance).slice(0, 600)
+    : qcRequired && !qc?.checked ? (`QC produk belum terverifikasi, video ditahan untuk dicek pemilik sebelum posting. Detail close-up produk, try-on/coba produk, detail produk, dan CTA tidak terverifikasi dari QC ini. ` + provenance).slice(0, 600) : undefined;
   const caption = cleanCaption(freshDraft.caption);
   if (!caption.trim() || caption.length > 2200) throw new DeliveryError('invalid_caption', 422);
   // The account that really rendered is recorded now, while the job is

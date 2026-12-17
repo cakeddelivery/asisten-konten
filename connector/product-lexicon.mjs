@@ -411,7 +411,47 @@ export function hookLine(kind, persona, product, seed) {
   const list = own?.length ? own : GENERIC_HOOKS[persona] ?? GENERIC_HOOKS.SELLER;
   return fill(pick(list, seed, 'hook'), product);
 }
+// CTA ROTATION (Cak, 2026-12-17): not every video ends "cek keranjang
+// kuning". Variants rotate deterministically per draft/profile: the seed
+// carries profile + scheduled time, so consecutive slots of one profile
+// never repeat the same CTA, while the same draft always renders the same
+// line (caption and spoken CTA stay aligned). Comment CTAs never promise
+// a reply or a price: "cek harga berapa" asks what the viewer sees.
+export const CTA_ROTATION = [
+  { id: 'harga-komen', line: 'Coba cek kamu dapat harga berapa, tulis di komen!', short: 'Cek harga, komen ya!',
+    caption: 'Coba cek kamu dapat harga berapa di keranjang kuning, tulis di komen ya.' },
+  { id: 'ketik-mau', line: 'Kalau mau produk ini, ketik MAU di komentar!', short: 'Ketik MAU di komentar!',
+    caption: 'Kalau mau produk ini, ketik MAU di komentar. Detailnya ada di keranjang kuning.' },
+  { id: 'keranjang', line: 'Cek keranjang kuning ya.', short: 'Cek keranjang kuning ya.',
+    caption: 'Cek detail dan harga di keranjang kuning, ya.' },
+  { id: 'warna-komen', line: 'Kamu tim warna apa? Tulis di komentar!', short: 'Komen warna favoritmu!',
+    caption: 'Kamu tim warna apa? Tulis di komentar, pilihannya ada di keranjang kuning.' },
+  { id: 'checkout', line: 'Klik produknya, langsung checkout ya!', short: 'Klik produk, checkout ya!',
+    caption: 'Klik produk di keranjang kuning, langsung checkout sebelum kehabisan.' },
+  { id: 'tanya-komen', line: 'Ada yang mau ditanya? Komen aja, sekalian cek keranjang kuning!', short: 'Tanya di komen ya!',
+    caption: 'Ada yang mau ditanya? Tulis di komentar, sekalian cek keranjang kuning.' },
+  { id: 'simpan', line: 'Simpan dulu videonya, cek keranjang kuning nanti!', short: 'Simpan, cek keranjang kuning!',
+    caption: 'Simpan dulu videonya biar nggak hilang, cek keranjang kuning kapan saja.' },
+  { id: 'klik-keranjang', line: 'Langsung klik keranjang kuning!', short: 'Klik keranjang kuning!',
+    caption: 'Langsung klik keranjang kuning untuk lihat detail dan harganya.' },
+];
+export function ctaVariantIndex(seed, count = CTA_ROTATION.length) {
+  const text = String(seed ?? '');
+  // Seed shape "profile|2026-12-18T13:00:00.000Z|draft": the scheduled
+  // hour is the rotation step, offset per profile, so back-to-back slots
+  // of one profile always move to the next variant.
+  const at = /\d{4}-\d{2}-\d{2}T\d{2}/.exec(text);
+  const profile = text.split('|')[0] ?? '';
+  let hash = 0;
+  for (const ch of profile) hash = (hash * 31 + ch.codePointAt(0)) >>> 0;
+  if (at) return (Math.floor(Date.parse(at[0] + ':00:00Z') / 3600_000) + hash) % count;
+  let h = 0;
+  for (const ch of text) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+  return h % count;
+}
+export function ctaVariant(seed) { return CTA_ROTATION[ctaVariantIndex(seed)]; }
 export function shortCtaLine(cta, seed) {
+  if (!cta || cta === 'Keranjang kuning') return ctaVariant(seed).short;
   return pick(SHORT_CTA[cta] ?? SHORT_CTA['Keranjang kuning'], seed, 'cta');
 }
 
@@ -482,10 +522,12 @@ export function beatAction(kind, beat, c, product) {
   return text ? text.replaceAll('{subject}', c.subjectCap).replaceAll('{possessive}', c.possessive).replaceAll('{product}', product) : undefined;
 }
 export function ctaLineFor(kind, cta, seed) {
+  if (!cta || cta === 'Keranjang kuning') return ctaVariant(seed).line;
   const own = kindOf(kind).cta?.[cta];
   return pick(own?.length ? own : GENERIC_CTA[cta] ?? GENERIC_CTA['Keranjang kuning'], seed, 'cta');
 }
-export function captionCta(kind, cta) {
+export function captionCta(kind, cta, seed) {
+  if (!cta || cta === 'Keranjang kuning') return ctaVariant(seed).caption;
   return kindOf(kind).caption?.[cta] ?? GENERIC_CAPTION[cta] ?? `Info dan pemesanan: ${cta}.`;
 }
 

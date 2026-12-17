@@ -131,7 +131,7 @@ export function insertDirectJobRow(db:DatabaseSync,id:string,account:string,capt
   const payload=seal(Buffer.from(JSON.stringify({caption,video:video.toString('base64')})));
   const added=db.prepare("INSERT OR IGNORE INTO direct_job(id,account,due,duration,state,media,draft_id,open_id,business_profile_id) VALUES(?,?,?,?,?,?,?,?,?)")
     .run(id,account,due,duration,held?'review':'scheduled',payload,draftId??null,openId??null,businessProfileId??null).changes===1;
-  if(added&&held)db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id,'qc_failed',held.slice(0,300));
+  if(added&&held)db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id,'qc_failed',held.slice(0,600));
   return added;
 }
 export function enqueueDirectJob(id:string,account:string,caption:string,due:number,duration:number,video:Buffer,draftId?:string,openId?:string,held?:string,businessProfileId?:string){

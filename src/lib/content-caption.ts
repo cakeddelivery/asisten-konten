@@ -16,7 +16,7 @@ export function cleanCaption(caption: string) {
   return caption.replace(/#dibuatdengan[ \t]*ai(?![\p{L}\p{N}_])/giu, '').trim();
 }
 
-export function contentCaption(brief: Brief, product?: Product) {
+export function contentCaption(brief: Brief, product?: Product, seed?: string) {
   const name = product?.name ?? brief.title;
   const details = product?.knowledge.trim().replace(/\s+/g, ' ').slice(0, 260);
   const goal=brief.goal.trim().replace(/\s+/g,' ').replace(/[.!?]+$/,'');
@@ -34,7 +34,7 @@ export function contentCaption(brief: Brief, product?: Product) {
   for(const word of regional.slice(0,1)){const tag=hashtag(word);if(tag)hashtags.set(tag.toLowerCase(),'#'+tag)}
   // The call to action in the words of this kind of product: a drink is "dipesan", a menu "mampir makan", a service "dijadwalkan".
   const kind = productKind({ persona: brief.persona, category: product?.category, name, knowledge: product?.knowledge });
-  const cta = captionCta(kind, brief.cta);
+  const cta = captionCta(kind, brief.cta, seed ?? name);
   const localizedGoal=shopName&&/free ongkir/i.test(goal)?goal.replace(/free ongkir/ig,'gratis ongkir') : goal;
   const opener=brief.persona==='SERVICE'?`Butuh ${name.toLowerCase()}? ${localizedGoal||'Kami siap bantu.'}`:
     brief.persona==='UMKM_OFFLINE'?`${name}: ${localizedGoal||'Ada pilihan menarik buat kamu'}. Buat ${audience.toLowerCase()}.`:
