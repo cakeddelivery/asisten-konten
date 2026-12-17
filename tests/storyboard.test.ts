@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -168,4 +168,10 @@ test('storyboard/QC adopt affiliate craft: varied shots, anti-glitch physics, sa
   assert.match(qc, /spinning on its own, appearing\/disappearing, switching hands/);
   assert.match(qc, /black or blank still/);
   assert.match(qc, /top safe zone/);
+});
+
+test('storyboard Setujui + Regenerate scene stay one row without overflow', () => {
+  const css = readFileSync(new URL('../src/app/globals.css', import.meta.url), 'utf8');
+  assert.match(css, /\.storyboard-actions\{[^}]*flex-wrap:nowrap/);
+  assert.match(css, /\.storyboard-actions \.btn\{[^}]*flex:1 1 0;min-width:0;white-space:nowrap/);
 });

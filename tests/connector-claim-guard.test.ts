@@ -470,3 +470,12 @@ test('a scene charge masked by charged:0 never parks', async t => {
     'the scene charge is forwarded for audit');
   assert.equal(fail?.leaseToken, LEASE);
 });
+
+test('priority wait no_job+waiting is valid on post/storyboard/character claims, not claim_invalid_empty', async t => {
+  const { worker } = harness(t, () => Response.json({ code: 'no_job', waiting: 'higher_priority_machine_available' }),
+    { drawStoryboard: async () => ({ bytes: new Uint8Array([1]) }) });
+  const outcome = await worker.tick();
+  assert.notEqual(outcome.outcome, 'claim_error');
+  assert.notEqual(worker.state.lastError, 'claim_invalid_empty');
+  assert.equal(worker.state.claimBackoffUntil, 0, 'priority wait never arms claim backoff');
+});

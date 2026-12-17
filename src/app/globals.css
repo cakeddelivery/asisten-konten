@@ -1402,7 +1402,7 @@ button.status-chip{cursor:pointer;color:inherit;font-family:inherit}
 .storyboard-scene img{width:100%;aspect-ratio:9/16;object-fit:cover;border-radius:10px;background:#111}
 .storyboard-scene-empty{width:100%;aspect-ratio:9/16;border-radius:10px;background:var(--surface-2);color:var(--muted);display:flex;align-items:center;justify-content:center;text-align:center;padding:8px}
 .storyboard-scene figcaption{display:flex;flex-direction:column;gap:2px;font-size:.85em}
-.storyboard-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
+.storyboard-actions{display:flex;gap:6px;flex-wrap:nowrap;margin-top:4px;min-width:0}.storyboard-actions .btn{flex:1 1 0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-inline:6px}
 .storyboard-locked{color:var(--warn);font-weight:600}
 
 /* Status panel containment (regression 2026-12-17): long e-mails, machine

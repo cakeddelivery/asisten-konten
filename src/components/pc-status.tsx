@@ -21,6 +21,7 @@ export type FlowStatus = {
   machines?: { machine: string; profiles: number; renderer: boolean; busy: boolean; screen?: boolean; fresh?: boolean; reportedAt?: number; resources?: MachineResources; version?: string; release?: number; briefVersion?: string; flowReady?: boolean; scanProgress?: ScanProgress | null }[];
   connectorBundle?: { release?: number | null; hash?: string | null; briefVersion?: string };
   resources?: MachineResources;
+  scheduler?: { lastRun: number | null; error: string | null };
   autopilot?: { lastRun: number | null; created: number; lastCreatedAt: number | null; problems: Record<string, string>; diagnostics?: Record<string, { code: string; account: string; profiles: string[]; detail: string }> };
   // What stops production now (lib/production-health), worked out by the server.
   health?: Blocker[];
@@ -345,6 +346,7 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
         </div>}
       </>}
 
+      <ProductionCheck status={status}/>
       {(status?.machines?.length ?? 0) > 0 && <div className="pc-pop-list"><b>Mesin connector</b>{status?.connectorBundle && <p><span>Bundle server</span><small>rilis {status.connectorBundle.release ?? 'tidak tercatat'}{status.connectorBundle.hash ? ` · hash ${status.connectorBundle.hash}` : ''} · brief {status.connectorBundle.briefVersion}</small></p>}
         {status!.machines!.map(item => <p key={item.machine}><span>{item.machine} {item.screen && item.fresh && <RescanButton machine={item.machine} busy={item.busy} progress={item.scanProgress}/>}</span><small data-tone={item.renderer && item.flowReady ? (item.busy ? 'busy' : 'ok') : 'bad'}>{item.resources?.held ? 'pekerjaan baru ditahan: ' + (item.resources.reason ?? 'sumber daya mesin menipis') : item.busy ? 'sedang bekerja (render/storyboard/posting)' : item.renderer && item.flowReady ? 'siap merender (saldo akun aktif terbaca)' : item.renderer && item.profiles ? 'belum siap: saldo akun aktif belum terbaca / Flow belum siap' : 'belum bisa merender'} · {item.profiles} jendela Flow · {machineFreshnessText(item)} · {machineVersionText(item)}</small></p>)}
       </div>}
@@ -437,6 +439,38 @@ export function PushSetup() {
     {note && <p className="compact-help">{note}</p>}
     {devices.length > 0 && <ul className="pc-push-devices">{devices.map((device, index) => <li key={index}>
       <b>{device.name}{device.mine ? ' (perangkat ini)' : ''}</b> · {pushResult(device.status)}</li>)}</ul>}
+  </div>;
+}
+
+/** Cek produksi otomatis untuk pemula: satu ringkasan jujur dari status. */
+export function productionCheckSummary(status: FlowStatus | undefined) {
+  const queue = status?.queue ?? [];
+  const count = (states: string[]) => queue.filter(item => states.includes(item.state)).length;
+  const working = (status?.machines ?? []).filter(item => item.busy).map(item => item.machine);
+  const next = queue.filter(item => ['queued', 'not_queued', 'ready'].includes(item.state))
+    .sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt))[0];
+  const waitingItem = queue.find(item => queueWaitReason(item));
+  return {
+    autopilotLastRun: status?.autopilot?.lastRun ?? null,
+    autopilotCreated: status?.autopilot?.created ?? 0,
+    schedulerLastRun: status?.scheduler?.lastRun ?? null,
+    queued: count(['queued', 'not_queued']), running: count(['rendering', 'posting']),
+    done: count(['ready', 'posted']), failed: count(['failed', 'post_failed']),
+    workingMachines: working,
+    nextAt: next?.scheduledAt ?? null, nextTitle: next?.title ?? null,
+    waiting: waitingItem ? (queueWaitReason(waitingItem) + (waitingItem.detail ? ': ' + waitingItem.detail : '')) : null,
+  };
+}
+export function ProductionCheck({ status }: { status: FlowStatus | undefined }) {
+  const check = productionCheckSummary(status);
+  const when = (value: number | null) => value ? new Date(value).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) + ' WIB' : 'belum tercatat sejak server menyala';
+  return <div className="pc-pop-list"><b>Cek produksi otomatis</b>
+    <p><span>Autopilot terakhir jalan</span><small>{when(check.autopilotLastRun)} · {check.autopilotCreated} konten dibuat sejak server menyala</small></p>
+    <p><span>Penjadwal antrean</span><small>terakhir {when(check.schedulerLastRun)}</small></p>
+    <p><span>Job</span><small>{check.queued} antre · {check.running} berjalan · {check.done} selesai/siap · {check.failed} gagal/ditahan</small></p>
+    <p><span>Mesin pekerja</span><small>{check.workingMachines.length ? check.workingMachines.join(', ') + ' sedang bekerja' : 'tidak ada mesin yang sedang bekerja'}</small></p>
+    <p><span>Jadwal berikutnya</span><small>{check.nextAt ? new Date(check.nextAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) + ' WIB' + (check.nextTitle ? ' · ' + check.nextTitle : '') : 'belum ada'}</small></p>
+    {check.waiting && <p><span>Alasan menunggu</span><small data-tone="bad">{check.waiting}</small></p>}
   </div>;
 }
 
