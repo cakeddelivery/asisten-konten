@@ -22,20 +22,23 @@ export function UrgentAlerts({ blockers, showWarnings, onStart }: { blockers?: B
   if (!urgent.length && !warn.length && !reports.length) return null;
   const link = (item: Blocker) => item.href.startsWith('asiko-connector:') ? <ConnectorStart onStart={onStart}/> : <a className={'btn btn-small ' + (item.level === 'urgent' ? 'btn-primary' : 'btn-outline')} href={item.href}
     onClick={item.href.startsWith('asiko-connector:') ? onStart : undefined}>{item.action}</a>;
+  const groupLabel = (item: Blocker) => item.scope === 'shared' ? 'Mesin/server bersama' : `Profil ${item.profileName ?? 'bisnis'}${item.account ? ` (${item.account})` : ''}`;
+  const grouped = (items: Blocker[]) => [...items.reduce((map, item) => map.set(groupLabel(item), [...(map.get(groupLabel(item)) ?? []), item]), new Map<string, Blocker[]>())];
+  const summary = (items: Blocker[]) => grouped(items).map(([label, list]) => `${label}: ${list.length}`).join(' · ');
   return <>
     {urgent.length > 0 && <section className="urgent-alerts" role="alert" aria-live="assertive">
-      <div className="urgent-head"><span className="urgent-icon"><Siren size={18}/></span><div><b>Perlu tindakan segera</b><small>{urgent.length} hal menghentikan produksi atau posting</small></div></div>
-      <ul>{urgent.map(item => <li key={item.key}><div><strong>{item.title}</strong><p>{item.body}</p></div>{link(item)}</li>)}</ul>
+      <div className="urgent-head"><span className="urgent-icon"><Siren size={18}/></span><div><b>Perlu tindakan segera per profil</b><small>{urgent.length} hal · {summary(urgent)}</small></div></div>
+      {grouped(urgent).map(([label, items]) => <div key={label}><h3>{label}</h3><ul>{items.map(item => <li key={item.key}><div><strong>{item.title}</strong><p>{item.body}</p></div>{link(item)}</li>)}</ul></div>)}
     </section>}
     {reports.length > 0 && <section className="maintenance-report" role="status">
-      <div className="maintenance-head"><span className="maintenance-icon"><Wrench size={16}/></span><div><b>Laporan agent perawatan</b><small>Diperbaiki otomatis dalam 24 jam terakhir, tidak perlu tindakan</small></div></div>
+      <div className="maintenance-head"><span className="maintenance-icon"><Wrench size={16}/></span><div><b>Laporan agent perawatan mesin bersama</b><small>Diperbaiki otomatis dalam 24 jam terakhir, tidak perlu tindakan</small></div></div>
       <ul>{reports.map(item => <li key={item.key}><div><strong>{item.title}</strong><p>{item.body}</p></div></li>)}</ul>
     </section>}
     {warn.length > 0 && <section className="warn-alerts" role="status">
       <button type="button" className="warn-head" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <AlertTriangle size={16}/><span>{warn.length} hal perlu dicek</span><small>{warn.map(item => item.title).slice(0, 2).join(' · ')}</small><ChevronDown size={16}/>
+        <AlertTriangle size={16}/><span>{warn.length} hal perlu dicek per profil</span><small>{summary(warn)}</small><ChevronDown size={16}/>
       </button>
-      {open && <ul>{warn.map(item => <li key={item.key}><div><strong>{item.title}</strong><p>{item.body}</p></div>{link(item)}</li>)}</ul>}
+      {open && grouped(warn).map(([label, items]) => <div key={label}><h3>{label}</h3><ul>{items.map(item => <li key={item.key}><div><strong>{item.title}</strong><p>{item.body}</p></div>{link(item)}</li>)}</ul></div>)}
     </section>}
   </>;
 }

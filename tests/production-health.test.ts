@@ -18,7 +18,7 @@ test('a healthy pipeline raises nothing', () => {
 test('a PC that is off before a due video is urgent, but not when nothing is due', () => {
   const queue = [{ draftId: 'a', scheduledAt: at(3), state: 'queued', reason: null, title: 'Kopi susu' }];
   const off = productionBlockers(base({ queue, lastReportAt: NOW - 30 * 60_000 }));
-  assert.equal(off[0].key, 'pc-offline');
+  assert.equal(off[0].key, 'pc-offline:profile');
   assert.equal(off[0].level, 'urgent');
   assert.match(off[0].body, /Kopi susu/);
   assert.equal(off[0].push, false, 'the notifier already pushes this one');
@@ -27,8 +27,8 @@ test('a PC that is off before a due video is urgent, but not when nothing is due
 
 test('no Flow account or no credit stops renders of the next day', () => {
   const queue = [{ draftId: 'a', scheduledAt: at(5), state: 'queued', reason: null }];
-  assert.deepEqual(keys(base({ queue, credits: [0, 0] })), ['flow-no-credit']);
-  assert.deepEqual(keys(base({ queue, credits: [] })), ['flow-no-account']);
+  assert.deepEqual(keys(base({ queue, credits: [0, 0] })), ['flow-no-credit:profile']);
+  assert.deepEqual(keys(base({ queue, credits: [] })), ['flow-no-account:profile']);
   assert.deepEqual(keys(base({ queue, credits: [0, null] })), [], 'a balance not read yet is not called empty');
   assert.deepEqual(keys(base({ queue, credits: [0, 30] })), [], 'one account with credit is enough');
   assert.deepEqual(keys(base({ queue: [], credits: [0] })), [], 'nothing waiting for a render');
@@ -49,17 +49,17 @@ test('stopped, stuck, late and never-made videos are told, urgent first', () => 
     { draftId: 'n', scheduledAt: at(4), state: 'not_queued', reason: 'tiktok_disconnected', title: 'Putus' },
     { draftId: 'o', scheduledAt: at(4), state: 'not_queued', reason: 'production_off', title: 'Mati' },
   ] }));
-  assert.deepEqual(list.map(item => item.key), ['render-failed', 'post-stopped', 'posting-stuck', 'ready-late', 'not-queued:tiktok_disconnected', 'not-queued:production_off', 'held']);
+  assert.deepEqual(list.map(item => item.key), ['render-failed:profile', 'post-stopped:profile', 'posting-stuck:profile', 'ready-late:profile', 'not-queued:tiktok_disconnected:profile', 'not-queued:production_off:profile', 'held:profile']);
   assert.ok(list.slice(0, 6).every(item => item.level === 'urgent'));
   assert.equal(list.at(-1)!.level, 'warn', 'a held video is a reminder, not an alarm');
-  assert.equal(list.find(item => item.key === 'not-queued:tiktok_disconnected')!.href, '/dashboard/settings#tiktok');
+  assert.equal(list.find(item => item.key === 'not-queued:tiktok_disconnected:profile')!.href, '/dashboard/settings#tiktok');
 });
 
 test('a video held because its yellow cart cannot be attached is urgent, and not counted as a stopped post', () => {
   const list = productionBlockers(base({ queue: [
     { draftId: 'c', scheduledAt: at(-1), state: 'post_failed', reason: 'cart_unavailable', title: 'Mukena' },
   ] }));
-  assert.deepEqual(list.map(item => item.key), ['cart-held']);
+  assert.deepEqual(list.map(item => item.key), ['cart-held:profile']);
   assert.equal(list[0].level, 'urgent');
   assert.equal(list[0].href, '/dashboard/catalog');
   assert.match(list[0].body, /Mukena.*ID produk/);
@@ -73,10 +73,10 @@ test('Autopilot, quota and the yellow cart', () => {
   assert.doesNotMatch(mismatch[0].body, /opaque/);
   assert.deepEqual(keys(base({ drafts: { count: 395, cap: 400 } })), ['drafts-full']);
   const shop = productionBlockers(base({ shop: [{ username: 'toko', refreshUntil: NOW + 2 * 86_400_000 }, { username: 'lain', refreshUntil: NOW + 20 * 86_400_000 }], cartGaps: ['Sepatu'] }));
-  assert.deepEqual(shop.map(item => [item.key, item.level]), [['shop-expiry:toko', 'urgent'], ['cart-gap', 'warn']]);
+  assert.deepEqual(shop.map(item => [item.key, item.level]), [['shop-expiry:toko', 'urgent'], ['cart-gap:profile', 'warn']]);
   assert.match(shop[0].title, /@toko segera habis/);
   const none = productionBlockers(base({ cartless: ['Tips merawat mukena'] }));
-  assert.deepEqual(none.map(item => [item.key, item.level]), [['cart-none', 'warn']], 'a brief without a product on a yellow-cart account');
+  assert.deepEqual(none.map(item => [item.key, item.level]), [['cart-none:profile', 'warn']], 'a brief without a product on a yellow-cart account');
   assert.match(none[0].body, /Tips merawat mukena.*tanpa keranjang kuning/);
 });
 
@@ -86,7 +86,7 @@ test('push: every urgent blocker the queue notices do not cover, reminded every 
     { draftId: 'p', scheduledAt: at(-1), state: 'post_failed', reason: 'captcha' },
   ] }));
   const pushed = blockerNotices(blockers);
-  assert.deepEqual(pushed.map(item => item.key), ['health:flow-no-credit'], 'the stopped post is pushed by noticesFor already');
+  assert.deepEqual(pushed.map(item => item.key), ['health:flow-no-credit:profile'], 'the stopped post is pushed by noticesFor already');
   assert.equal(pushed[0].url, '/dashboard/settings#flow');
   assert.ok(pushed[0].every! > 0);
   assert.deepEqual(noticesFor([{ draftId: 'p', scheduledAt: at(-1), state: 'post_failed', reason: 'captcha' }], undefined, NOW).map(item => item.key), ['post:p:captcha']);
@@ -133,4 +133,24 @@ test('a signed-out account still signed in elsewhere, or out for days, is not re
   ] };
   const result = signedOutOf(status as never, now, username => username === 'diana.shop');
   assert.deepEqual(result.map(item => item.kind + ':' + item.account), ['tiktok:lain', 'flow:d@gmail.com']);
+});
+
+
+test('warnings are grouped and labelled per business profile, never as one global production problem', () => {
+  const list = productionBlockers(base({ queue: [
+    { draftId: 'd1', scheduledAt: at(-1), state: 'failed', reason: 'flow_render_failed', retry: true, title: 'Mukena', profileId: 'diana', profileName: 'Diana', account: '@diana.livina' },
+    { draftId: 'a1', scheduledAt: at(-1), state: 'post_failed', reason: 'captcha', title: 'Poster ASIKO', profileId: 'asiko', profileName: 'ASIKO', account: '@lamonganasi' },
+    { draftId: 'd2', scheduledAt: at(-1), state: 'post_failed', reason: 'caption_not_set', title: 'Gamis', profileId: 'diana', profileName: 'Diana', account: '@diana.livina' },
+  ], autopilotProblems: { other: 'no_business_profile' },
+    autopilotDiagnostics: { other: { code: 'no_business_profile', account: '@lain', profiles: ['Lain'], detail: 'Profil Lain (@lain) belum cocok.' } },
+    maintenance: [{ machine: 'VM-1', at: new Date(NOW).toISOString(), items: [{ id: 'flow-window', label: 'Google Flow', state: 'failed', note: 'Proyek belum terbuka.' }] }] }));
+  assert.deepEqual(list.filter(item => item.scope === 'profile').map(item => [item.profileName, item.account, item.title]), [
+    ['Diana', '@diana.livina', 'Profil Diana (@diana.livina): 1 render gagal'],
+    ['ASIKO', '@lamonganasi', 'Profil ASIKO (@lamonganasi): 1 posting TikTok berhenti'],
+    ['Diana', '@diana.livina', 'Profil Diana (@diana.livina): 1 posting TikTok berhenti'],
+    ['Lain', '@lain', 'Profil Lain (@lain): Autopilot menunggu profil bisnis'],
+  ]);
+  const shared = list.find(item => item.scope === 'shared')!;
+  assert.match(shared.title, /^Mesin bersama \(VM-1\):/);
+  assert.match(shared.body, /Profil terdampak: Profil Diana \(@diana\.livina\), Profil ASIKO \(@lamonganasi\)/);
 });

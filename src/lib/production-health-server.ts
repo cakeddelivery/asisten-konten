@@ -70,10 +70,18 @@ export function serverBlockers(now = Date.now(), options: { live?: Status; queue
     credits: creditsOf(status),
     workerError: status?.worker?.lastError ?? null,
     scheduler: { lastRun: schedulerState.lastRun, error: schedulerState.error },
-    autopilotProblems: autopilotState.problems,
+    autopilotProblems: Object.fromEntries(Object.entries(autopilotState.problems).filter(([accountId]) => {
+      if (!options.profile) return true;
+      const diagnostic = autopilotState.diagnostics?.[accountId];
+      const profile = facts?.businessProfiles.find(item => item.id === options.profile);
+      return !!profile && !!diagnostic && (diagnostic.account === profile.account || diagnostic.profiles.some(name => name === profile.name || name.startsWith(profile.name + ' (')));
+    })),
     autopilotDiagnostics: autopilotState.diagnostics,
     drafts: facts ? { count: facts.draftCount, cap: Math.max(...plans.map(plan => plan.videos)) } : undefined,
-    shop: listShopConnections().filter(item => creators.has(item.openId)).map(item => ({ username: item.username, refreshUntil: item.refreshUntil })),
+    shop: listShopConnections().filter(item => creators.has(item.openId)).flatMap(item =>
+      (facts?.shopProfiles.filter(profile => profile.creatorId === item.openId) ?? [{ profileId: undefined, profileName: undefined, account: undefined }])
+        .filter(profile => !options.profile || profile.profileId === options.profile)
+        .map(profile => ({ username: item.username, refreshUntil: item.refreshUntil, ...profile }))),
     cartGaps: facts?.cartGaps,
     cartless: facts?.cartless,
     backupAt: (() => { try { return latestBackup()?.at ?? null; } catch { return undefined; } })(),
@@ -81,6 +89,11 @@ export function serverBlockers(now = Date.now(), options: { live?: Status; queue
     maintenance: [...maintenanceOf(status), ...(serverMaintenanceReport() ? [serverMaintenanceReport()!] : [])],
     signedOut: signedOutOf(status, now, username => {
       try { const seen = browserAccount(browserAccountId(username)); return !!seen && now - seen.seenAt <= WINDOW_FRESH_MS; } catch { return false; }
+    }).flatMap(item => {
+      if (item.kind !== 'tiktok') return [item];
+      const profiles = (facts?.businessProfiles ?? []).filter(profile => profile.account?.toLowerCase() === '@' + item.account.toLowerCase());
+      const scoped = profiles.length ? profiles.map(profile => ({ ...item, profileId: profile.id, profileName: profile.name })) : [item];
+      return scoped.filter(profile => !options.profile || ('profileId' in profile && profile.profileId === options.profile));
     }),
   });
 }

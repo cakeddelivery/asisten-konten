@@ -7,7 +7,7 @@ import type { Blocker } from '@/lib/production-health';
 import { failCode, failName } from '@/lib/fail-code';
 import { RENDER_AHEAD_MS } from '@/lib/render-ahead';
 
-export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued'; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; suggest?: string[] };
+export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued'; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; suggest?: string[] };
 export type FlowStatus = {
   code?: string; online?: boolean;
   production?: { requiresPcOn: boolean; message: string };
@@ -270,7 +270,7 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
         <p className="compact-help">Layar connector tidak dibuka: laporan mesin {(status?.machines ?? []).filter(item => item.screen).map(item => `${item.machine} (${machineFreshnessText(item)})`).join(', ')}. Tunggu connector melapor segar.</p>}
       {status?.autopilot?.lastRun && <div className="pc-pop-list"><b>Autopilot</b>
         <p><span>{status.autopilot.lastCreatedAt ? 'Terakhir menulis konten ' + new Date(status.autopilot.lastCreatedAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', dateStyle: 'short', timeStyle: 'short' }) + ' WIB' : 'Belum ada konten baru yang perlu ditulis'}</span><small>{status.autopilot.created} konten sejak server menyala</small></p>
-        {Object.entries(status.autopilot.problems ?? {}).map(([accountId, code]) => <p key={accountId}><span>Tertahan</span><small data-tone="bad">{status.autopilot?.diagnostics?.[accountId]?.detail ?? autopilotProblems[code] ?? code}</small></p>)}
+        {Object.entries(status.autopilot.problems ?? {}).map(([accountId, code]) => { const diagnostic = status.autopilot?.diagnostics?.[accountId]; return <p key={accountId}><span>{diagnostic?.profiles?.[0] ?? 'Profil bisnis'}{diagnostic?.account ? ` (${diagnostic.account})` : ''}</span><small data-tone="bad">{diagnostic?.detail ?? autopilotProblems[code] ?? code}</small></p>; })}
       </div>}
       {flowAccountsOf(status).length > 0 && <div className="pc-pop-list"><b>Akun Flow (terdeteksi otomatis)</b>
         {flowAccountsOf(status).map(item => <p key={item.window + item.account}><span>{item.account}</span><small data-tone={item.note ? 'bad' : undefined}>{item.window.includes('/') ? item.window.split('/')[0] + ' · ' : ''}{item.note || (item.credits !== null ? item.credits + ' kredit' : 'kredit belum terbaca')}{item.reset ? ' · ' + item.reset : ''}{item.active ? ' · aktif' : ''}</small></p>)}
@@ -285,7 +285,7 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
       {stopped.filter(item => item.reason !== 'qc_failed').slice(0, 3).map(item => <RetryButton key={'post-' + item.draftId} id={item.draftId} title={titles[item.draftId] ?? item.title ?? 'video'} post/>)}
       {waiting.length > 0 && <div className="pc-pop-list"><b>Video berikutnya</b>
         {/* A failed video always shows, with its "Coba lagi" button right under it, even when it is not among the next four. */}
-        {[...waiting.slice(0, 4), ...waiting.slice(4).filter(item => item.retry)].map(item => { const label = queueLabel(item, state, nextRefill(status))!; const title = titles[item.draftId] ?? item.title ?? 'Video'; return <div key={item.draftId} className="pc-pop-item" data-failed={item.retry || undefined}><p><span>{title}</span><small data-tone={label.tone}>{new Date(item.scheduledAt).toLocaleString('id-ID', { weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false })} · {label.text}</small></p>
+        {[...waiting.slice(0, 4), ...waiting.slice(4).filter(item => item.retry)].map(item => { const label = queueLabel(item, state, nextRefill(status))!; const title = titles[item.draftId] ?? item.title ?? 'Video'; return <div key={item.draftId} className="pc-pop-item" data-failed={item.retry || undefined}><p><span>{item.profileName ? `Profil ${item.profileName}${item.account ? ` (${item.account})` : ''}: ` : ''}{title}</span><small data-tone={label.tone}>{new Date(item.scheduledAt).toLocaleString('id-ID', { weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false })} · {label.text}</small></p>
           {item.retry && <RetryButton id={item.draftId} title={title} strong/>}</div>; })}
       </div>}
       {/* Installing on another PC or a VPS is possible in every state, also while this connector is busy. */}
