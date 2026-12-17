@@ -1250,7 +1250,7 @@ export function recordConnectorStatus(status: unknown, now = Date.now()): Saniti
   });
   return clean;
 }
-type Report = { profiles?: Record<string, unknown>[]; worker?: { running?: boolean; configured?: boolean; renderer?: boolean; busy?: boolean; lastError?: string | null; handled?: number; failed?: number } } & Record<string, unknown>;
+type Report = { profiles?: Record<string, unknown>[]; tiktok?: { username?: string }[]; worker?: { running?: boolean; configured?: boolean; renderer?: boolean; busy?: boolean; lastError?: string | null; handled?: number; failed?: number } } & Record<string, unknown>;
 // Every machine's last report, fresh or stale, for per-machine status views: a dead connector must stay visible
 // as dead instead of being hidden by another machine that is still reporting.
 export function readConnectorMachineStatuses(now = Date.now()) {
@@ -1264,7 +1264,7 @@ export function readConnectorMachineStatuses(now = Date.now()) {
     // a buggy connector) never hands foreign/secret fields back out.
     try { report = sanitizeConnectorReport(JSON.parse(row.payload)) as Report; } catch { /* a damaged report shows as an empty, stale machine */ }
     return { machine: safeMachineName(row.machine) ?? 'nama-mesin-ditolak', reportedAt: row.reported_at, fresh: now - row.reported_at <= CONNECTOR_REPORT_FRESH_MS,
-      profiles: report.profiles ?? [], worker: report.worker, resources: normalizeConnectorResources(report.resources) };
+      profiles: report.profiles ?? [], tiktok: report.tiktok ?? [], worker: report.worker, resources: normalizeConnectorResources(report.resources) };
   });
 }
 // Every machine that reported within the freshness window, merged into one view: online when any machine is, busy
