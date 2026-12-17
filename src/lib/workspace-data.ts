@@ -26,6 +26,10 @@ const profileFields = z.object({
   voice: z.enum(['female','male']).optional(),
   // Karakter (Pro and Business): the Flow character every video refers to by name. Empty uses the default cast.
   characterName: z.string().trim().max(60).optional(),
+  // Character Studio per profil (adopsi KOCu): Tanpa Wajah / Tangan Saja / Model In Frame.
+  characterMode: z.enum(['faceless','hands','model']).optional(),
+  // Character Lock: ciri karakter yang sama di semua scene (wajah/hijab/pakaian/nada).
+  characterLock: z.string().trim().max(300).optional(),
   // How the creator speaks in a culinary review (Review kuliner): e.g. medhok Jawa Timuran. Absent is relaxed Indonesian.
   dialect: z.enum(dialectIds).optional(),
 });
@@ -43,6 +47,13 @@ const product = z.object({
   id: z.uuid(), persona, category: z.string().max(80), name: required(100),
   knowledge: required(1500), target: z.string().max(500), shopId: z.string().max(40),
   weight: z.number().int().min(0).max(100), profileId: profileId.optional(),
+  // Product Knowledge terstruktur (adopsi KOCu); knowledge bebas tetap sumber lama.
+  knowledgeFields: z.object({
+    priceText: z.string().trim().max(80).optional(), benefits: z.string().trim().max(300).optional(),
+    audience: z.string().trim().max(200).optional(), advantages: z.string().trim().max(300).optional(),
+    variants: z.string().trim().max(200).optional(), stockNote: z.string().trim().max(120).optional(),
+    serviceArea: z.string().trim().max(120).optional(), serviceHours: z.string().trim().max(80).optional(),
+  }).optional(),
   // Review kuliner (UMKM offline, Kuliner): the outlet's real price, name and place, said and shown in the video.
   food: z.object({
     price: z.number().int().min(1).max(999_999_999), outlet: required(60), location: required(60),

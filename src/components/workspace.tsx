@@ -20,6 +20,7 @@ import { AccountSlots } from './account-slots';
 import { DurationPicker } from './duration-picker';
 import { Storyboard } from './storyboard';
 import { CharacterPage } from './character';
+import { BeginnerWizard } from './beginner-wizard';
 import { AdminUsers } from './admin-users';
 import { AdminReports } from './admin-reports';
 import { BrandingKit } from './branding-kit';
@@ -48,7 +49,7 @@ import { StaleTikTokAccounts } from './stale-tiktok-account';
 export type Viewer = { id: string; role: 'super_admin' | 'user'; plan: 'FREE'|'BASIC'|'PRO'|'BUSINESS'; username: string; fullName: string;
   email: string; whatsapp: string; planUntil: number | null; planSource: 'free' | 'paid' | 'gift' };
 type Draft = { id: string; brief: Brief; caption: string; scheduledAt?: string; tiktokAccountId?: string; direction?: {lines: string[]; product_notes: string}; product?: Product; automatedAt?: number; trend?: boolean; qualityOverride?: boolean };
-type Profile = { name: string; persona: string; category: string; address: string; hours: string; voice?: string; characterName?: string; dialect?: string };
+type Profile = { name: string; persona: string; category: string; address: string; hours: string; voice?: string; characterName?: string; characterMode?: 'faceless' | 'hands' | 'model'; characterLock?: string; dialect?: string };
 type Demo = { profile: Profile; drafts: Draft[]; plan?: 'FREE'|'BASIC'|'PRO'|'BUSINESS'; affiliate?: string; products?: Product[]; flowAccounts?: WorkspaceData['flowAccounts']; production?: WorkspaceData['production']; productionProfiles?: WorkspaceData['productionProfiles']; profiles?: WorkspaceData['profiles']; activeProfileId?: string };
 // voice: who speaks in this account's videos (the character). Stored with the profile, so every draft follows it.
 const initial: Demo = {profile: {name: 'Toko saya', persona: 'SELLER', category: 'Kuliner', address: '', hours: '', voice: 'female', dialect: ''}, drafts: []};
@@ -611,6 +612,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           <div className="work-stats">
             {([['Konten dibuat',String(demo.drafts.length),Clapperboard],['Terjadwal',String(scheduled.length),CalendarDays],['Produk',hasProducts?String((demo.products??[]).length):'Belum ada',Package]] as const).map(([label,value,Icon])=><article className="stat" key={label}><span className="stat-icon"><Icon size={20}/></span><div><strong><CountUp value={value}/></strong><span>{label}</span></div></article>)}
           </div>
+          <BeginnerWizard profileName={demo.profile.name} persona={demo.profile.persona} products={products} scheduled={scheduled.length} autopilot={(demo.productionProfiles??[]).some(item=>item.autopilot)}/>
           {ops&&(()=>{const broken=(flowStatus?.queue??[]).filter(fixable);return broken.length?<section className="work-card compact-status" role="status"><span className="pill pill-warn">{broken.length} video belum diproduksi</span><p className="compact-help">{queueLabel(broken[0],pcState)?.text}. Asiko bisa memindahkannya ke akun TikTok profil ini dan langsung memasukkannya ke antrean render.</p><FixButton ids={broken.map(item=>item.draftId)}/></section>:null;})()}
           {upcoming.length>0&&<><div className="section-h"><h2>Akan tayang</h2><Link href="/dashboard/schedule" className="text-link">Lihat jadwal</Link></div>
             <div className="hscroll">{upcoming.slice(0,10).map(item=><button type="button" className="vcard" key={item.id} onClick={()=>setCalendarDraft(item)}>
@@ -657,8 +659,8 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           <div className="aff-tiles"><div className="aff-tile"><b>1 tingkat</b><span>Komisi dari pembayaran pertama</span></div><div className="aff-tile"><b>7 hari</b><span>Masa tahan komisi</span></div><div className="aff-tile"><b>Rp100.000</b><span>Minimal pencairan</span></div></div>
           {demo.affiliate?<div className="aff-code"><div><span className="compact-help">Kode latihan</span><br/><strong>{demo.affiliate}</strong></div><button type="button" className="btn btn-outline btn-small" onClick={()=>void copyDraftText(demo.affiliate!,'Kode affiliate')}><Copy size={15}/> Salin kode</button></div>:<p><button type="button" className="btn btn-primary" onClick={()=>save({...demo,affiliate:'ASIKO'+crypto.randomUUID().slice(0,8).toUpperCase()})}>Buat kode demo</button></p>}
           <p className="compact-help">Referral, komisi, dan pencairan nyata memerlukan akun produksi.</p></section>}
-        {section==='character'&&<CharacterPage profileName={demo.profile.name} ops={ops} plan={planId} voice={demo.profile.voice ?? 'female'} characterName={demo.profile.characterName ?? ''} production={ops}
-          save={value=>save({...demo,profile:{...demo.profile,voice:value.voice,characterName:value.characterName}})}/>}
+        {section==='character'&&<CharacterPage profileName={demo.profile.name} ops={ops} plan={planId} voice={demo.profile.voice ?? 'female'} characterName={demo.profile.characterName ?? ''} characterMode={demo.profile.characterMode} characterLock={demo.profile.characterLock ?? ''} production={ops}
+          save={value=>save({...demo,profile:{...demo.profile,voice:value.voice,characterName:value.characterName,characterMode:value.characterMode,characterLock:value.characterLock}})}/>}
         {section==='layar'&&superAdmin&&privateMode&&<RemoteScreen embedded initialMachine={screen?.machine} guide={screen?.guide}/>}
         {section==='users'&&superAdmin&&<AdminUsers/>}
         {section==='reports'&&superAdmin&&<AdminReports/>}

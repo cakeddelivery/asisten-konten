@@ -57,3 +57,14 @@ PR audit ini hanya berisi perbaikan aman yang teruji; tidak merge/deploy otomati
 - Diadopsi yang cocok saja: hook detik 0 pertanyaan/fakta mengejutkan/manfaat, satu video satu produk/satu pesan, visual berganti 3-5 detik dengan menambah shot pendek (bukan stretch/zoom foto diam), frame pertama tidak hitam, akhir tidak freeze, CTA akhir maks ±2 detik + rotator komentar/keranjang kuning, storyboard per scene sebelum kredit Flow, karakter/produk konsisten dari referensi asli, anti-glitch fisika benda/tangan/wajah, variasi close-up/medium/wide/detail/proses-reaksi/cutaway, kalimat utuh tidak terpotong transisi, tidak ada jeda sunyi >1 detik bila ada dialog/VO, thumbnail hook safe-zone tidak menutup subjek, caption kata kunci + label AI saat posting, QC still frame-by-frame (4 still/klip), anti-dobel render/posting.
 - Tidak diadopsi: durasi cerita 30-50 detik, struktur cerita, aturan lip-sync dan subtitle spesifik video cerita.
 - Brief connector naik ke `affiliate-video-rules-v4`, rilis `2026121705`.
+
+## Adopsi prioritas KOCu (tambahan Cak)
+- Wizard pemula 3 langkah di Beranda (Profil & jenis konten → Product Knowledge → Jadwal/Autopilot) dengan status beres/belum per langkah.
+- Simulator kredit & ritme sebelum generate: kredit/video, hari, minggu, bulan, posting/minggu, dan kecukupan saldo yang diisi user. Estimasi tarif Flow, tanpa klaim views/cuan.
+- Product Knowledge terstruktur per produk (harga, manfaat, target, keunggulan, varian, stok, area layanan, jam operasional) digabung ke knowledge yang dibaca penulis naskah.
+- Character Studio per profil: Tanpa Wajah / Tangan Saja / Model In Frame + Character Lock, masuk brief render sebagai arahan visual.
+- Storyboard foto scene sebagai frame pertama Flow: still hook yang lulus QC/disetujui owner dikirim sebagai referensi pertama (image-to-video), sesudahnya karakter/produk/background; fallback melepas referensi bila pilot menolak sebelum kredit terpakai.
+- Rotasi produk berbobot: pratinjau porsi dan urutan produk berikutnya di Beranda (mesin rotasi Autopilot yang sama, bobot 0 = jeda).
+- Tren/hook dan thumbnail A/B: variasi hook deterministik + dua varian thumbnail; pemenang ditentukan performa nyata, tanpa metrik palsu.
+- Tidak diadopsi: penyimpanan sesi/cookie, rotator akun diam-diam, klaim views/cuan, platform "segera" seolah tersedia.
+- Brief connector naik ke `kocu-adoption-v5`, rilis `2026121706`.

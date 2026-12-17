@@ -757,10 +757,12 @@ export function createWorker(options = {}) {
         const place = job.brief?.background ? await productReference(job, "background") : undefined;
         // The active character's photo (Karakter): the face of the presenter comes from it.
         const person = job.brief?.characterPhoto ? await productReference(job, "character") : undefined;
+        const firstFrame = job.brief?.storyboardFirstFrame ? await productReference(job, "first-frame") : undefined;
         if (reference) job.brief = { ...job.brief, productReference: reference };
         if (place) job.brief = { ...job.brief, backgroundReference: place };
         if (person) job.brief = { ...job.brief, characterReference: person };
-        const dropReference = () => Promise.all([reference, place, person].filter(Boolean).map(file => rm(file, { force: true }).catch(() => {})));
+        if (firstFrame) job.brief = { ...job.brief, firstFrameReference: firstFrame };
+        const dropReference = () => Promise.all([reference, place, person, firstFrame].filter(Boolean).map(file => rm(file, { force: true }).catch(() => {})));
         let rendered;
         try { rendered = await rendering(job, profile); }
         catch (error) { await dropReference(); throw error; }

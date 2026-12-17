@@ -30,6 +30,8 @@ import { activeTikTokAccountId } from './tiktok';
 import { excludedAccountsFromTombstones, resolveTikTokDeliverTarget, type ExcludedAccountEntry } from './account-slots';
 import { productKind, wornSlot } from '../../connector/product-lexicon.mjs';
 import { CONNECTOR_BRIEF_VERSION, briefStateOf } from './connector-brief';
+import { characterModeLine, composeKnowledge, isCharacterMode } from './kocu-adoption';
+import { storyboardFirstFrame } from './storyboard-store';
 
 export class DeliveryError extends Error {
   readonly status: number;
@@ -135,7 +137,7 @@ export function prepareDraftForProduction(draftId:string,accountId:string) {
 
 // Who appears in the video: the active character made in Karakter (its gender sets the voice and its written look
 // goes into every scene), else the profile's voice and the optional name of a character kept in Google Flow.
-function castFor(profile: { id?: string; voice?: string; characterName?: string } | undefined) {
+function castFor(profile: { id?: string; voice?: string; characterName?: string; characterMode?: string; characterLock?: string } | undefined) {
   const made = (() => { try { return activeCharacter(ADMIN_SPACE, profile?.id ?? 'main'); } catch { return undefined; } })();
   // The profile's active background (Background konten) sets where the video is filmed: its written look goes into
   // every scene, and its photo is fetched by the connector (/api/connector/product-photo?kind=background) as a
@@ -144,8 +146,10 @@ function castFor(profile: { id?: string; voice?: string; characterName?: string 
   const settingLook = place && place.look.length >= 20 ? place.look : undefined;
   const background = place ? true : undefined;
   // A character made in Asiko has a photo: the connector fetches it (?kind=character) as Flow's reference of the face.
-  if (made) return { voice: made.gender, character: made.name, characterLook: made.look, settingLook, background, characterPhoto: true };
-  return { voice: profile?.voice === 'male' ? 'male' : 'female', character: profile?.characterName || undefined, settingLook, background };
+  const mode = isCharacterMode(profile?.characterMode) ? profile.characterMode : undefined;
+  const characterMode = mode; const characterDirection = characterModeLine(mode, profile?.characterLock);
+  if (made) return { voice: made.gender, character: made.name, characterLook: made.look, settingLook, background, characterPhoto: true, characterMode, characterDirection };
+  return { voice: profile?.voice === 'male' ? 'male' : 'female', character: profile?.characterName || undefined, settingLook, background, characterMode, characterDirection };
 }
 function placeFor(profile: { id?: string } | undefined) {
   try { return activeBackground(ADMIN_SPACE, profile?.id ?? 'main'); } catch { return undefined; }
@@ -175,7 +179,7 @@ export function briefForDraft(draftId: string) {
     const { draft, profile } = value ?? {};
     return draft ? { title: draft.brief.title, goal: draft.brief.goal, audience: draft.brief.audience,
       tone: draft.brief.tone, persona: draft.brief.persona, restrictions: draft.brief.restrictions, cta: draft.brief.cta,
-      ...castFor(profile), product: draft.product ? {name:draft.product.name,knowledge:draft.product.knowledge,category:draft.product.category,
+      ...castFor(profile), product: draft.product ? {name:draft.product.name,knowledge:composeKnowledge(draft.product.knowledge, draft.product.knowledgeFields),category:draft.product.category,
         // What the product looks like, read from its first photo in Menu Produk (lib/product-look): Flow never sees
         // that photo, only these words, so without them it shows a product of its own.
         ...(productLook(draft.product.id) ? { look: productLook(draft.product.id) } : {}),
@@ -188,7 +192,9 @@ export function briefForDraft(draftId: string) {
         name: draft.product?.name ?? draft.brief.title, knowledge: draft.product?.knowledge }),
       // Review kuliner: the outlet's price, name and place, and the creator's dialect (connector/food-review.mjs).
       ...(draft.brief.persona === 'UMKM_OFFLINE' && draft.product?.food ? { food: draft.product.food, dialect: profile?.dialect } : {}),
-      direction: draft.direction, ...scriptOptions(value) } : undefined;
+      direction: draft.direction, ...scriptOptions(value),
+      // Approved storyboard hook still becomes Flow's first frame (image-to-video).
+      ...(storyboardFirstFrame(draftId) ? { storyboardFirstFrame: true } : {}) } : undefined;
   } catch { return undefined; }
 }
 /**

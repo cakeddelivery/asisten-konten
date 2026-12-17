@@ -3,8 +3,8 @@
 // makes auto-update take the bundle, the brief version is what a render
 // is attributed to. A machine/render without this exact brief version is
 // reported as not-yet-updated or unknown, never as using the new brief.
-export const CONNECTOR_BRIEF_VERSION = 'affiliate-video-rules-v4';
-export const CONNECTOR_BRIEF_RELEASE = 2026121705;
+export const CONNECTOR_BRIEF_VERSION = 'kocu-adoption-v5';
+export const CONNECTOR_BRIEF_RELEASE = 2026121706;
 
 export type BriefState = 'active' | 'outdated' | 'unknown';
 

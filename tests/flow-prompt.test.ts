@@ -425,7 +425,7 @@ test('affiliate video rules: hook question/fact/benefit, fast visual change, no 
       assert.match(scene.prompt, /spins on its own, appears\/disappears, switches hands without cause/);
       assert.doesNotMatch(scene.prompt, /30-50|lip-sync|subtitle/i, 'story-only rules are not adopted');
     }
-    const cta = storyboard[storyboard.length - 1];
+    const cta = storyboard![storyboard!.length - 1];
     assert.ok(cta.end - cta.start <= 5, 'CTA beat stays short');
   }
 });

@@ -171,6 +171,16 @@ export function storyboardThumbnail(draftId: string) {
     release: scene.release, briefVersion: scene.briefVersion, hook: scene.hook } : undefined;
 }
 
+/** The approved hook still as Flow's first frame (image-to-video, adopsi
+ * KOCu): only a ready still that passed QC or the owner approved. */
+export function storyboardFirstFrame(draftId: string) {
+  const scene = storyboardScenes(draftId).find(item => item.key === 'hook');
+  if (!scene?.hasImage || scene.state !== 'ready') return undefined;
+  if (scene.qc !== 'pass' && scene.owner !== 'approved') return undefined;
+  const image = storyboardSceneImage(scene.id);
+  return image ? { ...image, source: scene.source } : undefined;
+}
+
 /** Gate for spending Flow video credits on this draft. Ensures the scenes
  * exist first so a connector can start drawing them right away. */
 export function storyboardGateForDraft(draftId: string) {

@@ -70,7 +70,10 @@ export function Catalog({label,persona,category,products,save,privateMode=true}:
     } catch(cause) {
       return setError(cause instanceof Error ? cause.message : 'Periksa kembali data katalog.');
     }
-    const product={id:editing?.id??crypto.randomUUID(),persona,category,name,knowledge,target,shopId,weight,...(food?{food}:{})};
+    const kf=(key:string)=>field(key)||undefined;
+    const knowledgeFields={priceText:kf('priceText'),benefits:kf('benefits'),audience:kf('audience'),advantages:kf('advantages'),variants:kf('variants'),stockNote:kf('stockNote'),serviceArea:kf('serviceArea'),serviceHours:kf('serviceHours')};
+    const product={id:editing?.id??crypto.randomUUID(),persona,category,name,knowledge,target,shopId,weight,...(food?{food}:{}),
+      ...(Object.values(knowledgeFields).some(Boolean)?{knowledgeFields}:{})};
     if(await save(product)) {
       setError('');
       // The photos chosen from the product link are added to the product just saved.
@@ -104,6 +107,16 @@ export function Catalog({label,persona,category,products,save,privateMode=true}:
         <label className="full">Ajakan pesan (diucapkan di akhir dan jadi banner)<input name="order" defaultValue={editing?.food?.order} maxLength={100} placeholder="Pesen lewat Cak Ed Delivery, tak terno sampe omah!"/><span className="compact-help">Banner diambil dari kalimat sebelum koma, misalnya “PESEN LEWAT CAK ED DELIVERY”. Kosong: ajakan mampir ke outlet.</span></label>
       </fieldset>}
       <label className="full">Deskripsi produk<textarea name="knowledge" defaultValue={editing?.knowledge??found?.description} maxLength={1500} required placeholder="Apa yang didapat, manfaat, lokasi, dan cara pesan?"/></label>
+      <details className="full"><summary>Product Knowledge terstruktur (opsional, makin lengkap makin tepat)</summary><div className="form-grid">
+        <label>Harga<input name="priceText" defaultValue={editing?.knowledgeFields?.priceText} maxLength={80} placeholder="Rp79.000"/></label>
+        <label>Manfaat utama<input name="benefits" defaultValue={editing?.knowledgeFields?.benefits} maxLength={300} placeholder="Adem, tidak menerawang"/></label>
+        <label>Target pembeli<input name="audience" defaultValue={editing?.knowledgeFields?.audience} maxLength={200} placeholder="Ibu muda, hijabers"/></label>
+        <label>Keunggulan<input name="advantages" defaultValue={editing?.knowledgeFields?.advantages} maxLength={300} placeholder="Rayon premium, busui friendly"/></label>
+        <label>Varian<input name="variants" defaultValue={editing?.knowledgeFields?.variants} maxLength={200} placeholder="Hitam, krem, sage"/></label>
+        <label>Stok<input name="stockNote" defaultValue={editing?.knowledgeFields?.stockNote} maxLength={120} placeholder="Ready, kirim hari ini"/></label>
+        <label>Area layanan (jasa)<input name="serviceArea" defaultValue={editing?.knowledgeFields?.serviceArea} maxLength={120} placeholder="Lamongan & sekitarnya"/></label>
+        <label>Jam operasional (jasa)<input name="serviceHours" defaultValue={editing?.knowledgeFields?.serviceHours} maxLength={80} placeholder="07.00–22.00 WIB"/></label>
+      </div></details>
 {shop&&<label>ID produk TikTok Shop (boleh kosong)<input name="shopId" defaultValue={editing?.shopId??found?.shopId} maxLength={300} placeholder="1729… atau tempel link produk"/><span className="compact-help">Isi agar keranjang kuning tepat. Boleh tempel link produk; kosong berarti dicari lewat nama.</span></label>}
       <details className="full"><summary>Pengaturan lanjutan</summary><div className="form-grid"><label>Prioritas rotasi<input name="weight" type="number" min={0} max={100} defaultValue={editing?.weight??1} required/><span className="compact-help">0 = jeda produk ini.</span></label><label>{shop?'URL produk TikTok Shop':'URL tujuan CTA'}<input name="target" type="url" defaultValue={editing?.target??(found&&shop?found.url:undefined)} maxLength={500}/></label></div></details>
       {error&&<p className="full work-notice" role="status">{error}</p>}

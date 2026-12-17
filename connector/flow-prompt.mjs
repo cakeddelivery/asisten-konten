@@ -429,14 +429,17 @@ function whoInWords(member, look, worn, product, productLook) {
 
 // The reference images given to Flow, in order, and what each one is for. Flow is told which image is which, so
 // the product is copied from the product photo, the place from the background photo, and never the other way.
-const ordinals = ['FIRST', 'SECOND', 'THIRD'];
+const ordinals = ['FIRST', 'SECOND', 'THIRD', 'FOURTH'];
 // `characterPhoto`: the presenter's own photo (Karakter), first; it takes the place of a Flow character asset.
-export function referenceImages({ character, characterPhoto, productPhoto, backgroundPhoto }) {
-  return [characterPhoto || (character ? `asset:${character}` : ''), productPhoto, backgroundPhoto].filter(Boolean);
+export function referenceImages({ character, characterPhoto, productPhoto, backgroundPhoto, firstFramePhoto }) {
+  // Approved storyboard hook still first: Flow animates that exact frame
+  // (image-to-video), then character/product/background keep consistency.
+  return [firstFramePhoto, characterPhoto || (character ? `asset:${character}` : ''), productPhoto, backgroundPhoto].filter(Boolean);
 }
-function referenceLines(references, { characterPhoto, productPhoto, backgroundPhoto, product, worn, characterImage }) {
+function referenceLines(references, { characterPhoto, productPhoto, backgroundPhoto, firstFramePhoto, product, worn, characterImage }) {
   const nth = file => ordinals[references.indexOf(file)] ?? 'LAST';
   return [
+    firstFramePhoto ? `FIRST FRAME: the ${nth(firstFramePhoto)} reference image is the approved storyboard hook still. The video starts from exactly that frame (image-to-video): same product, presenter, pose, background and light, then the action continues naturally from it. Never a black or blank first frame.` : '',
     characterPhoto ? `CHARACTER REFERENCE: the ${nth(characterPhoto)} reference image is the presenter. Only the person is taken from it (not the background in it).` : '',
     productPhoto ? `PRODUCT REFERENCE: the ${nth(productPhoto)} reference image is the real photo of ${product}. ${worn ? 'What the presenter wears' : 'The product shown'} must be exactly that product: identical shape, silhouette, dimensions and proportions relative to the hand/body, colours, pattern, print, logo/text placement, cut, fastenings and details as in that photo, in every clip; never another product, never enlarged, shrunk, stretched, duplicated or redesigned. Only the product is taken from it (not the person, pose or background in it).` : '',
     backgroundPhoto ? `LOCATION REFERENCE: the ${nth(backgroundPhoto)} reference image is the real place where every clip is filmed: the same room or backdrop, furniture, wall, colours and light as in that photo, in every clip. Only the place is taken from it (never a person or product in it).` : '',
@@ -536,7 +539,9 @@ export function buildScenes(brief, options = {}) {
   // reference when there is one: then the face, the product and the place all come from photos, and the prompt only
   // says what happens in the video, never what the photos already show.
   const characterPhoto = typeof brief.characterReference === 'string' && brief.characterReference.trim() ? brief.characterReference.trim() : '';
-  const references = referenceImages({ character: options.characterAsset !== false ? member.name : '', characterPhoto, productPhoto, backgroundPhoto });
+  const firstFramePhoto = typeof brief.firstFrameReference === 'string' && brief.firstFrameReference.trim() ? brief.firstFrameReference.trim() : '';
+  const characterDirection = clean(brief.characterDirection).slice(0, 400);
+  const references = referenceImages({ character: options.characterAsset !== false ? member.name : '', characterPhoto, productPhoto, backgroundPhoto, firstFramePhoto });
   const characterImage = characterPhoto ? ordinals[references.indexOf(characterPhoto)] : options.characterAsset !== false;
   // What a photo shows is not written out as well: words that disagree with the photo pull the video away from it.
   const shownLook = characterPhoto ? '' : look;
@@ -596,7 +601,7 @@ export function buildScenes(brief, options = {}) {
         `Scene ${clipIndex + 1} of ${clips.length}. Fast-cut vertical product film, never one long static talking shot; every timeline beat is a visibly different framing/angle with a clean cut or decisive camera move, while action and speech stay continuous.`,
         'SECOND-BY-SECOND TIMELINE, in exactly this order:', timeline(clip.durations, clipBeats, c),
         who(member, shownLook, worn, product, productPhoto ? '' : productLook || aiProduct || clean(brief.product?.knowledge).slice(0, 240), characterImage),
-        referenceLines(references, { characterPhoto, productPhoto, backgroundPhoto, product, worn, characterImage }),
+        referenceLines(references, { characterPhoto, productPhoto, backgroundPhoto, firstFramePhoto, product, worn, characterImage }), characterDirection,
         // A product that is held or shown (not worn) looks like its photo in Menu Produk, in every clip.
         !worn && shownProduct ? `THE PRODUCT: ${product} looks exactly like this, the same in every clip: ${productLook.replace(/[.\s]*$/, '')}. Its colours, shape and pattern never change and are never swapped for another product.` : '',
         criticalRules(worn ? '' : shownLook, productPhoto ? "the product being sold looks exactly like its photo, never like other clothes or products;"

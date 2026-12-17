@@ -30,9 +30,10 @@ const ideas = [
 
 // Karakter: who appears and speaks in the videos. The voice is for every plan. Pro and Business make fixed
 // characters right here, from a gallery photo or with Gemini from a prompt, without opening Google Flow.
-export function CharacterPage({ plan, voice, characterName, production, ops, save, profileName }: {
-  plan: string; voice: string; characterName: string; production: boolean; ops: boolean; profileName?: string;
-  save: (value: { voice: 'female' | 'male'; characterName?: string }) => Promise<boolean>;
+export function CharacterPage({ plan, voice, characterName, characterMode, characterLock, production, ops, save, profileName }: {
+  plan: string; voice: string; characterName: string; characterMode?: 'faceless' | 'hands' | 'model'; characterLock?: string;
+  production: boolean; ops: boolean; profileName?: string;
+  save: (value: { voice: 'female' | 'male'; characterName?: string; characterMode?: 'faceless' | 'hands' | 'model'; characterLock?: string }) => Promise<boolean>;
 }) {
   const [notice, setNotice] = useState('');
   const [listing, setListing] = useState<Listing>();
@@ -55,13 +56,18 @@ export function CharacterPage({ plan, voice, characterName, production, ops, sav
 
   async function submitVoice(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const value = new FormData(event.currentTarget).get('voice') === 'male' ? 'male' : 'female';
-    if (await save({ voice: value, characterName })) setNotice('Suara video tersimpan.');
+    const form = new FormData(event.currentTarget);
+    const value = form.get('voice') === 'male' ? 'male' : 'female';
+    const mode = String(form.get('characterMode') ?? 'model');
+    const lock = String(form.get('characterLock') ?? '').trim().slice(0, 300);
+    if (await save({ voice: value, characterName,
+      characterMode: mode === 'faceless' || mode === 'hands' ? mode : 'model',
+      characterLock: lock || undefined })) setNotice('Suara & Character Studio tersimpan untuk profil ini.');
   }
   async function submitFlowName(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const name = String(new FormData(event.currentTarget).get('characterName') ?? '').trim().slice(0, 60);
-    if (await save({ voice: voice === 'male' ? 'male' : 'female', characterName: name || undefined })) setNotice(name ? `Nama karakter Flow "${name}" tersimpan.` : 'Nama karakter Flow dikosongkan.');
+    if (await save({ voice: voice === 'male' ? 'male' : 'female', characterName: name || undefined, characterMode, characterLock: characterLock || undefined })) setNotice(name ? `Nama karakter Flow "${name}" tersimpan.` : 'Nama karakter Flow dikosongkan.');
   }
   async function request(method: string, body?: unknown, query = '') {
     const response = await fetch('/api/characters' + query, { method, headers: body ? { 'content-type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined });
@@ -120,7 +126,12 @@ export function CharacterPage({ plan, voice, characterName, production, ops, sav
       <div className="section-title-row"><div><h2><Mic size={18} style={{ verticalAlign: '-3px' }}/> Suara video</h2><p className="compact-help">Semua paket. {active ? `Karakter aktif (${active.name}) menentukan suara: ${active.gender === 'male' ? 'laki-laki' : 'perempuan'}.` : 'Pemeran di video selalu sesuai suara ini.'}</p></div></div>
       <form className="form-grid" onSubmit={submitVoice}>
         <label>Pemeran & suara<select name="voice" defaultValue={voice === 'male' ? 'male' : 'female'} disabled={!!active}><option value="female">Perempuan</option><option value="male">Laki-laki</option></select></label>
-        <div className="full"><button className="btn btn-dark" type="submit" disabled={!!active}>Simpan suara</button></div>
+        <label>Character Studio profil ini<select name="characterMode" defaultValue={characterMode ?? 'model'}>
+          <option value="faceless">Tanpa Wajah — produk bintang utama</option>
+          <option value="hands">Tangan Saja — tangan mencoba produk</option>
+          <option value="model">Model In Frame — model berbicara</option></select></label>
+        <label className="full">Character Lock (ciri sama di semua scene)<input name="characterLock" defaultValue={characterLock} maxLength={300} placeholder="Contoh: hijab pastel, senyum hangat, blus krem"/></label>
+        <div className="full"><button className="btn btn-dark" type="submit">Simpan suara & karakter</button></div>
       </form>
     </section>
     {unlocked ? <>
