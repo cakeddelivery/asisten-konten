@@ -18,7 +18,7 @@ export type FlowStatus = {
   lastReportAt?: number | null;
   machines?: { machine: string; profiles: number; renderer: boolean; busy: boolean; screen?: boolean; fresh?: boolean; reportedAt?: number; resources?: MachineResources }[];
   resources?: MachineResources;
-  autopilot?: { lastRun: number | null; created: number; lastCreatedAt: number | null; problems: Record<string, string> };
+  autopilot?: { lastRun: number | null; created: number; lastCreatedAt: number | null; problems: Record<string, string>; diagnostics?: Record<string, { code: string; account: string; profiles: string[]; detail: string }> };
   // What stops production now (lib/production-health), worked out by the server.
   health?: Blocker[];
 };
@@ -270,7 +270,7 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
         <p className="compact-help">Layar connector tidak dibuka: laporan mesin {(status?.machines ?? []).filter(item => item.screen).map(item => `${item.machine} (${machineFreshnessText(item)})`).join(', ')}. Tunggu connector melapor segar.</p>}
       {status?.autopilot?.lastRun && <div className="pc-pop-list"><b>Autopilot</b>
         <p><span>{status.autopilot.lastCreatedAt ? 'Terakhir menulis konten ' + new Date(status.autopilot.lastCreatedAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', dateStyle: 'short', timeStyle: 'short' }) + ' WIB' : 'Belum ada konten baru yang perlu ditulis'}</span><small>{status.autopilot.created} konten sejak server menyala</small></p>
-        {Object.values(status.autopilot.problems ?? {}).map(code => <p key={code}><span>Tertahan</span><small data-tone="bad">{autopilotProblems[code] ?? code}</small></p>)}
+        {Object.entries(status.autopilot.problems ?? {}).map(([accountId, code]) => <p key={accountId}><span>Tertahan</span><small data-tone="bad">{status.autopilot?.diagnostics?.[accountId]?.detail ?? autopilotProblems[code] ?? code}</small></p>)}
       </div>}
       {flowAccountsOf(status).length > 0 && <div className="pc-pop-list"><b>Akun Flow (terdeteksi otomatis)</b>
         {flowAccountsOf(status).map(item => <p key={item.window + item.account}><span>{item.account}</span><small data-tone={item.note ? 'bad' : undefined}>{item.window.includes('/') ? item.window.split('/')[0] + ' · ' : ''}{item.note || (item.credits !== null ? item.credits + ' kredit' : 'kredit belum terbaca')}{item.reset ? ' · ' + item.reset : ''}{item.active ? ' · aktif' : ''}</small></p>)}

@@ -16,12 +16,10 @@ import { flowClipDurations, flowCreditEstimate } from '@/lib/domain';
 import { foodPlan } from '@/lib/food-plan';
 import { claimCharacterJob, failCharacterJob, finishCharacterJob, heartbeatCharacterJob } from '@/lib/character-jobs';
 import { browserAccountId, recordBrowserAccounts, validUsername } from '@/lib/browser-tiktok';
-import { adoptBrowserAccount } from '@/lib/tiktok';
 import { claimBrowserPost, extendBrowserPostLease, finishBrowserPost } from '@/lib/tiktok-direct-queue';
 import { browserPostPlan } from '@/lib/production-scheduler';
 import { coverPhoto } from '@/lib/product-look';
 import { sanitizeMachineName, sanitizeTikTokPublishUrl } from '@/lib/connector-resources';
-import { higherPriorityMachine, higherPriorityReports, machineReadyForPost, machineReadyForRender, type ConnectorMachineReport } from '@/lib/connector-machine-priority';
 
 const requestSchema = z.strictObject({
   draftId: z.uuid(),
@@ -193,17 +191,6 @@ export async function POST(request: Request) {
       // running even if every connector then dies.
       ensureQueueReconcileTimer();
       try { reconcileWaitingSlotJobs(); } catch { /* claim still proceeds */ }
-      // Optional machine priority (env, unset = legacy first-come): a
-      // lower-priority machine leaves render work queued while a preferred
-      // machine reports fresh and ready AND can serve that job (slot
-      // affinity is checked per candidate below, so a preferred machine
-      // holding a different Flow account never starves the fallback).
-      // Leases are untouched: claimed work is never moved.
-      let preferredRenderReports: ConnectorMachineReport[] = [];
-      try {
-        preferredRenderReports = higherPriorityReports(a.machine,
-          readConnectorMachineStatuses(), machineReadyForRender);
-      } catch { /* priority must never break claiming */ }
       let slotJob: ReturnType<typeof getConnectorJob>;
       let waitingCode: string | undefined;
       // Everything a connector would refuse is validated BEFORE claiming:
@@ -306,33 +293,6 @@ export async function POST(request: Request) {
                 continue;
               }
             }
-            if (affinity.ok && preferredRenderReports.length) {
-              const preferredCanServe = preferredRenderReports.some(report =>
-                slotAffinity(decision.constraint, {
-                  machine: report.machine,
-                  flowProfiles: (report.profiles ?? []).flatMap(profile => {
-                    const accounts = Array.isArray(profile.accounts) ? profile.accounts : [profile];
-                    return accounts.flatMap(entry => {
-                      const account = entry as Record<string, unknown>;
-                      return typeof account.account === 'string' ? [{
-                        accountRef: account.account,
-                        profileRef: String(profile.id ?? ''),
-                        machine: report.machine,
-                        credits: typeof account.credits === 'number' ? account.credits : null,
-                        gate: typeof account.gate === 'string' ? account.gate : undefined,
-                        problem: typeof account.problem === 'string' ? account.problem : undefined,
-                        resting: account.resting === true,
-                        restingUntil: typeof account.restingUntil === 'number' ? account.restingUntil : undefined,
-                        status: typeof profile.status === 'string' ? profile.status : undefined,
-                      }] : [];
-                    });
-                  }),
-                }, { creditsNeeded: shape.credits }).ok);
-              if (preferredCanServe) {
-                waitingCode ??= 'higher_priority_machine_available';
-                continue;
-              }
-            }
           }
           if (!affinity.ok) {
             waitingCode ??= {
@@ -362,10 +322,6 @@ export async function POST(request: Request) {
         // skipped (later jobs still claim) and named, never handed out to
         // be refused by the connector guard every poll.
         for (const candidate of listClaimableConnectorJobs(Date.now(), 100)) {
-          if (preferredRenderReports.length) {
-            waitingCode ??= 'higher_priority_machine_available';
-            break;
-          }
           if (!claimableShape(candidate)) { waitingCode ??= 'brief_invalid'; continue; }
           const claimed = claimConnectorJobById(candidate.id, Date.now(), a.machine);
           if (!claimed) continue;
@@ -420,7 +376,7 @@ export async function POST(request: Request) {
       ensureQueueReconcileTimer();
       try { reconcileWaitingSlotJobs(); } catch { /* next poll retries */ }
       // The TikTok accounts signed in to the connector's Chrome windows become accounts Asiko can post to.
-      adoptBrowserAccount(recordBrowserAccounts(clean.machine ?? 'default', clean.tiktok));
+      recordBrowserAccounts(clean.machine ?? 'default', clean.tiktok);
       return Response.json({ok:true, ...excludedField()}, {headers:privateHeaders});
     }
     if (a.action === 'claim_post') {
@@ -440,18 +396,6 @@ export async function POST(request: Request) {
       const usernames = a.usernames.filter(validUsername).filter(username =>
         !profileIds.some(profileId => revoked.has(
           revokedAccountTombstone('tiktok', profileId, browserAccountId(username)))));
-      // Same optional priority for TikTok posting, with username affinity:
-      // the preferred machine only blocks fallback when it is fresh, idle,
-      // not resource-held, and signed in to one of these TikTok accounts.
-      try {
-        const preferred = higherPriorityMachine(a.machine,
-          readConnectorMachineStatuses(),
-          report => machineReadyForPost(report, usernames));
-        if (preferred) return Response.json(
-          { code: 'no_job', waiting: 'higher_priority_machine_available',
-            ...(excluded ? { excludedAccounts: excluded } : {}) },
-          { headers: privateHeaders });
-      } catch { /* priority must never break claiming */ }
       const post = claimBrowserPost(usernames.map(browserAccountId));
       if (!post) return Response.json({ code: 'no_job', ...(excluded ? { excludedAccounts: excluded } : {}) }, { headers: privateHeaders });
       const plan = await browserPostPlan(post.draftId);

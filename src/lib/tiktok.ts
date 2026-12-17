@@ -91,22 +91,6 @@ export function tiktokAccountIds() {
   return [...apiAccountIds(), ...listBrowserAccounts().map(item => item.accountId)];
 }
 
-// The first account a connector reports becomes the one worked on, when none is chosen yet (no API account either),
-// so the owner never has to press "Sambungkan TikTok" for an account that is already signed in on the VPS.
-export function adoptBrowserAccount(accountIds: string[]) {
-  if (!accountIds.length) return;
-  try {
-    withDatabase(db => {
-      const active = db.prepare('SELECT open_id FROM tiktok_active WHERE id=1').get() as {open_id:string}|undefined;
-      const known = active && (isBrowserAccount(active.open_id) ? !!browserAccount(active.open_id)
-        : !!db.prepare('SELECT 1 FROM tiktok_connection WHERE open_id=?').get(active.open_id));
-      if (known) return;
-      if (!active && db.prepare('SELECT 1 FROM tiktok_connection LIMIT 1').get()) return;
-      db.prepare('INSERT INTO tiktok_active VALUES (1,?) ON CONFLICT(id) DO UPDATE SET open_id=excluded.open_id').run(accountIds[0]);
-    });
-  } catch { /* the account can still be chosen by hand */ }
-}
-
 export function activeTikTokAccountId() {
   try {
     return (withDatabase(db => db.prepare('SELECT open_id FROM tiktok_active WHERE id=1').get()) as {open_id:string}|undefined)?.open_id
@@ -325,4 +309,15 @@ export function saveUpload(record: TikTokUploadRecord & { accountId: string }) {
     db.prepare('INSERT INTO tiktok_upload_history VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload')
       .run(record.publishId, record.sentAt, encrypt(record));
   });
+}
+
+// Stored account identities for matching the same TikTok account across ID formats (OAuth open_id vs
+// browser:username). Usernames only; no tokens leave this module.
+export function listTikTokAccountIdentities() {
+  const browser = listBrowserAccounts().map(item => ({ accountId: item.accountId, username: item.username }));
+  const api = apiAccountIds().flatMap(openId => {
+    try { const username = readConnection(openId)?.username; return username ? [{ accountId: openId, username }] : []; }
+    catch { return []; }
+  });
+  return [...api, ...browser];
 }
