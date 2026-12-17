@@ -22,7 +22,7 @@ const qcLabel = (scene: Scene) => scene.state !== 'ready'
   : `Belum terverifikasi: ${scene.qcReason ?? 'QC belum jalan'}`;
 const sourceLabel = (scene: Scene) => scene.source === 'flow'
   ? `Dibuat di Flow${scene.machine ? ` · ${scene.machine}` : ''}${scene.release ? ` · rilis ${scene.release}` : ''}${scene.briefVersion ? ` · brief ${scene.briefVersion}` : ''}`
-  : scene.source === 'server-fallback' ? `Fallback komposit foto produk yang sama untuk semua scene — bukan shot ini. Flow gagal${scene.error ? ': ' + scene.error.replace(/^flow:/, '') : ''}${scene.attempts ? ` sesudah ${scene.attempts} percobaan` : ''}. Regenerate scene untuk gambar Flow yang berbeda.`
+  : scene.source === 'server-fallback' ? `Fallback komposit foto produk yang sama untuk semua scene — bukan shot ini. Flow gagal${scene.error ? ': ' + scene.error.replace(/^flow:/, '') : ''}${scene.attempts ? ` sesudah ${scene.attempts} percobaan` : ''}. Regenerate untuk gambar Flow yang berbeda.`
   : 'Belum digambar';
 
 // The storyboard of a saved draft: script rows plus one still image per scene
@@ -56,12 +56,30 @@ export function Storyboard({ draftId, version, fallback }: { draftId: string; ve
       load();
     } finally { setBusy(''); }
   };
+  const actAll = async (action: 'approve_all' | 'regenerate_blocking' | 'render_now') => {
+    setBusy(action);
+    try {
+      await fetch('/api/production/storyboard', { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action, draftId }) });
+      load();
+    } finally { setBusy(''); }
+  };
   return <div className="draft-preview storyboard">
     <h3>Storyboard · {state.duration} detik</h3>
     <p className="compact-help">Gambar tiap scene + thumbnail dibuat di Flow dari foto produk asli dan di-QC sebelum kredit video Flow dipakai. Render video terkunci sampai storyboard lulus{state.mode === 'owner' ? ' dan kamu setujui' : ''}.</p>
     {state.applies && state.gate && <p role="status" className={state.gate.ok ? 'compact-help' : 'compact-help storyboard-locked'}>
       {state.gate.ok ? 'Storyboard lulus — render video boleh jalan.' : `Render video terkunci: ${state.gate.detail ?? state.gate.code}`}
     </p>}
+    {state.applies && <span className="storyboard-actions">
+      {state.gate && !state.gate.ok && <>
+        <button type="button" className="btn btn-primary btn-small" disabled={!!busy}
+          onClick={() => actAll('approve_all')}>Setujui storyboard &amp; render</button>
+        <button type="button" className="btn btn-small btn-outline" disabled={!!busy}
+          onClick={() => actAll('regenerate_blocking')}>Regenerate</button>
+      </>}
+      {state.gate?.ok && <button type="button" className="btn btn-primary btn-small" disabled={!!busy}
+        onClick={() => actAll('render_now')}>Render sekarang</button>}
+    </span>}
     {!!state.scenes?.length && <div className="storyboard-scenes">
       {state.scenes.map(scene => <figure className="storyboard-scene" key={scene.id}>
         {scene.image
@@ -76,7 +94,7 @@ export function Storyboard({ draftId, version, fallback }: { draftId: string; ve
             <button type="button" className="btn btn-primary btn-small" disabled={busy === scene.id || scene.state !== 'ready' || scene.owner === 'approved'}
               onClick={() => act('approve', scene.id)}>Setujui</button>
             <button type="button" className="btn btn-small btn-outline" disabled={busy === scene.id}
-              onClick={() => act('regenerate', scene.id)}>Regenerate scene</button>
+              onClick={() => act('regenerate', scene.id)}>Regenerate</button>
           </span>
         </figcaption>
       </figure>)}

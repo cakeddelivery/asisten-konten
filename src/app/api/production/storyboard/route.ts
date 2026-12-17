@@ -2,9 +2,10 @@ import { z } from 'zod';
 import { accessMode, authorizedHeaders, denied, privateHeaders } from '@/lib/private-access';
 import { storyboardForDraft } from '@/lib/storyboard';
 import {
-  approveStoryboardScene, ensureStoryboard, regenerateStoryboardScene, storyboardApplies,
+  approveStoryboardDraft, approveStoryboardScene, ensureStoryboard, regenerateBlockingStoryboardScenes, regenerateStoryboardScene, storyboardApplies,
   storyboardGateForDraft, storyboardModeForDraft, storyboardSceneImage, storyboardScenes,
 } from '@/lib/storyboard-store';
+import { autoEnqueueScheduledDrafts } from '@/lib/production-scheduler';
 
 // The storyboard of one saved draft: the script rows Flow gets, plus the
 // per-scene stills + Flow thumbnail drawn from the real product photo, their
@@ -39,9 +40,12 @@ export async function GET(request: Request) {
   }
 }
 
-const actionSchema = z.strictObject({
-  action: z.enum(['approve', 'regenerate']), sceneId: z.uuid(),
-});
+const actionSchema = z.union([
+  z.strictObject({ action: z.enum(['approve', 'regenerate']), sceneId: z.uuid() }),
+  // Direct actions from the waiting reason: approve the whole storyboard,
+  // regenerate only the blocking scenes, or render now once the gate is open.
+  z.strictObject({ action: z.enum(['approve_all', 'regenerate_blocking', 'render_now']), draftId: z.uuid() }),
+]);
 
 // Owner decision per scene: approve (unlocks even an unverified/QC-fix still)
 // or regenerate (new variant drawn in Flow and QC'd again).
@@ -51,8 +55,22 @@ export async function POST(request: Request) {
   const body = await request.json().catch(() => undefined);
   const parsed = actionSchema.safeParse(body);
   if (!parsed.success) return Response.json({ code: 'invalid_action' }, { status: 400, headers: privateHeaders });
-  const ok = parsed.data.action === 'approve'
-    ? approveStoryboardScene(parsed.data.sceneId)
-    : regenerateStoryboardScene(parsed.data.sceneId);
-  return Response.json({ ok }, { status: ok ? 200 : 409, headers: privateHeaders });
+  let ok = false;
+  let gate: ReturnType<typeof storyboardGateForDraft> | undefined;
+  if (parsed.data.action === 'approve') ok = approveStoryboardScene(parsed.data.sceneId);
+  else if (parsed.data.action === 'regenerate') ok = regenerateStoryboardScene(parsed.data.sceneId);
+  else {
+    const draftId = 'draftId' in parsed.data ? parsed.data.draftId : '';
+    ensureStoryboard(draftId);
+    if (parsed.data.action === 'approve_all') ok = approveStoryboardDraft(draftId);
+    else if (parsed.data.action === 'regenerate_blocking') ok = regenerateBlockingStoryboardScenes(draftId) > 0;
+    else ok = true; // render_now: gate checked below, queue kicked either way
+    gate = storyboardGateForDraft(draftId);
+    if (parsed.data.action === 'render_now') ok = gate.ok;
+  }
+  // Owner approval opens the gate: kick the scheduler NOW so the queue moves
+  // immediately instead of waiting for the next instrumentation cycle.
+  let created = 0;
+  if (ok) { try { created = autoEnqueueScheduledDrafts().created; } catch { /* scheduler cycle will retry */ } }
+  return Response.json({ ok, created, ...(gate ? { gate } : {}) }, { status: ok ? 200 : 409, headers: privateHeaders });
 }

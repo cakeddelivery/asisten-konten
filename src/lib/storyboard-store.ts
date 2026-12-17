@@ -380,3 +380,23 @@ export function regenerateStoryboardScene(id: string, now = Date.now(), resetAtt
       attempts=CASE WHEN ? THEN 0 ELSE attempts END, updated_at=?
     WHERE id=?`).run(variant, plan.prompt, plan.hook ?? null, plan.visual, resetAttempts ? 1 : 0, now, id).changes) > 0);
 }
+
+/** Owner approves the whole storyboard at once (the direct action on the
+ * waiting reason): every ready scene is approved, so the gate opens and the
+ * queue can render immediately. Scenes not drawn yet cannot be approved. */
+export function approveStoryboardDraft(draftId: string, now = Date.now()) {
+  const scenes = storyboardScenes(draftId);
+  if (!scenes.length || scenes.some(scene => scene.state !== 'ready')) return false;
+  return table(db => Number(db.prepare(`UPDATE asiko_storyboard_scene SET owner='approved', updated_at=?
+    WHERE draft_id=? AND state='ready'`).run(now, draftId).changes) > 0);
+}
+
+/** Regenerates only the scenes blocking the gate (QC fix / unverified /
+ * owner asked regenerate), leaving passed scenes untouched. */
+export function regenerateBlockingStoryboardScenes(draftId: string, now = Date.now()) {
+  const blocking = storyboardScenes(draftId).filter(scene =>
+    scene.owner === 'regenerate' || (scene.state === 'ready' && scene.qc !== 'pass' && scene.owner !== 'approved'));
+  let count = 0;
+  for (const scene of blocking) if (regenerateStoryboardScene(scene.id, now)) count++;
+  return count;
+}
