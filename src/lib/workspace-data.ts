@@ -34,7 +34,11 @@ const outletComplete = (item: { persona: string; category: string; address: stri
   !!(item.category.trim() && (/kuliner/i.test(item.category) || (item.address.trim() && item.hours.trim())));
 const profile = profileFields.refine(outletComplete);
 // A business profile: its own persona and TikTok account; briefs and products carry its id (see lib/profiles).
-const businessProfile = profileFields.extend({ id: profileId, tiktokAccountId: z.string().min(1).max(200).optional() }).refine(outletComplete);
+// Canonical TikTok username (lowercase, no @): the stable key that locks a business profile, its TikTok
+// account and its production profile together even when the account id is an OAuth open_id in one place
+// and browser:<username> in another.
+export const tiktokUsername = z.string().regex(/^[a-z0-9_.]{2,24}$/);
+const businessProfile = profileFields.extend({ id: profileId, tiktokAccountId: z.string().min(1).max(200).optional(), tiktokUsername: tiktokUsername.optional() }).refine(outletComplete);
 const product = z.object({
   id: z.uuid(), persona, category: z.string().max(80), name: required(100),
   knowledge: required(1500), target: z.string().max(500), shopId: z.string().max(40),
@@ -70,6 +74,9 @@ const draft = z.object({
   (item.automatedAt === undefined || !!item.scheduledAt));
 export const productionProfile = z.object({
   accountId: z.string().min(1).max(200),
+  // Locked binding to the business profile this production setting belongs to (see lib/profiles
+  // syncTikTokBindings). Absent on settings saved before the binding existed; migrated only on proof.
+  businessProfileId: profileId.optional(), tiktokUsername: tiktokUsername.optional(),
   videosPerDay: z.union([z.literal(1), z.literal(3), z.literal(5), z.literal(10)]),
   duration: z.enum(['8','10','15','20','25','30']), resolution: z.enum(['360p','720p']),
   recommendedTimes: z.array(z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)).min(1).max(10), enabled: z.boolean(),

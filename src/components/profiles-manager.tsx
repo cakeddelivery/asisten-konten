@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react';
 import { Trash2 } from 'lucide-react';
 
-type Profile = { id: string; name: string; persona: string; tiktokAccountId?: string; drafts: number; products: number };
+type Profile = { id: string; name: string; persona: string; tiktokAccountId?: string; tiktokUsername?: string; binding?: 'locked' | 'mismatch' | 'unlinked'; drafts: number; products: number };
 const personaNames: Record<string, string> = { SELLER: 'Seller', AFFILIATOR: 'Affiliator', SERVICE: 'Bisnis jasa', UMKM_OFFLINE: 'UMKM offline' };
 
 // Every business profile of the account, with the one open now; switch to another or remove an empty one.
@@ -24,7 +24,7 @@ export function ProfilesManager({ tiktokNames = {} }: { tiktokNames?: Record<str
     {message && <p className="work-notice" role="alert">{message}</p>}
     <ul className="profile-list">{data.profiles.map(item => <li key={item.id} data-active={item.id === data.active}>
       <span className="avatar">{item.name.charAt(0).toUpperCase()}</span>
-      <div><strong>{item.name}</strong><small>{personaNames[item.persona] ?? item.persona} · {item.tiktokAccountId ? (tiktokNames[item.tiktokAccountId] ?? 'TikTok tersambung') : 'belum ada TikTok'} · {item.products} produk · {item.drafts} konten</small></div>
+      <div><strong>{item.name}</strong><small>{personaNames[item.persona] ?? item.persona} · {item.tiktokUsername ? '@' + item.tiktokUsername : item.tiktokAccountId ? (tiktokNames[item.tiktokAccountId] ?? 'TikTok tersambung') : 'belum ada TikTok'}{item.binding === 'locked' && item.tiktokAccountId ? ' · terkunci/sinkron' : item.binding === 'mismatch' ? ' · binding tidak sinkron, pilih akun lagi untuk profil ini' : ''} · {item.products} produk · {item.drafts} konten</small></div>
       {item.id === data.active ? <span className="pill pill-ok">Sedang dibuka</span>
         : <button type="button" className="btn btn-outline btn-small" onClick={() => send('PATCH', '/api/profiles', { id: item.id })}>Buka</button>}
       {data.profiles.length > 1 && <button type="button" className="btn btn-ghost btn-small" aria-label={'Hapus ' + item.name} title={item.drafts || item.products ? 'Hapus brief dan produknya dulu' : 'Hapus profil'}
