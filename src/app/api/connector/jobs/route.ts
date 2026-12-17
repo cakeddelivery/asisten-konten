@@ -107,7 +107,7 @@ const actionSchema = z.discriminatedUnion('action', [
   // From `running`, the wait must attest charged:0 and forward its billing;
   // without both the server fails the job for review instead of parking it.
   z.strictObject({ action: z.literal('wait'), id: z.uuid(), leaseToken: z.string().min(1).max(200).optional(),
-    code: z.enum(['no_active_flow_slot','active_flow_slot_unconnected','active_flow_slot_insufficient','active_flow_slot_not_ready']),
+    code: z.enum(['no_active_flow_slot','active_flow_slot_unconnected','active_flow_slot_insufficient','active_flow_slot_not_ready','flow_balance_wait']),
     charged: z.number().nonnegative().max(10_000_000).optional(),
     billing: billingSchema.optional() }),
   // The connector's own state, so a dashboard on another machine can show it (see /api/flow/status).

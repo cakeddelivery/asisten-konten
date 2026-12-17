@@ -44,7 +44,7 @@ function readWorkspace(): z.infer<typeof workspaceSchema> | undefined {
 export const BEFORE_SPEND = new Set(['no_profile', 'flow_not_ready', 'insufficient_credits', 'pilot_not_configured', 'profile_port_missing',
   'brief_missing', 'invalid_duration', 'too_many_scenes', 'render_not_configured', 'draft_not_scheduled', 'server_not_configured', 'stale_claim',
   'flow_unreachable', 'flow_ui_changed', 'flow_usage_limit',
-  'no_active_flow_slot', 'active_flow_slot_unconnected', 'active_flow_slot_insufficient', 'active_flow_slot_not_ready']);
+  'no_active_flow_slot', 'active_flow_slot_unconnected', 'active_flow_slot_insufficient', 'active_flow_slot_not_ready', 'flow_balance_wait']);
 // A connector from before flow_unreachable reported the pilot's raw error. Each render starts its own pilot, which
 // attaches to Chrome on its first call (the balance check, before anything is generated), so an attach timeout
 // means nothing was spent either.

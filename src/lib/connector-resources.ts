@@ -374,7 +374,7 @@ export const KNOWN_FAIL_CODES = new Set([
   'disk_used_high', 'active_windows_over_limit',
   // Slot queue
   'no_active_flow_slot', 'active_flow_slot_unconnected',
-  'active_flow_slot_insufficient', 'active_flow_slot_not_ready',
+  'active_flow_slot_insufficient', 'active_flow_slot_not_ready', 'flow_balance_wait',
   'active_flow_slot_not_retained', 'active_flow_slot_not_detected',
   'active_flow_slot_profile_not_detected', 'active_flow_slot_machine_mismatch',
   'active_flow_slot_on_other_machine', 'connector_capability_required',

@@ -41,8 +41,13 @@ export function resourceGuardConfig(env = process.env) {
     ramAvailableMinBytes: num(env.ASKO_RAM_AVAILABLE_MIN_MB, 512, 64, 65536, 0) * MiB,
     ramUsedMaxPercent: num(env.ASKO_RAM_USED_MAX_PERCENT, 92, 50, 99, 101),
     // Swap thrashing was the visible failure on 2026-12-16 (99% swap, SSH
-    // banner timeout). Hold well before that point.
-    swapUsedMaxPercent: num(env.ASKO_SWAP_USED_MAX_PERCENT, 80, 10, 99, 101),
+    // banner timeout). Hold before that point, but not at 80%: the account
+    // scan itself loads Chrome through every account and pushed the 1,9 GB
+    // swap to 80,5% on 2026-12-17 while RAM was still available, so the
+    // guard then held the render AND the balance refresh that would have
+    // cleared the wait (scan/render mutual lock). 90% still holds well
+    // before thrashing; RAM thresholds guard the rest.
+    swapUsedMaxPercent: num(env.ASKO_SWAP_USED_MAX_PERCENT, 90, 10, 99, 101),
     diskFreeMinBytes: num(env.ASKO_DISK_FREE_MIN_GB, 1, 0.1, 1024, 0) * GiB,
     diskUsedMaxPercent: num(env.ASKO_DISK_USED_MAX_PERCENT, 95, 50, 99, 101),
     // Production jobs are claimed one at a time by the worker; this is the

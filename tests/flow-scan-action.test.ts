@@ -6,7 +6,7 @@ const read = (path: string) => readFileSync(new URL('../' + path, import.meta.ur
 
 test('scan creates a free project so credits can be read per account', () => {
   const flow = read('connector/flow-accounts.mjs');
-  assert.match(flow, /openFirstProject\(port, authUser, \{ create: true, deadline \}\)/);
+  assert.match(flow, /openFirstProject\(port, authUser, \{ create: true, deadline, expectedAccount: state\.account \}\)/);
   assert.doesNotMatch(flow, /create: false/);
   // Newer Flow home hides New project behind the Projects tab.
   assert.match(flow, /PROJECTS_TAB/);

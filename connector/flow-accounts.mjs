@@ -96,7 +96,7 @@ const FIND_ACCOUNT_BUTTON = `[...document.querySelectorAll('[role=button],button
 const FIND_GOOGLE_AVATAR = `[...document.querySelectorAll('a[aria-label],[role=button][aria-label]')].find(e => /^(Google Account|Akun Google):/.test((e.getAttribute('aria-label') ?? '').trim()))`;
 
 // The balance link reads "50 Google Flow credits" in English and "50 kredit Google Flow" in Indonesian.
-const CREDIT_LINK = `[...document.querySelectorAll('a')].find(e => /Google Flow credits|kredit.*Flow|Flow.*kredit/i.test(e.innerText))`;
+const CREDIT_LINK = `[...document.querySelectorAll('a,button,[role=button],[role=menuitem],div,span')].find(e => /Google Flow credits|kredit.*Flow|Flow.*kredit/i.test(e.innerText ?? '') && (e.innerText ?? '').length < 80)`;
 
 // Reads the account panel of the page it runs on: who is signed in and how many credits are left. Opens the
 // panel, reads it, closes it. Returns a JSON string.
@@ -112,7 +112,10 @@ export const READ_PANEL = `(async () => {
     const account = avatar ? (name(avatar).match(/[\\w.+-]+@[\\w-]+\\.[\\w.]+/) ?? [])[0] ?? null : null;
     if (!account) return JSON.stringify({ state: 'NO_ACCOUNT_BUTTON', href: location.href });
     const page = (document.body?.innerText ?? '').replace(/\\s+/g, ' ');
-    const shown = page.match(/(\\d[\\d.,]*)\\s*(?:Google Flow\\s*)?credits\\b/i) ?? page.match(/(\\d[\\d.,]*)\\s*kredit\\b/i);
+    const labels = [...document.querySelectorAll('[aria-label]')].map(e => e.getAttribute('aria-label')).join(' ');
+    const shown = page.match(/(\\d[\\d.,]*)\\s*(?:Google Flow\\s*)?credits\\b/i) ?? page.match(/(\\d[\\d.,]*)\\s*kredit\\b/i)
+      ?? page.match(/credits?\\s*[:\u2022]?\\s*(\\d[\\d.,]*)/i) ?? page.match(/kredit\\s*[:\u2022]?\\s*(\\d[\\d.,]*)/i)
+      ?? labels.match(/(\\d[\\d.,]*)\\s*(?:Google Flow\\s*)?(?:credits|kredit)\\b/i);
     const n = shown ? Number(shown[1].replace(/[^0-9]/g, '')) : NaN;
     const daily = page.match(/Credits refresh daily at (\\d{1,2}:\\d{2}\\s?(?:AM|PM))/i);
     const dated = page.match(/Resets ([A-Z][a-z]{2} \\d{1,2} at \\d{1,2}:\\d{2}\\s?(?:AM|PM))/i);
@@ -183,13 +186,36 @@ export async function flowTabs(port) {
     .map(tab => ({ tab, authUser: authUserOf(tab.url) })).filter(item => item.authUser !== null);
 }
 
+// Duplicate Flow tabs (seen on the VPS 2026-12-17: two Flow tabs in one
+// window) break everything downstream: the pilot picks a Flow tab by host
+// alone and lands on the home tab while the other tab sits in a project
+// ("no project is open", balance unreadable), and each extra tab is Chrome
+// load on a 4 GB machine. Keep the tab that is inside a project (else the
+// first) and close the other Flow tabs. Sign-in/gate tabs are not Flow
+// tabs here and are never touched. Returns how many were closed.
+export async function closeDuplicateFlowTabs(port) {
+  const tabs = await flowTabs(port);
+  if (tabs.length < 2) return 0;
+  const keep = tabs.find(item => /\/project\//.test(item.tab.url ?? '')) ?? tabs[0];
+  let closed = 0;
+  for (const item of tabs) {
+    if (item.tab.id === keep.tab.id) continue;
+    const ok = await fetch(`http://127.0.0.1:${port}/json/close/${item.tab.id}`, { signal: AbortSignal.timeout(3000) })
+      .then(response => response.text()).then(text => text.trim() === 'Target is closing').catch(() => false);
+    if (ok) closed++;
+  }
+  return closed;
+}
+
 // Reads one Flow tab's account panel and returns it as an object.
 const readOn = (tab, expression = READ_PANEL) => onTab(tab, cdp => cdp.eval(expression).then(JSON.parse));
 
 // Which account Flow is signed in as in the window, with its balance: { authUser, account, credits, ... }.
 // Reads the first Flow tab. Undefined when the window has no Flow tab open.
 export async function readActiveAccount(port) {
-  const first = (await flowTabs(port))[0];
+  const tabs = await flowTabs(port);
+  // The balance only shows inside a project: prefer that tab over a home tab.
+  const first = tabs.find(item => /\/project\//.test(item.tab.url ?? '')) ?? tabs[0];
   return first ? { ...(await readOn(first.tab, READ_PANEL)), authUser: first.authUser } : undefined;
 }
 
@@ -236,14 +262,26 @@ export async function openFirstProject(port, authUser, options = {}) {
   lastOpen.steps.push((done ? 'ok di ' : 'berakhir di ') + (end ? short(end) : 'tanpa tab Flow'));
   return done;
 }
-async function openProject(port, authUser, { create = true, deadline = Infinity } = {}) {
+async function openProject(port, authUser, { create = true, deadline = Infinity, expectedAccount = null } = {}) {
+  await closeDuplicateFlowTabs(port).catch(() => 0);
   const first = (await flowTabs(port))[0];
   if (!first) { lastOpen.steps.push('tidak ada tab Flow'); return false; }
   lastOpen.steps.push('dari ' + short(first.tab.url));
   // The account number of the address (u/0 is written without a number), so the project is opened FOR that account
   // and never for the window's default one.
   const account = Number.isInteger(authUser) ? authUser : first.authUser ?? 0;
-  const inOwnProject = tab => /\/project\//.test(tab.url ?? '') && (account === 0 || (tab.url ?? '').includes(`/u/${account}/`));
+  // Flow may strip the /u/N/ segment (it does for the default account, and a
+  // project opened from the Projects tab keeps the account it belongs to),
+  // so a project address without /u/N/ is accepted and the account identity
+  // is verified from the panel by the caller. A project address carrying a
+  // DIFFERENT /u/M/ is never accepted.
+  const inOwnProject = tab => {
+    const url = tab.url ?? '';
+    if (!/\/project\//.test(url)) return false;
+    const segment = /\/u\/(\d+)\//.exec(url);
+    return !segment || Number(segment[1]) === account;
+  };
+  const anyInProject = async () => (await flowTabs(port).catch(() => [])).find(item => inOwnProject(item.tab));
   // The account panel is opened to read the balance and its own close button does not always work; left open it
   // covers the page and "New project" would be clicked underneath it.
   const CLOSE_PANEL = `(() => { const b = [...document.querySelectorAll('[role=dialog] button,[role=dialog] [role=button],[role=menu] button,[role=menu] [role=button]')]
@@ -251,7 +289,7 @@ async function openProject(port, authUser, { create = true, deadline = Infinity 
   // A project (new or not) can open with a "What's new / Get started" dialog over the page; it hides the asset
   // list the pilot needs.
   const DISMISS = `(() => { const b = [...document.querySelectorAll('[role=dialog] button,[role=dialog] [role=button]')]
-    .find(e => /^(get started|got it|tutup|close|skip|continue)$/i.test((e.getAttribute('aria-label') ?? e.innerText ?? '').replace(/\\s+/g,' ').trim())); if (!b) return false; b.click(); return true; })()`;
+    .find(e => /^(get started|got it|tutup|close|skip|continue|mulai|mengerti)$/i.test((e.getAttribute('aria-label') ?? e.innerText ?? '').replace(/\\s+/g,' ').trim())); if (!b) return false; b.click(); return true; })()`;
   const clickUntilGone = async (tab, expression) => {
     for (let i = 0; i < 3; i++) {
       if (!(await onTab(tab, cdp => cdp.eval(expression)).catch(() => false))) break;
@@ -260,52 +298,151 @@ async function openProject(port, authUser, { create = true, deadline = Infinity 
   };
   if (inOwnProject(first.tab)) { await clickUntilGone(first.tab, DISMISS); return true; }
   await clickUntilGone(first.tab, CLOSE_PANEL);
-  // The project list loads after the page does ("Loading ..." shows first), so it is given time to appear.
-  const FIRST_PROJECT = `[...document.querySelectorAll('a[href*="/project/"]')][0]?.getAttribute('href') ?? ''`;
-  const NEW_PROJECT = `(() => { const label = e => (e.getAttribute('aria-label') ?? e.innerText ?? '').replace(/\\s+/g,' ').trim();
-    const e = [...document.querySelectorAll('button,[role=button],a')].find(e => /^(add\\s*)?(new|create|buat|tambah)\\s*(project|proyek)$/i.test(label(e)) || /^(new|create|buat)\\s+(project|proyek)\\b/i.test(label(e)));
-    if (!e) return false; e.click(); return true; })()`;
-  const PROJECTS_TAB = `(() => { const e = [...document.querySelectorAll('button,[role=button],a')].find(e => /^(projects|proyek)$/i.test((e.getAttribute('aria-label') ?? e.innerText ?? '').replace(/\\s+/g,' ').trim())); if (!e) return false; e.click(); return true; })()`;
-  let href = '';
-  for (let i = 0; i < 20 && !href; i++) {
-    if (Date.now() > deadline) { lastOpen.steps.push('timeout membuka proyek'); return false; }
-    href = await onTab(first.tab, cdp => cdp.eval(FIRST_PROJECT)).catch(() => '');
-    if (!href) await sleep(700);
-  }
-  if (href) {
-    // A project link is written "/project/<id>" (and "/u/N/project/<id>" for the other accounts). The account's own
-    // number is always put in, so the project opens under the account that was switched to.
-    const projectId = /\/project\/([0-9a-f-]{36})/i.exec(href)?.[1];
-    if (!projectId) { lastOpen.steps.push('link proyek tidak terbaca'); return false; }
-    const url = `https://flow.google.com/u/${account}/project/${projectId}`;
-    lastOpen.steps.push('buka ' + short(url));
-    await onTab(first.tab, cdp => cdp.call('Page.navigate', { url })).catch(() => {});
-  } else {
-    // No project yet for this account: create one (not while only reading balances).
-    if (!create) { lastOpen.steps.push('belum ada proyek'); return false; }
-    let created = await onTab(first.tab, cdp => cdp.eval(NEW_PROJECT)).catch(() => false);
-    if (!created) {
-      // Newer Flow home: no New project button until the Projects tab is open.
-      await onTab(first.tab, cdp => cdp.eval(PROJECTS_TAB)).catch(() => false);
-      await sleep(1200);
-      const retryHref = await onTab(first.tab, cdp => cdp.eval(FIRST_PROJECT)).catch(() => '');
-      if (retryHref) { lastOpen.steps.push('proyek ditemukan di tab Projects'); return openProject(port, authUser, { create, deadline }); }
-      created = await onTab(first.tab, cdp => cdp.eval(NEW_PROJECT)).catch(() => false);
+  await clickUntilGone(first.tab, DISMISS);
+  // Project links on the page, best first. The newer Flow home shows
+  // showcase/example cards that also link to /project/<id>: opening one
+  // under /u/N/ bounces straight back home, which is what made every VPS
+  // account report "proyek Flow tidak bisa dibuka" (2026-12-17). Links
+  // whose own address already carries this account's /u/N/ come first, then
+  // plain /project/ links; showcase wording is excluded outright.
+  const PROJECT_LINKS = `(() => {
+    const seen = new Set(); const out = [];
+    for (const a of document.querySelectorAll('a[href*="/project/"]')) {
+      const href = a.getAttribute('href') ?? '';
+      const id = /\\/project\\/([0-9a-f-]{36})/i.exec(href)?.[1];
+      if (!id || seen.has(id)) continue;
+      const text = (a.innerText ?? '').replace(/\\s+/g, ' ').trim();
+      if (/introducing|meet the|explore|example|contoh|showcase/i.test(text)) continue;
+      seen.add(id);
+      out.push({ id, own: href.includes('/u/${account}/'), text: text.slice(0, 60) });
     }
-    if (!created) { lastOpen.steps.push('tombol New project tidak ada'); return false; }
-    lastOpen.steps.push('buat proyek baru');
+    return JSON.stringify(out.sort((x, y) => Number(y.own) - Number(x.own)).slice(0, 4));
+  })()`;
+  // "New project" in every wording Flow has used, including icon-plus-label
+  // buttons whose accessible name is just "Create"/"Buat". Returns the
+  // element centre so the click can go through real CDP mouse events:
+  // synthetic .click() is ignored by some Flow buttons.
+  const NEW_PROJECT = `(() => { const label = e => (e.getAttribute('aria-label') ?? e.innerText ?? '').replace(/\\s+/g,' ').trim();
+    const e = [...document.querySelectorAll('button,[role=button],a')].find(e =>
+      /^(add\\s*)?(new|create|buat|tambah)\\s*(project|proyek)\\b/i.test(label(e))
+      || /\\b(new|create|buat|tambah)\\s+(project|proyek)\\b/i.test(label(e)));
+    if (!e) return ''; e.scrollIntoView({ block: 'center' });
+    const r = e.getBoundingClientRect();
+    return JSON.stringify({ x: r.left + r.width / 2, y: r.top + r.height / 2, label: label(e) }); })()`;
+  const PROJECTS_TAB = `(() => { const label = e => (e.getAttribute('aria-label') ?? e.innerText ?? '').replace(/\\s+/g,' ').trim();
+    const e = [...document.querySelectorAll('button,[role=button],a,[role=tab]')].find(e => /^(projects|proyek|my projects|proyek saya)$/i.test(label(e)));
+    if (!e) return ''; e.scrollIntoView({ block: 'center' });
+    const r = e.getBoundingClientRect();
+    return JSON.stringify({ x: r.left + r.width / 2, y: r.top + r.height / 2 }); })()`;
+  const realClick = async (tab, pointJson) => {
+    if (!pointJson) return false;
+    let point; try { point = JSON.parse(pointJson); } catch { return false; }
+    if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y)) return false;
+    return onTab(tab, async cdp => {
+      for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased'])
+        await cdp.call('Input.dispatchMouseEvent', { type, x: point.x, y: point.y, button: 'left', clickCount: 1 });
+      return true;
+    }).catch(() => false);
+  };
+  // Waits until any Flow tab is inside this account's project (a New-project
+  // click may open a fresh tab), the page settles back home (redirect), or
+  // the budget runs out. Settling home is detected early instead of
+  // burning the whole per-account scan deadline on a dead project link.
+  const waitProject = async (budgetMs) => {
+    const until = Math.min(deadline, Date.now() + budgetMs);
+    let homeSettled = 0;
+    while (Date.now() < until) {
+      await sleep(600);
+      const inside = await anyInProject();
+      if (inside) {
+        const ready = await onTab(inside.tab, cdp => cdp.eval('document.readyState')).catch(() => '');
+        if (ready === 'complete' || ready === 'interactive') {
+          await clickUntilGone(inside.tab, DISMISS);
+          await closeDuplicateFlowTabs(port).catch(() => 0);
+          return true;
+        }
+        continue;
+      }
+      const current = (await listTabs(port).catch(() => [])).find(item => item.id === first.tab.id);
+      if (!current) return false;
+      const ready = await onTab(current, cdp => cdp.eval('document.readyState')).catch(() => '');
+      if (ready === 'complete' && isFlow(current) && !/\/project\//.test(current.url ?? '')) {
+        if (++homeSettled >= 4) return false; // redirected home: this link is dead
+      } else homeSettled = 0;
+    }
+    return !!(await anyInProject());
+  };
+  const tabNow = async () => (await flowTabs(port).catch(() => []))[0]?.tab ?? first.tab;
+  // One interleaved search: dismiss dialogs, open the Projects tab once,
+  // collect project links, and look for the New-project button, until the
+  // page gives one of them or the search budget runs out. The project list
+  // loads after the page does ("Loading ..." shows first).
+  let links = [];
+  let newProjectPoint = '';
+  let projectsTabClicked = false;
+  const searchUntil = Math.min(deadline, Date.now() + 25_000);
+  while (Date.now() < searchUntil) {
+    const tab = await tabNow();
+    await clickUntilGone(tab, DISMISS);
+    links = JSON.parse(await onTab(tab, cdp => cdp.eval(PROJECT_LINKS)).catch(() => '[]'));
+    if (links.length) break;
+    if (!projectsTabClicked) {
+      projectsTabClicked = true;
+      const point = await onTab(tab, cdp => cdp.eval(PROJECTS_TAB)).catch(() => '');
+      if (point && await realClick(tab, point)) { lastOpen.steps.push('tab Projects dibuka'); await sleep(1500); continue; }
+    }
+    newProjectPoint = await onTab(tab, cdp => cdp.eval(NEW_PROJECT)).catch(() => '');
+    if (newProjectPoint) break;
+    await sleep(800);
+  }
+  if (Date.now() > deadline) { lastOpen.steps.push('timeout membuka proyek'); return false; }
+  // Try the account's own projects first; a dead link (redirect home) falls
+  // through to the next candidate and finally to creating a project,
+  // instead of failing the whole account.
+  for (const link of links) {
+    const url = `https://flow.google.com/u/${account}/project/${link.id}`;
+    lastOpen.steps.push('buka ' + short(url));
+    const tab = await tabNow();
+    await onTab(tab, cdp => cdp.call('Page.navigate', { url })).catch(() => {});
+    if (await waitProject(12_000)) return true;
+    lastOpen.steps.push('proyek tidak terbuka, coba berikutnya');
+    if (Date.now() > deadline) { lastOpen.steps.push('timeout membuka proyek'); return false; }
+    // Back home for the next attempt / the create button.
+    const home = await tabNow();
+    if (!/\/project\//.test(home.url ?? '')) continue;
+    await onTab(home, cdp => cdp.call('Page.navigate', { url: flowUrl(account) })).catch(() => {});
     await sleep(1500);
   }
-  for (let i = 0; i < 30; i++) {
+  if (!create) { lastOpen.steps.push('belum ada proyek'); return false; }
+  // Create a free empty project so the balance can be read.
+  for (let attempt = 0; attempt < 3; attempt++) {
     if (Date.now() > deadline) { lastOpen.steps.push('timeout membuka proyek'); return false; }
-    await sleep(700);
-    const current = (await listTabs(port)).find(item => item.id === first.tab.id);
-    if (!current) return false;
-    const { result } = await onTab(current, cdp => cdp.call('Runtime.evaluate', { expression: 'document.readyState', returnByValue: true })).catch(() => ({ result: { value: '' } }));
-    if (inOwnProject(current) && result?.value === 'complete') { await clickUntilGone(current, DISMISS); return true; }
+    const tab = await tabNow();
+    if (inOwnProject(tab)) return true;
+    await clickUntilGone(tab, DISMISS);
+    let point = await onTab(tab, cdp => cdp.eval(NEW_PROJECT)).catch(() => '');
+    if (!point) {
+      const tabPoint = await onTab(tab, cdp => cdp.eval(PROJECTS_TAB)).catch(() => '');
+      if (tabPoint && await realClick(tab, tabPoint)) {
+        await sleep(1500);
+        const retryLinks = JSON.parse(await onTab(await tabNow(), cdp => cdp.eval(PROJECT_LINKS)).catch(() => '[]'));
+        if (retryLinks.length) return openProject(port, authUser, { create, deadline, expectedAccount });
+        point = await onTab(await tabNow(), cdp => cdp.eval(NEW_PROJECT)).catch(() => '');
+      }
+    }
+    if (!point) { lastOpen.steps.push('tombol New project tidak ada'); await sleep(1000); continue; }
+    lastOpen.steps.push('buat proyek baru');
+    if (!(await realClick(await tabNow(), point))) {
+      // Fall back to a synthetic click when CDP mouse events are refused.
+      await onTab(await tabNow(), cdp => cdp.eval(`(() => { const label = e => (e.getAttribute('aria-label') ?? e.innerText ?? '').replace(/\\s+/g,' ').trim();
+        const e = [...document.querySelectorAll('button,[role=button],a')].find(e => /\\b(new|create|buat|tambah)\\s+(project|proyek)\\b/i.test(label(e)));
+        if (!e) return false; e.click(); return true; })()`)).catch(() => false);
+    }
+    if (await waitProject(15_000)) return true;
+    lastOpen.steps.push('proyek baru belum terbuka, ulangi');
   }
-  const last = (await listTabs(port)).find(item => item.id === first.tab.id);
-  return last ? inOwnProject(last) : false;
+  const inside = await anyInProject();
+  return !!inside;
 }
 // Discovers the accounts signed in to this window by address, with no clicking at all: Google numbers every
 // account of a window (/u/0/, /u/1/, /u/2/, ...), so each number in turn is opened and its account panel read.
@@ -340,7 +477,7 @@ export function mergeScannedAccounts(previous, scanned) {
 }
 
 /** @typedef {{state:string,authUser?:number,account?:string|null,done?:number,total?:number,reason?:string|null}} ScanProgressEvent */
-export const SCAN_ACCOUNT_TIMEOUT_MS = 60_000;
+export const SCAN_ACCOUNT_TIMEOUT_MS = 90_000;
 /** @param {number} port @param {{limit?:number,balance?:()=>Promise<number|undefined>,onProgress?:(progress:ScanProgressEvent)=>void,shouldStop?:()=>boolean,accountTimeoutMs?:number}} [options] */
 export async function discoverAccounts(port, { limit = 30, balance, onProgress, shouldStop, accountTimeoutMs = SCAN_ACCOUNT_TIMEOUT_MS } = {}) {
   const first = (await flowTabs(port))[0];
@@ -351,7 +488,7 @@ export async function discoverAccounts(port, { limit = 30, balance, onProgress, 
   let misses = 0;
   for (let authUser = 0; authUser < limit; authUser++) {
     if (shouldStop?.()) { onProgress?.({ state: 'cancelled', authUser, done: found.length, total: limit, reason: 'scan_cancelled' }); break; }
-    const deadline = Date.now() + accountTimeoutMs;
+    let deadline = Date.now() + accountTimeoutMs;
     onProgress?.({ state: 'scanning', authUser, done: found.length, total: limit });
     const state = await gotoAccount(port, first.tab, authUser, deadline);
     if (state?.state === 'SCAN_TIMEOUT') {
@@ -374,7 +511,12 @@ export async function discoverAccounts(port, { limit = 30, balance, onProgress, 
     // home page hid is read again inside its first project (no project is created for this).
     let projectState = null;
     if (!Number.isFinite(state.credits)) {
-      const opened = Date.now() > deadline ? false : await openFirstProject(port, authUser, { create: true, deadline }).catch(() => false);
+      // Opening/creating a project on a slow VPS needs its own budget:
+      // gotoAccount may already have spent most of the per-account
+      // deadline, and starving openProject is what left every balance
+      // unreadable. The window-level scan timeout still caps the total.
+      deadline = Math.max(deadline, Date.now() + 45_000);
+      const opened = await openFirstProject(port, authUser, { create: true, deadline, expectedAccount: state.account }).catch(() => false);
       projectState = opened ? 'project_open' : Date.now() > deadline ? 'scan_timeout' : lastOpen.steps.some(step => step.includes('belum ada proyek')) ? 'no_project' : 'project_open_failed';
       if (opened) {
       await closeOverlays(port).catch(() => false);
