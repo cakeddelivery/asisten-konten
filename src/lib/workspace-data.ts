@@ -140,7 +140,12 @@ export const workspaceSchema = z.object({
   if (new Set(profileIds).size !== profileIds.length) ctx.addIssue({code:'custom', path:['profiles'], message:'Profil duplikat.'});
   const ids = [workspace.drafts, workspace.products ?? []];
   const emails = (workspace.flowAccounts ?? []).map(account => account.email);
-  const slots = workspace.drafts.flatMap(item => item.scheduledAt ? [Date.parse(item.scheduledAt)] : []);
+  // A posting slot belongs to one TikTok account/profile: Diana and ASIKO may
+  // both post at 09.00. Only the same account (or same profile when unlinked)
+  // at the same minute is a real duplicate; a global check made the brief
+  // form fail with an unexplained save error when another profile held it.
+  const slots = workspace.drafts.flatMap(item => item.scheduledAt
+    ? [`${item.tiktokAccountId ?? item.profileId ?? 'main'}:${Math.floor(Date.parse(item.scheduledAt) / 60000)}`] : []);
   if (new Set(emails).size !== emails.length) ctx.addIssue({code:'custom', path:['flowAccounts'], message:'Akun Flow duplikat.'});
   if (new Set(slots).size !== slots.length || ids.some(items => new Set(items.map(item => item.id)).size !== items.length)) {
     ctx.addIssue({code:'custom', message:'ID atau slot jadwal duplikat.'});

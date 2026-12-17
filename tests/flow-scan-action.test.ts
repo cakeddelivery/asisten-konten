@@ -18,7 +18,7 @@ test('scan creates a free project so credits can be read per account', () => {
 test('waiting reason has a direct action and approval kicks the queue', () => {
   const pc = read('src/components/pc-status.tsx');
   assert.match(pc, /StoryboardActionButton/);
-  assert.match(pc, /Setujui storyboard & render/);
+  assert.match(pc, />Tinjau<\/button>/);
   assert.match(pc, /waitingDraftId/);
   const route = read('src/app/api/production/storyboard/route.ts');
   assert.match(route, /approve_all/);

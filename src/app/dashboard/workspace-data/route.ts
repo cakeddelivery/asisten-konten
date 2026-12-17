@@ -40,9 +40,9 @@ export async function GET(request: Request) {
 export async function PUT(request: Request) {
   const {rejection, account} = gate(request);
   if (rejection) return rejection;
-  if (request.headers.get('origin') !== process.env.ASKO_PRIVATE_ORIGIN) return reply(null,403);
+  if (request.headers.get('origin') !== process.env.ASKO_PRIVATE_ORIGIN) return reply({code:'bad_origin'},403);
   if (request.headers.get('content-type')?.split(';')[0].trim() !== 'application/json') return reply(null,415);
-  if (!request.body || Number(request.headers.get('content-length')) > maxBytes) return reply(null,413);
+  if (!request.body || Number(request.headers.get('content-length')) > maxBytes) return reply({code:'too_large'},413);
   let input: unknown;
   try {
     const reader = request.body.getReader();
@@ -54,7 +54,7 @@ export async function PUT(request: Request) {
       size += value.byteLength;
       if (size > maxBytes) {
         await reader.cancel();
-        return reply(null,413);
+        return reply({code:'too_large'},413);
       }
       chunks.push(value);
     }
@@ -64,7 +64,7 @@ export async function PUT(request: Request) {
   if (!result.success) return reply(null,422);
   const {version} = result.data;
   const view = tryParseWorkspacePayload(result.data.data);
-  if (!view) return reply(null,422);
+  if (!view) return reply({code:'invalid_workspace'},422);
   try {
     const db = database();
     try {
@@ -97,7 +97,7 @@ export async function PUT(request: Request) {
       // are the authority; re-binding goes through the account-slots API).
       const cleaned = cleanRevokedTargets(guarded, stored?.accountSlotTombstones).data;
       const merged = workspaceSchema.safeParse(cleaned);
-      if (!merged.success) return reply(null,422);
+      if (!merged.success) return reply({code:'invalid_workspace',detail:merged.error.issues.slice(0,3).map(i=>i.path.join('.')||'data').join(', ')},422);
       const data = merged.data;
       // The plan's video quota (all profiles together): a workspace may keep what it already has, but not grow past it.
       const quota = planFor(effectivePlan(account)).videos;
@@ -110,7 +110,7 @@ export async function PUT(request: Request) {
         : version === 0
           ? db.prepare('INSERT INTO user_workspace VALUES (?,1,?) ON CONFLICT(user_id) DO NOTHING').run(account.id,payload)
           : db.prepare('UPDATE user_workspace SET version=version+1, payload=? WHERE user_id=? AND version=?').run(payload,account.id,version);
-      return update.changes === 1 ? reply({version:version+1,data:viewOf(data)}) : reply(null,409);
+      return update.changes === 1 ? reply({version:version+1,data:viewOf(data)}) : reply({code:'version_conflict'},409);
     } finally { db.close(); }
   } catch { return reply(null,503); }
 }

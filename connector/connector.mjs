@@ -450,7 +450,11 @@ function scanCancel() {
 // (that is, when the PC is switched on), every hour, and right after the owner finishes with the window in "Layar
 // connector" (where accounts are signed in), never while a video is rendering. A new account signed in to the
 // window, or one signed out, shows up with its balance without anyone pressing "Pindai akun".
-const RESCAN_MS = Number(process.env.ASKO_CONNECTOR_RESCAN_MS || 3600_000);
+const RESCAN_MS = Number(process.env.ASKO_CONNECTOR_RESCAN_MS || 900_000);
+// Machines stagger their automatic scans (hostname hash) so Desktop and VPS
+// never scan at the same minute; each scan still respects the resource
+// guard and never runs during render/posting/controlling/maintenance.
+const SCAN_STAGGER_MS = [...(process.env.COMPUTERNAME || process.env.HOSTNAME || '')].reduce((n, c) => n + c.charCodeAt(0), 0) % 300 * 1000;
 let lastScan = 0;
 async function rescan() {
   if (loadHeld()) return false;
@@ -475,8 +479,13 @@ function afterRelease(tries = 0) {
   }, tries ? 30_000 : 2_000).unref();
 }
 setTimeout(function scanLoop() {
-  const due = !lastScan || Date.now() - lastScan >= RESCAN_MS;
-  (due ? rescan() : Promise.resolve(false)).catch(() => {}).finally(() => setTimeout(scanLoop, due && !lastScan ? 60_000 : 5 * 60_000).unref());
+  // Persisted scan time counts after a restart, so balances stay fresh
+  // without a manual button and without rescanning on every boot.
+  const persisted = Math.max(0, ...profiles.map(p => Date.parse(p.scanProgress?.updatedAt ?? p.scannedAt ?? '') || 0));
+  const since = Math.max(lastScan, persisted);
+  const due = !since || Date.now() - since >= RESCAN_MS + SCAN_STAGGER_MS;
+  (due ? rescan() : Promise.resolve(false)).catch(() => {})
+    .finally(() => setTimeout(scanLoop, due ? 60_000 : 60_000).unref());
 }, 45_000).unref();
 // The TikTok account signed in to each window, so Asiko can post to it there (TikTok Studio, see tiktok-poster.mjs).
 // Read shortly after start, every hour and right after the owner leaves "Layar connector", never during a render or
