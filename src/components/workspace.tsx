@@ -43,6 +43,7 @@ import { workspaceSchema, safeTarget, type WorkspaceData } from '@/lib/workspace
 import { CountUp } from './count-up';
 import { UrgentAlerts } from './urgent-alerts';
 import { ErrorCleanup } from './error-cleanup';
+import { StaleTikTokAccounts } from './stale-tiktok-account';
 
 export type Viewer = { id: string; role: 'super_admin' | 'user'; plan: 'FREE'|'BASIC'|'PRO'|'BUSINESS'; username: string; fullName: string;
   email: string; whatsapp: string; planUntil: number | null; planSource: 'free' | 'paid' | 'gift' };
@@ -709,6 +710,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
             {ops && tiktokResult === 'failed' && <p role="status">Koneksi lewat aplikasi TikTok gagal. Pakai cara utama: login TikTok lewat layar connector.</p>}
             {disconnectError && <p role="alert">Sambungan TikTok gagal diputuskan. Coba lagi.</p>}
           </section>}
+          {superAdmin && <StaleTikTokAccounts/>}
         </>}
         {settingsTab==='tiktok-shop'&&ops&&<TikTokShopSettings onChange={setShopCreators}/>}
         {settingsTab==='produksi'&&<>
