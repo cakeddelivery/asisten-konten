@@ -760,6 +760,22 @@ async function drawCharacter(prompt) {
   }
   throw Object.assign(new Error("flow_not_ready"), { fail: true });
 }
+// A storyboard scene still / thumbnail: drawn in Flow (0 credits) from the
+// real product photo as reference, vertical 9:16.
+async function drawStoryboard(prompt, reference) {
+  for (let tries = 0; tries < 4; tries++) {
+    const profile = await takeAccount(0).catch(() => undefined);
+    if (!profile) throw Object.assign(new Error("no_profile"), { fail: true });
+    try {
+      return await renderer.renderImage(prompt, profile, { aspectRatio: "9:16", project: "AsKO-storyboard",
+        ...(reference ? { referenceImages: [reference] } : {}) });
+    } catch (error) {
+      if (error?.message !== "flow_not_ready") throw error;
+      setRest(profile, profile, Date.now() + 30 * 60_000);
+    }
+  }
+  throw Object.assign(new Error("flow_not_ready"), { fail: true });
+}
 // ---------- THE MAINTENANCE AGENT (maintenance.mjs) ----------
 // Checks and repairs while nothing renders or posts: every 30 minutes, and soon after a step failed because TikTok or
 // Flow changed, or a window stopped answering. Renders and posts wait while it works (canClaim, postAccounts).
@@ -1018,7 +1034,7 @@ const worker = createWorker({ machine: machineName,
       ...(restingUntil > Date.now() ? { restingUntil } : {}),
       status: a.profile.status };
   }); },
-  pendingDir: join(root, "pending-deliveries"), drawCharacter, canClaim, pickProfile: (credits, job) => takeAccount(credits, job), retake: (job, profile, shots) => renderer.retake(job, profile, shots), limit: Number(process.env.ASKO_WORKER_LIMIT || 0), report: () => statusPayload(),
+  pendingDir: join(root, "pending-deliveries"), drawCharacter, drawStoryboard, canClaim, pickProfile: (credits, job) => takeAccount(credits, job), retake: (job, profile, shots) => renderer.retake(job, profile, shots), limit: Number(process.env.ASKO_WORKER_LIMIT || 0), report: () => statusPayload(),
   postAccounts: () => isControlling() || maintenanceBusy || resourceHeld() ? [] : tiktokWindows().map(p => p.tiktok.username), postVideo,
   // The server's authoritative revoked-account list may ride on any claim or
   // report answer, not only on a job: the worker forwards those payloads here.

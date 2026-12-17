@@ -311,12 +311,14 @@ export function createRenderer(options = {}) {
 
   // One portrait for the Karakter page, drawn by Flow's image model. Flow charges 0 credits for images; max_credits 0
   // makes the pilot skip the picture (nothing spent) should Flow ever quote a price for it.
-  async function renderImage(prompt, profile) {
+  async function renderImage(prompt, profile, options = {}) {
     if (typeof prompt !== "string" || prompt.trim().length < 10) throw fail("prompt_missing");
     const { client } = await openFlow(profile);
     try {
-      const queued = await callTool(client, "flow_generate", { project: "AsKO-karakter", scenes: [{
-        type: "image", aspect_ratio: "3:4", variants: 1, max_credits: 0, retries: 0, prompt: prompt.slice(0, 1500) }] });
+      const queued = await callTool(client, "flow_generate", { project: options.project ?? "AsKO-karakter", scenes: [{
+        type: "image", aspect_ratio: options.aspectRatio ?? "3:4", variants: 1, max_credits: 0, retries: 0,
+        ...(options.referenceImages?.length ? { reference_images: options.referenceImages } : {}),
+        prompt: prompt.slice(0, 1500) }] });
       const ids = (queued?.jobs ?? []).map(item => item.id).filter(Boolean);
       if (ids.length !== 1) throw fail("flow_queue_failed");
       let state;

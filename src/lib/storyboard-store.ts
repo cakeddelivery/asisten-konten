@@ -1,0 +1,348 @@
+// STORYBOARD STORAGE + QUEUE: one row per scene still of a product draft.
+// Stills are drawn in Flow by a connector (0 image credits, real product
+// photo as reference), QC'd here against that photo, and the video render
+// stays locked until the gate passes (lib/storyboard-scenes). A Flow failure
+// falls back to the unique server composite from the real photo, with the
+// provenance recorded either way — never silently claimed as Flow-made.
+import { createDecipheriv, randomUUID } from 'node:crypto';
+import { isAbsolute } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { buildScenes } from '../../connector/flow-prompt.mjs';
+import { productKind } from '../../connector/product-lexicon.mjs';
+import { withDb } from './accounts';
+import { imageType } from './characters';
+import { overlayCoverHook, renderCoverArt } from './cover-art';
+import { ADMIN_SPACE, browserMode, geminiConnected, geminiText, seal, unseal } from './gemini';
+import { coverPhoto, productLook } from './product-look';
+import {
+  parseStoryboardVerdict, storyboardGate, storyboardQcPrompt, storyboardScenePlans,
+  type SceneKey, type StoryboardMode,
+} from './storyboard-scenes';
+import { workspaceSchema } from './workspace-data';
+
+export type StoryboardScene = {
+  id: string; draftId: string; profileId: string; key: SceneKey; part: string; sort: number;
+  visual: string; line: string; hook: string | null; variant: number;
+  state: 'queued' | 'claimed' | 'ready' | 'failed';
+  qc: 'pending' | 'pass' | 'fix' | 'unverified'; qcReason: string | null;
+  owner: 'pending' | 'approved' | 'regenerate';
+  source: 'flow' | 'server-fallback' | null;
+  machine: string | null; release: number | null; briefVersion: string | null;
+  error: string | null; updatedAt: number; hasImage: boolean;
+};
+
+function table<T>(work: (db: DatabaseSync) => T) {
+  return withDb(db => {
+    db.exec(`CREATE TABLE IF NOT EXISTS asiko_storyboard_scene(
+      id TEXT PRIMARY KEY, draft_id TEXT NOT NULL, profile_id TEXT NOT NULL, scene_key TEXT NOT NULL,
+      part TEXT NOT NULL, sort INTEGER NOT NULL, visual TEXT NOT NULL DEFAULT '', line TEXT NOT NULL DEFAULT '',
+      hook TEXT, prompt TEXT NOT NULL, variant INTEGER NOT NULL DEFAULT 0,
+      state TEXT NOT NULL DEFAULT 'queued', qc TEXT NOT NULL DEFAULT 'pending', qc_reason TEXT,
+      owner TEXT NOT NULL DEFAULT 'pending', source TEXT, machine TEXT, release INTEGER, brief_version TEXT,
+      error TEXT, mime TEXT, image BLOB, lease_token TEXT, claim_expires INTEGER,
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+      UNIQUE(draft_id, scene_key));
+      CREATE INDEX IF NOT EXISTS asiko_storyboard_queue ON asiko_storyboard_scene(state, created_at)`);
+    return work(db);
+  });
+}
+
+type Row = Record<string, unknown>;
+const toScene = (row: Row): StoryboardScene => ({
+  id: String(row.id), draftId: String(row.draft_id), profileId: String(row.profile_id),
+  key: String(row.scene_key) as SceneKey, part: String(row.part), sort: Number(row.sort),
+  visual: String(row.visual ?? ''), line: String(row.line ?? ''),
+  hook: row.hook ? String(row.hook) : null, variant: Number(row.variant ?? 0),
+  state: String(row.state) as StoryboardScene['state'],
+  qc: String(row.qc) as StoryboardScene['qc'], qcReason: row.qc_reason ? String(row.qc_reason) : null,
+  owner: String(row.owner) as StoryboardScene['owner'],
+  source: row.source ? String(row.source) as StoryboardScene['source'] : null,
+  machine: row.machine ? String(row.machine) : null,
+  release: row.release === null || row.release === undefined ? null : Number(row.release),
+  briefVersion: row.brief_version ? String(row.brief_version) : null,
+  error: row.error ? String(row.error) : null, updatedAt: Number(row.updated_at),
+  hasImage: !!row.has_image,
+});
+const COLUMNS = `id, draft_id, profile_id, scene_key, part, sort, visual, line, hook, variant, state, qc,
+  qc_reason, owner, source, machine, release, brief_version, error, updated_at, (image IS NOT NULL) AS has_image`;
+
+// The stored workspace draft + its production profile, read directly (the
+// scheduler and claim route need this without importing the deliver module).
+function readDraftContext(draftId: string) {
+  const path = process.env.ASKO_DB_PATH;
+  if (!path || !isAbsolute(path) || !process.env.ASKO_STORAGE_KEY) return undefined;
+  const db = new DatabaseSync(path);
+  try {
+    const row = db.prepare('SELECT payload FROM workspace WHERE id=1').get() as { payload: Uint8Array } | undefined;
+    if (!row?.payload) return undefined;
+    const bytes = Buffer.from(row.payload);
+    const decipher = createDecipheriv('aes-256-gcm', Buffer.from(process.env.ASKO_STORAGE_KEY, 'hex'), bytes.subarray(0, 12));
+    decipher.setAuthTag(bytes.subarray(12, 28));
+    const data = workspaceSchema.parse(JSON.parse(Buffer.concat(
+      [decipher.update(bytes.subarray(28)), decipher.final()]).toString('utf8')));
+    const draft = data.drafts.find(item => item.id === draftId);
+    if (!draft) return undefined;
+    const profileId = draft.profileId ?? 'main';
+    const production = (data.productionProfiles ?? []).find(item =>
+      item.businessProfileId === profileId || item.accountId === draft.tiktokAccountId);
+    const business = (data.profiles ?? []).find(item => item.id === profileId);
+    return { draft, profileId, production, voice: business?.voice === 'male' ? 'male' as const : 'female' as const,
+      category: draft.product?.category || business?.category };
+  } catch { return undefined; } finally { db.close(); }
+}
+
+export function storyboardModeForDraft(draftId: string): StoryboardMode {
+  return readDraftContext(draftId)?.production?.storyboardMode ?? 'auto';
+}
+
+/** Does this draft need a storyboard at all? Product drafts with a real
+ * product photo do; service/food drafts keep their existing flow. */
+export function storyboardApplies(draftId: string): boolean {
+  const context = readDraftContext(draftId);
+  if (!context?.draft.product) return false;
+  if (context.draft.brief.persona === 'UMKM_OFFLINE') return false;
+  return !!coverPhoto(context.draft.product.id);
+}
+
+/** Create (or refresh prompts of) the scene rows for a draft. Idempotent:
+ * ready/approved scenes are never reset by a re-ensure. */
+export function ensureStoryboard(draftId: string, now = Date.now()): StoryboardScene[] {
+  const context = readDraftContext(draftId);
+  if (!context?.draft.product || !storyboardApplies(draftId)) return storyboardScenes(draftId);
+  const { draft, profileId } = context;
+  const duration = Number(context.production?.duration ?? draft.brief.duration) || 15;
+  const brief = {
+    title: draft.brief.title, goal: draft.brief.goal, audience: draft.brief.audience,
+    tone: draft.brief.tone, persona: draft.brief.persona, restrictions: draft.brief.restrictions,
+    cta: draft.brief.cta, voice: context.voice, category: context.category,
+    seed: `${profileId}|${draft.scheduledAt ?? ''}|${draftId}`,
+    kind: productKind({ persona: draft.brief.persona, category: context.category,
+      name: draft.product!.name, knowledge: draft.product!.knowledge }),
+    product: { name: draft.product!.name, knowledge: draft.product!.knowledge,
+      category: draft.product!.category, photo: true,
+      ...(productLook(draft.product!.id) ? { look: productLook(draft.product!.id) } : {}) },
+    direction: draft.direction,
+    ...(context.production?.greeting ? { greeting: context.production.greeting } : {}),
+    ...(context.production?.commentAsk === false ? { commentAsk: false } : {}),
+  };
+  const plan = buildScenes(brief, { duration, resolution: '720p', voice: context.voice });
+  const plans = storyboardScenePlans({
+    seed: brief.seed, productName: draft.product!.name, title: draft.brief.title,
+    caption: draft.caption, goal: draft.brief.goal, rows: plan.storyboard ?? [],
+  });
+  return table(db => {
+    // Insert-only: re-ensuring on every scheduler/claim poll must not churn
+    // rows, timestamps or a ready scene's prompt. Regenerate is explicit.
+    const insert = db.prepare(`INSERT OR IGNORE INTO asiko_storyboard_scene
+      (id, draft_id, profile_id, scene_key, part, sort, visual, line, hook, prompt, created_at, updated_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`);
+    for (const scene of plans)
+      insert.run(randomUUID(), draftId, profileId, scene.key, scene.part, scene.sort,
+        scene.visual, scene.line, scene.hook ?? null, scene.prompt, now, now);
+    return (db.prepare(`SELECT ${COLUMNS} FROM asiko_storyboard_scene WHERE draft_id=? ORDER BY sort`)
+      .all(draftId) as Row[]).map(toScene);
+  });
+}
+
+export function storyboardScenes(draftId: string): StoryboardScene[] {
+  try {
+    return table(db => (db.prepare(`SELECT ${COLUMNS} FROM asiko_storyboard_scene WHERE draft_id=? ORDER BY sort`)
+      .all(draftId) as Row[]).map(toScene));
+  } catch { return []; }
+}
+
+export function storyboardSceneImage(id: string) {
+  try {
+    return table(db => {
+      const row = db.prepare('SELECT mime, image FROM asiko_storyboard_scene WHERE id=?').get(id) as
+        { mime: string; image: Uint8Array } | undefined;
+      return row?.image ? { mime: row.mime, bytes: unseal(row.image) } : undefined;
+    });
+  } catch { return undefined; }
+}
+
+/** The approved/ready Flow thumbnail of a draft, for the TikTok cover. */
+export function storyboardThumbnail(draftId: string) {
+  const scene = storyboardScenes(draftId).find(item => item.key === 'thumbnail');
+  if (!scene?.hasImage || scene.state !== 'ready') return undefined;
+  if (scene.qc !== 'pass' && scene.owner !== 'approved') return undefined;
+  const image = storyboardSceneImage(scene.id);
+  return image ? { ...image, source: scene.source, machine: scene.machine,
+    release: scene.release, briefVersion: scene.briefVersion, hook: scene.hook } : undefined;
+}
+
+/** Gate for spending Flow video credits on this draft. Ensures the scenes
+ * exist first so a connector can start drawing them right away. */
+export function storyboardGateForDraft(draftId: string) {
+  if (!storyboardApplies(draftId)) return { ok: true as const };
+  const mode = storyboardModeForDraft(draftId);
+  if (mode === 'off') return { ok: true as const };
+  const scenes = ensureStoryboard(draftId);
+  return storyboardGate(scenes, mode);
+}
+
+// --- Connector queue (same lease shape as character pictures) ---
+
+export function claimStoryboardScene(machine?: string, now = Date.now()) {
+  return table(db => {
+    const row = db.prepare(`UPDATE asiko_storyboard_scene
+      SET state='claimed', machine=?, claim_expires=?, lease_token=?, updated_at=?
+      WHERE id=(SELECT id FROM asiko_storyboard_scene
+        WHERE state='queued' OR (state='claimed' AND claim_expires<?)
+        ORDER BY created_at LIMIT 1)
+      RETURNING id, draft_id, scene_key, prompt, hook, lease_token`).get(
+      machine ?? null, now + 10 * 60_000, randomUUID(), now, now) as Row | undefined;
+    return row ? { id: String(row.id), draftId: String(row.draft_id), key: String(row.scene_key),
+      prompt: String(row.prompt), hook: row.hook ? String(row.hook) : undefined,
+      leaseToken: String(row.lease_token) } : undefined;
+  });
+}
+
+export function storyboardSceneLeaseOk(id: string, leaseToken: string | null | undefined, now = Date.now()) {
+  return table(db => {
+    const row = db.prepare(`SELECT draft_id FROM asiko_storyboard_scene
+      WHERE id=? AND state='claimed' AND lease_token=? AND claim_expires>?`).get(id, leaseToken ?? '', now) as
+      { draft_id: string } | undefined;
+    return row?.draft_id;
+  });
+}
+
+export function heartbeatStoryboardScene(id: string, leaseToken: string | null | undefined, now = Date.now()) {
+  return table(db => Number(db.prepare(`UPDATE asiko_storyboard_scene SET claim_expires=?, updated_at=?
+    WHERE id=? AND state='claimed' AND lease_token=?`).run(now + 10 * 60_000, now, id, leaseToken ?? '').changes) > 0);
+}
+
+async function storeSceneImage(id: string, image: { bytes: Buffer; mime: string },
+  source: 'flow' | 'server-fallback', provenance: { machine?: string; release?: number; briefVersion?: string },
+  now = Date.now()) {
+  table(db => db.prepare(`UPDATE asiko_storyboard_scene SET state='ready', source=?, mime=?, image=?,
+      machine=COALESCE(?, machine), release=?, brief_version=?, error=NULL,
+      qc='pending', qc_reason=NULL, lease_token=NULL, claim_expires=NULL, updated_at=?
+    WHERE id=?`).run(source, image.mime, seal(image.bytes), provenance.machine ?? null,
+    provenance.release ?? null, provenance.briefVersion ?? null, now, id));
+}
+
+/** A Flow-drawn still arrived: thumbnail hook text is composited server-side
+ * into the safe zone, then the still is QC'd against the real product photo. */
+export async function finishStoryboardScene(id: string, bytes: Buffer,
+  leaseToken: string | null | undefined,
+  provenance: { machine?: string; release?: number; briefVersion?: string } = {}) {
+  const mime = imageType(bytes);
+  if (!mime || bytes.length > 12_000_000) return { error: 'image' as const };
+  const scene = table(db => db.prepare(`SELECT ${COLUMNS}, hook FROM asiko_storyboard_scene
+    WHERE id=? AND state='claimed' AND lease_token=?`).get(id, leaseToken ?? '') as Row | undefined);
+  if (!scene) return { error: 'lease_lost' as const };
+  let image: { bytes: Buffer; mime: string } = { bytes, mime };
+  if (scene.scene_key === 'thumbnail' && scene.hook) {
+    try {
+      image = await overlayCoverHook(image, { seed: `${scene.draft_id}|thumbnail|${scene.variant}`, hook: String(scene.hook) });
+    } catch { /* Flow image without composited text still beats no thumbnail; QC judges the safe zone */ }
+  }
+  await storeSceneImage(id, image, 'flow', provenance);
+  await runStoryboardQc(id);
+  return { id };
+}
+
+/** Flow could not draw this scene: fall back to the unique server composite
+ * from the real product photo (provenance says so), then QC it the same way. */
+export async function fallbackStoryboardScene(id: string, code: string) {
+  const scene = table(db => db.prepare(`SELECT ${COLUMNS} FROM asiko_storyboard_scene WHERE id=?`).get(id) as Row | undefined);
+  if (!scene) return { error: 'not_found' as const };
+  const context = readDraftContext(String(scene.draft_id));
+  const photo = context?.draft.product ? coverPhoto(context.draft.product.id) : undefined;
+  if (!photo || !context?.draft.product) {
+    table(db => db.prepare(`UPDATE asiko_storyboard_scene SET state='failed', error=?, lease_token=NULL,
+      claim_expires=NULL, updated_at=? WHERE id=?`).run(code.slice(0, 60), Date.now(), id));
+    return { error: 'no_product_photo' as const };
+  }
+  try {
+    const cover = await renderCoverArt(photo, {
+      seed: `${scene.draft_id}|${scene.scene_key}|${scene.variant}`,
+      title: context.draft.brief.title, caption: context.draft.caption, goal: context.draft.brief.goal,
+    });
+    await storeSceneImage(id, cover, 'server-fallback', {});
+    table(db => db.prepare('UPDATE asiko_storyboard_scene SET error=? WHERE id=?')
+      .run(`flow:${code.slice(0, 40)}`, id));
+    await runStoryboardQc(id);
+    return { id, fallback: true as const };
+  } catch {
+    table(db => db.prepare(`UPDATE asiko_storyboard_scene SET state='failed', error=?, lease_token=NULL,
+      claim_expires=NULL, updated_at=? WHERE id=?`).run(code.slice(0, 60), Date.now(), id));
+    return { error: 'fallback_failed' as const };
+  }
+}
+
+export async function failStoryboardScene(id: string, code: string, leaseToken: string | null | undefined) {
+  const owned = table(db => Number((db.prepare(`SELECT COUNT(*) AS n FROM asiko_storyboard_scene
+    WHERE id=? AND state='claimed' AND lease_token=?`).get(id, leaseToken ?? '') as { n: number }).n) > 0);
+  if (!owned) return { error: 'lease_lost' as const };
+  return fallbackStoryboardScene(id, code);
+}
+
+/** QC one ready still against the real product photo (Gemini vision).
+ * Unavailable Gemini marks the scene unverified — the gate stays locked
+ * until QC passes or the owner approves; credits are never spent blind. */
+export async function runStoryboardQc(id: string, ask?: (request: {
+  system: string; prompt: string; images: { mimeType: string; data: Buffer }[];
+}) => Promise<string>) {
+  const scene = table(db => db.prepare(`SELECT ${COLUMNS} FROM asiko_storyboard_scene WHERE id=?`).get(id) as Row | undefined);
+  if (!scene || scene.state !== 'ready') return { qc: 'pending' as const };
+  const context = readDraftContext(String(scene.draft_id));
+  const photo = context?.draft.product ? coverPhoto(context.draft.product.id) : undefined;
+  const image = storyboardSceneImage(id);
+  const write = ask ?? (geminiConnected(ADMIN_SPACE) && !browserMode(ADMIN_SPACE)
+    ? async (request: { system: string; prompt: string; images: { mimeType: string; data: Buffer }[] }) =>
+      (await geminiText(ADMIN_SPACE, { ...request, json: true, temperature: 0 })).text
+    : undefined);
+  if (!photo || !image || !context?.draft.product || !write) {
+    table(db => db.prepare(`UPDATE asiko_storyboard_scene SET qc='unverified',
+      qc_reason='QC storyboard belum terverifikasi (Gemini tidak tersedia)', updated_at=? WHERE id=?`)
+      .run(Date.now(), id));
+    return { qc: 'unverified' as const };
+  }
+  try {
+    const answer = await write({
+      system: 'You are a strict product-fidelity storyboard QC. Pass only stills clearly matching the reference photo and the required shot.',
+      prompt: storyboardQcPrompt({ productName: context.draft.product.name,
+        key: String(scene.scene_key) as SceneKey, hook: scene.hook ? String(scene.hook) : undefined }),
+      images: [{ mimeType: photo.mime, data: photo.bytes }, { mimeType: image.mime, data: image.bytes }],
+    });
+    const verdict = parseStoryboardVerdict(answer);
+    table(db => db.prepare(`UPDATE asiko_storyboard_scene SET qc=?, qc_reason=?, updated_at=? WHERE id=?`)
+      .run(verdict.ok ? 'pass' : 'fix', verdict.ok ? null : verdict.problems.join(', ').slice(0, 300), Date.now(), id));
+    return { qc: verdict.ok ? 'pass' as const : 'fix' as const, problems: verdict.problems };
+  } catch {
+    table(db => db.prepare(`UPDATE asiko_storyboard_scene SET qc='unverified',
+      qc_reason='QC storyboard belum terverifikasi (Gemini gagal)', updated_at=? WHERE id=?`).run(Date.now(), id));
+    return { qc: 'unverified' as const };
+  }
+}
+
+// --- Owner actions ---
+
+export function approveStoryboardScene(id: string, now = Date.now()) {
+  return table(db => Number(db.prepare(`UPDATE asiko_storyboard_scene SET owner='approved', updated_at=?
+    WHERE id=? AND state='ready'`).run(now, id).changes) > 0);
+}
+
+/** Owner asks for a new take of one scene: variant bumps (new background /
+ * pose / composition), the still is redrawn in Flow and QC'd again. */
+export function regenerateStoryboardScene(id: string, now = Date.now()) {
+  const scene = table(db => db.prepare(`SELECT ${COLUMNS} FROM asiko_storyboard_scene WHERE id=?`).get(id) as Row | undefined);
+  if (!scene) return false;
+  const context = readDraftContext(String(scene.draft_id));
+  if (!context?.draft.product) return false;
+  const variant = Number(scene.variant ?? 0) + 1;
+  const plan = storyboardScenePlans({
+    seed: `${context.profileId}|${context.draft.scheduledAt ?? ''}|${scene.draft_id}`,
+    productName: context.draft.product.name, title: context.draft.brief.title,
+    caption: context.draft.caption, goal: context.draft.brief.goal,
+    rows: [{ part: String(scene.part), visual: String(scene.visual ?? ''), line: String(scene.line ?? '') }],
+    variant,
+  }).find(item => item.key === scene.scene_key);
+  if (!plan) return false;
+  return table(db => Number(db.prepare(`UPDATE asiko_storyboard_scene SET variant=?, prompt=?, hook=?,
+      visual=?, state='queued', qc='pending', qc_reason=NULL, owner='pending', source=NULL,
+      error=NULL, image=NULL, mime=NULL, lease_token=NULL, claim_expires=NULL, updated_at=?
+    WHERE id=?`).run(variant, plan.prompt, plan.hook ?? null, plan.visual, now, id).changes) > 0);
+}

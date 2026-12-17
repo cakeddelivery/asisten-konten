@@ -93,6 +93,10 @@ export const productionProfile = z.object({
   greeting: z.enum(['none','Kak','Bun','Sis','Guys','Bestie','Bang','Gan']).optional(),
   // Videos of 15 s and longer end with a question for the comments. Absent means on.
   commentAsk: z.boolean().optional(),
+  // Storyboard per scene before Flow video credits are spent: 'auto' unlocks
+  // when every scene still passes QC, 'owner' also needs owner approval per
+  // scene, 'off' keeps the legacy direct render. Absent means 'auto'.
+  storyboardMode: z.enum(['auto','owner','off']).optional(),
 });
 
 export const workspaceSchema = z.object({

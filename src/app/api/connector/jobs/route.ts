@@ -15,6 +15,7 @@ import { accountSlotsEnabled, activeSlotHealthyElsewhere, isSlotWaitCode, queueF
 import { flowClipDurations, flowCreditEstimate } from '@/lib/domain';
 import { foodPlan } from '@/lib/food-plan';
 import { claimCharacterJob, failCharacterJob, finishCharacterJob, heartbeatCharacterJob } from '@/lib/character-jobs';
+import { claimStoryboardScene, failStoryboardScene, finishStoryboardScene, heartbeatStoryboardScene, storyboardGateForDraft } from '@/lib/storyboard-store';
 import { browserAccountId, recordBrowserAccounts, validUsername } from '@/lib/browser-tiktok';
 import { claimBrowserPost, extendBrowserPostLease, finishBrowserPost } from '@/lib/tiktok-direct-queue';
 import { browserPostPlan } from '@/lib/production-scheduler';
@@ -133,6 +134,20 @@ const actionSchema = z.discriminatedUnion('action', [
     leaseToken: z.string().min(1).max(200).optional() }),
   z.strictObject({ action: z.literal('heartbeat_character'), id: z.uuid(),
     leaseToken: z.string().min(1).max(200).optional() }),
+  // Storyboard scene stills + Flow thumbnail (0 image credits), drawn from
+  // the real product photo and QC'd before any video credit is spent.
+  z.strictObject({ action: z.literal('claim_storyboard'),
+    machine: z.string().min(1).max(80).optional(),
+    capabilities: z.strictObject({ accountSlots: z.literal(1) }).optional() }),
+  z.strictObject({ action: z.literal('finish_storyboard'), id: z.uuid(), image: z.string().min(40).max(17_000_000),
+    leaseToken: z.string().min(1).max(200).optional(),
+    machine: z.string().min(1).max(80).optional(),
+    connectorRelease: z.number().int().min(0).max(99999999).optional(),
+    briefVersion: z.string().min(1).max(60).optional() }),
+  z.strictObject({ action: z.literal('fail_storyboard'), id: z.uuid(), code: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
+    leaseToken: z.string().min(1).max(200).optional() }),
+  z.strictObject({ action: z.literal('heartbeat_storyboard'), id: z.uuid(),
+    leaseToken: z.string().min(1).max(200).optional() }),
   // `billing` is optional: what Flow charged for the clips it finished before the job failed.
   z.strictObject({ action: z.literal('fail'), id: z.uuid(), leaseToken: z.string().min(1).max(200).optional(),
     code: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
@@ -247,6 +262,10 @@ export async function POST(request: Request) {
           }
         };
         for (const candidate of listClaimableConnectorJobs(Date.now(), 100)) {
+          // Storyboard gate: no video credit before scene stills + thumbnail
+          // pass QC (or owner approval, per profile mode).
+          const gate = storyboardGateForDraft(candidate.draftId);
+          if (!gate.ok) { waitingCode ??= gate.code; continue; }
           const source = slotSourceForDraft(candidate.draftId);
           // One plan source with the account-slots API/UI: the shared
           // super-admin production workspace uses its effective plan, not
@@ -326,6 +345,8 @@ export async function POST(request: Request) {
         // skipped (later jobs still claim) and named, never handed out to
         // be refused by the connector guard every poll.
         for (const candidate of listClaimableConnectorJobs(Date.now(), 100)) {
+          const gate = storyboardGateForDraft(candidate.draftId);
+          if (!gate.ok) { waitingCode ??= gate.code; continue; }
           if (!claimableShape(candidate)) { waitingCode ??= 'brief_invalid'; continue; }
           const claimed = claimConnectorJobById(candidate.id, Date.now(), a.machine, provenance);
           if (!claimed) continue;
@@ -415,6 +436,27 @@ export async function POST(request: Request) {
     }
     if (a.action === 'heartbeat_post') {
       return Response.json({ ok: extendBrowserPostLease(a.id, a.leaseToken ?? null) },
+        { headers: privateHeaders });
+    }
+    if (a.action === 'claim_storyboard') {
+      if (accountSlotsEnabled() && a.capabilities?.accountSlots !== 1) {
+        return Response.json({ code: 'no_job', ...excludedField() }, { headers: privateHeaders });
+      }
+      const scene = claimStoryboardScene(a.machine);
+      return Response.json(scene ? { ...scene, ...excludedField() }
+        : { code: 'no_job', ...excludedField() }, { headers: privateHeaders });
+    }
+    if (a.action === 'finish_storyboard') {
+      const saved = await finishStoryboardScene(a.id, Buffer.from(a.image, 'base64'), a.leaseToken ?? null,
+        { machine: a.machine, release: a.connectorRelease, briefVersion: a.briefVersion });
+      return Response.json(saved, { status: 'error' in saved ? 422 : 200, headers: privateHeaders });
+    }
+    if (a.action === 'fail_storyboard') {
+      const saved = await failStoryboardScene(a.id, a.code, a.leaseToken ?? null);
+      return Response.json(saved, { status: 'error' in saved ? 422 : 200, headers: privateHeaders });
+    }
+    if (a.action === 'heartbeat_storyboard') {
+      return Response.json({ ok: heartbeatStoryboardScene(a.id, a.leaseToken ?? null) },
         { headers: privateHeaders });
     }
     if (a.action === 'heartbeat_character') {

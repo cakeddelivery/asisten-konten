@@ -232,6 +232,8 @@ test('the product photo and the active background photo are saved for Flow befor
   const { PUT } = await import('../src/app/dashboard/workspace-data/route');
   const stored = await PUT(new Request(origin + '/dashboard/workspace-data', { method: 'PUT', headers: { ...auth, origin, 'content-type': 'application/json' },
     body: JSON.stringify({ version: 1, data: { profile: { name: 'Studio', persona: 'SELLER', category: 'Fashion', address: '', hours: '' }, products: [product],
+      // This test is about reference photos reaching the renderer; the storyboard gate has its own tests.
+      productionProfiles: [{ accountId: 'browser:test', businessProfileId: 'main', videosPerDay: 1, duration: '10', resolution: '720p', recommendedTimes: ['19:00'], enabled: true, storyboardMode: 'off' }],
       drafts: [{ id: draftId, caption: 'Gamis baru #gamis', scheduledAt: new Date(Date.now() + 3_600_000).toISOString(), product,
         brief: { title: 'Gamis Jasmine', persona: 'SELLER', goal: 'Kenalkan', audience: 'Muslimah', tone: 'Santai', duration: '10', restrictions: '-', cadence: '-', cta: 'Keranjang kuning' } }] } }) }));
   assert.equal(stored.status, 200);

@@ -13,6 +13,7 @@ import { activeProfileId, profilesOf } from './profiles';
 import { activeTikTokSlotAccount, resolveTikTokDeliverTarget } from './account-slots';
 import { shopIdFrom } from './catalog';
 import { productShopId } from './shop-link';
+import { storyboardGateForDraft } from './storyboard-store';
 
 type Profile = z.infer<typeof productionProfile>;
 
@@ -152,6 +153,10 @@ export function autoEnqueueScheduledDrafts(now = Date.now()) {
     if (!profile) continue;
     if (!draft.scheduledAt) continue;
     if (queued.has(draft.id)) continue;
+    // Storyboard gate: scene stills + thumbnail are drawn in Flow (0 image
+    // credits) and QC'd against the real product photo BEFORE any video
+    // credit is spent. Until the gate passes the render is not queued.
+    if (!storyboardGateForDraft(draft.id).ok) continue;
     if (retryAt(jobs, draft.id) > now) continue;
     // A post whose time has passed without a video is moved to the next recommended slot, so a render that was
     // late (PC off, Flow not ready) is made for the next slot instead of never being made at all.
