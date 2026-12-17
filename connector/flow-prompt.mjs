@@ -167,7 +167,7 @@ const beatLibrary = {
 const wordCount = line => String(line ?? '').trim().split(/\s+/).filter(Boolean).length;
 // Short lines (at most four words) for an 8 s video, used when the usual line is longer: varied per video too.
 function shortLine(beat, product, cta, seed, spare) {
-  if (beat.sayFirst) return pick([`${shortName(product).split(' ')[0]}, lihat ini!`, `Lihat ini, cakep!`, `Kenalan dulu yuk!`, `Ini dia favoritku!`, `Coba lihat ini!`, `Wajib coba ini!`], seed, 'short-hook');
+  if (beat.sayFirst) return pick([`Lagi cari ${shortName(product).split(' ')[0]}?`, `Kenapa beda?`, `Ternyata bisa gini!`, `Manfaatnya apa?`, `Stop scroll!`], seed, 'short-hook');
   if (beat.isCta) return shortCtaLine(cta, seed);
   return spare ?? pick(['Suka banget, serius!', 'Worth it, sumpah!', 'Cakep banget, kan?'], seed, 'short');
 }
@@ -376,7 +376,7 @@ export function criticalRules(look, extra = "", wears = "", characterImage = tru
       : "the presenter has the same hair or hijab, clothes and accessories as that person, nothing added or removed;",
     "no invented readable text: no captions, no words on signs or packaging (a logo or print that is part of the clothes stays as it is);",
     "no cartoon, CGI or plastic skin look; hands have five fingers.",
-    "PRODUCT LOCK / ANTI-GLITCH: the product never morphs, melts, duplicates, floats, clips through hands/body, changes size between shots, or gains/loses parts; grips and contact shadows obey real physics; no extra fingers, limbs, warped faces or garbled text.",
+    "PRODUCT LOCK / ANTI-GLITCH: the product never morphs, melts, duplicates, floats, spins on its own, appears/disappears, switches hands without cause, clips through hands/body/surfaces, changes size between shots, or gains/loses parts; it is always clearly held or resting on a surface, grips and contact shadows obey real physics; hands, feet and head stay intact, no extra/missing fingers or limbs, no warped faces, no garbled text, and no text ever covers the face or chest-to-head of the subject.",
     extra].filter(Boolean).join(" ");
   return ["CRITICAL, NON-NEGOTIABLE for the whole clip:",
     characterImage ? "the presenter's FACE is identical to the reference (highest priority);" : "the presenter is the same person with the same face in every clip (highest priority);",
@@ -385,7 +385,7 @@ export function criticalRules(look, extra = "", wears = "", characterImage = tru
     colourLocks(look),
     "no invented readable text: no captions, no words on signs or packaging that are not described (a logo or print that is part of the described clothes stays as it is);",
     "no cartoon, CGI or plastic skin look; hands have five fingers.",
-    "PRODUCT LOCK / ANTI-GLITCH: the product never morphs, melts, duplicates, floats, clips through hands/body, changes size between shots, or gains/loses parts; grips and contact shadows obey real physics; no extra fingers, limbs, warped faces or garbled text.",
+    "PRODUCT LOCK / ANTI-GLITCH: the product never morphs, melts, duplicates, floats, spins on its own, appears/disappears, switches hands without cause, clips through hands/body/surfaces, changes size between shots, or gains/loses parts; it is always clearly held or resting on a surface, grips and contact shadows obey real physics; hands, feet and head stay intact, no extra/missing fingers or limbs, no warped faces, no garbled text, and no text ever covers the face or chest-to-head of the subject.",
     extra].filter(Boolean).join(" ");
 }
 
@@ -445,10 +445,20 @@ function referenceLines(references, { characterPhoto, productPhoto, backgroundPh
 }
 
 // The rule that keeps speech whole, added to every clip.
-const speechRule = (c) => `${c.subjectCap} finishes every sentence before the clip ends, says one sentence at a time, never talks over another line, and is silent for the last half second of the clip (still moving, never frozen).`;
+const speechRule = (c) => `${c.subjectCap} finishes every sentence before the clip ends, says one sentence at a time, never talks over another line, and is silent for the last half second of the clip (still moving, never frozen). No sentence is ever cut by a transition or clip join, and there is never a silent gap longer than 1 second while there is voice-over/dialogue.`;
 // The rule that keeps the picture alive, added to every clip: no pause, no frozen presenter, no picture that stops
 // changing. A real render showed the presenter standing still and silent with the same frame for seconds.
-const motionRule = (c, product) => `CONTINUOUS MOTION, NO DEAD AIR: from the first frame to the last, ${c.subject} is always visibly doing something (speaking, handling ${product}, gesturing, leaning in, turning); never a pause, a frozen pose, a blank stare, a slow-motion moment or a still frame; between lines there is never a long silence and the action carries straight on; the camera keeps a gentle, steady movement for the whole clip, so the picture changes every second.`;
+const motionRule = (c, product) => `CONTINUOUS MOTION, NO DEAD AIR: from the first frame to the last, ${c.subject} is always visibly doing something (speaking, handling ${product}, gesturing, leaning in, turning); never a pause, a frozen pose, a blank stare, a slow-motion moment or a still frame; between lines there is never a long silence and the action carries straight on; the camera keeps a gentle, steady movement for the whole clip, so the picture changes every second. Real motion only, never a still photo that only zooms; the very first frame is bright and readable, never black or blank, and the final frame is still moving, never a freeze.`;
+
+// Affiliate adaptation of short-story video craft (Cak, 2026-12-17): only the
+// parts that fit product selling. NOT adopted: 30-50 s story duration, story
+// structure, story lip-sync/subtitle specifics. One video, one product, one
+// message; hook at second 0 as a question, surprising fact or clear benefit;
+// the visual changes every 3-5 s by ADDING short shots, never by stretching
+// one shot; CTA is the final beat, at most about 2 s, from the comment/cart
+// rotation; shot variety mixes close-up, medium, wide, detail, process/use,
+// reaction and cutaway inserts so the model talking is never the only visual.
+export const AFFILIATE_VIDEO_RULES = 'AFFILIATE VIDEO RULES: one video sells one product with one message only. The hook lands at second 0 as a question, a surprising fact or a clear benefit, never a flat title. The visual visibly changes every 3-5 seconds by adding short shots, never by stretching one shot or zooming a still. Vary close-up, medium, wide, product detail, process/use, honest reaction and cutaway inserts; the model talking is never the only visual. Facial expression matches the spoken line. The final CTA beat lasts at most about 2 seconds.';
 
 export function buildScenes(brief, options = {}) {
   const duration = Number(options.duration ?? brief.duration);
@@ -594,13 +604,14 @@ export function buildScenes(brief, options = {}) {
         `Voice: ${member.subject === 'she' ? 'a woman' : 'a man'} speaking Indonesian, ${pace}.`,
         `Location: ${backgroundPhoto ? 'exactly the place in the location reference image.' : setting || settingsByPersona[persona] + '.'} Mood: ${mood}.`, realism,
         `Sound: ${member.possessive} real voice and the real sound of the action (the slap, the click, the pour), no music, no narrator.`,
+        AFFILIATE_VIDEO_RULES,
         speechRule(c),
         motionRule(c, product),
         clipIndex === 0 && goal ? `What this must get across: ${goal}.` : '',
         clipIndex === 0 && aiProduct ? `Product facts to show, never to invent beyond: ${aiProduct}.` : '',
         audience ? `Made for ${audience}.` : '',
         restrictions ? `Hard limits: ${restrictions}.` : '',
-        repairNote ? `REPAIR REGENERATION: the previous render was held by QC for this reason: ${repairNote} Fix exactly that in this render: the product must match its reference photo in shape, dimensions/proportions, colour, pattern, logo/text placement and details in every shot, with a clear hook close-up, try-on/use shot, extreme product-detail close-up and CTA; no morphing, floating, clipping, extra fingers/limbs or garbled text.` : '',
+        repairNote ? `REPAIR REGENERATION: the previous render was held by QC for this reason: ${repairNote} Fix exactly that in this render: the product must match its reference photo in shape, dimensions/proportions, colour, pattern, logo/text placement and details in every shot, with a clear hook close-up, try-on/use shot, extreme product-detail close-up and CTA; no morphing, floating, spinning on its own, appearing/disappearing, switching hands, clipping, extra/missing fingers or limbs, warped face or garbled text; first frame bright, never black, final frame moving, never frozen.` : '',
       ].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim(),
     };
   });

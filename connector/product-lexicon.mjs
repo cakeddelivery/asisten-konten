@@ -330,8 +330,8 @@ const GENERIC_CTA = {
 // short name (itself at most two words), so a hook is said in under two seconds; none claims something unknown
 // ("baru buka", "diskon").
 const GENERIC_HOOKS = {
-  AFFILIATOR: ['Spill {p} favoritku!', 'Cobain {p} ini!', 'Lagi cari {p}?', 'Nemu {p} keren!', 'Stop scroll! {p}!', 'Tunggu! {p} beda.'],
-  SELLER: ['Ini {p}. Dengerin!', 'Lagi cari {p}?', 'Lihat {p} ini!', 'Kenalan sama {p}!', '{p}, cek dulu!'],
+  AFFILIATOR: ['Lagi cari {p}?', 'Kenapa {p} ini beda?', 'Ternyata {p} bisa gini!', 'Manfaat {p}? Lihat ini!', 'Stop scroll! {p}!', 'Tunggu! {p} beda.'],
+  SELLER: ['Lagi cari {p}?', 'Kenapa {p} ini beda?', 'Ternyata {p} bisa gini!', 'Manfaat {p}? Lihat ini!', '{p}, cek dulu!'],
   SERVICE: ['Bantu kamu, sekarang.', 'Ribet? Serahkan kami.', 'Butuh {p}? Sini!'],
   UMKM_OFFLINE: ['{p}? Mampir sini!', 'Lagi cari {p}?', 'Ada {p} di sini!', 'Kenalan sama {p}!'],
 };

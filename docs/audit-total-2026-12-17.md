@@ -26,7 +26,7 @@ PR audit ini hanya berisi perbaikan aman yang teruji; tidak merge/deploy otomati
 - API lokal connector menolak Host non-loopback (anti DNS-rebinding) dan Origin/Sec-Fetch-Site lintas situs.
 - Header HSTS ditambahkan; header keamanan lain yang sudah ada dipertahankan.
 - `.env.example` terverifikasi kosong pada key secret dan dijaga tes regresi.
-- Connector rilis naik ke `2026121704` agar bundle baru terdistribusi sebagai rilis baru.
+- Connector rilis naik ke `2026121705` agar bundle baru terdistribusi sebagai rilis baru.
 
 ## Sisa risiko / tindak lanjut operasional
 - Secret yang pernah masuk riwayat Git sebelum file contoh dibersihkan tetap harus dirotasi dan riwayat dibersihkan oleh owner; PR ini tidak dapat mencabut secret lama.
@@ -51,3 +51,9 @@ PR audit ini hanya berisi perbaikan aman yang teruji; tidak merge/deploy otomati
 - CTA rotator belum disimpan sebagai `ctaVariantId` per draft; reschedule/`commentAsk:false`/fakta produk dapat membuat caption dan CTA lisan tidak selaras.
 - Warning key belum sepenuhnya per profil+akun+mesin; warning kredit/offline masih sebagian global.
 - Kuota paket (draft tersimpan vs video/bulan) dan limit Flow pool global vs per profil perlu keputusan produk.
+
+
+## Adopsi insight video cerita untuk affiliate (tambahan Cak)
+- Diadopsi yang cocok saja: hook detik 0 pertanyaan/fakta mengejutkan/manfaat, satu video satu produk/satu pesan, visual berganti 3-5 detik dengan menambah shot pendek (bukan stretch/zoom foto diam), frame pertama tidak hitam, akhir tidak freeze, CTA akhir maks ±2 detik + rotator komentar/keranjang kuning, storyboard per scene sebelum kredit Flow, karakter/produk konsisten dari referensi asli, anti-glitch fisika benda/tangan/wajah, variasi close-up/medium/wide/detail/proses-reaksi/cutaway, kalimat utuh tidak terpotong transisi, tidak ada jeda sunyi >1 detik bila ada dialog/VO, thumbnail hook safe-zone tidak menutup subjek, caption kata kunci + label AI saat posting, QC still frame-by-frame (4 still/klip), anti-dobel render/posting.
+- Tidak diadopsi: durasi cerita 30-50 detik, struktur cerita, aturan lip-sync dan subtitle spesifik video cerita.
+- Brief connector naik ke `affiliate-video-rules-v4`, rilis `2026121705`.

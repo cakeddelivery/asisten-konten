@@ -102,20 +102,21 @@ export function parseQcSummary(value: unknown): QcSummary | undefined {
 export const qcNote = (summary: QcSummary) => summary.failed.map(item => `Shot ${item.index + 1}: ${item.problems.join(', ') || 'tidak sesuai karakter'}`).join('; ').slice(0, 300);
 
 // PRODUCT CHECK of an ordinary product video: the product in the video must be the product in its photo (Menu
-// Produk). Two stills of every clip go to Gemini after the product photo; a clip where the product is visible and
+// Produk). Four stills of every clip go to Gemini after the product photo for frame-by-frame glitch inspection; a clip where the product is visible and
 // clearly different (colour, pattern, type, cut) is rejected, rendered once more, and a video that still fails is
 // held for the owner instead of being posted.
 export function productQcPrompt(name: string, look: string, clips: number, worn: boolean) {
   return [
     `IMAGE 1 is the real photo of the product being sold: ${name}.` + (look ? ` Written description of it: ${look}.` : ''),
-    `The images after it are stills from ${clips} video clip(s), three per clip, in order (clip 1 first).`,
+    `The images after it are stills from ${clips} video clip(s), four per clip, in order (clip 1 first). Inspect every still frame by frame; one clear glitch in any still rejects the clip.`,
     worn ? 'In the video the presenter WEARS this product.' : 'In the video the presenter shows or uses this product.',
     'For each clip, compare the product visible in its stills with IMAGE 1 (ignore the person, pose, background and lighting in IMAGE 1).',
     'Reject a clip when ANY still clearly shows:',
     '- product shape, silhouette, dimensions or size relative to hand/body different from IMAGE 1, or size changing between stills;',
     '- another colour, pattern/print, type/cut, logo/text placement, fastening, lace/detail or packaging;',
-    '- product morphing/melting, duplicated or missing parts, floating, clipping through hand/body, impossible grip or contact;',
-    '- deformed/extra/missing fingers, extra limbs, warped face, or garbled invented text;',
+    '- product morphing/melting, duplicated or missing parts, floating, spinning on its own, appearing/disappearing, switching hands without cause, clipping through hand/body/surface, impossible grip or contact;',
+    '- deformed/extra/missing fingers or limbs, warped face, presenter/product changing identity, clothes or accessories between stills, or garbled invented text;',
+    '- a black/blank still, identical frozen stills, or text/graphics covering the face or chest-to-head of the subject;',
     '- the product absent from every still of a clip that should show it.',
     'Lighting shade and normal perspective are fine. Do not pass a clip you cannot verify: ok=false with problem "produk tidak terverifikasi".',
     'Answer only JSON: {"shots":[{"shot": number, "ok": boolean, "problems": [short Indonesian description, max 8 words]}]} with one entry per clip (shot = clip number).',
@@ -125,7 +126,7 @@ export async function checkProductClips(input: { name: string; look: string; wor
   if (!input.clips.length) return { checked: true, shots: [] };
   const images: QcImage[] = [input.photo];
   const ordered = [...input.clips].sort((a, b) => a.index - b.index);
-  for (const clip of ordered) for (const frame of await clipFrames(clip.bytes, 3)) images.push({ mimeType: 'image/jpeg', data: frame });
+  for (const clip of ordered) for (const frame of await clipFrames(clip.bytes, 4)) images.push({ mimeType: 'image/jpeg', data: frame });
   const answer = await ask({ system: 'You are a strict product-fidelity and anti-glitch QC. Pass only clips clearly matching the reference photo with plausible physics.',
     prompt: productQcPrompt(input.name, input.look, ordered.length, input.worn), images });
   // Gemini numbers the clips 1..n in the order sent; the verdicts are mapped back to the clips' own indexes.
