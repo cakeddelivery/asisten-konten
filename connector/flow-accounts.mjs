@@ -196,10 +196,11 @@ export async function readActiveAccount(port) {
 // Brings a tab to an account's Flow address and waits until the page has loaded and its account panel can be
 // read. A page is only readable once it has finished loading: read too early, the panel opens on a half-built
 // page and never shows its balance.
-async function gotoAccount(port, tab, authUser) {
+async function gotoAccount(port, tab, authUser, deadline = Infinity) {
   await onTab(tab, cdp => cdp.call('Page.navigate', { url: flowUrl(authUser) })).catch(() => {});
   let state;
   for (let i = 0; i < 30; i++) {
+    if (Date.now() > deadline) return { state: 'SCAN_TIMEOUT', href: tab.url };
     await sleep(700);
     // After a redirect the tab has a new address (a sign-in page when this account is not signed in).
     const current = (await listTabs(port)).find(item => item.id === tab.id);
@@ -235,7 +236,7 @@ export async function openFirstProject(port, authUser, options = {}) {
   lastOpen.steps.push((done ? 'ok di ' : 'berakhir di ') + (end ? short(end) : 'tanpa tab Flow'));
   return done;
 }
-async function openProject(port, authUser, { create = true } = {}) {
+async function openProject(port, authUser, { create = true, deadline = Infinity } = {}) {
   const first = (await flowTabs(port))[0];
   if (!first) { lastOpen.steps.push('tidak ada tab Flow'); return false; }
   lastOpen.steps.push('dari ' + short(first.tab.url));
@@ -264,6 +265,7 @@ async function openProject(port, authUser, { create = true } = {}) {
   const NEW_PROJECT = `(() => { const e = [...document.querySelectorAll('button,[role=button]')].find(e => /^(add\\s*)?New project$/i.test((e.getAttribute('aria-label') ?? e.innerText ?? '').replace(/\\s+/g,' ').trim())); if (!e) return false; e.click(); return true; })()`;
   let href = '';
   for (let i = 0; i < 20 && !href; i++) {
+    if (Date.now() > deadline) { lastOpen.steps.push('timeout membuka proyek'); return false; }
     href = await onTab(first.tab, cdp => cdp.eval(FIRST_PROJECT)).catch(() => '');
     if (!href) await sleep(700);
   }
@@ -283,6 +285,7 @@ async function openProject(port, authUser, { create = true } = {}) {
     await sleep(1500);
   }
   for (let i = 0; i < 30; i++) {
+    if (Date.now() > deadline) return { state: 'SCAN_TIMEOUT', href: tab.url };
     await sleep(700);
     const current = (await listTabs(port)).find(item => item.id === first.tab.id);
     if (!current) return false;
@@ -324,7 +327,10 @@ export function mergeScannedAccounts(previous, scanned) {
   });
 }
 
-export async function discoverAccounts(port, { limit = 30, balance } = {}) {
+/** @typedef {{state:string,authUser?:number,account?:string|null,done?:number,total?:number,reason?:string|null}} ScanProgressEvent */
+export const SCAN_ACCOUNT_TIMEOUT_MS = 60_000;
+/** @param {number} port @param {{limit?:number,balance?:()=>Promise<number|undefined>,onProgress?:(progress:ScanProgressEvent)=>void,shouldStop?:()=>boolean,accountTimeoutMs?:number}} [options] */
+export async function discoverAccounts(port, { limit = 30, balance, onProgress, shouldStop, accountTimeoutMs = SCAN_ACCOUNT_TIMEOUT_MS } = {}) {
   const first = (await flowTabs(port))[0];
   if (!first) return [];
   const home = first.tab.url;
@@ -332,7 +338,14 @@ export async function discoverAccounts(port, { limit = 30, balance } = {}) {
   const seen = new Set();
   let misses = 0;
   for (let authUser = 0; authUser < limit; authUser++) {
-    const state = await gotoAccount(port, first.tab, authUser);
+    if (shouldStop?.()) { onProgress?.({ state: 'cancelled', authUser, done: found.length, total: limit, reason: 'scan_cancelled' }); break; }
+    const deadline = Date.now() + accountTimeoutMs;
+    onProgress?.({ state: 'scanning', authUser, done: found.length, total: limit });
+    const state = await gotoAccount(port, first.tab, authUser, deadline);
+    if (state?.state === 'SCAN_TIMEOUT') {
+      onProgress?.({ state: 'timeout', authUser, account: state.account ?? null, done: found.length, total: limit, reason: 'scan_timeout' });
+      break;
+    }
     // A page that would not load is a miss, not the end: it is not proof that later numbers are taken either.
     // But when even the window's own account (/u/0/) cannot be read, no other number will be: every number that is
     // not signed in shows that same account. Going on would take ~20 s per number for all 30 numbers, and the
@@ -349,11 +362,11 @@ export async function discoverAccounts(port, { limit = 30, balance } = {}) {
     // home page hid is read again inside its first project (no project is created for this).
     let projectState = null;
     if (!Number.isFinite(state.credits)) {
-      const opened = await openFirstProject(port, authUser, { create: false }).catch(() => false);
-      projectState = opened ? 'project_open' : lastOpen.steps.some(step => step.includes('belum ada proyek')) ? 'no_project' : 'project_open_failed';
+      const opened = Date.now() > deadline ? false : await openFirstProject(port, authUser, { create: false, deadline }).catch(() => false);
+      projectState = opened ? 'project_open' : Date.now() > deadline ? 'scan_timeout' : lastOpen.steps.some(step => step.includes('belum ada proyek')) ? 'no_project' : 'project_open_failed';
       if (opened) {
       await closeOverlays(port).catch(() => false);
-      for (let i = 0; i < 8; i++) {
+      for (let i = 0; i < 8 && Date.now() <= deadline; i++) {
         const inside = await readActiveAccount(port).catch(() => undefined);
         if (inside?.account === state.account && Number.isFinite(inside.credits)) {
           Object.assign(state, { credits: inside.credits, refresh: inside.refresh ?? state.refresh, refreshKind: inside.refreshKind ?? state.refreshKind });
@@ -363,16 +376,20 @@ export async function discoverAccounts(port, { limit = 30, balance } = {}) {
       }
       }
     }
-    if (!Number.isFinite(state.credits) && balance) {
-      const credits = await balance().catch(() => undefined);
+    if (!Number.isFinite(state.credits) && balance && Date.now() <= deadline) {
+      const credits = await Promise.race([balance().catch(() => undefined),
+        new Promise(resolve => setTimeout(() => resolve(undefined), Math.max(0, deadline - Date.now())))]);
       if (Number.isFinite(credits)) state.credits = credits;
     }
     const read = Number.isFinite(state.credits);
     found.push({ authUser, ...state,
-      scanState: state.state === 'AGE_RESTRICTED' ? 'age_restricted' : read ? 'ready' : projectState === 'no_project' ? 'no_project' : 'credits_unreadable',
-      scanReason: read ? null : state.state === 'AGE_RESTRICTED' ? 'age_restricted' : projectState === 'no_project' ? 'no_project' : projectState === 'project_open_failed' ? 'project_open_failed' : 'credits_not_shown',
+      scanState: state.state === 'AGE_RESTRICTED' ? 'age_restricted' : read ? 'ready' : projectState === 'scan_timeout' ? 'scan_timeout' : projectState === 'no_project' ? 'no_project' : 'credits_unreadable',
+      scanReason: read ? null : state.state === 'AGE_RESTRICTED' ? 'age_restricted' : projectState === 'scan_timeout' ? 'scan_timeout' : projectState === 'no_project' ? 'no_project' : projectState === 'project_open_failed' ? 'project_open_failed' : 'credits_not_shown',
       scannedAt: new Date().toISOString(),
       ...(read ? { creditsReadAt: new Date().toISOString() } : {}) });
+    onProgress?.({ state: read ? 'ready' : 'failed', authUser, account: state.account ?? null, done: found.length, total: limit,
+      reason: read ? null : projectState === 'scan_timeout' ? 'scan_timeout' : projectState === 'no_project' ? 'no_project' : projectState === 'project_open_failed' ? 'project_open_failed' : 'credits_not_shown' });
+    if (projectState === 'scan_timeout') break;
   }
   await onTab(first.tab, cdp => cdp.call('Page.navigate', { url: home })).catch(() => {});
   return found;

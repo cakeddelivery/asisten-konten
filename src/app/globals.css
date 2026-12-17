@@ -1409,3 +1409,24 @@ button.status-chip{cursor:pointer;color:inherit;font-family:inherit}
 .storyboard-scene figcaption{display:flex;flex-direction:column;gap:2px;font-size:.85em}
 .storyboard-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
 .storyboard-locked{color:#b45309;font-weight:600}
+
+/* Status panel containment (regression 2026-12-17): long e-mails, machine
+   status, held-video titles and next-video rows must wrap inside the panel
+   at every viewport; nothing may widen it past the screen. */
+.pc-pop{box-sizing:border-box;width:min(420px,calc(100dvw - 24px));max-width:calc(100dvw - 24px);overflow-x:hidden;overflow-x:clip;grid-template-columns:minmax(0,1fr)}
+.pc-pop,.pc-pop *{min-width:0;max-width:100%}
+.pc-pop-list,.pc-held,.pc-push,.pc-install,.pc-pop-screens,.pc-pop-item,.pc-more{overflow:hidden}
+.pc-pop-list p{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);align-items:start;column-gap:10px}
+.pc-pop-list p>span,.pc-pop-list p>small{overflow-wrap:anywhere;word-break:break-word;white-space:normal}
+.pc-pop-list p>small{flex:none;text-align:right}
+.pc-pop .btn,.pc-pop button,.pc-pop a{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.pc-pop .text-link{display:inline;white-space:normal;overflow-wrap:anywhere}
+.pc-held-actions{display:flex;flex-wrap:wrap;gap:8px}
+.pc-held-actions .btn{flex:1 1 140px}
+.pc-scan-actions{display:inline-flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.pc-scan-progress{display:block;overflow-wrap:anywhere}
+@media (max-width:760px){
+  .pc-pop{left:12px;right:12px;width:auto;max-width:calc(100dvw - 24px)}
+  .pc-pop-list p{grid-template-columns:minmax(0,1fr)}
+  .pc-pop-list p>small{text-align:left;margin-left:0}
+}

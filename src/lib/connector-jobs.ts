@@ -298,12 +298,28 @@ const cleanCode = (value: unknown, max = 80): string | undefined => {
       /^\d{1,2}[A-Za-z]{1,6}$/.test(segment)));
   return ok ? text : undefined;
 };
-const SCAN_STATES = new Set(['ready', 'needs_login', 'no_project', 'credits_unreadable', 'age_restricted', 'scan_failed', 'disconnected']);
-const SCAN_REASONS = new Set(['needs_login', 'no_project', 'credits_not_shown', 'project_open_failed', 'no_account_button', 'chrome_unreachable', 'age_restricted']);
+const SCAN_STATES = new Set(['ready', 'needs_login', 'no_project', 'credits_unreadable', 'age_restricted', 'scan_failed', 'disconnected', 'scan_timeout', 'scanning', 'done', 'timeout', 'cancelled', 'failed']);
+const SCAN_REASONS = new Set(['needs_login', 'no_project', 'credits_not_shown', 'project_open_failed', 'no_account_button', 'chrome_unreachable', 'age_restricted', 'scan_timeout', 'scan_cancelled']);
 const cleanScanState = (value: unknown): string | undefined =>
   typeof value === 'string' && SCAN_STATES.has(value) ? value : undefined;
 const cleanScanReason = (value: unknown): string | undefined =>
   typeof value === 'string' && SCAN_REASONS.has(value) ? value : undefined;
+const cleanScanProgress = (value: unknown) => {
+  if (!isRecord(value)) return undefined;
+  const state = typeof value.state === 'string' && ['scanning', 'done', 'timeout', 'cancelled', 'failed'].includes(value.state) ? value.state : undefined;
+  if (!state) return undefined;
+  const results = (Array.isArray(value.results) ? value.results.slice(0, 100) : []).flatMap(entry => {
+    if (!isRecord(entry)) return [];
+    return [pick([['authUser', cleanInt(entry.authUser, 1000)], ['account', cleanAccountRef(entry.account) ?? (entry.account === null ? null : undefined)],
+      ['state', cleanScanState(entry.state)], ['reason', cleanScanReason(entry.reason) ?? (entry.reason === null ? null : undefined)]])];
+  });
+  return pick([['state', state], ['startedAt', cleanIsoDate(value.startedAt)], ['updatedAt', cleanIsoDate(value.updatedAt)],
+    ['done', cleanInt(value.done, 1000)], ['total', value.total === null ? null : cleanInt(value.total, 1000)],
+    ['currentAuthUser', value.currentAuthUser === null ? null : cleanInt(value.currentAuthUser, 1000)],
+    ['currentAccount', cleanAccountRef(value.currentAccount) ?? (value.currentAccount === null ? null : undefined)],
+    ['reason', cleanScanReason(value.reason) ?? (value.reason === null ? null : undefined)],
+    ['results', results.length ? results : undefined]]);
+};
 const cleanBriefVersion = (value: unknown): string | undefined =>
   typeof value === 'string' && /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*-v\d+$/.test(value.trim())
     ? value.trim() : undefined;
@@ -492,6 +508,7 @@ export function sanitizeConnectorReport(value: unknown): SanitizedConnectorRepor
       ['scanState', cleanScanState(item.scanState)],
       ['scanReason', cleanScanReason(item.scanReason)],
       ['scannedAt', cleanIsoDate(item.scannedAt)],
+      ['scanProgress', cleanScanProgress(item.scanProgress)],
       ['accounts', accounts.length ? accounts : undefined],
       ['tiktok', tiktok && (tiktok === null || Object.keys(tiktok).length) ? tiktok : undefined],
     ])];
@@ -1385,7 +1402,7 @@ export function readConnectorStatus(now = Date.now()) {
           version: typeof report.version === 'string' ? report.version : undefined,
           release: typeof report.release === 'number' ? report.release : undefined,
           briefVersion: typeof report.briefVersion === 'string' ? report.briefVersion : undefined,
-          resources: normalizeConnectorResources(report.resources), flowReady: false };
+          resources: normalizeConnectorResources(report.resources), flowReady: false, scanProgress: (report.profiles ?? []).find(profile => profile.scanProgress)?.scanProgress };
       }) };
     return { status: status as Record<string, unknown>, reportedAt: latest, fresh: false };
   }
@@ -1400,7 +1417,7 @@ export function readConnectorStatus(now = Date.now()) {
     machines: reports.map(item => ({ machine: item.machine, profiles: item.report.profiles?.length ?? 0, renderer: !!item.report.worker?.renderer, busy: !!item.report.worker?.busy, screen: item.report.screen === true, fresh: now - item.reportedAt <= CONNECTOR_REPORT_FRESH_MS, reportedAt: item.reportedAt,
       version: typeof item.report.version === 'string' ? item.report.version : undefined,
       release: typeof item.report.release === 'number' ? item.report.release : undefined,
-      briefVersion: typeof item.report.briefVersion === 'string' ? item.report.briefVersion : undefined, resources: normalizeConnectorResources(item.report.resources), flowReady: flowReadyOf(item.report, now) })),
+      briefVersion: typeof item.report.briefVersion === 'string' ? item.report.briefVersion : undefined, resources: normalizeConnectorResources(item.report.resources), flowReady: flowReadyOf(item.report, now), scanProgress: (item.report.profiles ?? []).find(profile => profile.scanProgress)?.scanProgress })),
     profiles: reports.flatMap(item => (item.report.profiles ?? []).map(profile => ({ ...profile, id: reports.length > 1 ? `${item.machine}/${String(profile.id)}` : profile.id }))),
     // Accounts signed out of a window, each with the machine it was on.
     signedOut: reports.flatMap(item => (Array.isArray(item.report.signedOut) ? item.report.signedOut : []).map(entry => ({ ...(entry as object), machine: item.machine }))),

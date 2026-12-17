@@ -15,10 +15,10 @@ export type FlowStatus = {
   production?: { requiresPcOn: boolean; message: string };
   sessions?: unknown[];
   worker?: { running: boolean; configured: boolean; renderer: boolean; busy: boolean; posting?: boolean; lastError: string | null; handled?: number; failed?: number; posted?: number };
-  profiles?: { id: string; status: string; credits: number | null; account?: string | null; accounts?: FlowAccount[]; scanState?: string | null; scanReason?: string | null; scannedAt?: string | null }[];
+  profiles?: { id: string; status: string; credits: number | null; account?: string | null; accounts?: FlowAccount[]; scanState?: string | null; scanReason?: string | null; scannedAt?: string | null; scanProgress?: ScanProgress | null }[];
   queue?: QueueItem[];
   lastReportAt?: number | null;
-  machines?: { machine: string; profiles: number; renderer: boolean; busy: boolean; screen?: boolean; fresh?: boolean; reportedAt?: number; resources?: MachineResources; version?: string; release?: number; briefVersion?: string; flowReady?: boolean }[];
+  machines?: { machine: string; profiles: number; renderer: boolean; busy: boolean; screen?: boolean; fresh?: boolean; reportedAt?: number; resources?: MachineResources; version?: string; release?: number; briefVersion?: string; flowReady?: boolean; scanProgress?: ScanProgress | null }[];
   connectorBundle?: { release?: number | null; hash?: string | null; briefVersion?: string };
   resources?: MachineResources;
   autopilot?: { lastRun: number | null; created: number; lastCreatedAt: number | null; problems: Record<string, string>; diagnostics?: Record<string, { code: string; account: string; profiles: string[]; detail: string }> };
@@ -35,6 +35,9 @@ export type MachineResources = {
   disk?: { freeBytes?: number | null; usedPercent?: number | null };
   openWindows?: number; activeWindows?: number; maxActiveWindows?: number;
 };
+export type ScanProgress = { state: 'scanning' | 'done' | 'timeout' | 'cancelled' | 'failed'; startedAt?: string; updatedAt?: string;
+  done?: number; total?: number | null; currentAuthUser?: number | null; currentAccount?: string | null; reason?: string | null;
+  results?: { authUser?: number; account?: string | null; state?: string; reason?: string | null }[] };
 export type FlowAccount = { authUser?: number; account?: string; credits?: number | null; creditsReadAt?: string | null; problem?: string; gate?: string; refresh?: string | null; refreshKind?: string | null; refreshAt?: string | null; scanState?: string | null; scanReason?: string | null; scannedAt?: string | null };
 export type PcState = 'wait' | 'off' | 'warn' | 'busy' | 'ok';
 
@@ -95,12 +98,28 @@ export const scanReasonNames: Record<string, string> = {
   no_account_button: 'tombol akun Flow tidak ditemukan (halaman belum siap)',
   chrome_unreachable: 'Chrome connector tidak menjawab',
   age_restricted: 'perlu verifikasi umur di Google',
+  scan_timeout: 'pindai timeout di akun ini (Flow/Chrome tidak menjawab)',
+  scan_cancelled: 'pindai dibatalkan',
 };
 export function creditsReadText(item: FlowAccount) {
   if (!item.creditsReadAt) return typeof item.credits === 'number' ? 'waktu baca saldo tidak tercatat' : '';
   const at = new Date(item.creditsReadAt);
   if (Number.isNaN(at.getTime())) return '';
   return 'saldo dibaca ' + at.toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) + ' WIB';
+}
+export const SCAN_STALE_MS = 75_000;
+export function scanProgressText(progress: ScanProgress | null | undefined, now = Date.now()) {
+  if (!progress) return '';
+  const stale = progress.state === 'scanning' && progress.updatedAt && now - Date.parse(progress.updatedAt) > SCAN_STALE_MS;
+  if (stale) return 'Pindai timeout: tidak ada progres akun baru; batalkan lalu pindai ulang.';
+  if (progress.state === 'scanning') return `Memindai akun Flow: ${progress.done ?? 0} akun selesai${progress.currentAccount ? ' · sekarang ' + progress.currentAccount : progress.currentAuthUser != null ? ' · akun /u/' + progress.currentAuthUser : ''}`;
+  if (progress.state === 'timeout') return 'Pindai timeout' + (progress.currentAccount ? ' di ' + progress.currentAccount : '') + '; saldo lama tidak dianggap live. Pindai ulang.';
+  if (progress.state === 'cancelled') return 'Pindai dibatalkan; saldo lama tidak dianggap live.';
+  if (progress.state === 'failed') return 'Pindai gagal' + (progress.reason ? ': ' + (scanReasonNames[progress.reason] ?? progress.reason) : '') + '.';
+  return `Pindai selesai: ${progress.done ?? 0} akun.`;
+}
+export function scanIsStale(progress: ScanProgress | null | undefined, now = Date.now()) {
+  return !!progress && progress.state === 'scanning' && !!progress.updatedAt && now - Date.parse(progress.updatedAt) > SCAN_STALE_MS;
 }
 // Every Google account the connector found in its Flow windows, with its balance and what is wrong with it, if anything.
 export type FlowAccountView = { window: string; account: string; credits: number | null; active: boolean; reset: string; note: string; readAt?: string };
@@ -301,7 +320,7 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
       </>}
 
       {(status?.machines?.length ?? 0) > 0 && <div className="pc-pop-list"><b>Mesin connector</b>{status?.connectorBundle && <p><span>Bundle server</span><small>rilis {status.connectorBundle.release ?? 'tidak tercatat'}{status.connectorBundle.hash ? ` · hash ${status.connectorBundle.hash}` : ''} · brief {status.connectorBundle.briefVersion}</small></p>}
-        {status!.machines!.map(item => <p key={item.machine}><span>{item.machine} {item.screen && item.fresh && <RescanButton machine={item.machine} busy={item.busy}/>}</span><small data-tone={item.renderer && item.flowReady ? (item.busy ? 'busy' : 'ok') : 'bad'}>{item.resources?.held ? 'pekerjaan baru ditahan: ' + (item.resources.reason ?? 'sumber daya mesin menipis') : item.busy ? 'merender' : item.renderer && item.flowReady ? 'siap merender (saldo akun aktif terbaca)' : item.renderer && item.profiles ? 'belum siap: saldo akun aktif belum terbaca / Flow belum siap' : 'belum bisa merender'} · {item.profiles} jendela Flow · {machineFreshnessText(item)} · {machineVersionText(item)}</small></p>)}
+        {status!.machines!.map(item => <p key={item.machine}><span>{item.machine} {item.screen && item.fresh && <RescanButton machine={item.machine} busy={item.busy} progress={item.scanProgress}/>}</span><small data-tone={item.renderer && item.flowReady ? (item.busy ? 'busy' : 'ok') : 'bad'}>{item.resources?.held ? 'pekerjaan baru ditahan: ' + (item.resources.reason ?? 'sumber daya mesin menipis') : item.busy ? 'merender' : item.renderer && item.flowReady ? 'siap merender (saldo akun aktif terbaca)' : item.renderer && item.profiles ? 'belum siap: saldo akun aktif belum terbaca / Flow belum siap' : 'belum bisa merender'} · {item.profiles} jendela Flow · {machineFreshnessText(item)} · {machineVersionText(item)}</small></p>)}
       </div>}
       {/* The connector's Chrome window, live: a render's progress, and signing in to another Flow account there. */}
       {screenLinkMachines(status).length > 0 && <div className="pc-pop-screens">
@@ -397,17 +416,30 @@ export function PushSetup() {
 
 // Pindai ulang akun Flow per mesin: same scan command as Layar connector,
 // without opening the screen. Disabled while that machine renders/posts.
-export function RescanButton({ machine, busy }: { machine: string; busy?: boolean }) {
-  const [state, setState] = useState<'idle' | 'busy' | 'done' | 'error'>('idle');
-  async function scan() {
-    setState('busy');
+export function RescanButton({ machine, busy, progress }: { machine: string; busy?: boolean; progress?: ScanProgress | null }) {
+  const [state, setState] = useState<'idle' | 'sending' | 'error'>('idle');
+  const [now, setNow] = useState(Date.now());
+  const scanning = progress?.state === 'scanning' && !scanIsStale(progress, now);
+  const stale = scanIsStale(progress, now);
+  useEffect(() => {
+    if (progress?.state !== 'scanning') return;
+    const timer = setInterval(() => setNow(Date.now()), 5000);
+    return () => clearInterval(timer);
+  }, [progress?.state, progress?.updatedAt]);
+  async function send(type: 'scan' | 'scan_cancel') {
+    setState('sending');
     const response = await fetch('/api/screen', { method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ machine, input: { type: 'scan' } }) }).catch(() => undefined);
-    setState(response?.ok ? 'done' : 'error');
+      body: JSON.stringify({ machine, input: { type } }) }).catch(() => undefined);
+    setState(response?.ok ? 'idle' : 'error');
   }
-  return <button type="button" className="btn btn-outline btn-small" disabled={busy || state === 'busy'} onClick={scan}
-    title={busy ? 'Tunggu render/posting selesai' : 'Pindai ulang akun Flow di mesin ini'}>
-    {state === 'busy' ? 'Memindai…' : state === 'done' ? 'Pindai terkirim' : state === 'error' ? 'Gagal, coba lagi' : 'Pindai ulang'}</button>;
+  return <span className="pc-scan-actions">
+    {scanning
+      ? <button type="button" className="btn btn-outline btn-small" onClick={() => void send('scan_cancel')}>Batalkan pindai</button>
+      : <button type="button" className="btn btn-outline btn-small" disabled={busy || state === 'sending'} onClick={() => void send('scan')}
+          title={busy ? 'Tunggu render/posting selesai' : 'Pindai ulang akun Flow di mesin ini'}>
+          {state === 'sending' ? 'Mengirim…' : state === 'error' ? 'Gagal, coba lagi' : stale || progress?.state === 'timeout' || progress?.state === 'cancelled' ? 'Pindai ulang' : 'Pindai ulang'}</button>}
+    {(progress || stale) && <small className="pc-scan-progress" data-tone={stale || progress?.state === 'timeout' ? 'bad' : undefined}>{scanProgressText(progress, now)}</small>}
+  </span>;
 }
 
 export function FixButton({ ids }: { ids: string[] }) {
