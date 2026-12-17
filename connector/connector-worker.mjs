@@ -610,7 +610,11 @@ export function createWorker(options = {}) {
         // Slot capability + affinity: this connector understands account-slot
         // constraints and lists the Flow accounts detected on this machine,
         // so the server never hands it a job for an account it does not hold.
-        machine: config.machine?.(), capabilities: { accountSlots: 1 },
+        machine: config.machine?.(),
+        ...(Number.isInteger(config.connectorInfo?.().release) ? { connectorRelease: config.connectorInfo().release } : {}),
+        ...(typeof config.connectorInfo?.().hash === "string" ? { connectorHash: config.connectorInfo().hash } : {}),
+        ...(typeof config.connectorInfo?.().briefVersion === "string" ? { briefVersion: config.connectorInfo().briefVersion } : {}),
+        capabilities: { accountSlots: 1 },
         flowAccounts: (config.flowAccounts?.() ?? [])
           .filter(account => typeof account === "string" &&
             /^[^\s@]+@[^\s@]+$/.test(account) && account.length <= 254)

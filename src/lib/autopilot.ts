@@ -3,7 +3,7 @@ import { isAbsolute } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { aiCaption, aiCopywriterConfigured, aiVideoDirection, chat, type Writer } from './ai-copywriter';
 import { contentCaption } from './content-caption';
-import { misfit, productKind } from '../../connector/product-lexicon.mjs';
+import { captionCta, misfit, productKind } from '../../connector/product-lexicon.mjs';
 import { activeTrends } from './trend-store';
 import { listConnectorJobs } from './connector-jobs';
 import { heldDraftIds } from './production-scheduler';
@@ -218,11 +218,18 @@ async function ownerWriter(now = Date.now()): Promise<Writer | undefined> {
   return aiCopywriterConfigured() ? undefined : async () => undefined;
 }
 
+function captionCtaFor(brief: Brief, slot: AutopilotSlot) {
+  const kind = productKind({ persona: brief.persona, category: slot.product.category, name: slot.product.name, knowledge: slot.product.knowledge });
+  return captionCta(kind, brief.cta, `${slot.profile.id}|${slot.scheduledAt}`);
+}
 // Without the AI the template caption is used; it still asks viewers to comment, just above its hashtags.
-export function withCommentInvite(caption: string) {
+export function withCommentInvite(caption: string, ctaCaption?: string) {
   const blocks = caption.split('\n\n');
   const at = blocks.length > 1 && blocks[blocks.length - 1].startsWith('#') ? blocks.length - 1 : blocks.length;
-  blocks.splice(at, 0, 'Menurut kamu cocok buat siapa? Tulis di komentar, ya.');
+  // The caption carries the same rotated CTA the video speaks (seeded by
+  // profile + schedule), so caption and final dialog never disagree.
+  const invite = ctaCaption ?? 'Menurut kamu cocok buat siapa? Tulis di komentar, ya.';
+  if (!caption.toLowerCase().includes(invite.toLowerCase().slice(0, 24))) blocks.splice(at, 0, invite);
   return blocks.join('\n\n');
 }
 
@@ -241,7 +248,7 @@ export async function writeAutopilotDraft(slot: AutopilotSlot, recentCaptions: s
     aiVideoDirection(brief, product, write, { avoidLines, trends }).catch(() => undefined),
   ]);
   return {
-    id: randomUUID(), brief, product: slot.product, caption: (caption ?? withCommentInvite(contentCaption(brief as Parameters<typeof contentCaption>[0], slot.product))).slice(0, 1820),
+    id: randomUUID(), brief, product: slot.product, caption: withCommentInvite(caption ?? contentCaption(brief as Parameters<typeof contentCaption>[0], slot.product, `${slot.profile.id}|${slot.scheduledAt}`), captionCtaFor(brief, slot)).slice(0, 1820),
     ...((direction ?? templateDirection(slot)) ? { direction: direction ?? templateDirection(slot) } : {}), scheduledAt: slot.scheduledAt, automatedAt: now,
     tiktokAccountId: slot.accountId, profileId: slot.profile.id,
   };
@@ -306,7 +313,7 @@ export function rewriteRepeatedDrafts(data: Data, now = Date.now(), started = ne
       const slot = { angle: index, product: draft.product!, production: production ?? { duration: draft.brief.duration } } as AutopilotSlot;
       draft.brief = { ...draft.brief, goal: goalOf(slot) };
       if (index === 0) return;
-      draft.caption = withCommentInvite(contentCaption(draft.brief as Parameters<typeof contentCaption>[0], draft.product)).slice(0, 1820);
+      draft.caption = withCommentInvite(contentCaption(draft.brief as Parameters<typeof contentCaption>[0], draft.product, `${draft.profileId ?? 'main'}|${draft.scheduledAt ?? ''}`)).slice(0, 1820);
       const direction = templateDirection(slot);
       if (direction) draft.direction = direction;
       changed++;

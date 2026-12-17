@@ -1,0 +1,89 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { mergeScannedAccounts } from '../connector/flow-accounts.mjs';
+import { CTA_ROTATION, captionCta, ctaLineFor, ctaVariant, ctaVariantIndex, shortCtaLine } from '../connector/product-lexicon.mjs';
+import { buildScenes } from '../connector/flow-prompt.mjs';
+import { sanitizeConnectorReport, flowReadyOf } from '../src/lib/connector-jobs';
+import { flowAccountsOf, pcStateOf, profileFlowReady } from '../src/components/pc-status';
+
+test('scan merge keeps remembered balance read-time and records why rescan failed', () => {
+  const previous = [{ account: 'a@example.com', credits: 120, creditsReadAt: '2026-12-17T01:00:00.000Z' }];
+  const scanned = [{ account: 'a@example.com', credits: null, scanState: 'no_project', scanReason: 'no_project', scannedAt: '2026-12-17T03:00:00.000Z' }];
+  const [merged] = mergeScannedAccounts(previous, scanned);
+  assert.equal(merged.credits, 120);
+  assert.equal(merged.creditsReadAt, '2026-12-17T01:00:00.000Z', 'old balance is not re-stamped as live');
+  assert.equal(merged.scanState, 'no_project');
+  assert.equal(merged.scanReason, 'no_project');
+  const [fresh] = mergeScannedAccounts(previous, [{ account: 'a@example.com', credits: 90, scanState: 'ready', scanReason: null }]);
+  assert.equal(fresh.credits, 90);
+  assert.ok(fresh.creditsReadAt, 'fresh read is stamped');
+});
+
+test('report sanitize keeps scan state/reason per account and window', () => {
+  const clean = sanitizeConnectorReport({ machine: 'PC-1', profiles: [{
+    id: 'pc-1', status: 'READY', account: 'a@example.com', credits: null,
+    scanState: 'credits_unreadable', scanReason: 'credits_not_shown', scannedAt: '2026-12-17T03:00:00.000Z',
+    accounts: [{ account: 'a@example.com', credits: null, scanState: 'no_project', scanReason: 'no_project', scannedAt: '2026-12-17T03:00:00.000Z' }],
+  }] });
+  const profile = clean.profiles[0] as Record<string, unknown>;
+  assert.equal(profile.scanState, 'credits_unreadable');
+  const account = (profile.accounts as Record<string, unknown>[])[0];
+  assert.equal(account.scanState, 'no_project');
+  assert.equal(account.scanReason, 'no_project');
+});
+
+test('siap render requires active balance read recently', () => {
+  const now = Date.parse('2026-12-17T03:10:00.000Z');
+  const unreadable = { id: 'pc-1', status: 'READY', account: 'a@example.com', credits: null,
+    accounts: [{ account: 'a@example.com', credits: null, scanState: 'credits_unreadable', scanReason: 'credits_not_shown' }] };
+  assert.equal(profileFlowReady(unreadable, now), false);
+  assert.equal(flowReadyOf({ profiles: [unreadable] } as never, now), false);
+  const stale = { id: 'pc-1', status: 'READY', account: 'a@example.com', credits: 500,
+    accounts: [{ account: 'a@example.com', credits: 500, creditsReadAt: '2026-12-17T01:00:00.000Z', scanState: 'ready' }] };
+  assert.equal(profileFlowReady(stale, now), false, 'stale balance is not readiness');
+  const ready = { id: 'pc-1', status: 'READY', account: 'a@example.com', credits: 500,
+    accounts: [{ account: 'a@example.com', credits: 500, creditsReadAt: '2026-12-17T03:05:00.000Z', scanState: 'ready' }] };
+  assert.equal(profileFlowReady(ready, now), true);
+  assert.equal(pcStateOf({ worker: { running: true, configured: true, renderer: true, busy: false, lastError: null }, profiles: [unreadable] }), 'warn');
+});
+
+test('dashboard distinguishes needs-login window and no-project account with read time', () => {
+  const views = flowAccountsOf({ profiles: [
+    { id: 'vps-1', status: 'NEEDS_LOGIN', credits: null, account: null, accounts: [], scanReason: 'needs_login' },
+    { id: 'pc-1', status: 'READY', credits: null, account: 'a@example.com',
+      accounts: [{ account: 'a@example.com', credits: 120, creditsReadAt: '2026-12-17T01:00:00.000Z', scanState: 'no_project', scanReason: 'no_project' }] },
+  ] });
+  assert.match(views[0].note, /belum login/);
+  assert.match(views[1].note, /belum ada proyek/);
+  assert.match(views[1].readAt ?? '', /saldo dibaca/);
+});
+
+test('CTA rotation is deterministic per profile+schedule and never repeats back-to-back', () => {
+  const seeds = [9, 15, 20].map(hour => `diana|2026-12-18T${String(hour).padStart(2, '0')}:00:00.000Z|draft-${hour}`);
+  const lines = seeds.map(seed => ctaLineFor('fashion', 'Keranjang kuning', seed));
+  assert.equal(new Set(lines).size, lines.length, 'consecutive slots differ: ' + lines.join(' | '));
+  assert.equal(ctaLineFor('fashion', 'Keranjang kuning', seeds[0]), lines[0], 'same draft, same CTA');
+  const all = CTA_ROTATION.map(variant => variant.line).join(' ');
+  assert.match(all, /Coba cek kamu dapat harga berapa, tulis di komen/);
+  assert.match(all, /ketik MAU di komentar/);
+  assert.ok(CTA_ROTATION.some(variant => /keranjang kuning/i.test(variant.line)), 'cart direction still in rotation');
+  assert.ok(CTA_ROTATION.every(variant => !/Rp\s?\d|diskon|gratis/i.test(variant.line + variant.caption)), 'no fake price claims');
+  // Caption and spoken CTA are the same variant for the same seed.
+  for (const seed of seeds) {
+    assert.equal(ctaVariant(seed).line, ctaLineFor('fashion', 'Keranjang kuning', seed));
+    assert.equal(ctaVariant(seed).caption, captionCta('fashion', 'Keranjang kuning', seed));
+    assert.equal(ctaVariant(seed).short, shortCtaLine('Keranjang kuning', seed));
+  }
+  assert.notEqual(ctaVariantIndex('diana|2026-12-18T09:00:00.000Z'), ctaVariantIndex('diana|2026-12-18T15:00:00.000Z'));
+});
+
+test('final spoken CTA uses the rotated variant, not always keranjang kuning', () => {
+  const spoken = [9, 15, 20, 9].map((hour, index) => {
+    const seed = `diana|2026-12-${18 + (index === 3 ? 1 : 0)}T${String(hour).padStart(2, '0')}:00:00.000Z|draft-${index}`;
+    const plan = buildScenes({ persona: 'AFFILIATOR', title: 'Tas Tote Bag', cta: 'Keranjang kuning', seed,
+      product: { name: 'Tas Tote Bag', knowledge: 'Bahan suede lembut', photo: true } }, { duration: 15, voice: 'female' });
+    return plan.scenes.map(scene => scene.prompt).join(' ');
+  });
+  assert.ok(spoken.some(text => /komen|komentar/i.test(text)), 'comment CTA appears in rotation');
+  assert.ok(spoken.every(text => /komen|komentar|keranjang kuning|checkout|simpan/i.test(text)), 'every video still ends with a CTA');
+});

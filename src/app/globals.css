@@ -1382,3 +1382,21 @@ button.status-chip{cursor:pointer;color:inherit;font-family:inherit}
   .account-slot-actions>.btn{flex:1 1 auto}
   .account-slot-edit{flex-basis:100%}
 }
+
+/* Connector status overlay containment: the chip keeps its natural width in
+   the topbar and the panel never widens the page horizontally. */
+.topbar-right{flex:none;max-width:100%}
+.pc-menu{flex:none;min-width:0}
+.pc-menu .status-chip{max-width:min(220px,42vw);overflow:hidden}
+.pc-menu .status-chip span{overflow:hidden;text-overflow:ellipsis}
+.pc-pop{width:min(420px,calc(100dvw - 24px));max-width:calc(100dvw - 24px);overflow-x:hidden}
+.pc-pop .account-close{position:sticky;top:0;justify-self:end;margin:-8px -4px -34px 0;z-index:2;background:var(--surface-2)}
+.pc-pop-list p{flex-wrap:wrap}
+.pc-pop-list p span{flex:1 1 150px;min-width:0;overflow-wrap:anywhere;white-space:normal}
+.pc-pop-list small{flex:1 1 190px;max-width:100%;margin-left:auto}
+@media (max-width:760px){
+  .pc-menu .status-chip{max-width:52px}
+  .pc-pop{left:12px;right:12px;width:auto;max-width:none}
+}
+
+.pc-held-actions{display:flex;flex-wrap:wrap;gap:8px}

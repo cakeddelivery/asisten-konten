@@ -28,6 +28,11 @@ export type ConnectorJob = {
   // drives the insufficient-balance backoff and the draft-gone bound.
   slotWaitAttempts?: number; slotWaitSince?: number | null;
   usedSlotId?: string | null; usedAccountRef?: string | null; usedFallback?: boolean;
+  // Render provenance recorded at claim: which machine/connector/brief
+  // produced this video. Null on renders claimed by a legacy connector.
+  renderMachine?: string | null; renderRelease?: number | null;
+  renderHash?: string | null; renderBrief?: string | null;
+  repairNote?: string | null;
   // Lease ownership token, present ONLY on the object a claim returns (and
   // therefore only in the claim response). Reads (get/list/GET) never carry
   // it: whoever holds the token is the one connector allowed to mutate the
@@ -72,7 +77,8 @@ function dbWork<T>(work: (db: DatabaseSync) => T) {
         slot_business_profile_id TEXT, slot_allow_fallback INTEGER, slot_fallbacks TEXT,
         slot_machine TEXT, slot_profile_ref TEXT, slot_wait_attempts INTEGER, slot_wait_since INTEGER,
         used_slot_id TEXT, used_account_ref TEXT, used_fallback INTEGER,
-        lease_token TEXT, lease_owner TEXT, delivery_started_at INTEGER);
+        lease_token TEXT, lease_owner TEXT, delivery_started_at INTEGER,
+        render_machine TEXT, render_release INTEGER, render_hash TEXT, render_brief TEXT, repair_note TEXT);
       CREATE TABLE IF NOT EXISTS connector_job_error(id TEXT PRIMARY KEY, code TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS connector_status(id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL, reported_at INTEGER NOT NULL);`);
     // A database created before billing existed lacks the billing columns. ALTER fails when a column is already
@@ -83,7 +89,8 @@ function dbWork<T>(work: (db: DatabaseSync) => T) {
       'slot_fallbacks TEXT', 'slot_machine TEXT', 'slot_profile_ref TEXT',
       'slot_wait_attempts INTEGER', 'slot_wait_since INTEGER',
       'used_slot_id TEXT', 'used_account_ref TEXT', 'used_fallback INTEGER',
-      'lease_token TEXT', 'lease_owner TEXT', 'delivery_started_at INTEGER']) {
+      'lease_token TEXT', 'lease_owner TEXT', 'delivery_started_at INTEGER',
+      'render_machine TEXT', 'render_release INTEGER', 'render_hash TEXT', 'render_brief TEXT', 'repair_note TEXT']) {
       if (present.has(column.split(' ')[0])) continue;
       // Two server processes migrating at once: the loser of the race sees
       // "duplicate column" and must carry on, not fail every later call.
@@ -101,7 +108,8 @@ type Row = { id: string; draft_id: string; duration: number; resolution: string;
   slot_machine?: string | null; slot_profile_ref?: string | null;
   slot_wait_attempts?: number | null; slot_wait_since?: number | null;
   slot_allow_fallback?: number | null; slot_fallbacks?: string | null;
-  used_slot_id?: string | null; used_account_ref?: string | null; used_fallback?: number | null };
+  used_slot_id?: string | null; used_account_ref?: string | null; used_fallback?: number | null;
+  render_machine?: string | null; render_release?: number | null; render_hash?: string | null; render_brief?: string | null; repair_note?: string | null };
 
 function toJob(row: Row): ConnectorJob {
   // Billing is sanitized on the way out too: a row written before the
@@ -141,6 +149,11 @@ function toJob(row: Row): ConnectorJob {
     slotFallbacks,
     usedSlotId: row.used_slot_id ?? null, usedAccountRef: row.used_account_ref ?? null,
     usedFallback: row.used_fallback === 1,
+    renderMachine: safeMachineName(row.render_machine) ?? null,
+    renderRelease: typeof row.render_release === 'number' && row.render_release > 0 ? row.render_release : null,
+    renderHash: typeof row.render_hash === 'string' && /^[0-9a-f]{12,16}$/i.test(row.render_hash) ? row.render_hash : null,
+    renderBrief: cleanBriefVersion(row.render_brief) ?? null,
+    repairNote: cleanText(row.repair_note, 600) ?? null,
   };
 }
 
@@ -148,6 +161,7 @@ const select = `SELECT j.id,j.draft_id,j.duration,j.resolution,j.profile_ids,j.s
   j.credits_charged,j.credits_estimated,j.billing,j.due_at,j.slot_id,j.slot_account_ref,j.slot_business_profile_id,
   j.slot_allow_fallback,j.slot_fallbacks,j.slot_machine,j.slot_profile_ref,
   j.slot_wait_attempts,j.slot_wait_since,j.used_slot_id,j.used_account_ref,j.used_fallback,
+  j.render_machine,j.render_release,j.render_hash,j.render_brief,j.repair_note,
   e.code AS code FROM connector_job j LEFT JOIN connector_job_error e ON e.id=j.id`;
 
 // A job Flow already charged for must never park, resume, or return to the
@@ -284,6 +298,15 @@ const cleanCode = (value: unknown, max = 80): string | undefined => {
       /^\d{1,2}[A-Za-z]{1,6}$/.test(segment)));
   return ok ? text : undefined;
 };
+const SCAN_STATES = new Set(['ready', 'needs_login', 'no_project', 'credits_unreadable', 'age_restricted', 'scan_failed', 'disconnected']);
+const SCAN_REASONS = new Set(['needs_login', 'no_project', 'credits_not_shown', 'project_open_failed', 'no_account_button', 'chrome_unreachable', 'age_restricted']);
+const cleanScanState = (value: unknown): string | undefined =>
+  typeof value === 'string' && SCAN_STATES.has(value) ? value : undefined;
+const cleanScanReason = (value: unknown): string | undefined =>
+  typeof value === 'string' && SCAN_REASONS.has(value) ? value : undefined;
+const cleanBriefVersion = (value: unknown): string | undefined =>
+  typeof value === 'string' && /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*-v\d+$/.test(value.trim())
+    ? value.trim() : undefined;
 // Dates in a report are timestamps, not free text: only a parseable ISO
 // date survives, re-emitted canonically.
 const cleanIsoDate = (value: unknown): string | undefined => {
@@ -448,6 +471,9 @@ export function sanitizeConnectorReport(value: unknown): SanitizedConnectorRepor
         ['refreshAt', cleanIsoDate(entry.refreshAt)],
         ['gate', cleanProblem(entry.gate)],
         ['problem', cleanProblem(entry.problem)],
+        ['scanState', cleanScanState(entry.scanState)],
+        ['scanReason', cleanScanReason(entry.scanReason)],
+        ['scannedAt', cleanIsoDate(entry.scannedAt)],
         ['resting', typeof entry.resting === 'boolean' ? entry.resting : undefined],
         ['restingUntil', cleanInt(entry.restingUntil, Number.MAX_SAFE_INTEGER)],
       ])];
@@ -463,6 +489,9 @@ export function sanitizeConnectorReport(value: unknown): SanitizedConnectorRepor
       ['credits', item.credits === null ? null : cleanNumber(item.credits)],
       ['account', cleanAccountRef(item.account) ?? (item.account === null ? null : undefined)],
       ['lastSeen', cleanIsoDate(item.lastSeen)],
+      ['scanState', cleanScanState(item.scanState)],
+      ['scanReason', cleanScanReason(item.scanReason)],
+      ['scannedAt', cleanIsoDate(item.scannedAt)],
       ['accounts', accounts.length ? accounts : undefined],
       ['tiktok', tiktok && (tiktok === null || Object.keys(tiktok).length) ? tiktok : undefined],
     ])];
@@ -521,8 +550,9 @@ export function sanitizeConnectorReport(value: unknown): SanitizedConnectorRepor
     // token-shaped name scrubs to the redaction label, which would then
     // sanitise into a plausible-looking shared machine name.
     ['machine', safeMachineName(isRecord(value) ? value.machine : undefined)],
-    ['version', cleanCode(raw.version, 40)],
-    ['release', cleanInt(raw.release, 999_999_999)],
+    ['version', isRecord(value) && typeof value.version === 'string' && /^[0-9a-f]{12,16}$/i.test(value.version) ? value.version : undefined],
+    ['release', cleanInt(raw.release, 9_999_999_999)],
+    ['briefVersion', cleanBriefVersion(isRecord(value) ? value.briefVersion : undefined)],
     ['screen', typeof raw.screen === 'boolean' ? raw.screen : undefined],
     ['profiles', profiles],
     ['tiktok', tiktok],
@@ -656,6 +686,43 @@ export function ensureScheduledConnectorJob(draftId:string,duration:number,resol
   });
 }
 
+/**
+ * Regenerate a QC-held finished video: atomically supersede the held
+ * direct post (media cleared, so it can never be approved/posted later)
+ * and queue a fresh render carrying the QC reason as its repair note.
+ * Refuses when there is no QC-held post or a render is already live, so
+ * double-clicks and approve/regenerate races cannot double-post.
+ */
+export function regenerateHeldConnectorJob(draftId: string, duration: number, resolution: string,
+  dueAt: number, now = Date.now()) {
+  return dbWork(db => {
+    db.exec(`CREATE TABLE IF NOT EXISTS direct_job(id TEXT PRIMARY KEY, account TEXT, caption TEXT, due INTEGER,
+      duration REAL, state TEXT, media BLOB, publish_id TEXT, next_check INTEGER DEFAULT 0, draft_id TEXT, open_id TEXT);
+      CREATE TABLE IF NOT EXISTS direct_job_error(id TEXT PRIMARY KEY, code TEXT NOT NULL, log_id TEXT);`);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const held = db.prepare(`SELECT j.id, e.log_id FROM direct_job j JOIN direct_job_error e ON e.id=j.id
+        WHERE j.draft_id=? AND j.state='review' AND e.code='qc_failed' AND j.media IS NOT NULL
+        ORDER BY j.due DESC LIMIT 1`).get(draftId) as { id: string; log_id: string | null } | undefined;
+      const live = db.prepare(`SELECT id FROM connector_job WHERE draft_id=?
+        AND state IN ('queued','claimed','running','waiting') LIMIT 1`).get(draftId);
+      if (!held || live) { db.exec('ROLLBACK'); return undefined; }
+      const reason = cleanText(held.log_id, 600) ?? 'QC produk belum terverifikasi.';
+      const superseded = db.prepare(`UPDATE direct_job SET state='superseded', media=NULL, lease_token=NULL
+        WHERE id=? AND state='review'`).run(held.id).changes === 1;
+      if (!superseded) { db.exec('ROLLBACK'); return undefined; }
+      db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)')
+        .run(held.id, 'qc_regenerated', reason.slice(0, 600));
+      const job = { id: randomUUID(), draftId, duration, resolution, profileIds: [] as string[] };
+      db.prepare(`INSERT INTO connector_job(id,draft_id,duration,resolution,profile_ids,state,created_at,due_at,repair_note)
+        VALUES(?,?,?,?,?,'queued',?,?,?)`)
+        .run(job.id, draftId, duration, resolution, '[]', now, dueAt, reason.slice(0, 600));
+      db.exec('COMMIT');
+      return { ...job, dueAt, repairNote: reason, supersededPostId: held.id };
+    } catch (error) { try { db.exec('ROLLBACK'); } catch { /* already closed */ } throw error; }
+  });
+}
+
 // Atomically hands the oldest queued job (or one whose claim expired before it started rendering) to exactly one caller.
 // A job goes `running` with its first heartbeat, which the connector sends right before Flow may spend credits. One
 // that stops heartbeating while running (PC switched off, connector restarted mid-render) may already have cost
@@ -667,15 +734,23 @@ export { RENDER_AHEAD_MS };
 // owner's token stops matching the row the moment another connector takes
 // the job, so its late heartbeat/wait/fail/deliver are all refused.
 const newLeaseToken = () => randomBytes(32).toString('base64url');
-export function claimConnectorJob(now = Date.now(), owner?: string) {
+export type RenderProvenance = { machine?: string; release?: number; hash?: string; briefVersion?: string };
+const provenanceValues = (owner?: string, provenance?: RenderProvenance) => [
+  safeMachineName(provenance?.machine ?? owner) ?? null,
+  typeof provenance?.release === 'number' && Number.isInteger(provenance.release) && provenance.release > 0
+    ? Math.min(provenance.release, 9_999_999_999) : null,
+  typeof provenance?.hash === 'string' && /^[0-9a-f]{12,16}$/i.test(provenance.hash) ? provenance.hash : null,
+  cleanBriefVersion(provenance?.briefVersion) ?? null,
+] as const;
+export function claimConnectorJob(now = Date.now(), owner?: string, provenance?: RenderProvenance) {
   sweepExpiredConnectorJobs(now);
   const leaseToken = newLeaseToken();
   const row = dbWork(db => db.prepare(`UPDATE connector_job SET state='claimed', started_at=COALESCE(started_at,?), claim_expires=?,
-      lease_token=?, lease_owner=?, delivery_started_at=NULL
+      lease_token=?, lease_owner=?, render_machine=?, render_release=?, render_hash=?, render_brief=?, delivery_started_at=NULL
     WHERE id=(SELECT id FROM connector_job WHERE (state='queued' OR (state='claimed' AND claim_expires<=?))
       AND (due_at IS NULL OR due_at<=?) AND NOT ${CHARGED_SQL}
     ORDER BY COALESCE(due_at, created_at), created_at LIMIT 1) RETURNING *`)
-    .get(now, now + CLAIM_MS, leaseToken, safeMachineName(owner) ?? null, now, now + RENDER_AHEAD_MS) as Row | undefined);
+    .get(now, now + CLAIM_MS, leaseToken, safeMachineName(owner) ?? null, ...provenanceValues(owner, provenance), now, now + RENDER_AHEAD_MS) as Row | undefined);
   return row ? { ...toJob(row), leaseToken } : undefined;
 }
 
@@ -1002,15 +1077,15 @@ export function listClaimableConnectorJobs(now = Date.now(), limit = 20): Connec
 }
 
 /** Atomically claims one specific job; false when another connector won it. */
-export function claimConnectorJobById(id: string, now = Date.now(), owner?: string): ConnectorJob | undefined {
+export function claimConnectorJobById(id: string, now = Date.now(), owner?: string, provenance?: RenderProvenance): ConnectorJob | undefined {
   const leaseToken = newLeaseToken();
   const row = dbWork(db => db.prepare(`UPDATE connector_job SET state='claimed',
-    started_at=COALESCE(started_at,?), claim_expires=?, lease_token=?, lease_owner=?,
+    started_at=COALESCE(started_at,?), claim_expires=?, lease_token=?, lease_owner=?, render_machine=?, render_release=?, render_hash=?, render_brief=?,
     delivery_started_at=NULL
     WHERE id=? AND (state='queued' OR (state='claimed' AND claim_expires<=?))
     AND (due_at IS NULL OR due_at<=?)
     AND NOT ${CHARGED_SQL}
-    RETURNING *`).get(now, now + CLAIM_MS, leaseToken, safeMachineName(owner) ?? null,
+    RETURNING *`).get(now, now + CLAIM_MS, leaseToken, safeMachineName(owner) ?? null, ...provenanceValues(owner, provenance),
       id, now, now + RENDER_AHEAD_MS) as Row | undefined);
   return row ? { ...toJob(row), leaseToken } : undefined;
 }
@@ -1251,6 +1326,21 @@ export function recordConnectorStatus(status: unknown, now = Date.now()): Saniti
   return clean;
 }
 type Report = { profiles?: Record<string, unknown>[]; tiktok?: { username?: string }[]; worker?: { running?: boolean; configured?: boolean; renderer?: boolean; busy?: boolean; lastError?: string | null; handled?: number; failed?: number } } & Record<string, unknown>;
+// A machine is only "siap merender" when a window's ACTIVE Flow account
+// has a balance actually read recently: an unreadable/stale balance is
+// not readiness, however READY the window looks.
+export function flowReadyOf(report: Report, now = Date.now()): boolean {
+  return (report.profiles ?? []).some(profile => {
+    if (profile.status !== 'READY') return false;
+    const accounts = Array.isArray(profile.accounts) ? profile.accounts as Record<string, unknown>[] : [];
+    const active = accounts.find(a => a.account === profile.account);
+    const credits = active ? active.credits : profile.credits;
+    const readAt = active && typeof active.creditsReadAt === 'string' ? Date.parse(active.creditsReadAt) : NaN;
+    return typeof credits === 'number' && Number.isFinite(credits) &&
+      Number.isFinite(readAt) && Math.abs(now - readAt) <= 20 * 60_000 &&
+      (!active || active.scanState === undefined || active.scanState === 'ready');
+  });
+}
 // Every machine's last report, fresh or stale, for per-machine status views: a dead connector must stay visible
 // as dead instead of being hidden by another machine that is still reporting.
 export function readConnectorMachineStatuses(now = Date.now()) {
@@ -1264,7 +1354,10 @@ export function readConnectorMachineStatuses(now = Date.now()) {
     // a buggy connector) never hands foreign/secret fields back out.
     try { report = sanitizeConnectorReport(JSON.parse(row.payload)) as Report; } catch { /* a damaged report shows as an empty, stale machine */ }
     return { machine: safeMachineName(row.machine) ?? 'nama-mesin-ditolak', reportedAt: row.reported_at, fresh: now - row.reported_at <= CONNECTOR_REPORT_FRESH_MS,
-      profiles: report.profiles ?? [], tiktok: report.tiktok ?? [], worker: report.worker, resources: normalizeConnectorResources(report.resources) };
+      profiles: report.profiles ?? [], tiktok: report.tiktok ?? [], worker: report.worker,
+      version: typeof report.version === 'string' ? report.version : undefined,
+      release: typeof report.release === 'number' ? report.release : undefined,
+      briefVersion: typeof report.briefVersion === 'string' ? report.briefVersion : undefined, resources: normalizeConnectorResources(report.resources), flowReady: flowReadyOf(report) };
   });
 }
 // Every machine that reported within the freshness window, merged into one view: online when any machine is, busy
@@ -1289,7 +1382,10 @@ export function readConnectorStatus(now = Date.now()) {
         return { machine: row.machine, profiles: report.profiles?.length ?? 0,
           renderer: !!report.worker?.renderer, busy: !!report.worker?.busy,
           screen: report.screen === true, fresh: false, reportedAt: row.reported_at,
-          resources: normalizeConnectorResources(report.resources) };
+          version: typeof report.version === 'string' ? report.version : undefined,
+          release: typeof report.release === 'number' ? report.release : undefined,
+          briefVersion: typeof report.briefVersion === 'string' ? report.briefVersion : undefined,
+          resources: normalizeConnectorResources(report.resources), flowReady: false };
       }) };
     return { status: status as Record<string, unknown>, reportedAt: latest, fresh: false };
   }
@@ -1301,7 +1397,10 @@ export function readConnectorStatus(now = Date.now()) {
     ok: true, online: true,
     // fresh + reportedAt per machine, so no consumer has to guess whether
     // this machine's screen/status may be trusted right now.
-    machines: reports.map(item => ({ machine: item.machine, profiles: item.report.profiles?.length ?? 0, renderer: !!item.report.worker?.renderer, busy: !!item.report.worker?.busy, screen: item.report.screen === true, fresh: now - item.reportedAt <= CONNECTOR_REPORT_FRESH_MS, reportedAt: item.reportedAt, resources: normalizeConnectorResources(item.report.resources) })),
+    machines: reports.map(item => ({ machine: item.machine, profiles: item.report.profiles?.length ?? 0, renderer: !!item.report.worker?.renderer, busy: !!item.report.worker?.busy, screen: item.report.screen === true, fresh: now - item.reportedAt <= CONNECTOR_REPORT_FRESH_MS, reportedAt: item.reportedAt,
+      version: typeof item.report.version === 'string' ? item.report.version : undefined,
+      release: typeof item.report.release === 'number' ? item.report.release : undefined,
+      briefVersion: typeof item.report.briefVersion === 'string' ? item.report.briefVersion : undefined, resources: normalizeConnectorResources(item.report.resources), flowReady: flowReadyOf(item.report, now) })),
     profiles: reports.flatMap(item => (item.report.profiles ?? []).map(profile => ({ ...profile, id: reports.length > 1 ? `${item.machine}/${String(profile.id)}` : profile.id }))),
     // Accounts signed out of a window, each with the machine it was on.
     signedOut: reports.flatMap(item => (Array.isArray(item.report.signedOut) ? item.report.signedOut : []).map(entry => ({ ...(entry as object), machine: item.machine }))),

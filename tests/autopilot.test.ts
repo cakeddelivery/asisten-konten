@@ -113,7 +113,7 @@ test('three videos of the same product are three different videos, also without 
   assert.equal(new Set(prompts).size, 3, 'another script for Flow each time');
   // The spoken lines really reach the script (they fit the timeline), and the call to action stays.
   drafts.forEach((draft, index) => assert.ok(prompts[index].includes(draft.direction!.lines[0]), 'line used: ' + draft.direction!.lines[0]));
-  assert.ok(prompts.every(prompt => /keranjang kuning/i.test(prompt)));
+  assert.ok(prompts.every(prompt => /keranjang kuning|komen|komentar|checkout|simpan/i.test(prompt)), 'every video ends on a rotated CTA');
   // A 10-second video has one beat between hook and call to action: it says a fact of the product (here: rayon,
   // jumbo, tidak menerawang), and the angle's line when the product has none.
   const short = buildScenes({ ...drafts[0].brief, duration: '10', direction: { lines: [AUTOPILOT_ANGLES[2].lines[0]], product_notes: '' } }, { duration: 10 });

@@ -101,7 +101,7 @@ export function createRenderer(options = {}) {
     const look = typeof job.brief.characterLook === "string" ? job.brief.characterLook.trim().slice(0, 500) : "";
     const setting = typeof job.brief.settingLook === "string" ? job.brief.settingLook.trim().slice(0, 500) : "";
     const planned = food ? buildFoodReview(job.brief, { resolution, voice, character, look, setting, dialect: job.brief.dialect, characterAsset })
-      : buildScenes({ ...job.brief, cta: job.brief.cta ?? "" }, { duration, resolution, voice, character, look, setting, characterAsset });
+      : buildScenes({ ...job.brief, cta: job.brief.cta ?? "" }, { duration, resolution, voice, character, look, setting, characterAsset, repairNote: job.repairNote });
     if (planned.error || !planned.scenes?.length) throw fail("invalid_duration");
     const { scenes } = planned;
     const sceneCredits = scene => flowCredits(scene.duration, resolution);

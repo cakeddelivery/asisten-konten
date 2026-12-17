@@ -61,6 +61,9 @@ const actionSchema = z.discriminatedUnion('action', [
     // own machine. Legacy connectors send neither and, while the slot flag
     // is on, are never handed a render job they would run on the wrong account.
     machine: z.string().min(1).max(80).optional(),
+    connectorRelease: z.number().int().positive().max(9_999_999_999).optional(),
+    connectorHash: z.string().regex(/^[0-9a-f]{12,16}$/i).optional(),
+    briefVersion: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/).optional(),
     capabilities: z.strictObject({ accountSlots: z.literal(1) }).optional(),
     flowAccounts: z.array(z.string().min(1).max(254)).max(200).optional(),
     // Detected (account, window) pairs, when the connector reports them:
@@ -214,6 +217,7 @@ export async function POST(request: Request) {
         if (!Number.isFinite(credits) || credits <= 0) return undefined;
         return { brief, duration, resolution, credits };
       };
+      const provenance = { machine: a.machine, release: a.connectorRelease, hash: a.connectorHash, briefVersion: a.briefVersion };
       if (accountSlotsEnabled()) {
         if (a.capabilities?.accountSlots !== 1) {
           return Response.json({ code: 'no_job', waiting: 'connector_capability_required', ...excludedField() }, { headers: privateHeaders });
@@ -304,7 +308,7 @@ export async function POST(request: Request) {
             }[affinity.reason];
             continue;
           }
-          const claimed = claimConnectorJobById(candidate.id, Date.now(), a.machine);
+          const claimed = claimConnectorJobById(candidate.id, Date.now(), a.machine, provenance);
           if (!claimed) continue; // another connector won this row
           if (!attachSlotConstraint(claimed.id, decision.constraint, { leaseToken: claimed.leaseToken })) {
             releaseConnectorJob(claimed.id, Date.now(), { leaseToken: claimed.leaseToken });
@@ -323,7 +327,7 @@ export async function POST(request: Request) {
         // be refused by the connector guard every poll.
         for (const candidate of listClaimableConnectorJobs(Date.now(), 100)) {
           if (!claimableShape(candidate)) { waitingCode ??= 'brief_invalid'; continue; }
-          const claimed = claimConnectorJobById(candidate.id, Date.now(), a.machine);
+          const claimed = claimConnectorJobById(candidate.id, Date.now(), a.machine, provenance);
           if (!claimed) continue;
           slotJob = claimed;
           // Flag rollback: a stale constraint from the slot era is cleared so

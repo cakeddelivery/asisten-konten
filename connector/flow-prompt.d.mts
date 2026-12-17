@@ -18,7 +18,7 @@ export type BriefInput = { title?: string; goal?: string; audience?: string; ton
   restrictions?: string; cta?: string; duration?: string | number; voice?: 'female' | 'male';
   direction?: { lines?: string[]; product_notes?: string }; kind?: string; seed?: string; category?: string;
   greeting?: string; commentAsk?: boolean;
-  product?: { name?: string; knowledge?: string; category?: string; look?: string; photo?: boolean }; productReference?: string; backgroundReference?: string; background?: boolean; characterReference?: string; characterPhoto?: boolean };
+  product?: { name?: string; knowledge?: string; category?: string; look?: string; photo?: boolean }; productReference?: string; backgroundReference?: string; background?: boolean; characterReference?: string; characterPhoto?: boolean; repairNote?: string };
 export const indonesianRule: string;
 export const videoDurations: number[];
 export const minClipSeconds: number;
@@ -34,4 +34,4 @@ export function speechSeconds(line: string): number;
 export type Beat = { weight?: number; text: string; line?: string; sayFirst?: boolean };
 export function planVideo(beats: Beat[], seconds: number, maxClips?: number): { seconds: number; beats: { beat: Beat; seconds: number }[]; durations: number[] }[] | null;
 export function speechWindows(durations: number[], beats: Beat[]): SpeechWindow[];
-export function buildScenes(brief: BriefInput, options?: { duration?: number; resolution?: '360p' | '720p'; character?: string; voice?: 'female' | 'male'; look?: string; setting?: string; characterAsset?: boolean }): Plan;
+export function buildScenes(brief: BriefInput, options?: { duration?: number; resolution?: '360p' | '720p'; character?: string; voice?: 'female' | 'male'; look?: string; setting?: string; characterAsset?: boolean; repairNote?: string }): Plan;
