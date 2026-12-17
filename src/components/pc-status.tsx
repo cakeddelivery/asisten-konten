@@ -7,6 +7,8 @@ import type { Blocker } from '@/lib/production-health';
 import { failCode, failName } from '@/lib/fail-code';
 import { RENDER_AHEAD_MS } from '@/lib/render-ahead';
 import { briefStateOf, briefStateText } from '@/lib/connector-brief';
+import { Modal } from './ui';
+import { Storyboard } from './storyboard';
 
 export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued'; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; suggest?: string[];
   render?: { renderedAt?: number | null; machine?: string | null; release?: number | null; hash?: string | null; briefVersion?: string | null } };
@@ -480,23 +482,25 @@ export function ProductionCheck({ status }: { status: FlowStatus | undefined }) 
 // Direct action on a storyboard waiting reason: approve the whole storyboard
 // and render now, or regenerate only the blocking scenes. No dead-end text.
 export function StoryboardActionButton({ draftId, reason, title }: { draftId: string; reason?: string | null; title: string }) {
-  const [state, setState] = useState<'idle' | 'busy' | 'done' | 'error'>('idle');
-  const pending = reason === 'storyboard_pending' || reason === 'storyboard_regenerate';
-  async function act(action: 'approve_all' | 'regenerate_blocking') {
-    if (action === 'approve_all' && !confirm(`Setujui storyboard "${title}" dan render sekarang? Scene yang QC-nya perlu perbaiki ikut disetujui sadar.`)) return;
-    setState('busy');
-    const response = await fetch('/api/production/storyboard', { method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ action, draftId }) }).catch(() => undefined);
-    setState(response?.ok ? 'done' : 'error');
-    if (response?.ok) setTimeout(() => location.reload(), 1200);
-  }
-  if (state === 'done') return <p className="compact-help">Storyboard disetujui — antrean render jalan sekarang.</p>;
-  return <span className="storyboard-actions">
-    {!pending && <button type="button" className="btn btn-primary btn-small" disabled={state === 'busy'}
-      onClick={() => void act('approve_all')}>{state === 'busy' ? 'Memproses…' : state === 'error' ? 'Gagal, coba lagi' : 'Setujui storyboard & render'}</button>}
-    <button type="button" className="btn btn-outline btn-small" disabled={state === 'busy'}
-      onClick={() => void act('regenerate_blocking')}>Regenerate</button>
-  </span>;
+  const [open, setOpen] = useState(false);
+  const [video, setVideo] = useState<string>();
+  useEffect(() => {
+    if (!open) return;
+    let live = true; let url: string | undefined;
+    fetch('/api/integrations/tiktok/schedule?preview=' + encodeURIComponent(draftId), { cache: 'no-store' })
+      .then(async r => { if (!r.ok) return; const blob = await r.blob(); if (live && blob.size) { url = URL.createObjectURL(blob); setVideo(url); } })
+      .catch(() => undefined);
+    return () => { live = false; if (url) URL.revokeObjectURL(url); setVideo(undefined); };
+  }, [open, draftId]);
+  // Tinjau first: approval only happens inside the preview popup, never from
+  // the status panel / next-video list directly.
+  return <>
+    <button type="button" className="btn btn-primary btn-small" onClick={() => setOpen(true)}>Tinjau</button>
+    {open && <Modal title={title} wide onClose={() => setOpen(false)}>
+      {video && <video src={video} controls playsInline style={{ width: '100%', maxHeight: '50vh', borderRadius: 12 }} />}
+      <Storyboard draftId={draftId} fallback={<p className="compact-help">Storyboard belum tersedia untuk draft ini.</p>} />
+    </Modal>}
+  </>;
 }
 
 // Pindai ulang akun Flow per mesin: same scan command as Layar connector,

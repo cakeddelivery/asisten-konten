@@ -9,7 +9,7 @@ import { ArrowUpRight, BadgePercent, BarChart3, CalendarDays, ChevronLeft, Chevr
 import { id } from '@/locales/id';
 import { DIALECTS, isKuliner } from '@/lib/food';
 import { foodPlan } from '@/lib/food-plan';
-import { defaultFlowDuration, durationLabel, flowClipDurations, flowMaxClips, jakartaToUTC, nextRecommendedSlot, personaCTAs, validateBrief, validateSchedule, type Brief, type FlowDuration, flowCreditEstimate } from '@/lib/domain';
+import { defaultFlowDuration, durationLabel, flowClipDurations, flowMaxClips, jakartaToUTC, nextRecommendedSlot, personaCTAs, validateBrief, validateSchedule, saveErrorMessage, type Brief, type FlowDuration, flowCreditEstimate } from '@/lib/domain';
 import { plans } from '@/lib/plans';
 import { Logo, Empty, Modal, Monogram, ThemeToggle } from './ui';
 import { ThumbProvider, VideoThumb } from './video-thumb';
@@ -183,6 +183,8 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
   // The stored workspace as this tab last received it: the base of the merge when a save meets a newer version.
   const base = useRef<Demo | undefined>(undefined);
   const saving = useRef(false);
+  // Retry of the same brief reuses its draft id, so a lost response never duplicates the draft.
+  const pendingBrief = useRef<{fingerprint:string;id:string}|undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const [connectingTikTok, setConnectingTikTok] = useState(false);
@@ -329,7 +331,11 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
             data = merged.data;
             continue;
           }
-          if (!response.ok) throw Error('Write failed');
+          if (!response.ok) {
+            const problem = await response.json().catch(() => null) as {code?: string; detail?: string} | null;
+            setNotice(saveErrorMessage(response.status, problem?.code, problem?.detail));
+            return false;
+          }
           const snapshot = await response.json();
           version.current = snapshot.version;
           base.current = snapshot.data;
@@ -428,9 +434,12 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
     const copy = await writeCopy(brief, product);
     const {caption, direction} = copy;
     const copyNote = copy.note;
-    const next: Draft = {id:crypto.randomUUID(), brief, product, caption, scheduledAt, direction, tiktokAccountId: tiktokAccountId || undefined, ...(briefSeed&&!briefSeed.evergreen?{trend:true}:{})};
-    let nextDemo={...demo,drafts:[next,...demo.drafts],productionProfiles};
+    const fingerprint=JSON.stringify([brief,product?.id,scheduledAt,tiktokAccountId]);
+    if(pendingBrief.current?.fingerprint!==fingerprint)pendingBrief.current={fingerprint,id:crypto.randomUUID()};
+    const next: Draft = {id:pendingBrief.current.id, brief, product, caption, scheduledAt, direction, tiktokAccountId: tiktokAccountId || undefined, ...(briefSeed&&!briefSeed.evergreen?{trend:true}:{})};
+    let nextDemo={...demo,drafts:[next,...demo.drafts.filter(item=>item.id!==next.id)],productionProfiles};
     if (await save(nextDemo)) {
+      pendingBrief.current=undefined;
       setBriefSeed(undefined);
       setPostWhen('auto');
       setNotice('Brief tersimpan. Asiko mengatur jadwal produksi otomatis.'+copyNote);
@@ -463,8 +472,8 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           return {caption:made.caption??fallback.caption,direction:made.direction,note:made.caption?' Caption dan naskah ditulis Gemini.':' Caption memakai template: '+geminiErrorMessage(made.problem)};
         }catch(error){return {...fallback,note:' Caption memakai template: '+geminiErrorMessage(error)};}
       }
-      return {caption:typeof result.caption==='string'&&result.caption.trim()?result.caption:fallback.caption,
-        direction:result.direction&&Array.isArray(result.direction.lines)&&result.direction.lines.length>=3?result.direction:undefined,
+      return {caption:(typeof result.caption==='string'&&result.caption.trim()?result.caption:fallback.caption).slice(0,1820),
+        direction:result.direction&&Array.isArray(result.direction.lines)&&result.direction.lines.length>=3?{lines:result.direction.lines.slice(0,8).map((line:unknown)=>String(line).trim().slice(0,160)).filter(Boolean),product_notes:String(result.direction.product_notes??'').trim().slice(0,300)}:undefined,
         note:result.source==='gemini'?' Caption dan naskah ditulis Gemini.':typeof result.message==='string'?' Caption memakai template: '+result.message:''};
     } catch { return fallback; }
   }
@@ -648,7 +657,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
             taken={demo.drafts.flatMap(item=>item.scheduledAt?[item.scheduledAt]:[])} settingsHref={ops&&tiktokAccountId?'/dashboard/settings#produksi':undefined}/>
           <details className="full"><summary>Lanjutan</summary><div className="form-grid"><Field label="Gaya penyampaian" name="tone" defaultValue="Santai, natural, dan meyakinkan" maxLength={100}/><label>Ajakan<select name="cta">{personaCTAs[demo.profile.persona].map(value=><option key={value}>{value}</option>)}</select></label><Field label="Hal yang harus dihindari" name="restrictions" optional defaultValue="Tidak ada batasan khusus." maxLength={300}/><Field label="Catatan" name="cadence" optional defaultValue="Slot berikutnya" maxLength={150}/>{(!privateMode||!tiktokAccountId)&&<DurationPicker/>}</div></details>
           <p className="full compact-help">{ops||!privateMode?'Asiko membuat caption, video, editing, lalu memposting otomatis di jam yang dipilih.':'Asiko menyimpan caption dan jadwalnya. Video dan posting otomatis berjalan setelah admin mengaktifkan produksi untuk akun Anda.'}</p>
-          <div className="btn-row full"><button className="btn btn-primary" type="submit"><Sparkles size={16}/> Mulai produksi</button><button className="btn btn-outline" type="button" onClick={()=>{setShowBriefForm(false);setBriefSeed(undefined)}}>Batal</button></div>
+          <div className="btn-row full"><button className="btn btn-primary" type="submit" disabled={busy}><Sparkles size={16}/> {busy?'Menyimpan…':'Mulai produksi'}</button><button className="btn btn-outline" type="button" onClick={()=>{setShowBriefForm(false);setBriefSeed(undefined)}}>Batal</button></div>
         </form>}
         {section==='content'&&<section className="work-card">
           <div className="section-title-row"><div className="seg" role="group" aria-label="Filter status">{([['all','Semua'],['ready','Siap ditinjau'],['scheduled','Terjadwal']] as const).map(([value,label])=><button type="button" key={value} aria-pressed={filter===value} onClick={()=>setFilter(value)}>{label}</button>)}</div></div>

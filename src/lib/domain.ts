@@ -53,6 +53,8 @@ export function nextRecommendedSlot(now: number, times: string[], scheduledAt: s
 export type Brief = { title: string; persona: string; goal: string; audience: string; tone: string; duration: string; resolution?: FlowResolution; restrictions: string; cadence: string; cta: string };
 export function validateBrief(brief: Brief, used: number, quota: number): string | null {
   if (Object.values(brief).some(value => !value.trim())) return 'Lengkapi semua bagian briefing terlebih dahulu.';
+  const limits: [keyof Brief, number, string][] = [['title',100,'Topik'],['goal',200,'Manfaat utama'],['audience',200,'Untuk siapa'],['tone',100,'Gaya penyampaian'],['restrictions',300,'Hal yang harus dihindari'],['cadence',150,'Catatan'],['cta',80,'Ajakan']];
+  for (const [field, max, label] of limits) { const length = (brief[field] ?? '').trim().length; if (length > max) return `${label} terlalu panjang (${length} dari maksimal ${max} huruf). Persingkat lalu coba lagi.`; }
   if (!personaCTAs[brief.persona]?.includes(brief.cta)) return 'CTA tidak sesuai dengan persona profil Anda.';
   if (used >= quota) return 'Kuota video paket Anda sudah habis. Pilih paket lain untuk melanjutkan.';
   if (!flowClipDurations.some(duration => duration === brief.duration)) return 'Pilih durasi 8, 10, 15, 20, 25, atau 30 detik.';
@@ -67,4 +69,15 @@ export function validateSchedule(date: string, scheduled: string[], now = Date.n
 export function jakartaToUTC(date: string, time: string): string { return new Date(`${date}T${time}:00+07:00`).toISOString(); }
 export function eligibleCommission(input: {isFirstPayment: boolean; plan: string; affiliateUserId: string; userId: string}) {
   return input.isFirstPayment && input.plan !== 'FREE' && input.affiliateUserId !== input.userId;
+}
+
+/** Human, specific save-failure text from the workspace PUT status/code. */
+export function saveErrorMessage(status: number, code?: string, detail?: string): string {
+  if (code === 'quota') return 'Kuota video paket sudah penuh, briefing belum tersimpan. Hapus konten lama atau naik paket, lalu coba lagi.';
+  if (code === 'invalid_workspace') return 'Briefing belum tersimpan karena ada data yang tidak valid' + (detail ? ` (${detail})` : '') + '. Periksa isian yang ditandai, lalu coba lagi — tidak ada draft ganda yang dibuat.';
+  if (status === 413 || code === 'too_large') return 'Briefing belum tersimpan karena data ruang kerja terlalu besar. Hapus draft lama yang tidak dipakai, lalu coba lagi.';
+  if (status === 401) return 'Sesi login berakhir, briefing belum tersimpan. Masuk lagi, lalu tekan Mulai produksi sekali lagi.';
+  if (status === 403) return 'Penyimpanan ditolak server (asal halaman tidak dikenal). Muat ulang halaman dari asistenkonten.my.id, lalu coba lagi.';
+  if (status === 503) return 'Server sedang tidak bisa menyimpan. Briefing belum tersimpan; tunggu sebentar lalu coba lagi.';
+  return 'Penyimpanan gagal dikonfirmasi. Periksa Draft & caption sebelum mencoba lagi agar tidak dobel.';
 }
