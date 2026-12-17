@@ -20,7 +20,7 @@ export type HealthInput = {
   workerError?: string | null;
   scheduler?: { lastRun: number | null; error: string | null };
   autopilotProblems?: Record<string, string>;
-  autopilotDiagnostics?: Record<string, { code: string; account: string; profiles: string[]; detail: string }>;
+  autopilotDiagnostics?: Record<string, { code: string; account: string; profiles: string[]; detail: string; profileId?: string; profileName?: string }>;
   drafts?: { count: number; cap: number };
   // TikTok Shop creators: when their sign-in (refresh token) runs out.
   shop?: { username: string; refreshUntil: number; profileId?: string; profileName?: string; account?: string }[];
@@ -166,8 +166,8 @@ export function productionBlockers(input: HealthInput): Blocker[] {
     const diagnostic = input.autopilotDiagnostics?.[accountId];
     if (!text) continue;
     const account = diagnostic?.account;
-    const profileName = diagnostic?.profiles?.[0]?.replace(/\s*\([^)]*\)\s*$/, '');
-    add({ key: 'autopilot:' + problemCode + ':' + (account ?? accountId), level: text[0] as Blocker['level'], scope: 'profile', profileName, account,
+    const profileName = diagnostic?.profileName;
+    add({ key: 'autopilot:' + problemCode + ':' + (account ?? accountId), level: text[0] as Blocker['level'], scope: 'profile', profileId: diagnostic?.profileId, profileName, account,
       title: `${profileName ? `Profil ${profileName}` : 'Profil bisnis'}${account ? ` (${account})` : ''}: ${text[1].replace(/^Autopilot\s*/, 'Autopilot ')}`,
       body: diagnostic?.detail ?? text[2], href: problemCode === 'quota_full' ? '/dashboard/content' : problemCode === 'no_business_profile' ? '/dashboard/settings#profil' : '/dashboard/catalog',
       action: problemCode === 'quota_full' ? 'Buka Draft' : problemCode === 'no_business_profile' ? 'Buka Profil bisnis' : 'Buka Produk' });

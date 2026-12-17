@@ -142,7 +142,7 @@ test('warnings are grouped and labelled per business profile, never as one globa
     { draftId: 'a1', scheduledAt: at(-1), state: 'post_failed', reason: 'captcha', title: 'Poster ASIKO', profileId: 'asiko', profileName: 'ASIKO', account: '@lamonganasi' },
     { draftId: 'd2', scheduledAt: at(-1), state: 'post_failed', reason: 'caption_not_set', title: 'Gamis', profileId: 'diana', profileName: 'Diana', account: '@diana.livina' },
   ], autopilotProblems: { other: 'no_business_profile' },
-    autopilotDiagnostics: { other: { code: 'no_business_profile', account: '@lain', profiles: ['Lain'], detail: 'Profil Lain (@lain) belum cocok.' } },
+    autopilotDiagnostics: { other: { code: 'no_business_profile', account: '@lain', profiles: ['Lain'], profileName: 'Lain', detail: 'Profil Lain (@lain) belum cocok.' } },
     maintenance: [{ machine: 'VM-1', at: new Date(NOW).toISOString(), items: [{ id: 'flow-window', label: 'Google Flow', state: 'failed', note: 'Proyek belum terbuka.' }] }] }));
   assert.deepEqual(list.filter(item => item.scope === 'profile').map(item => [item.profileName, item.account, item.title]), [
     ['Diana', '@diana.livina', 'Profil Diana (@diana.livina): 1 render gagal'],

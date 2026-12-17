@@ -11,7 +11,7 @@ import { relayAvailable } from './gemini-relay';
 import { nextProduct } from './catalog';
 import { personaCTAs } from './domain';
 import { ADMIN_SPACE, browserMode, geminiConnected, geminiText, tryServerMode } from './gemini';
-import { MAIN_PROFILE, profilesOf, type BusinessProfile } from './profiles';
+import { MAIN_PROFILE, profilesOf, sameTikTokAccount as sameBoundAccount, syncTikTokBindings, usernameOfAccount, type BusinessProfile } from './profiles';
 import { readPayload, writePayload } from './workspace-store';
 import { workspaceSchema, type WorkspaceData } from './workspace-data';
 import { listTikTokAccountIdentities } from './tiktok';
@@ -91,7 +91,7 @@ export function templateDirection(slot: AutopilotSlot) {
 }
 export type AutopilotProblem = 'no_business_profile' | 'no_products' | 'quota_full';
 export type TikTokAccountIdentity = { accountId: string; username?: string };
-export type AutopilotDiagnostic = { code: AutopilotProblem; account: string; profiles: string[]; detail: string };
+export type AutopilotDiagnostic = { code: AutopilotProblem; account: string; profiles: string[]; detail: string; profileId?: string; profileName?: string };
 
 const ownerOf = (item: { profileId?: string }) => item.profileId ?? MAIN_PROFILE;
 const wibDay = (instant: number) => new Date(instant + 7 * 3600_000).toISOString().slice(0, 10);
@@ -106,11 +106,8 @@ const accountLabel = (accountId: string, identities: TikTokAccountIdentity[]) =>
   const username = usernameOf(accountId, identities);
   return username ? '@' + username : 'akun TikTok terpilih';
 };
-const sameTikTokAccount = (a: string, b: string, identities: TikTokAccountIdentity[]) => {
-  if (a === b) return true;
-  const left = usernameOf(a, identities), right = usernameOf(b, identities);
-  return !!left && left === right;
-};
+const sameTikTokAccount = (a: string, b: string, identities: TikTokAccountIdentity[], storedA?: string, storedB?: string) =>
+  sameBoundAccount(a, b, identities, storedA, storedB);
 const activeProductsFor = (data: Data, profile: BusinessProfile) =>
   (data.products ?? []).filter(item => ownerOf(item) === profile.id && item.weight > 0 && item.persona === profile.persona);
 
@@ -118,15 +115,22 @@ const activeProductsFor = (data: Data, profile: BusinessProfile) =>
 // browser:<username> in another; those match only when a known username proves they are the same account. When
 // several profiles point at the account, Autopilot uses one with active products in its own persona, never a
 // zero-product profile merely because it appears first.
-function businessProfilesFor(data: Data, accountId: string, identities: TikTokAccountIdentity[]) {
+function businessProfilesFor(data: Data, production: ProductionProfile, identities: TikTokAccountIdentity[]) {
   const list = profilesOf(data);
-  const linked = list.filter(item => item.tiktokAccountId && sameTikTokAccount(item.tiktokAccountId, accountId, identities));
+  // Locked binding first: the production profile names its business profile explicitly.
+  const bound = production.businessProfileId ? list.find(item => item.id === production.businessProfileId) : undefined;
+  if (bound && (!production.tiktokUsername || !bound.tiktokUsername || production.tiktokUsername === bound.tiktokUsername)) return [bound];
+  const linked = list.filter(item => item.tiktokAccountId &&
+    sameTikTokAccount(item.tiktokAccountId, production.accountId, identities, item.tiktokUsername, production.tiktokUsername));
   const candidates = linked.length ? linked : list.length === 1 ? list : [];
   return candidates.sort((a, b) => activeProductsFor(data, b).length - activeProductsFor(data, a).length);
 }
 
 // Which drafts Autopilot should create now. Pure: reads the workspace, changes nothing.
 export function planAutopilot(data: Data, now = Date.now(), limit = AUTOPILOT_BATCH, identities: TikTokAccountIdentity[] = []) {
+  // Safe legacy migration: lock profile<->account<->production only on proven username/binding/draft
+  // evidence, so a lost profile link (Diana @diana.livina) heals instead of waiting forever.
+  syncTikTokBindings(data, identities);
   const slots: AutopilotSlot[] = [];
   const problems: Record<string, AutopilotProblem> = {};
   const diagnostics: Record<string, AutopilotDiagnostic> = {};
@@ -137,13 +141,13 @@ export function planAutopilot(data: Data, now = Date.now(), limit = AUTOPILOT_BA
   for (const production of data.productionProfiles ?? []) {
     if (!production.enabled || !production.autopilot) continue;
     const accountId = production.accountId;
-    const candidates = businessProfilesFor(data, accountId, identities);
+    const candidates = businessProfilesFor(data, production, identities);
     const profile = candidates[0];
-    const account = accountLabel(accountId, identities);
+    const account = production.tiktokUsername ? '@' + production.tiktokUsername : accountLabel(accountId, identities);
     if (!profile) {
       problems[accountId] = 'no_business_profile';
-      const linked = profilesOf(data).filter(item => item.tiktokAccountId)
-        .map(item => `${item.name} (${accountLabel(item.tiktokAccountId!, identities)})`);
+      const linked = profilesOf(data).filter(item => item.tiktokAccountId || item.tiktokUsername)
+        .map(item => `${item.name} (${item.tiktokUsername ? '@' + item.tiktokUsername : accountLabel(item.tiktokAccountId!, identities)})`);
       diagnostics[accountId] = { code: 'no_business_profile', account, profiles: linked,
         detail: `Produksi Autopilot ${account} tidak cocok dengan profil bisnis mana pun${linked.length ? '; profil terhubung: ' + linked.join(', ') : ''}. Pilih akun ini secara eksplisit pada profil bisnis yang benar.` };
       continue;
@@ -151,7 +155,7 @@ export function planAutopilot(data: Data, now = Date.now(), limit = AUTOPILOT_BA
     const products = activeProductsFor(data, profile);
     if (!products.length) {
       problems[accountId] = 'no_products';
-      diagnostics[accountId] = { code: 'no_products', account, profiles: candidates.map(item => item.name),
+      diagnostics[accountId] = { code: 'no_products', account, profileId: profile.id, profileName: profile.name, profiles: candidates.map(item => item.name),
         detail: `Profil ${candidates.map(item => item.name).join(', ')} terhubung ke ${account}, tetapi tidak ada produk aktif dengan persona yang cocok.` };
       continue;
     }
@@ -166,7 +170,7 @@ export function planAutopilot(data: Data, now = Date.now(), limit = AUTOPILOT_BA
         const instant = Date.parse(`${day}T${time}:00+07:00`);
         const minute = Math.floor(instant / 60_000);
         if (instant < now + AUTOPILOT_LEAD_MS || taken.has(minute)) continue;
-        if (room <= 0) { problems[accountId] = 'quota_full'; diagnostics[accountId] = { code: 'quota_full', account, profiles: [profile.name], detail: `Kuota konten profil ${profile.name} untuk ${account} penuh.` }; break; }
+        if (room <= 0) { problems[accountId] = 'quota_full'; diagnostics[accountId] = { code: 'quota_full', account, profileId: profile.id, profileName: profile.name, profiles: [profile.name], detail: `Kuota konten profil ${profile.name} untuk ${account} penuh.` }; break; }
         const product = nextProduct(products, used) as Product | undefined;
         if (!product) break;
         // The angle follows how many videos of this product Autopilot made before, so consecutive ones differ.

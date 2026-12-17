@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { accountRequest, reply } from '@/lib/account-request';
 import { effectivePlan, planFor } from '@/lib/accounts';
-import { addProfile, activeProfileId, linkTikTok, profilesOf, removeProfile, summaries, switchProfile, tiktokLinkRevoked } from '@/lib/profiles';
+import { addProfile, activeProfileId, linkTikTok, profilesOf, removeProfile, summaries, switchProfile, syncTikTokBindings, tiktokLinkRevoked } from '@/lib/profiles';
 import { isRevokedAccount } from '@/lib/account-slots';
-import { setActiveTikTokAccount, tiktokAccountIds } from '@/lib/tiktok';
+import { listTikTokAccountIdentities, setActiveTikTokAccount, tiktokAccountIds } from '@/lib/tiktok';
 import { database, readPayload, readRow, startingWorkspace, updateWorkspace } from '@/lib/workspace-store';
 
 const persona = z.enum(['SELLER', 'AFFILIATOR', 'SERVICE', 'UMKM_OFFLINE']);
@@ -20,6 +20,7 @@ export async function GET(request: Request) {
   try {
     const row = readRow(db, account);
     const data = row ? readPayload(row.payload) : startingWorkspace(account);
+    syncTikTokBindings(data, listTikTokAccountIdentities());
     return reply({ profiles: summaries(data), active: activeProfileId(data), limit: limitOf(account) });
   } finally { db.close(); }
 }
@@ -51,7 +52,7 @@ export async function POST(request: Request) {
 export async function PATCH(request: Request) {
   const { account, rejection } = accountRequest(request);
   if (rejection) return rejection;
-  const body = await request.json().catch(() => undefined) as { id?: unknown; link?: unknown } | undefined;
+  const body = await request.json().catch(() => undefined) as { id?: unknown; link?: unknown; username?: unknown; profileId?: unknown } | undefined;
   if (typeof body?.id === 'string') {
     const id = body.id;
     const outcome = updateWorkspace(account, data => switchProfile(data, id) ?? 'not_found');
@@ -69,8 +70,13 @@ export async function PATCH(request: Request) {
   }
   if (body?.link === null || typeof body?.link === 'string') {
     const openId = typeof body.link === 'string' ? body.link.slice(0, 200) : undefined;
+    // Explicit binding: the chosen account locks to the named (or open) business profile with its
+    // canonical username; a global active-account switch never rewrites another profile.
+    const username = typeof body.username === 'string' ? body.username.slice(0, 40)
+      : listTikTokAccountIdentities().find(item => item.accountId === openId)?.username;
+    const profileId = typeof body.profileId === 'string' ? body.profileId.slice(0, 40) : undefined;
     const outcome = updateWorkspace(account, data =>
-      tiktokLinkRevoked(data, openId) ? 'tiktok_revoked' : linkTikTok(data, openId));
+      tiktokLinkRevoked(data, openId) ? 'tiktok_revoked' : linkTikTok(data, openId, username, profileId));
     // A deliberate link of the open profile also aims the global active
     // account at it (production), unless the account was revoked above.
     if (typeof outcome !== 'string' && openId && account.role === 'super_admin' &&

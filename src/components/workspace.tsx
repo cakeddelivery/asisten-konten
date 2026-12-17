@@ -138,7 +138,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
       const response = await fetch('/api/integrations/tiktok/accounts', { method: 'POST', headers: {'content-type':'application/json'}, body: JSON.stringify({openId}) });
       if (!response.ok) throw Error();
       // The TikTok account chosen here belongs to the profile that is open.
-      if (privateMode) await fetch('/api/profiles', { method: 'PATCH', headers: {'content-type':'application/json'}, body: JSON.stringify({link: openId}) });
+      if (privateMode) await fetch('/api/profiles', { method: 'PATCH', headers: {'content-type':'application/json'}, body: JSON.stringify({link: openId, username: tiktokAccounts?.find(item => item.openId === openId)?.username, profileId: demo?.activeProfileId}) });
       location.reload();
       setNotice('Akun TikTok aktif diganti.');
     } catch { setNotice('Akun belum bisa diganti. Coba lagi.'); }
