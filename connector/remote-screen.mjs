@@ -131,7 +131,7 @@ export function createScreen({ server, auth, machine, windows, busy, commands = 
 
   async function command(input, port, view, isBusy) {
     // Commands that move tabs or type are refused while a render or post works in the window.
-    if (isBusy && input.type !== "scan" && input.type !== "tiktok") { note = "Sedang " + (isBusy === "post" ? "memposting" : "merender") + ": tunggu sampai selesai."; return; }
+    if (isBusy && input.type !== "scan" && input.type !== "scan_cancel" && input.type !== "tiktok") { note = "Sedang " + (isBusy === "post" ? "memposting" : "merender") + ": tunggu sampai selesai."; return; }
     if (input.type === "release") { releaseControl(); chosen = null; await onRelease().catch(() => {}); return; }
     heldUntil = Date.now() + HOLD_MS;
     if (input.type === "tab") {
@@ -160,9 +160,9 @@ export function createScreen({ server, auth, machine, windows, busy, commands = 
       // The last tab is never closed: Chrome would quit with it.
       if (pages.length > 1) await fetch(`http://127.0.0.1:${port}/json/close/${input.tabId}`, { signal: AbortSignal.timeout(3000) }).catch(() => {});
       if (chosen === input.tabId) chosen = null;
-    } else if (input.type === "scan" || input.type === "tiktok") {
+    } else if (input.type === "scan" || input.type === "scan_cancel" || input.type === "tiktok") {
       const run = commands[input.type];
-      if (run) { note = input.type === "scan" ? "Memindai akun Flow…" : "Membaca akun TikTok…"; Promise.resolve(run()).then(() => { note = input.type === "scan" ? "Pindai akun Flow selesai." : "Akun TikTok dibaca ulang."; }, error => { note = "Gagal: " + String(error?.message ?? error).slice(0, 80); }); }
+      if (run) { note = input.type === "scan" ? "Memindai akun Flow…" : input.type === "scan_cancel" ? "Pindai akun Flow dibatalkan." : "Membaca akun TikTok…"; Promise.resolve(run()).then(() => { note = input.type === "scan" ? "Pindai akun Flow selesai." : input.type === "scan_cancel" ? "Pindai akun Flow dibatalkan." : "Akun TikTok dibaca ulang."; }, error => { note = "Gagal: " + String(error?.message ?? error).slice(0, 80); }); }
     } else if (cdp) {
       await applyInput(cdp, input, view);
     }

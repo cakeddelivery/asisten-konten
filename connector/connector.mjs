@@ -273,7 +273,7 @@ const PILOT_READ_MS = 20 * 60_000;
 async function pilotBalance(profile) {
   try {
     if (!renderer.settings.pilot || isRendering() || isPosting()) return undefined;
-    return await Promise.race([renderer.balance(profile), new Promise(resolve => setTimeout(resolve, 45_000))]);
+    return await Promise.race([renderer.balance(profile), new Promise(resolve => setTimeout(resolve, 20_000))]);
   } catch { return undefined; }
 }
 // SIGNED OUT: an account that was signed in to a window and is no longer, so the owner's phone is told (see
@@ -300,7 +300,15 @@ function signedOutList() {
     ...(p.tiktok?.loggedIn === false && p.tiktok.lastUsername ? [{ kind: "tiktok", profileId: p.id, account: p.tiktok.lastUsername, since: p.tiktok.outSince ?? p.tiktok.checkedAt }] : []),
   ]);
 }
-async function inspect(profile) {
+let scanGeneration = 0;
+const SCAN_WINDOW_TIMEOUT_MS = Number(process.env.ASKO_SCAN_WINDOW_TIMEOUT_MS || 600_000);
+function setScanProgress(profile, patch) {
+  const prev = profile.scanProgress ?? {};
+  profile.scanProgress = { state: 'scanning', startedAt: prev.startedAt ?? new Date().toISOString(), done: 0, total: null,
+    currentAuthUser: null, currentAccount: null, reason: null, results: [], ...prev, ...patch, updatedAt: new Date().toISOString() };
+  save();
+}
+async function inspect(profile, { forceScan = false, generation = scanGeneration } = {}) {
   try {
     const port = profile.cdpPort;
     // A gate tab (age/consent) in this window would be picked by the pilot in place of the real Flow tab.
@@ -317,8 +325,30 @@ async function inspect(profile) {
     // The list of a window's accounts is read once, when it is not known yet: the scan opens each account's
     // address in turn, which takes a while, so it is not repeated every cycle. Afterwards only the active
     // account's balance is refreshed, which is quick and leaves the window where it is.
-    if (!Array.isArray(profile.accounts) || !profile.accounts.length) {
-      profile.accounts = mergeScannedAccounts(profile.accounts, await discoverAccounts(port, { limit: FLOW_ACCOUNT_SCAN_LIMIT, balance: () => pilotBalance(profile) }));
+    if (forceScan || !Array.isArray(profile.accounts) || !profile.accounts.length) {
+      const previous = Array.isArray(profile.accounts) ? profile.accounts : [];
+      const startedAt = Date.now();
+      setScanProgress(profile, { state: 'scanning', startedAt: new Date().toISOString(), done: 0, total: FLOW_ACCOUNT_SCAN_LIMIT, results: [], reason: null });
+      const scanned = await discoverAccounts(port, { limit: FLOW_ACCOUNT_SCAN_LIMIT, balance: () => pilotBalance(profile),
+        shouldStop: () => generation !== scanGeneration || Date.now() - startedAt > SCAN_WINDOW_TIMEOUT_MS,
+        onProgress: progress => {
+          const results = [...(profile.scanProgress?.results ?? [])];
+          if (progress.state === 'ready' || progress.state === 'failed' || progress.state === 'timeout')
+            results.push({ authUser: progress.authUser, account: progress.account ?? null, state: progress.state, reason: progress.reason ?? null });
+          setScanProgress(profile, { state: progress.state === 'cancelled' ? 'cancelled' : progress.state === 'timeout' ? 'timeout' : 'scanning',
+            currentAuthUser: progress.authUser ?? null, currentAccount: progress.account ?? null,
+            done: progress.done ?? results.length, total: progress.total ?? FLOW_ACCOUNT_SCAN_LIMIT,
+            reason: progress.reason ?? null, results });
+          void worker.report().catch(() => {});
+        } });
+      // Partial/timeout/cancelled scans merge over the previous list: an old
+      // balance keeps its original creditsReadAt, never re-stamped live.
+      if (scanned.length) profile.accounts = mergeScannedAccounts(previous, scanned);
+      else if (!previous.length) profile.accounts = scanned;
+      const timedOut = Date.now() - startedAt > SCAN_WINDOW_TIMEOUT_MS;
+      if (profile.scanProgress?.state === 'scanning')
+        setScanProgress(profile, { state: generation !== scanGeneration ? 'cancelled' : timedOut ? 'timeout' : 'done',
+          reason: generation !== scanGeneration ? 'scan_cancelled' : timedOut ? 'scan_timeout' : null, done: scanned.length });
       noteFlowAccounts(profile);
       if (!profile.accounts.length) { profile.status = "NO_ACCOUNT_BUTTON"; profile.scanState = "scan_failed"; profile.scanReason = "no_account_button"; profile.scannedAt = new Date().toISOString(); return; }
       profile.account = profile.accounts[0].account;
@@ -367,7 +397,7 @@ async function inspect(profile) {
 // never wait for it: they return the last known values and the check runs in the background.
 const REFRESH_MS = Number(process.env.ASKO_CONNECTOR_REFRESH_MS || 15000);
 let cycle = null, lastCycle = 0;
-function refresh() {
+function refresh(forceScan = false) {
   // Never open the account panel while a render is in progress (it shares the Flow tab with the pilot), nor while
   // a video is being posted in the same window.
   // Nor while the owner works in the window from the dashboard ("Layar connector"): the account panel would cover
@@ -382,7 +412,8 @@ function refresh() {
   if (cycle) return cycle;
   if (Date.now() - lastCycle < REFRESH_MS) return null;
   cycle = (async () => {
-    try { for (const p of profiles) await inspect(p); save(); } finally { cycle = null; lastCycle = Date.now(); }
+    const generation = scanGeneration;
+    try { for (const p of profiles) await inspect(p, { forceScan, generation }); save(); } finally { cycle = null; lastCycle = Date.now(); }
   })();
   return cycle;
 }
@@ -391,16 +422,24 @@ function kick() { refresh(); return profiles; }
 // runs even while the owner holds the window, but never during a render or a post.
 // A rescan starts from an empty account list, but the useful metadata of accounts that are still signed in is kept by
 // inspect()/mergeScannedAccounts: balances and refill times that the new scan cannot read yet are not thrown away.
-function clearAccounts() { for (const p of profiles) p.accounts = []; }
 async function scanNow() {
   if (loadHeld()) throw Error("Pindai akun ditahan: " + heldReason());
   if (isRendering() || isPosting()) throw Error("Sedang merender atau memposting");
   if (cycle) await cycle.catch(() => {});
   lastScan = Date.now();
-  clearAccounts();
-  cycle = (async () => { try { for (const p of profiles) await inspect(p); save(); } finally { cycle = null; lastCycle = Date.now(); } })();
-  await cycle;
+  const generation = ++scanGeneration;
+  cycle = (async () => { try { for (const p of profiles) await inspect(p, { forceScan: true, generation }); save(); } finally { cycle = null; lastCycle = Date.now(); } })();
+  // Window timeout: the scan is cancelled cooperatively at the next account
+  // boundary instead of hanging 'Pindai terkirim' forever.
+  const timer = setTimeout(() => { if (generation === scanGeneration) scanGeneration++; }, SCAN_WINDOW_TIMEOUT_MS);
+  try { await cycle; } finally { clearTimeout(timer); }
   await worker.report();
+}
+function scanCancel() {
+  scanGeneration++;
+  for (const p of profiles) if (p.scanProgress?.state === 'scanning')
+    setScanProgress(p, { state: 'cancelled', reason: 'scan_cancelled' });
+  void worker.report().catch(() => {});
 }
 
 // The Google accounts signed in to each Flow window are found by themselves: once shortly after the connector starts
@@ -414,8 +453,8 @@ async function rescan() {
   if (isRendering() || isPosting() || isControlling() || maintenanceBusy || cycle) return false;
   lastScan = Date.now();
   lastCycle = 0;
-  clearAccounts();
-  const run = refresh();
+  scanGeneration++;
+  const run = refresh(true);
   if (run) await run.catch(() => {});
   return true;
 }
@@ -628,7 +667,7 @@ function statusPayload() {
     resources: resourceGuard.current(),
     // Revoked accounts this connector is honouring (server-sent, persisted).
     excludedAccounts: [...excludedAccounts],
-    profiles: profiles.map(p => ({ id: p.id, status: p.status, credits: p.credits, account: p.account, lastSeen: p.lastSeen, scanState: p.scanState ?? null, scanReason: p.scanReason ?? null, scannedAt: p.scannedAt ?? null,
+    profiles: profiles.map(p => ({ id: p.id, status: p.status, credits: p.credits, account: p.account, lastSeen: p.lastSeen, scanState: p.scanState ?? null, scanReason: p.scanReason ?? null, scannedAt: p.scannedAt ?? null, scanProgress: p.scanProgress ?? null,
       accounts: Array.isArray(p.accounts) ? p.accounts.map(a => {
         const restingUntil = restingUntilOf(p, a);
         return { ...a, refreshAt: refreshAtOf(a.refresh, a.refreshKind),
@@ -1063,7 +1102,7 @@ const screen = createScreen({
   machine: machineName,
   windows: () => profiles.filter(p => typeof p.cdpPort === "number" && p.status !== "DISCONNECTED").map(p => ({ id: p.id, port: p.cdpPort })),
   busy: () => isPosting() ? "post" : isRendering() ? "render" : null,
-  commands: { scan: () => scanNow(),
+  commands: { scan: () => scanNow(), scan_cancel: () => scanCancel(),
     tiktok: async () => { if (loadHeld()) throw Error("Baca akun TikTok ditahan: " + heldReason()); return checkTikTok(true); } },
   // The owner is done: Flow's tab goes back in front, since Flow ignores clicks in a hidden tab.
   // The window is scanned again right away, so an account just signed in there is used (with its balance) at once.
@@ -1102,7 +1141,7 @@ const server=http.createServer(async(req,res)=>{const url=new URL(req.url,"http:
   if(req.method==="GET"&&url.pathname==="/"){ res.writeHead(200,{"content-type":"text/html; charset=utf-8","cache-control":"no-store","content-security-policy":"default-src 'self'; script-src 'unsafe-inline'"}); return res.end(pageHtml()); }
   if(req.method==="POST"&&url.pathname==="/refresh"){ if(loadHeld()) return send(res,409,{code:"resource_held",reason:heldReason()}); lastCycle = 0; const run = refresh(); if (run) await run; return send(res,200,profiles); }
   // Explicitly rescan every running window: useful after the user logs another Google account into it.
-  if(req.method==="POST"&&url.pathname==="/scan"){ if(loadHeld()) return send(res,409,{code:"resource_held",reason:heldReason()}); lastCycle = 0; clearAccounts(); const run = refresh(); if (run) await run; return send(res,200,profiles); }
+  if(req.method==="POST"&&url.pathname==="/scan"){ if(loadHeld()) return send(res,409,{code:"resource_held",reason:heldReason()}); lastCycle = 0; scanGeneration++; const run = refresh(true); if (run) await run; return send(res,200,profiles); }
   // Reads the TikTok account of every window now (e.g. right after signing in to TikTok in the VNC window).
   if(req.method==="POST"&&url.pathname==="/tiktok"){ if(loadHeld()) return send(res,409,{code:"resource_held",reason:heldReason()}); if(isRendering()||isPosting()) return send(res,409,{code:"busy"}); await checkTikTok(); return send(res,200,profiles.map(p=>({id:p.id,tiktok:p.tiktok??null}))); }
   if(req.method==="GET"&&url.pathname==="/health"){ kick(); return send(res,200,{ok:true,machine:machineName(),version:connectorVersionInfo().version,release:connectorVersionInfo().release,briefVersion:CONNECTOR_BRIEF_VERSION,profiles:profiles.map(p=>({id:p.id,status:p.status,credits:p.credits,account:p.account,accounts:p.accounts,tiktok:p.tiktok??null,lastSeen:p.lastSeen}))}); }
