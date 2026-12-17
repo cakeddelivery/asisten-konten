@@ -1,0 +1,77 @@
+import { execFile } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { assFilter, assText } from './video-subtitles';
+
+const run = promisify(execFile);
+// TikTok profile grid crops a 9:16 cover toward the centre and the feed overlays the
+// bottom/right. Keep every glyph inside this conservative box on a 1080x1920 cover.
+export const COVER_SAFE_ZONE = { width: 1080, height: 1920, left: 110, right: 110, top: 170, bottom: 980 } as const;
+export const COVER_MAX_WORDS = 7;
+export const COVER_MAX_LINES = 3;
+export const COVER_MAX_LINE_CHARS = 18;
+
+const clean = (value: unknown) => String(value ?? '').replace(/#\S+/g, ' ').replace(/https?:\/\/\S+/g, ' ')
+  .replace(/[^\p{L}\p{N}\s!?.,'’-]/gu, ' ').replace(/\s+/g, ' ').trim();
+export function coverHash(seed: string) {
+  let hash = 2166136261;
+  for (const ch of seed) { hash ^= ch.codePointAt(0) ?? 0; hash = Math.imul(hash, 16777619); }
+  return hash >>> 0;
+}
+const variants = ['Lihat detail aslinya!', 'Dipakai langsung!', 'Close-up produknya!', 'Cek sebelum checkout!', 'Detailnya kelihatan jelas!', 'Bukti nyatanya di sini!'];
+export function coverHook(input: { seed: string; title?: string; caption?: string; goal?: string }) {
+  const caption = clean(input.caption).split(/[.!?\n]/)[0].trim();
+  const captionWords = caption.split(/\s+/).filter(Boolean);
+  if (captionWords.length >= 3 && captionWords.length <= COVER_MAX_WORDS) return caption;
+  const product = clean(input.title).split(/\s+/).filter(Boolean).slice(0, 3).join(' ') || 'Produk ini';
+  const phrase = variants[coverHash(input.seed) % variants.length];
+  const hook = `${product} — ${phrase}`;
+  return hook.split(/\s+/).slice(0, COVER_MAX_WORDS).join(' ');
+}
+export function coverLines(hook: string) {
+  const words = clean(hook).split(/\s+/).filter(Boolean).slice(0, COVER_MAX_WORDS);
+  const lines: string[] = [];
+  for (const word of words) {
+    const last = lines[lines.length - 1];
+    if (last && `${last} ${word}`.length <= COVER_MAX_LINE_CHARS) lines[lines.length - 1] = `${last} ${word}`;
+    else if (lines.length < COVER_MAX_LINES) lines.push(word.slice(0, COVER_MAX_LINE_CHARS));
+  }
+  return lines.length ? lines : ['Lihat detailnya!'];
+}
+export function coverDesign(seed: string) {
+  const hash = coverHash(seed);
+  const accents = ['FFD21F', 'FF7A1A', '7CFF6B', '55D6FF', 'FF6BCB', 'FFFFFF'];
+  return { variant: hash % 6, accent: accents[hash % accents.length], cropX: [0.32, 0.5, 0.68][hash % 3],
+    textTop: [170, 205, 240][Math.floor(hash / 6) % 3], foregroundY: [430, 500, 570][Math.floor(hash / 18) % 3] };
+}
+function assCover(lines: string[], accent: string, top: number) {
+  const bgr = accent.slice(4, 6) + accent.slice(2, 4) + accent.slice(0, 2);
+  const text = lines.map((line, i) => i === lines.length - 1 && lines.length > 1
+    ? `{\\c&H${bgr}&}${assText(line)}` : assText(line)).join('\\N');
+  return `[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Cover,Poppins SemiBold,82,&H00FFFFFF,&H00FFFFFF,&H00000000,&HC0000000,-1,0,0,0,100,100,0,0,3,14,0,8,${COVER_SAFE_ZONE.left},${COVER_SAFE_ZONE.right},${top},1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:10.00,Cover,,0,0,0,,${text}\n`;
+}
+/** Deterministic authentic cover: the real product photo is never stretched or redrawn.
+ * A blurred enlargement fills the frame; the untouched-aspect photo sits below a unique,
+ * safe-zone hook. Seed variation prevents identical covers for repeat product posts. */
+export async function renderCoverArt(photo: { bytes: Buffer; mime: string }, input: { seed: string; title?: string; caption?: string; goal?: string }) {
+  const design = coverDesign(input.seed);
+  const lines = coverLines(coverHook(input));
+  const dir = await mkdtemp(join(tmpdir(), 'asiko-cover-'));
+  try {
+    const ext = /png/.test(photo.mime) ? 'png' : /webp/.test(photo.mime) ? 'webp' : 'jpg';
+    await writeFile(join(dir, `in.${ext}`), photo.bytes);
+    await writeFile(join(dir, 'cover.ass'), assCover(lines, design.accent, design.textTop));
+    const filter = [
+      `[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920:(in_w-1080)*${design.cropX}:0,boxblur=28:2,eq=brightness=-0.16:saturation=1.05[bg]`,
+      '[0:v]scale=1080:1380:force_original_aspect_ratio=decrease[fg]',
+      `[bg][fg]overlay=(W-w)/2:${design.foregroundY},${assFilter('cover.ass')},format=yuv420p[out]`,
+    ].join(';');
+    await run('ffmpeg', ['-nostdin', '-v', 'error', '-y', '-i', `in.${ext}`, '-filter_complex', filter,
+      '-map', '[out]', '-frames:v', '1', '-q:v', '3', 'cover.jpg'], { cwd: dir, timeout: 30_000, windowsHide: true });
+    const bytes = await readFile(join(dir, 'cover.jpg'));
+    if (!bytes.length) throw new Error('cover_empty');
+    return { bytes, mime: 'image/jpeg', lines, design };
+  } finally { await rm(dir, { recursive: true, force: true }); }
+}

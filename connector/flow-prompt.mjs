@@ -32,7 +32,7 @@ export function flowCredits(seconds, resolution) {
 export const videoDurations = [8, 10, 15, 20, 25, 30];
 // Up to this length a video is timed tightly: the speech windows sit close together, because a short video has no
 // room for silence (and silence is where a video model lets the presenter freeze).
-const TIGHT_SECONDS = 8;
+const TIGHT_SECONDS = 10;
 // The most words a line may have in a tightly timed video: 4 words take 1.8 s at 2.2 words a second.
 const TIGHT_WORDS = 4;
 // Clips that Flow can film: at least 3 s, at most 10 s.
@@ -102,8 +102,8 @@ const hookVisuals = {
   UMKM_OFFLINE: product => `${product} diangkat ke kamera sampai memenuhi layar.`,
 };
 // THE STORYBOARD Asiko shows for each video (Indonesian): the part of the video, what is seen, what is said.
-const beatLabels = { hook: 'Hook', payoff: 'Nilai produk', reveal: 'Perkenalan', actOut: 'Bedah produk', tryIt: 'Dicoba', spec: 'Spesifikasi',
-  detail: 'Detail', proof: 'Bukti', showcase: 'Pamer produk', cta: 'Ajakan' };
+const beatLabels = { hook: 'Hook close-up produk', payoff: 'Model ngomong', reveal: 'Perkenalan', actOut: 'Bedah produk', tryIt: 'Try on / coba produk', spec: 'Spesifikasi',
+  detail: 'Detail produk', tryDetail: 'Try on + detail produk', proof: 'Bukti', showcase: 'Pamer produk', cta: 'CTA' };
 const beatVisuals = {
   payoff: 'Mengangkat {p} ke kamera, lalu tertawa kecil.',
   reveal: 'Memutar {p} perlahan sampai terlihat utuh, lalu berhenti menghadap kamera.',
@@ -122,13 +122,16 @@ const beatVisuals = {
 //   8-10 s: a fast, to-the-point hook, the payoff, the call to action. Nothing else.
 //  15-20 s: a dynamic hook, then the product taken apart / tried out (mandatory for a physical product), then CTA.
 //  25-30 s: full storytelling: hook, specification detail, a showcase, a strong call to action.
+// Every product video uses the same five-shot grammar, compressed or expanded to fit:
+// hook close-up -> model talking -> try-on/use -> product detail -> CTA. Short cuts keep
+// try/detail as brief visual beats so an 8 s video is never one long talking shot.
 const plans = {
-  8: { name: 'Cepat & langsung', beats: ['hook', 'payoff', 'cta'] },
-  10: { name: 'Cepat & langsung', beats: ['hook', 'payoff', 'cta'] },
-  15: { name: 'Hook dinamis + bedah produk', beats: ['hook', 'reveal', 'tryIt', 'cta'] },
-  20: { name: 'Hook dinamis + bedah produk', beats: ['hook', 'reveal', 'actOut', 'tryIt', 'cta'] },
-  25: { name: 'Storytelling lengkap', beats: ['hook', 'reveal', 'spec', 'detail', 'showcase', 'cta'] },
-  30: { name: 'Storytelling lengkap', beats: ['hook', 'reveal', 'spec', 'detail', 'proof', 'showcase', 'actOut', 'cta'] },
+  8: { name: 'Cepat 5 shot', beats: ['hook', 'payoff', 'tryDetail', 'cta'] },
+  10: { name: 'Cepat 5 shot', beats: ['hook', 'payoff', 'tryIt', 'detail', 'cta'] },
+  15: { name: '5 shot + bedah produk', beats: ['hook', 'payoff', 'tryIt', 'detail', 'cta'] },
+  20: { name: '5 shot + bedah produk', beats: ['hook', 'payoff', 'actOut', 'tryIt', 'detail', 'cta'] },
+  25: { name: 'Storytelling 5 shot lengkap', beats: ['hook', 'payoff', 'spec', 'tryIt', 'detail', 'showcase', 'cta'] },
+  30: { name: 'Storytelling 5 shot lengkap', beats: ['hook', 'payoff', 'reveal', 'spec', 'tryIt', 'detail', 'actOut', 'showcase', 'cta'] },
 };
 // One camera technique per clip (the playbook: "one camera move per scene"), in order.
 const techniquesByClip = ['handheld', 'lateral-track', 'crane-up', 'pull-back-reveal'];
@@ -140,30 +143,31 @@ const knownTechniques = ['handheld', 'lateral-track', 'static', 'pull-back-revea
 // EACH BEAT: one specific action (start and end) plus the line spoken at that moment. `line` is Indonesian.
 // `hold` lets a beat run longer; beats share the scene's seconds in proportion.
 const beatLibrary = {
-  hook: (c, product, h) => ({ weight: 3, text: `${c.subjectCap} ${h.action}, the action already in full swing on the very first frame.`, line: h.line, sayFirst: true }),
+  hook: (c, product, h) => ({ weight: 3, shot: 'hook-close-up', text: `SHOT 1 HOOK CLOSE-UP: the camera starts tight on ${product} filling about 60% of the frame, its real shape and details readable, then pulls back just enough to reveal the presenter as ${c.subjectCap} ${h.action}, the action already in full swing on the very first frame.`, line: h.line, sayFirst: true }),
   payoff: (c, product) => ({ weight: 3, text: `${c.subjectCap} holds ${product} up to the lens and breaks into a short, genuine laugh.`, line: `Enak banget. Serius.` }),
   // The payoff of a physical product also SHOWS it: a close-up of the product itself (its material, texture,
   // stitching, label), then back to the face, all while the line is said.
-  payoffCloseUp: (c, product, worn) => ({ weight: 3, line: `Enak banget. Serius.`, closeUp: true, visual: worn
+  payoffCloseUp: (c, product, worn) => ({ weight: 3, shot: 'model-talking', line: `Enak banget. Serius.`, closeUp: true, visual: worn
     ? `Merapikan ${product} yang dipakai; kamera mendekat ke close-up kain, jahitan, dan detailnya sekitar 1 detik, lalu kembali ke wajah.`
     : `Mendekatkan ${product} ke kamera; close-up bahan, tekstur, dan detailnya sekitar 1 detik, lalu kembali ke wajah.`, text: worn
-    ? `${c.subjectCap} smooths the ${product} ${c.subject} is wearing; the camera pushes in to an extreme close-up of its fabric, stitching and details for about a second, then eases back out to ${c.possessive} smiling face.`
-    : `${c.subjectCap} brings ${product} right up to the lens; the camera pushes in to an extreme close-up of its surface, material and details (the texture, the label) for about a second, then eases back out to ${c.possessive} smiling face.` }),
+    ? `SHOT 2 MODEL TALKING: medium close-up, face and the worn ${product} both clear; ${c.subjectCap} speaks straight to the lens while smoothing the garment once, never standing still.`
+    : `SHOT 2 MODEL TALKING: medium close-up, face clear and ${product} held naturally beside the face at true relative size; ${c.subjectCap} speaks straight to the lens with one purposeful gesture.` }),
   reveal: (c, product) => ({ weight: 3, text: `${c.subjectCap} turns ${product} over slowly so the whole of it is seen, then stops it dead facing the lens.`, line: `${product}, lihat ini.` }),
   actOut: (c, product) => ({ weight: 4, text: `${c.subjectCap} opens ${product}, takes it apart or squeezes it, and shows the inside or the result straight to the lens.`, line: `Bahannya begini, rapi semua.` }),
-  tryIt: (c, product) => ({ weight: 4, text: `${c.subjectCap} actually uses ${product} on ${c.possessive} self or on the table, and reacts honestly to the result.`, line: `Aku coba ya. Hmm, bagus!` }),
+  tryIt: (c, product) => ({ weight: 4, shot: 'try-on', text: `SHOT TRY-ON / USE: hard visual change to a closer angle; ${c.subjectCap} actually uses/wears ${product} in the normal way, with correct body/product proportions and a natural grip, then reacts honestly.`, line: `Aku coba ya. Hmm, bagus!` }),
   spec: (c, product) => ({ weight: 4, text: `${c.subjectCap} points at one specific part of ${product} with ${c.possessive} fingertip, then at the next, naming each.`, line: `Ukurannya pas, tutupnya rapat.` }),
-  detail: (c, product) => ({ weight: 4, text: `${c.subjectCap} runs ${c.possessive} thumb along the surface of ${product} so the texture and finish are seen up close.`, line: `Halus, nggak kasar.` }),
+  tryDetail: (c, product) => ({ weight: 4, shot: 'try-on+detail', visualOnly: true, line: '', visual: `Mencoba/memakai ${product}, lalu cut ke close-up detailnya.`, text: `SHOT TRY-ON / USE then PRODUCT DETAIL: hard cut to ${c.subjectCap} actually uses/wears ${product} normally with correct proportions and natural grip; halfway through, hard cut to an extreme close-up insert of one real seam, texture, fastening or label, steady enough to verify shape, colour and logo placement.` }),
+  detail: (c, product) => ({ weight: 4, shot: 'product-detail', text: `SHOT PRODUCT DETAIL: extreme close-up insert of ${product}; ${c.subject} runs ${c.possessive} thumb along the surface, then one fingertip traces one real seam, texture, fastening or label without covering it, camera steady enough to verify shape, colour and logo placement.`, line: `Halus, nggak kasar.` }),
   proof: (c, product) => ({ weight: 3, text: `${c.subjectCap} weighs ${product} in ${c.possessive} palm and gives a small, satisfied nod.`, line: `Beratnya pas, solid.` }),
   showcase: (c, product) => ({ weight: 4, text: `${c.subjectCap} presents ${product} with both hands, turning it once, proud of it, face clearly in frame.`, line: `Ini dia, ${product}.` }),
-  cta: (c, product, _h, cta) => ({ weight: 3, isCta: true, text: `${c.subjectCap} looks straight into the lens, points down at the bottom of the frame, and ends on a warm smile.`, line: cta }),
+  cta: (c, product, _h, cta) => ({ weight: 3, shot: 'cta', isCta: true, text: `FINAL CTA SHOT: return to a clean medium close-up with ${product} clearly visible at true size; ${c.subjectCap} looks straight into the lens, points down at the bottom of the frame, and ends on a warm smile.`, line: cta }),
 };
 
 
 const wordCount = line => String(line ?? '').trim().split(/\s+/).filter(Boolean).length;
 // Short lines (at most four words) for an 8 s video, used when the usual line is longer: varied per video too.
 function shortLine(beat, product, cta, seed, spare) {
-  if (beat.sayFirst) return pick([`${shortName(product)}, lihat ini!`, `Lihat ${shortName(product)} ini!`, `Kenalan sama ${shortName(product)}!`], seed, 'short-hook');
+  if (beat.sayFirst) return pick([`${shortName(product).split(' ')[0]}, lihat ini!`, `Lihat ini, cakep!`, `Kenalan dulu yuk!`, `Ini dia favoritku!`, `Coba lihat ini!`, `Wajib coba ini!`], seed, 'short-hook');
   if (beat.isCta) return shortCtaLine(cta, seed);
   return spare ?? pick(['Suka banget, serius!', 'Worth it, sumpah!', 'Cakep banget, kan?'], seed, 'short');
 }
@@ -203,10 +207,10 @@ function paceFor(brief, product) {
   return 'quick and to the point, energetic but never shouting';
 }
 
-// A line is given as long as it needs at a comfortable 2.2 words a second (at least 1.8 s). It is never squeezed
+// A line is given as long as it needs at a comfortable 2.2 words a second (at least 1.5 s). It is never squeezed
 // into a shorter space, which used to cut the end of a sentence off.
 export function speechSeconds(line) {
-  return line ? Math.max(1.8, line.trim().split(/\s+/).length / 2.2) : 0;
+  return line ? Math.max(1.5, line.trim().split(/\s+/).length / 2.2) : 0;
 }
 
 // How long a beat needs in total: its line, plus room for the action around it (half a second before the words
@@ -214,6 +218,7 @@ export function speechSeconds(line) {
 // A tightly timed video (8 s) gives exactly what the timeline uses instead: the line starts at 0.0 s in the first
 // beat and 0.3 s into the others, a fifth of a second follows it, and the last beat keeps its silent half second.
 function beatSeconds(beat, tight = false, index = 0, count = 1) {
+  if (beat.visualOnly) return tight ? 1 : 1.5;
   const line = speechSeconds(beat.line);
   if (!tight) return Math.ceil(Math.max(1.5, line + 1) * 2) / 2;
   const before = index === 0 ? 0 : 0.3;
@@ -328,9 +333,9 @@ function timeline(durations, beats, c) {
     const last = index === beats.length - 1;
     const after = Math.round((end - speechEnd) * 10) / 10;
     const pointing = /points down at the bottom of the frame/.test(beat.text);
-    const bridge = last
+    const bridge = last && beat.line
       ? ` Right after the line, with no pause, ${c.subject} keeps moving up to the very last frame at ${end.toFixed(1)} s: ${pointing ? 'a small nod, the smile widening, the hand still pointing' : bridgeMoves[index % bridgeMoves.length]}, never frozen.`
-      : after >= 0.8 ? ` Right after the line, with no pause, ${c.subject} ${bridgeMoves[index % bridgeMoves.length]} until ${end.toFixed(1)} s, never frozen.` : '';
+      : beat.line && after >= 0.8 ? ` Right after the line, with no pause, ${c.subject} ${bridgeMoves[index % bridgeMoves.length]} until ${end.toFixed(1)} s, never frozen.` : !beat.line && !last ? ` with no pause, the action carries straight into the next shot, never frozen.` : '';
     const entry = `${start.toFixed(1)}-${end.toFixed(1)} s: ${beat.text}${first}${spoken}${bridge}`;
     start = end;
     return entry;
@@ -371,6 +376,7 @@ export function criticalRules(look, extra = "", wears = "", characterImage = tru
       : "the presenter has the same hair or hijab, clothes and accessories as that person, nothing added or removed;",
     "no invented readable text: no captions, no words on signs or packaging (a logo or print that is part of the clothes stays as it is);",
     "no cartoon, CGI or plastic skin look; hands have five fingers.",
+    "PRODUCT LOCK / ANTI-GLITCH: the product never morphs, melts, duplicates, floats, clips through hands/body, changes size between shots, or gains/loses parts; grips and contact shadows obey real physics; no extra fingers, limbs, warped faces or garbled text.",
     extra].filter(Boolean).join(" ");
   return ["CRITICAL, NON-NEGOTIABLE for the whole clip:",
     characterImage ? "the presenter's FACE is identical to the reference (highest priority);" : "the presenter is the same person with the same face in every clip (highest priority);",
@@ -379,6 +385,7 @@ export function criticalRules(look, extra = "", wears = "", characterImage = tru
     colourLocks(look),
     "no invented readable text: no captions, no words on signs or packaging that are not described (a logo or print that is part of the described clothes stays as it is);",
     "no cartoon, CGI or plastic skin look; hands have five fingers.",
+    "PRODUCT LOCK / ANTI-GLITCH: the product never morphs, melts, duplicates, floats, clips through hands/body, changes size between shots, or gains/loses parts; grips and contact shadows obey real physics; no extra fingers, limbs, warped faces or garbled text.",
     extra].filter(Boolean).join(" ");
 }
 
@@ -431,7 +438,7 @@ function referenceLines(references, { characterPhoto, productPhoto, backgroundPh
   const nth = file => ordinals[references.indexOf(file)] ?? 'LAST';
   return [
     characterPhoto ? `CHARACTER REFERENCE: the ${nth(characterPhoto)} reference image is the presenter. Only the person is taken from it (not the background in it).` : '',
-    productPhoto ? `PRODUCT REFERENCE: the ${nth(productPhoto)} reference image is the real photo of ${product}. ${worn ? 'What the presenter wears' : 'The product shown'} must be exactly that product: the same colours, pattern, print, cut and details as in that photo, in every clip; never another product. Only the product is taken from it (not the person, pose or background in it).` : '',
+    productPhoto ? `PRODUCT REFERENCE: the ${nth(productPhoto)} reference image is the real photo of ${product}. ${worn ? 'What the presenter wears' : 'The product shown'} must be exactly that product: identical shape, silhouette, dimensions and proportions relative to the hand/body, colours, pattern, print, logo/text placement, cut, fastenings and details as in that photo, in every clip; never another product, never enlarged, shrunk, stretched, duplicated or redesigned. Only the product is taken from it (not the person, pose or background in it).` : '',
     backgroundPhoto ? `LOCATION REFERENCE: the ${nth(backgroundPhoto)} reference image is the real place where every clip is filmed: the same room or backdrop, furniture, wall, colours and light as in that photo, in every clip. Only the place is taken from it (never a person or product in it).` : '',
     !characterImage && references.length ? 'No reference image shows the presenter: the presenter is never a person, model or mannequin seen in a reference image.' : '',
   ].filter(Boolean).join(' ');
@@ -487,16 +494,17 @@ export function buildScenes(brief, options = {}) {
   const beats = plan.beats.map(name => {
     const made = name === 'payoff' && physical ? beatLibrary.payoffCloseUp(c, product, worn) : beatLibrary[name](c, product, h, cta);
     // Worn clothing is revealed on the body: the presenter turns, the garment is not turned over in the hands.
-    const wornReveal = name === 'reveal' && worn;
+    const wornReveal = (name === 'reveal' || name === 'tryIt') && worn;
     const visual = name === 'hook' ? h.visual : wornReveal ? `Berputar pelan di tempat sampai ${product} yang dipakai terlihat utuh, lalu close-up detailnya.`
       : made.visual ?? `${(beatVisuals[name] ?? '').replaceAll('{p}', product)}${name === 'reveal' && physical ? ' Lalu close-up detailnya.' : ''}`;
     const beat = { ...made, label: beatLabels[name] ?? name, visual };
+    if (beat.visualOnly || (duration <= 10 && (name === 'tryIt' || name === 'detail')) || (duration === 15 && (name === 'reveal' || name === 'detail'))) return { ...beat, line: '', visualOnly: true, ...(wornReveal ? { text: `SHOT TRY-ON / USE: ${c.subjectCap} turns slowly on the spot so the whole ${product} ${c.subject} is wearing is seen from the front and the side, then stops facing the lens. Then SHOT PRODUCT DETAIL: the camera pushes in to an extreme close-up insert of its fabric and details for a moment.` } : {}) };
     if (name === 'hook' || name === 'cta') return beat;
     const fact = ['payoff', 'spec', 'detail', 'proof', 'actOut', 'tryIt'].includes(name) ? factQueue.shift() : undefined;
     const line = fact ?? beatLine(kind, name, product, seed);
     // The reveal ends on a close-up of the product's details, so every length shows the product up close.
-    const text = name === 'payoff' ? undefined
-      : wornReveal ? `${c.subjectCap} turns slowly on the spot so the whole ${product} ${c.subject} is wearing is seen from the front and the side, then stops facing the lens. The camera then pushes in to a close-up of its fabric and details for a moment.`
+    const text = name === 'payoff' || name === 'detail' ? undefined
+      : wornReveal ? `SHOT TRY-ON / USE: ${c.subjectCap} turns slowly on the spot so the whole ${product} ${c.subject} is wearing is seen from the front and the side, then stops facing the lens. Then SHOT PRODUCT DETAIL: the camera pushes in to an extreme close-up insert of its fabric and details for a moment.`
       : name === 'reveal' && physical ? `${beat.text} The camera then pushes in to a close-up of its details (material, texture, finish) for a moment.` : beatAction(kind, name, c, product);
     // A line for this kind never takes longer to say than the beat has room for, so every plan still fits.
     return { ...beat, ...(text ? { text } : {}), ...(line && fitsBeat(line, beat) ? { line } : {}), ...(fact ? { fact: true } : {}) };
@@ -534,7 +542,7 @@ export function buildScenes(brief, options = {}) {
   const directed = beats.map(beat => {
     // The hook line is tuned to the product name and the call to action to the link: both stay as written. A beat
     // that says one of the product's own facts keeps it: that is the value the video must get across.
-    if (beat.sayFirst || beat.isCta || beat.fact) return beat;
+    if (beat.sayFirst || beat.isCta || beat.fact || beat.visualOnly) return beat;
     const line = aiLine();
     // Only a line that fits in the beat's own speech window is used, so the tested timeline never breaks; a line
     // with a word that does not fit the product (a drink called "bagus") is not used either.
@@ -545,13 +553,13 @@ export function buildScenes(brief, options = {}) {
   // off) and, from 15 s, asks for a comment. Each is dropped again when the plan has no room for it.
   const greeting = greetingFor({ greeting: brief.greeting, kind, name: brief.product?.name ?? product, knowledge: brief.product?.knowledge, audience: brief.audience }, seed);
   const ctaOptions = tight
-    ? [greeting ? shortCtaWithGreeting(brief.cta, greeting, seed) : undefined, cta]
+    ? [{ 'Keranjang kuning': 'Cek keranjang kuning!', WhatsApp: 'Chat WhatsApp ya!', Website: 'Cek website ya!', 'Lokasi outlet': 'Mampir outlet ya!', Reservasi: 'Reservasi link bawah!' }[brief.cta] ?? 'Cek link bawah!', shortCtaLine(brief.cta, seed), cta]
     : [greeting && ask ? `${withGreeting(cta, greeting)} ${ask}` : undefined, greeting && ask ? `${shortCtaWithGreeting(brief.cta, greeting, seed)} ${ask}` : undefined,
       ask ? `${cta} ${ask}` : undefined, greeting ? withGreeting(cta, greeting) : undefined, cta];
   // An 8 s video says each line in at most four words, so all three are said in full: a longer line is swapped
   // for a short one that says the same thing.
-  const fit = list => tight ? list.map(beat => wordCount(beat.line) <= TIGHT_WORDS ? beat
-    : { ...beat, line: shortLine(beat, product, brief.cta, seed, facts.find(line => wordCount(line) <= TIGHT_WORDS)) }) : list;
+  const fit = list => tight ? list.map(beat => beat.visualOnly || wordCount(beat.line) <= 3 ? beat
+    : { ...beat, line: shortLine(beat, product, brief.cta, seed, facts.find(line => wordCount(line) <= 3)) }) : list;
   // Where the clips are cut follows from the script: every beat gets the time its line needs.
   let clips = null;
   for (const option of ctaOptions.filter(Boolean)) {
@@ -571,7 +579,7 @@ export function buildScenes(brief, options = {}) {
       technique: techniquesByClip[clipIndex % techniquesByClip.length],
       on_screen_text: false,
       prompt: [
-        `Scene ${clipIndex + 1} of ${clips.length}. One continuous shot.`,
+        `Scene ${clipIndex + 1} of ${clips.length}. Fast-cut vertical product film, never one long static talking shot; every timeline beat is a visibly different framing/angle with a clean cut or decisive camera move, while action and speech stay continuous.`,
         'SECOND-BY-SECOND TIMELINE, in exactly this order:', timeline(clip.durations, clipBeats, c),
         who(member, shownLook, worn, product, productPhoto ? '' : productLook || aiProduct || clean(brief.product?.knowledge).slice(0, 240), characterImage),
         referenceLines(references, { characterPhoto, productPhoto, backgroundPhoto, product, worn, characterImage }),
@@ -605,7 +613,7 @@ export function buildScenes(brief, options = {}) {
     }
     offset += clip.seconds;
   }
-  return { scenes, speech, storyboard, duration, plan: plan.name, character: member.name, voice: member.label, hookLine: h.line, clips: scenes.length,
+  return { scenes, speech, storyboard, duration, plan: plan.name, character: member.name, voice: member.label, hookLine: storyboard[0]?.line || h.line, clips: scenes.length,
     estimatedCredits: scenes.reduce((sum, scene) => sum + flowCredits(scene.duration, resolution), 0) };
 }
 
