@@ -11,7 +11,7 @@ import { Modal } from './ui';
 import { Storyboard } from './storyboard';
 
 export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued'; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; suggest?: string[];
-  render?: { renderedAt?: number | null; machine?: string | null; release?: number | null; hash?: string | null; briefVersion?: string | null } };
+  render?: { renderedAt?: number | null; machine?: string | null; release?: number | null; hash?: string | null; briefVersion?: string | null }; proof?: { aiLabelAt?: number | null; contentCheckAt?: number | null; handedAt?: number | null } };
 export type FlowStatus = {
   code?: string; online?: boolean;
   production?: { requiresPcOn: boolean; message: string };
@@ -154,7 +154,7 @@ export function profileFlowReady(profile: NonNullable<FlowStatus['profiles']>[nu
   const active = profile.accounts?.find(item => item.account === profile.account);
   const credits = active ? active.credits : profile.credits;
   const readAt = active?.creditsReadAt ? Date.parse(active.creditsReadAt) : NaN;
-  return typeof credits === 'number' && Number.isFinite(readAt) && Math.abs(now - readAt) <= 20 * 60_000 &&
+  return typeof credits === 'number' && credits > 0 && Number.isFinite(readAt) && Math.abs(now - readAt) <= 20 * 60_000 &&
     (!active?.scanState || active.scanState === 'ready');
 }
 
@@ -162,14 +162,45 @@ export function pcStateOf(status: FlowStatus | undefined): PcState {
   if (!status) return 'wait';
   if (status.code === 'flow_host_unavailable') return 'off';
   const worker = status.worker;
+  // An urgent production blocker (Flow VPS broken, render/post stopped)
+  // must never sit under a green "Connector siap" chip, even while another
+  // machine is busy or one profile happens to be ready (audit 2026-12-18).
+  if ((status.health ?? []).some(item => item.level === 'urgent' && !item.report)) return 'warn';
+  if ((status.queue ?? []).some(item => item.state === 'post_failed' || (item.state === 'failed' && item.retry))) return 'warn';
   if (worker?.busy) return 'busy';
-  if (status.resources?.held || status.machines?.some(item => item.resources?.held)) return 'warn';
+  if (status.resources?.held || status.machines?.some(item => item.fresh && item.resources?.held)) return 'warn';
   if (worker && (!worker.running || !worker.configured || !worker.renderer)) return 'warn';
-  if (status.profiles && !status.profiles.some(item => profileFlowReady(item))) return 'warn';
+  if (status.profiles && !status.profiles.some(item => item.fresh !== false && profileFlowReady(item))) return 'warn';
   // Videos waiting on storyboard/QC/credits/priority: the machine may be
   // healthy, but "PC siap" would lie — it cannot take the next job yet.
-  if ((status.queue ?? []).some(item => queueWaitReason(item))) return 'queue';
+  if ((status.queue ?? []).some(item => queueWaitReason(item) || (item.state === 'ready' && ['schedule_retry', 'schedule_unavailable'].includes(item.reason ?? '')))) return 'queue';
   return 'ok';
+}
+export type Capability = { key: string; label: string; tone: 'ok' | 'warn' | 'bad'; text: string };
+/** Readiness per capability, never one green for everything: connector
+ * alive != Flow ready != credit read != TikTok scheduled (audit 2026-12-18). */
+export function capabilitySummary(status: FlowStatus | undefined): Capability[] {
+  if (!status) return [{ key: 'connector', label: 'Connector', tone: 'warn', text: 'memeriksa…' }];
+  const fresh = freshMachinesOf(status);
+  const readyProfiles = (status.profiles ?? []).filter(item => item.fresh !== false && profileFlowReady(item));
+  const accounts = (status.profiles ?? []).filter(item => item.fresh !== false).flatMap(item => item.accounts ?? []);
+  const withCredit = accounts.filter(item => typeof item.credits === 'number' && item.credits > 0).length;
+  const unread = accounts.filter(item => typeof item.credits !== 'number').length;
+  const queue = status.queue ?? [];
+  const scheduledNative = queue.filter(item => item.reason === 'tiktok_scheduled').length;
+  const scheduleProblem = queue.filter(item => item.state === 'ready' && ['schedule_retry', 'schedule_unavailable'].includes(item.reason ?? '')).length;
+  const urgent = (status.health ?? []).filter(item => item.level === 'urgent' && !item.report).length;
+  return [
+    { key: 'connector', label: 'Connector', tone: status.code === 'flow_host_unavailable' || !fresh.length ? 'bad' : 'ok',
+      text: fresh.length ? `${fresh.length} mesin melapor segar` : 'tidak ada mesin melapor segar' },
+    { key: 'flow', label: 'Google Flow', tone: readyProfiles.length ? 'ok' : 'bad',
+      text: readyProfiles.length ? 'siap merender' : 'belum siap (proyek/saldo akun aktif belum terbaca)' },
+    { key: 'credit', label: 'Kredit Flow', tone: withCredit && !unread ? 'ok' : withCredit ? 'warn' : 'bad',
+      text: accounts.length ? `${withCredit} akun punya kredit${unread ? ` · ${unread} belum terbaca` : ''}` : 'belum ada akun terbaca' },
+    { key: 'schedule', label: 'Jadwal TikTok', tone: scheduleProblem ? 'warn' : 'ok',
+      text: scheduleProblem ? `${scheduleProblem} video belum terjadwal di TikTok, dicoba lagi otomatis` : scheduledNative ? `${scheduledNative} video terjadwal di TikTok` : 'belum ada yang perlu dijadwalkan' },
+    ...(urgent ? [{ key: 'health', label: 'Produksi', tone: 'bad' as const, text: `${urgent} hal perlu tindakan (lihat peringatan di atas)` }] : []),
+  ];
 }
 /** Machines whose screen may be linked: screen present AND report fresh.
  * Unknown freshness (fresh undefined, e.g. an older status payload) is not
@@ -214,16 +245,33 @@ export function warnReasonText(status: FlowStatus | undefined): string {
 export function screenLinkMachines(status: FlowStatus | undefined) {
   return (status?.machines ?? []).filter(item => item.screen === true && item.fresh === true);
 }
+export function machineAgeText(reportedAt?: number, now = Date.now()) {
+  if (typeof reportedAt !== 'number' || !Number.isFinite(reportedAt)) return '';
+  const minutes = Math.max(0, Math.round((now - reportedAt) / 60_000));
+  if (minutes < 2) return 'baru saja';
+  if (minutes < 90) return `${minutes} menit lalu`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return `${hours} jam lalu`;
+  return `${Math.round(hours / 24)} hari lalu`;
+}
+/** A machine silent for over a week is retired/renamed, not "stale": it is
+ * labelled as an old machine and kept out of readiness counts. */
+export function machineRetired(item: { fresh?: boolean; reportedAt?: number }, now = Date.now()) {
+  return item.fresh === false && typeof item.reportedAt === 'number' && now - item.reportedAt > 7 * 86_400_000;
+}
 export function machineFreshnessText(item: { fresh?: boolean; reportedAt?: number }, now = Date.now()) {
   if (item.fresh === true) return 'laporan segar';
-  const age = typeof item.reportedAt === 'number' && Number.isFinite(item.reportedAt)
-    ? Math.max(0, Math.round((now - item.reportedAt) / 1000)) : null;
-  if (item.fresh === false) return age === null ? 'laporan basi' : `laporan basi (${age} detik lalu)`;
+  const age = machineAgeText(item.reportedAt, now);
+  if (machineRetired(item, now)) return `mesin lama, terakhir melapor ${age} (mungkin sudah tidak dipakai)`;
+  if (item.fresh === false) return age ? `laporan basi (${age})` : 'laporan basi';
   return 'kesegaran laporan tidak diketahui';
 }
-export function machineVersionText(item: { version?: string; release?: number; briefVersion?: string }) {
+export function machineVersionText(item: { version?: string; release?: number; briefVersion?: string; machine?: string }) {
   const state = briefStateOf({ briefVersion: item.briefVersion, release: item.release });
-  return `connector rilis ${item.release ?? 'tidak tercatat'}${item.version ? ` · hash ${item.version}` : ''} · ${briefStateText(state)}`;
+  const hint = state === 'outdated'
+    ? (/^(VM-|vps)/i.test(item.machine ?? '') ? ' · diperbarui otomatis' : ' · PC Windows: unduh pemasang connector untuk memperbarui')
+    : '';
+  return `versi ${item.release ?? 'tidak tercatat'} · ${briefStateText(state)}${hint}`;
 }
 export function renderProvenanceText(item: QueueItem) {
   const render = item.render;
@@ -270,6 +318,15 @@ const waitingFor: Record<string, string> = { no_profile: 'Menunggu kredit Flow',
   flow_ui_changed: 'Tertunda: tampilan Google Flow berubah (kredit tidak terpakai, dicoba lagi otomatis tiap beberapa menit)',
   flow_usage_limit: 'Tertunda: akun Flow mencapai batas pemakaian Google (kredit tidak terpakai, dicoba di akun lain otomatis)' };
 const wibTime = (iso: string) => new Date(iso).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) + ' WIB';
+/** Posting proof recorded at upload: AI label + content checks were read
+ * back ON in TikTok Studio, and when TikTok took the schedule. */
+export function proofText(item: QueueItem | undefined): string {
+  const proof = item?.proof;
+  if (!proof) return '';
+  const parts = [proof.aiLabelAt ? 'label AI aktif' : '', proof.contentCheckAt ? 'pengecekan konten aktif' : '',
+    proof.handedAt ? 'diserahkan ke jadwal TikTok ' + wibTime(new Date(proof.handedAt).toISOString()) : ''].filter(Boolean);
+  return parts.length ? ' · ' + parts.join(' · ') : '';
+}
 export function queueLabel(item: QueueItem | undefined, pc: PcState, refill = '') {
   if (!item) return undefined;
   if (item.state === 'failed' && !item.retry && waitingFor[failCode(item.reason)]) {
@@ -278,11 +335,11 @@ export function queueLabel(item: QueueItem | undefined, pc: PcState, refill = ''
   }
   // Handed to TikTok's own scheduler (lib/tiktok-direct-queue): it is in TikTok Studio, not in Asiko any more.
   if (item.state === 'posted' && item.reason === 'tiktok_scheduled') return { tone: 'ok', text: 'Dijadwalkan lewat TikTok · jamnya sudah lewat, cek di akun TikTok' };
-  if (item.state === 'ready' && item.reason === 'tiktok_scheduled') return { tone: 'ok', text: 'Terjadwal di TikTok ' + wibTime(item.scheduledAt) + ' · lihat di TikTok Studio › Postingan › Terjadwal' };
+  if (item.state === 'ready' && item.reason === 'tiktok_scheduled') return { tone: 'ok', text: 'Terjadwal di TikTok ' + wibTime(item.scheduledAt) + proofText(item) + ' · lihat di TikTok Studio › Postingan › Terjadwal' };
   if (item.state === 'ready' && item.reason === 'schedule_retry') return { tone: 'busy', text: 'Video siap · penjadwalan TikTok dicoba lagi otomatis' + (item.detail ? ' (' + item.detail + ')' : '') + ' · tayang tetap ' + wibTime(item.scheduledAt) };
   if (item.state === 'ready' && item.reason === 'schedule_unavailable') return { tone: 'warn', text: 'Video siap · penjadwalan TikTok belum berhasil sesudah dicoba otomatis' + (item.detail ? ' (' + item.detail + ')' : '') + '; tetap diposting tepat pada jamnya' };
   if (item.state === 'ready' && item.reason === 'qc_regenerated') return { tone: 'busy', text: 'QC sistem membuat ulang video · posting otomatis dilanjutkan' };
-  if (item.state === 'posted') return { tone: 'ok', text: 'Sudah diposting' };
+  if (item.state === 'posted') return { tone: 'ok', text: 'Sudah diposting' + proofText(item) };
   if (item.state === 'posting') return { tone: 'busy', text: 'Sedang diposting' };
   if (item.state === 'post_failed' && item.reason === 'qc_failed') return { tone: 'warn', text: 'Ditahan cek visual' + (item.detail ? ': ' + item.detail : '') + ' · tonton lalu setujui' };
   if (item.state === 'post_failed') return { tone: 'bad', text: 'Posting berhenti: ' + postName(item.reason) + (item.detail ? ' · ' + item.detail : '') };
@@ -419,6 +476,7 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
       <button type="button" className="account-close" aria-label="Tutup" onClick={() => setOpen(false)}><X size={18}/></button>
       <p className="pc-pop-title" data-state={state}><StatusIcon kind={statusIconOf(status)}/>{heading}</p>
       <p className="compact-help">{text}</p>
+      <div className="pc-pop-list pc-capabilities">{capabilitySummary(status).map(item => <p key={item.key}><span>{item.label}</span><small data-tone={item.tone === 'ok' ? 'ok' : 'bad'}>{item.text}</small></p>)}</div>
       {/* While everything is ready a past problem is not shown here: a failed video carries its own reason and button below. */}
       {worker?.lastError && state === 'warn' && <p className="compact-help pc-pop-error">Kendala terakhir: {worker.lastError.startsWith('posting: ') ? 'posting TikTok: ' + postName(worker.lastError.slice(9)) : failName(worker.lastError)}</p>}
 
@@ -438,9 +496,15 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
       </>}
 
       <ProductionCheck status={status}/>
-      {(status?.machines?.length ?? 0) > 0 && <div className="pc-pop-list"><b>Mesin connector</b>{status?.connectorBundle && <p><span>Bundle server</span><small>rilis {status.connectorBundle.release ?? 'tidak tercatat'}{status.connectorBundle.hash ? ` · hash ${status.connectorBundle.hash}` : ''} · brief {status.connectorBundle.briefVersion}</small></p>}
-        {status!.machines!.map(item => <p key={item.machine}><span>{item.machine} {item.screen && item.fresh && <RescanButton machine={item.machine} busy={item.busy} progress={item.scanProgress}/>}</span><small data-tone={item.renderer && item.flowReady ? (item.busy ? 'busy' : 'ok') : 'bad'}>{item.resources?.held ? 'pekerjaan baru ditahan: ' + (item.resources.reason ?? 'sumber daya mesin menipis') : item.busy ? 'sedang bekerja (render/storyboard/posting)' : item.renderer && item.flowReady ? 'siap merender (saldo akun aktif terbaca)' : item.renderer && item.profiles ? 'belum siap: saldo akun aktif belum terbaca / Flow belum siap' : 'belum bisa merender'} · {item.profiles} jendela Flow · {machineFreshnessText(item)} · {machineVersionText(item)}</small></p>)}
+      {(status?.machines?.length ?? 0) > 0 && <div className="pc-pop-list"><b>Mesin connector</b>
+        {status!.machines!.filter(item => !machineRetired(item)).map(item => <p key={item.machine}><span>{item.machine} {item.screen && item.fresh && <RescanButton machine={item.machine} busy={item.busy} progress={item.scanProgress}/>}</span><small data-tone={item.renderer && item.flowReady ? (item.busy ? 'busy' : 'ok') : 'bad'}>{item.resources?.held ? 'pekerjaan baru ditahan: ' + (item.resources.reason ?? 'sumber daya mesin menipis') : item.busy ? 'sedang bekerja (render/storyboard/posting)' : item.renderer && item.flowReady ? 'siap merender (saldo akun aktif terbaca)' : item.renderer && item.profiles ? 'belum siap: saldo akun aktif belum terbaca / Flow belum siap' : 'belum bisa merender'} · {item.profiles} jendela Flow · {machineFreshnessText(item)} · {machineVersionText(item)}</small></p>)}
       </div>}
+      {(status?.machines ?? []).some(item => machineRetired(item)) && <details className="pc-more"><summary>Mesin lama ({(status?.machines ?? []).filter(item => machineRetired(item)).length})</summary>
+        {(status?.machines ?? []).filter(item => machineRetired(item)).map(item => <p key={item.machine} className="compact-help">{item.machine} · {machineFreshnessText(item)}</p>)}
+      </details>}
+      {status?.connectorBundle && <details className="pc-more"><summary>Detail teknis versi</summary>
+        <p className="compact-help">Server: versi {status.connectorBundle.release ?? 'tidak tercatat'} · {status.connectorBundle.briefVersion}{status.connectorBundle.hash ? ` · ${status.connectorBundle.hash}` : ''}. Mesin yang versinya tertinggal diperbarui otomatis (VPS) atau lewat pemasang ulang (PC Windows).</p>
+      </details>}
       {/* The connector's Chrome window, live: a render's progress, and signing in to another Flow account there. */}
       {screenLinkMachines(status).length > 0 && <div className="pc-pop-screens">
         {screenLinkMachines(status).map(item => <Link key={item.machine} href={'/dashboard/layar?machine=' + encodeURIComponent(item.machine)} className="btn btn-outline btn-small" onClick={() => setOpen(false)}>

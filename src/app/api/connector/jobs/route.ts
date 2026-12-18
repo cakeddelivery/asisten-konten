@@ -139,7 +139,7 @@ const actionSchema = z.discriminatedUnion('action', [
     step: z.string().regex(/^[a-z0-9_]{1,40}$/).optional(),
     detail: z.string().regex(/^tahap [a-z0-9_]{1,40}(: caption terbaca \d+ dari \d+ (?:huruf|karakter))?$/).max(120).optional(),
     // true: the video was scheduled in TikTok Studio for the time it was given (scheduleAt), not posted now.
-    scheduled: z.boolean().optional() }),
+    scheduled: z.boolean().optional(), aiLabel: z.boolean().optional(), contentCheck: z.boolean().optional() }),
   // Lease extension while a post/character job is still being worked on:
   // only the claim owner inside its lease may extend (lib checks atomically).
   z.strictObject({ action: z.literal('heartbeat_post'), id: z.uuid(),
@@ -447,7 +447,7 @@ export async function POST(request: Request) {
       return Response.json({ ...post, username: post.account.slice('browser:'.length), privacy: plan.privacy, product: plan.product, title: plan.title, cover, ...(excluded ? { excludedAccounts: excluded } : {}) }, { headers: privateHeaders });
     }
     if (a.action === 'finish_post') {
-      const ok = finishBrowserPost(a.id, a.ok ? { ok: true, url: sanitizeTikTokPublishUrl(a.url), scheduled: a.scheduled === true }
+      const ok = finishBrowserPost(a.id, a.ok ? { ok: true, url: sanitizeTikTokPublishUrl(a.url), scheduled: a.scheduled === true, aiLabel: a.aiLabel === true, contentCheck: a.contentCheck === true }
         : { ok: false, code: a.code ?? 'browser_post_failed', retry: a.retry, step: a.step, detail: a.detail },
         Date.now(), a.leaseToken ?? null);
       return Response.json({ ok }, { status: ok ? 200 : 409, headers: privateHeaders });

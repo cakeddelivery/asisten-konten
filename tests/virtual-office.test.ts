@@ -19,7 +19,8 @@ test('six divisions in production order, everyone idle while loading', () => {
 
 test('queue states put the right division to work', () => {
   const status: OfficeStatus = { queue: [item('a', 'queued'), item('b', 'rendering'), item('c', 'ready'), item('d', 'posting')] };
-  for (const id of ['bima', 'dewi', 'joko', 'laras']) assert.equal(of(status, id).state, 'working', id);
+  for (const id of ['bima', 'dewi', 'laras']) assert.equal(of(status, id).state, 'working', id);
+  assert.equal(of(status, 'joko').state, 'idle', 'ready video is not QC work');
   assert.match(of(status, 'dewi').bubble, /Video b/);
   assert.equal(of(status, 'raka').state, 'idle');
 });
@@ -49,7 +50,7 @@ test('offline PC sends Dewi away, Laras shows the next post time', () => {
   assert.equal(of(status, 'dewi').state, 'away');
   const laras = of(status, 'laras');
   assert.equal(laras.state, 'idle');
-  assert.match(laras.bubble, /^Tayang berikutnya 11[.:]30$/);
+  assert.equal(laras.bubble, 'Belum ada jadwal', 'not_queued video is never claimed scheduled');
 });
 
 test('recent Autopilot writing puts Raka and Sari to work', () => {

@@ -1366,7 +1366,7 @@ export function flowReadyOf(report: Report, now = Date.now()): boolean {
     const active = accounts.find(a => a.account === profile.account);
     const credits = active ? active.credits : profile.credits;
     const readAt = active && typeof active.creditsReadAt === 'string' ? Date.parse(active.creditsReadAt) : NaN;
-    return typeof credits === 'number' && Number.isFinite(credits) &&
+    return typeof credits === 'number' && Number.isFinite(credits) && credits > 0 &&
       Number.isFinite(readAt) && Math.abs(now - readAt) <= 20 * 60_000 &&
       (!active || active.scanState === undefined || active.scanState === 'ready');
   });

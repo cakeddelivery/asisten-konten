@@ -906,20 +906,27 @@ export async function runPost(page, { videoPath, caption, coverPath, onCover = (
     await page.sleep(1500);
     // "Post now" (a content check still running) would publish at once: never pressed for a scheduled post.
     if (!scheduleAt) await clickIfVisible(page, SELECTORS.postNow, 5000);
+    let sawScheduled = false;
     for (let i = 0; i < 60; i++) {
-      if (scheduleAt && await page.find(SELECTORS.scheduled).catch(() => null)) break;
-      if (await page.find(SELECTORS.posted).catch(() => null)) break;
+      if (scheduleAt && await page.find(SELECTORS.scheduled).catch(() => null)) { sawScheduled = true; break; }
+      // A "posted" banner or the content list alone does NOT prove the post
+      // was scheduled (it may have published now): for a scheduled post only
+      // TikTok's scheduled confirmation counts, otherwise the outcome is
+      // uncertain and the video is kept for review (audit 2026-12-18).
+      if (!scheduleAt && await page.find(SELECTORS.posted).catch(() => null)) break;
       const url = await page.url().catch(() => "");
-      if (/tiktokstudio\/content/.test(url)) break;
+      if (!scheduleAt && /tiktokstudio\/content/.test(url)) break;
       if (await page.evaluate(CHECK_RATE_LIMIT).catch(() => false)) throw new PostError("rate_limited", { step: "confirm" });
       if (await page.evaluate(CHECK_CAPTCHA).catch(() => false)) throw new PostError("captcha_after_post", { step: "confirm" });
       if (i === 59) throw new PostError("publication_uncertain", { step: "confirm" });
       await page.sleep(1000);
     }
-    if (scheduleAt) return { scheduled: true };
+    // Proof for the dashboard: both switches were read back ON right before Post/Schedule.
+    if (scheduleAt && !sawScheduled) throw new PostError("publication_uncertain", { step: "schedule_confirm" });
+    if (scheduleAt) return { scheduled: true, aiLabel: true, contentCheck: true };
     await page.sleep(3000);
     const url = await page.evaluate(`(() => { const a = document.querySelector('a[href*="/video/"]'); return a ? a.href : null; })()`).catch(() => null);
-    return { url: typeof url === "string" && /^https:\/\/www\.tiktok\.com\/@[\w.]+\/video\/\d+/.test(url) ? url : undefined };
+    return { aiLabel: true, contentCheck: true, url: typeof url === "string" && /^https:\/\/www\.tiktok\.com\/@[\w.]+\/video\/\d+/.test(url) ? url : undefined };
   } catch (error) {
     if (error instanceof PostError) throw error;
     throw new PostError("publication_uncertain", { step: "confirm" });

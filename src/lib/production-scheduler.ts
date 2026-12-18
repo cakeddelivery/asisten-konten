@@ -13,7 +13,7 @@ import { activeProfileId, profilesOf } from './profiles';
 import { activeTikTokSlotAccount, resolveTikTokDeliverTarget } from './account-slots';
 import { shopIdFrom } from './catalog';
 import { productShopId } from './shop-link';
-import { storyboardGateForDraft } from './storyboard-store';
+import { storyboardGateForDraft, storyboardRemakePending } from './storyboard-store';
 
 type Profile = z.infer<typeof productionProfile>;
 
@@ -188,14 +188,17 @@ export function heldDraftIds() {
   } catch { return new Set<string>(); } finally { db.close(); }
 }
 function postStates(draftIds: string[]) {
-  const states = new Map<string, { state: string; error: string | null; detail: string | null; due: number }>();
+  const states = new Map<string, { state: string; error: string | null; detail: string | null; due: number; aiLabelAt?: number | null; contentCheckAt?: number | null; handedAt?: number | null }>();
   const path = process.env.ASKO_DB_PATH;
   if (!draftIds.length || !path || !isAbsolute(path)) return states;
   const db = new DatabaseSync(path);
   try {
-    const rows = db.prepare(`SELECT j.draft_id, j.state, j.due, e.code, e.log_id FROM direct_job j LEFT JOIN direct_job_error e ON e.id=j.id
-      WHERE j.draft_id IN (${draftIds.map(() => '?').join(',')}) ORDER BY j.due`).all(...draftIds) as { draft_id: string; state: string; due: number; code: string | null; log_id: string | null }[];
-    for (const row of rows) states.set(row.draft_id, { state: row.state, error: row.code, detail: row.code === 'qc_failed' || row.code === 'caption_not_set' ? row.log_id : null, due: Number(row.due) });
+    const cols = new Set((db.prepare('PRAGMA table_info(direct_job)').all() as { name: string }[]).map(item => item.name));
+    const proof = cols.has('ai_label_at') ? ', j.ai_label_at, j.content_check_at, j.handed_at' : ', NULL AS ai_label_at, NULL AS content_check_at, NULL AS handed_at';
+    const rows = db.prepare(`SELECT j.draft_id, j.state, j.due, e.code, e.log_id${proof} FROM direct_job j LEFT JOIN direct_job_error e ON e.id=j.id
+      WHERE j.draft_id IN (${draftIds.map(() => '?').join(',')}) ORDER BY j.due`).all(...draftIds) as { draft_id: string; state: string; due: number; code: string | null; log_id: string | null; ai_label_at: number | null; content_check_at: number | null; handed_at: number | null }[];
+    for (const row of rows) states.set(row.draft_id, { state: row.state, error: row.code, detail: row.code === 'qc_failed' || row.code === 'caption_not_set' ? row.log_id : null, due: Number(row.due),
+      aiLabelAt: row.ai_label_at ?? null, contentCheckAt: row.content_check_at ?? null, handedAt: row.handed_at ?? null });
   } catch { /* no video posted yet */ } finally { db.close(); }
   return states;
 }
@@ -204,7 +207,7 @@ function postStates(draftIds: string[]) {
 // `suggest`: for a finished video that missed its time, the next free posting times of its profile (Asiko's advice
 // for "Jadwalkan ulang").
 export type RenderProvenanceView = { renderedAt?: number | null; machine?: string | null; release?: number | null; hash?: string | null; briefVersion?: string | null };
-export type QueueItem = { draftId: string; scheduledAt: string; state: QueueState; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; accountRef?: string; suggest?: string[]; render?: RenderProvenanceView };
+export type QueueItem = { draftId: string; scheduledAt: string; state: QueueState; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; accountRef?: string; suggest?: string[]; render?: RenderProvenanceView; proof?: { aiLabelAt?: number | null; contentCheckAt?: number | null; handedAt?: number | null } };
 // The next `count` free posting times of a profile after `now` (times already taken by other videos are skipped).
 export function suggestSlots(now: number, times: string[], taken: string[], count = 3) {
   const out: string[] = [];
@@ -256,6 +259,14 @@ export function productionQueue(now = Date.now(), profile?: string): QueueItem[]
           release: renderJob.renderRelease ?? null, hash: renderJob.renderHash ?? null, briefVersion: renderJob.renderBrief ?? null } } : {}),
         profileName: business?.name, account: accountId && isBrowserAccount(accountId) ? '@' + browserUsername(accountId) : undefined, accountRef: accountId };
       const post = posts.get(draft.id);
+      if (post && (post.aiLabelAt || post.contentCheckAt || post.handedAt)) (base as QueueItem).proof = { aiLabelAt: post.aiLabelAt ?? null, contentCheckAt: post.contentCheckAt ?? null, handedAt: post.handedAt ?? null };
+      // A storyboard being remade after the render finished (QC regenerate)
+      // means the video is NOT ready, however the old job/post rows look
+      // (audit 2026-12-18: Tas Tote "Video siap" vs scenes not drawn).
+      if (live?.state === 'done' && storyboardRemakePending(draft.id, live.finishedAt ?? 0)) {
+        const gate = storyboardGateForDraft(draft.id);
+        return { ...base, state: 'queued', reason: !gate.ok ? gate.code : 'storyboard_qc', ...(!gate.ok ? { detail: gate.detail } : {}) } as QueueItem;
+      }
       if (live?.state === 'done' && post) {
         if (post.state === 'PUBLISH_COMPLETE') return { ...base, state: 'posted', reason: null } as QueueItem;
         // Handed to TikTok's own scheduler: TikTok publishes it at that time (shown as posted once the time has passed).

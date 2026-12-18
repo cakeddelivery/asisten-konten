@@ -29,7 +29,7 @@ import { TrendWords } from './trend-words';
 import { captionInBrowser, geminiErrorMessage } from '@/lib/gemini-browser';
 import { AccountMenu } from './account-menu';
 import { TikTokShopSettings } from './tiktok-shop-settings';
-import { ConnectorStart, FixButton, PcStatus, RescheduleButton, RetryButton, StatusIcon, fixable, flowAccountsOf, nextRefill, pcStateOf, queueIconOf, queueLabel, renderProvenanceText, type FlowStatus } from './pc-status';
+import { ConnectorStart, FixButton, PcStatus, RescheduleButton, RetryButton, StatusIcon, capabilitySummary, fixable, flowAccountsOf, nextRefill, pcStateOf, proofText, queueIconOf, queueLabel, renderProvenanceText, type FlowStatus, type QueueItem } from './pc-status';
 import { SubmitFeedback, busyFeedback, errorFeedback, focusField, okFeedback, type SubmitFeedbackState } from './submit-feedback';
 import { BackgroundLibrary } from './background-library';
 import { moveBrowserPhotos } from '@/lib/media-client';
@@ -634,7 +634,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
             <div className="welcome-art" style={{['--logo-leg' as string]:'#fff'}}><Monogram size={150}/></div>
           </section>
           <div className="work-stats">
-            {([['Konten dibuat',String(demo.drafts.length),Clapperboard],['Terjadwal',String(scheduled.length),CalendarDays],['Produk',hasProducts?String((demo.products??[]).length):'Belum ada',Package]] as const).map(([label,value,Icon])=><article className="stat" key={label}><span className="stat-icon"><Icon size={20}/></span><div><strong><CountUp value={value}/></strong><span>{label}</span></div></article>)}
+            {([['Konten dibuat',String(demo.drafts.length),Clapperboard],['Terjadwal',String(upcoming.length),CalendarDays],['Produk',hasProducts?String((demo.products??[]).length):'Belum ada',Package]] as const).map(([label,value,Icon])=><article className="stat" key={label}><span className="stat-icon"><Icon size={20}/></span><div><strong><CountUp value={value}/></strong><span>{label}</span></div></article>)}
           </div>
           <BeginnerWizard profileName={demo.profile.name} persona={demo.profile.persona} products={products} scheduled={scheduled.length} autopilot={(demo.productionProfiles??[]).some(item=>item.autopilot)}/>
           {ops&&(()=>{const broken=(flowStatus?.queue??[]).filter(fixable);return broken.length?<section className="work-card compact-status" role="status"><span className="pill pill-warn">{broken.length} video belum diproduksi</span><p className="compact-help">{queueLabel(broken[0],pcState)?.text}. Asiko bisa memindahkannya ke akun TikTok profil ini dan langsung memasukkannya ke antrean render.</p><FixButton ids={broken.map(item=>item.draftId)}/></section>:null;})()}
@@ -651,8 +651,9 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           </article>)}</div>
           <div className="section-h"><h2>Status akun</h2><Link href="/dashboard/settings" className="text-link">Kelola akun</Link></div>
           <section className="work-card"><div className="btn-row">
-            <span className={'pill '+(hasTikTok?'pill-ok':'pill-warn')}>TikTok {ops&&tiktokAccount?.username?'@'+tiktokAccount.username:tiktokLabels[tiktok]}</span>
-            <span className={'pill '+(!ops?'':pcOffline?'pill-bad':'pill-ok')}>Google Flow {!ops?'diatur admin':pcOffline?'offline':'siap'}</span>
+            <span className={'pill '+(tiktok==='connected'?'pill-ok':'pill-warn')}>TikTok {ops&&tiktokAccount?.username?'@'+tiktokAccount.username+' · '+tiktokLabels[tiktok]:tiktokLabels[tiktok]}</span>
+            {ops?capabilitySummary(flowStatus).map(item=><span key={item.key} className={'pill '+(item.tone==='ok'?'pill-ok':item.tone==='warn'?'pill-warn':'pill-bad')} title={item.text}>{item.label}: {item.text}</span>)
+              :<span className="pill">Google Flow diatur admin</span>}
             <span className="pill pill-plain">Paket {planName}</span>
           </div></section>
         </>}
@@ -677,7 +678,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
         </form>}
         {section==='content'&&<section className="work-card">
           <div className="section-title-row"><div className="seg" role="group" aria-label="Filter status">{([['all','Semua'],['ready','Siap ditinjau'],['scheduled','Terjadwal']] as const).map(([value,label])=><button type="button" key={value} aria-pressed={filter===value} onClick={()=>setFilter(value)}>{label}</button>)}</div></div>
-          <DraftGrid items={demo.drafts.filter(item=>filter==='all'||(filter==='ready'?!item.scheduledAt:!!item.scheduledAt))} open={openDraft} empty="Belum ada konten untuk status ini."/>
+          <DraftGrid items={demo.drafts.filter(item=>filter==='all'||(filter==='ready'?!item.scheduledAt:!!item.scheduledAt&&Date.parse(item.scheduledAt)>Date.now()-3_600_000))} queue={queueOf} open={openDraft} empty="Belum ada konten untuk status ini."/>
         </section>}
         {section==='schedule'&&<><Agenda items={upcoming} open={setCalendarDraft}/><ContentCalendar items={scheduled} month={calendarMonth} setMonth={setCalendarMonth} open={setCalendarDraft}/></>}
         {section==='affiliate'&&<section className="work-card"><h2>Program affiliate Asiko</h2><p>Ajak seller, affiliator, atau pemilik usaha lain memakai Asiko. Komisi satu tingkat dari pembayaran pertama referral yang memenuhi syarat.</p>
@@ -838,7 +839,9 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           {shown?.error&&<p className="compact-help">Video belum bisa diputar dari server. Coba lagi sebentar, atau tonton di CCTV Office.</p>}</div>;})()}<div className="draft-preview"><strong>Jadwal posting</strong><p>{calendarDraft.scheduledAt&&wib.format(new Date(calendarDraft.scheduledAt))} WIB</p><p className="caption-preview">{calendarDraft.caption}</p><p>Video dibuat dan diposting otomatis.</p>
           {ops&&(()=>{const queued=queueOf.get(calendarDraft.id);const label=queueLabel(queued,pcState,nextRefill(flowStatus));if(!queued||!label)return null;
             const render=queued.state==='failed',post=queued.state==='post_failed'&&queued.reason!=='qc_failed';
-            return <><p className="vcard-state" data-tone={label.tone}>{label.text}</p>{(render||post)&&<p><RetryButton id={calendarDraft.id} title={calendarDraft.brief.title} post={post} strong/></p>}</>;})()}
+            return <><p className="vcard-state" data-tone={label.tone}>{label.text}</p>
+              <p className="compact-help">{queued.proof?.aiLabelAt||queued.proof?.contentCheckAt ? 'Bukti posting TikTok:'+proofText(queued)+'.' : 'Label AI dan pengecekan konten wajib diaktifkan dan diverifikasi saat upload ke TikTok; buktinya tampil di sini sesudah video diserahkan.'}</p>
+              {(render||post)&&<p><RetryButton id={calendarDraft.id} title={calendarDraft.brief.title} post={post} strong/></p>}</>;})()}
         {(()=>{const queued=queueOf.get(calendarDraft.id);const locked=['rendering','ready','posting','posted','post_failed'].includes(queued?.state??'');return <form className="draft-quality" onSubmit={async event=>{event.preventDefault();const form=new FormData(event.currentTarget);const duration=String(form.get('duration'));const resolution=form.get('resolution')==='360p'?'360p':'720p';const next={...calendarDraft,brief:{...calendarDraft.brief,duration,resolution},qualityOverride:true} as Draft;setQualityFeedback(busyFeedback('Menyimpan kualitas…'));if(demo&&await save({...demo,drafts:demo.drafts.map(item=>item.id===next.id?next:item)})){setCalendarDraft(next);setNotice('Durasi dan resolusi diperbarui. Video dibuat dengan pengaturan ini.');setQualityFeedback(okFeedback('Kualitas tersimpan.'));setTimeout(()=>setCalendarDraft(undefined),900);}else setQualityFeedback(errorFeedback('Kualitas belum tersimpan. Coba lagi.'));}}>
           <strong>Kualitas video</strong>
           <div className="form-grid"><label>Durasi<select name="duration" defaultValue={calendarDraft.brief.duration} disabled={locked}>{flowClipDurations.map(seconds=><option key={seconds} value={seconds}>{durationLabel(seconds,(calendarDraft.brief.resolution??'720p') as '720p')}</option>)}</select></label>
@@ -887,13 +890,26 @@ function videoPrompt({ brief, product }: Draft) {
   }, null, 2);
 }
 
-function DraftGrid({items,open,empty}: {items:Draft[];open:(item:Draft)=>void;empty:string}) {
+// A past draft is never still "Terjadwal": its label follows the real queue
+// state (posted / failed / missed), and only a future native TikTok schedule
+// may say "Terjadwal di TikTok" (audit 2026-12-18).
+export function draftStatusLabel(item: { scheduledAt?: string }, queueItem?: QueueItem, now = Date.now()): { status: string; tone: 'accent' | 'warn' | 'ok' | 'bad' | 'plain' } {
+  if (!item.scheduledAt) return { status: 'Siap ditinjau', tone: 'warn' };
+  if (queueItem?.state === 'posted') return { status: 'Sudah tayang', tone: 'ok' };
+  if (queueItem?.state === 'ready' && queueItem.reason === 'tiktok_scheduled') return { status: 'Terjadwal di TikTok', tone: 'ok' };
+  if (queueItem?.state === 'post_failed' || queueItem?.state === 'failed') return { status: 'Perlu dicek', tone: 'bad' };
+  if (queueItem?.state === 'rendering') return { status: 'Sedang dirender', tone: 'accent' };
+  if (queueItem?.state === 'posting') return { status: 'Sedang diposting', tone: 'accent' };
+  if (Date.parse(item.scheduledAt) < now - 3_600_000) return { status: 'Jadwal lewat', tone: 'warn' };
+  return { status: 'Menunggu tayang', tone: 'accent' };
+}
+function DraftGrid({items,queue,open,empty}: {items:Draft[];queue?:Map<string,QueueItem>;open:(item:Draft)=>void;empty:string}) {
   if (!items.length) return <Empty icon={Clapperboard} title={empty} description="Konten yang Anda buat di ruang kerja akan muncul di sini." action={<Link href="/dashboard/brief" className="btn btn-primary"><Plus size={18}/> Buat briefing</Link>}/>;
-  return <div className="vgrid">{items.map(item=><button type="button" className="vcard" key={item.id} onClick={()=>open(item)}>
-    <VideoThumb draftId={item.id} title={item.brief.title} productId={item.product?.id} status={item.scheduledAt?'Terjadwal':'Siap ditinjau'} tone={item.scheduledAt?'accent':'warn'}/>
+  return <div className="vgrid">{items.map(item=>{const label=draftStatusLabel(item,queue?.get(item.id));return <button type="button" className="vcard" key={item.id} onClick={()=>open(item)}>
+    <VideoThumb draftId={item.id} title={item.brief.title} productId={item.product?.id} status={label.status} tone={label.tone}/>
     <span className="vcard-title">{item.brief.title}</span>
     <span className="vcard-meta">{item.scheduledAt?wib.format(new Date(item.scheduledAt))+' WIB':item.brief.duration+' detik · storyboard siap'}</span>
-  </button>)}</div>;
+  </button>;})}</div>;
 }
 function Agenda({items,open}:{items:Draft[];open:(draft:Draft)=>void}) {
   const day = new Intl.DateTimeFormat('id-ID',{weekday:'short',day:'numeric',month:'short',timeZone:'Asia/Jakarta'});

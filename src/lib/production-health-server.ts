@@ -9,7 +9,7 @@ import { browserAccount, browserAccountId } from './browser-tiktok';
 import { serverMaintenanceReport } from './server-maintenance';
 import type { MaintenanceReport } from './production-health';
 
-type Profile = { credits?: number | null; account?: string | null; accounts?: { credits?: number | null }[] };
+type Profile = { credits?: number | null; account?: string | null; fresh?: boolean; accounts?: { credits?: number | null; creditsReadAt?: string | null; scanState?: string | null }[] };
 type Signed = { kind?: unknown; account?: unknown; machine?: unknown; since?: unknown };
 type Status = { profiles?: Profile[]; worker?: { lastError?: string | null }; signedOut?: Signed[]; maintenance?: unknown };
 const SIGNED_OUT_FORGET_MS = 3 * 24 * 3600_000;
@@ -37,17 +37,27 @@ export function maintenanceOf(status: Status | undefined): MaintenanceReport[] {
   const list = Array.isArray(value) ? value : value && typeof value === 'object' ? [value] : [];
   const items = (raw: unknown) => (Array.isArray(raw) ? raw : []).filter((item): item is MaintenanceReport['events'] extends (infer T)[] | undefined ? T : never =>
     !!item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string' && ['ok', 'repaired', 'adapted', 'failed'].includes(String((item as { state?: unknown }).state)))
-    .slice(0, 40).map(item => ({ ...item, id: String(item.id).slice(0, 80), label: String(item.label ?? '').slice(0, 80), note: String(item.note ?? '').slice(0, 400) }));
+    // Word-boundary trim: a note cut mid-word ("tombol New projec") reads as
+    // broken UI (audit 2026-12-18).
+    .slice(0, 40).map(item => ({ ...item, id: String(item.id).slice(0, 80), label: String(item.label ?? '').slice(0, 80),
+      note: (() => { const text = String(item.note ?? '').trim(); if (text.length <= 600) return text; const cut = text.slice(0, 600); return cut.slice(0, cut.lastIndexOf(' ')) + '…'; })() }));
   return list.filter(report => report && typeof report === 'object').slice(0, 10).map(report => {
     const value = report as { machine?: unknown; at?: unknown; items?: unknown; events?: unknown };
     return { machine: typeof value.machine === 'string' ? value.machine : undefined, at: typeof value.at === 'string' ? value.at : null, items: items(value.items), events: items(value.events) };
   });
 }
 // Every Google Flow account in a connector status, with its balance (null when not read).
-export function creditsOf(status: Status | undefined) {
+export function creditsOf(status: Status | undefined, now = Date.now()) {
   if (!status?.profiles) return undefined;
-  return status.profiles.flatMap(profile => profile.accounts?.length
-    ? profile.accounts.map(item => typeof item.credits === 'number' ? item.credits : null)
+  // Only a balance read fresh (<=20 min) on a fresh machine counts as known
+  // credit; a stale "30 kredit" must not hide that render cannot use it
+  // (audit 2026-12-18: 10 akun punya kredit vs render gagal kredit).
+  return status.profiles.filter(profile => profile.fresh !== false).flatMap(profile => profile.accounts?.length
+    ? profile.accounts.map(item => {
+        const readAt = item.creditsReadAt ? Date.parse(item.creditsReadAt) : NaN;
+        const fresh = Number.isFinite(readAt) && Math.abs(now - readAt) <= 20 * 60_000 && (!item.scanState || item.scanState === 'ready');
+        return fresh && typeof item.credits === 'number' ? item.credits : null;
+      })
     : profile.account ? [typeof profile.credits === 'number' ? profile.credits : null] : []);
 }
 
