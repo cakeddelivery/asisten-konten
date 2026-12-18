@@ -61,10 +61,12 @@ test('Tinjau opens preview popup; approval only inside it', () => {
   assert.match(board, />Regenerate<\/button>/);
 });
 
-test('Flow accounts auto-scan periodically per machine with guards', () => {
+test('Flow accounts auto-scan every 5 minutes per machine with guards', () => {
   const connector = readFileSync(new URL('../connector/connector.mjs', import.meta.url), 'utf8');
-  assert.match(connector, /ASKO_CONNECTOR_RESCAN_MS \|\| 900_000/);
-  assert.match(connector, /SCAN_STAGGER_MS/);
-  assert.match(connector, /scanProgress\?\.updatedAt/);
-  assert.match(connector, /async function rescan\(\) \{\n  if \(loadHeld\(\)\) return false;\n  if \(isRendering\(\) \|\| isPosting\(\) \|\| isControlling\(\) \|\| maintenanceBusy \|\| cycle\) return false;/);
+  const schedule = readFileSync(new URL('../connector/flow-scan-schedule.mjs', import.meta.url), 'utf8');
+  assert.match(schedule, /FLOW_SCAN_EVERY_MS = 300_000/);
+  assert.match(connector, /flowScanEveryMs\(\)/);
+  assert.match(connector, /SCAN_STAGGER_MS = flowScanStaggerMs/);
+  assert.match(connector, /lastAutoScanAt/);
+  assert.match(schedule, /rendering.*posting.*controlling|rendering: isRendering/);
 });

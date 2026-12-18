@@ -8,6 +8,8 @@
 //
 // Pure CDP (no dependencies): Node >= 22 ships fetch and WebSocket.
 
+import { FLOW_BALANCE_FRESH_MS } from "./flow-scan-schedule.mjs";
+
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 export function listTabs(port) {
@@ -553,7 +555,20 @@ export function mergeScannedAccounts(previous, scanned) {
   const before = new Map((Array.isArray(previous) ? previous : [])
     .filter(account => account?.account)
     .map(account => [String(account.account).toLowerCase(), account]));
-  return (Array.isArray(scanned) ? scanned : []).map(account => {
+  // One row per account: a scan that met the same account twice (address
+  // fallback, case difference) keeps the richer read, never two rows.
+  const unique = new Map();
+  for (const account of Array.isArray(scanned) ? scanned : []) {
+    const key = String(account?.account ?? '').toLowerCase();
+    if (!key) continue;
+    const seen = unique.get(key);
+    const readAt = Date.parse(account?.creditsReadAt ?? '');
+    const seenReadAt = Date.parse(seen?.creditsReadAt ?? '');
+    if (!seen || (Number.isFinite(account?.credits) && !Number.isFinite(seen?.credits)) ||
+        (Number.isFinite(readAt) && (!Number.isFinite(seenReadAt) || readAt > seenReadAt)))
+      unique.set(key, account);
+  }
+  return [...unique.values()].map(account => {
     const kept = before.get(String(account?.account ?? '').toLowerCase()) ?? {};
     const merged = {
       ...kept,
@@ -562,6 +577,10 @@ export function mergeScannedAccounts(previous, scanned) {
       refresh: account?.refresh ?? kept.refresh ?? null,
       refreshKind: account?.refreshKind ?? kept.refreshKind ?? null,
     };
+    // A remembered balance keeps its original read time: only a balance
+    // actually read in this scan carries a new creditsReadAt.
+    merged.creditsReadAt = account?.creditsReadAt ?? kept.creditsReadAt;
+    if (!merged.creditsReadAt) delete merged.creditsReadAt;
     if (account?.gate ?? kept.gate) merged.gate = account?.gate ?? kept.gate;
     if (account?.problem ?? kept.problem) merged.problem = account?.problem ?? kept.problem;
     return merged;
@@ -572,11 +591,14 @@ export function mergeScannedAccounts(previous, scanned) {
 export const SCAN_ACCOUNT_TIMEOUT_MS = 90_000;
 /** @param {number} port @param {{limit?:number,balance?:()=>Promise<number|undefined>,onProgress?:(progress:ScanProgressEvent)=>void,shouldStop?:()=>boolean,accountTimeoutMs?:number}} [options] */
 export async function discoverAccounts(port, { limit = 30, balance, onProgress, shouldStop, accountTimeoutMs = SCAN_ACCOUNT_TIMEOUT_MS, deadlineAt = Infinity, known = [] } = {}) {
-  // Balances read minutes ago do not need a project opened again: that
-  // per-account project open is the expensive part of a scan (and what
-  // failed on every account on the new home, 2026-12-18).
+  // Balances read within the 5-minute scan cadence do not need a project
+  // opened again: that per-account project open is the expensive part of
+  // a scan (and what failed on every account on the new home,
+  // 2026-12-18). The remembered figure keeps its ORIGINAL creditsReadAt
+  // below — re-stamping it here made a 15-minute-old balance look live
+  // forever, scan after scan, without ever being re-read.
   const knownFresh = new Map((Array.isArray(known) ? known : [])
-    .filter(a => a?.account && Number.isFinite(a.credits) && Date.now() - Date.parse(a.creditsReadAt ?? '') < 15 * 60_000)
+    .filter(a => a?.account && Number.isFinite(a.credits) && Date.now() - Date.parse(a.creditsReadAt ?? '') < FLOW_BALANCE_FRESH_MS)
     .map(a => [String(a.account).toLowerCase(), a]));
   const first = (await flowTabs(port))[0];
   if (!first) return [];
@@ -603,14 +625,17 @@ export async function discoverAccounts(port, { limit = 30, balance, onProgress, 
     }
     misses = 0;
     // The account of the page just opened, read from its panel, must agree with the number in its address.
-    if (seen.has(state.account)) break;
-    seen.add(state.account);
+    const seenKey = String(state.account ?? '').toLowerCase();
+    if (seen.has(seenKey)) break;
+    seen.add(seenKey);
     // Flow's home page no longer shows the balance; a project page still does. So an account whose balance the
     // home page hid is read again inside its first project (no project is created for this).
     let projectState = null;
+    let rememberedReadAt = null;
     const fresh = knownFresh.get(String(state.account ?? '').toLowerCase());
     if (!Number.isFinite(state.credits) && fresh) {
       Object.assign(state, { credits: fresh.credits, refresh: fresh.refresh ?? state.refresh, refreshKind: fresh.refreshKind ?? state.refreshKind });
+      rememberedReadAt = fresh.creditsReadAt;
     }
     if (!Number.isFinite(state.credits)) {
       // Opening/creating a project on a slow VPS needs its own budget:
@@ -644,7 +669,9 @@ export async function discoverAccounts(port, { limit = 30, balance, onProgress, 
       scanState: state.state === 'AGE_RESTRICTED' ? 'age_restricted' : read ? 'ready' : projectState === 'scan_timeout' ? 'scan_timeout' : projectState === 'no_project' ? 'no_project' : 'credits_unreadable',
       scanReason: read ? null : state.state === 'AGE_RESTRICTED' ? 'age_restricted' : projectState === 'scan_timeout' ? 'scan_timeout' : projectState === 'no_project' ? 'no_project' : projectState === 'project_open_failed' ? 'project_open_failed' : 'credits_not_shown',
       scannedAt: new Date().toISOString(),
-      ...(read ? { creditsReadAt: new Date().toISOString() } : {}) });
+      // Only a balance read in THIS scan is stamped now; a remembered
+      // one keeps the time it was really read.
+      ...(read ? { creditsReadAt: rememberedReadAt ?? new Date().toISOString() } : {}) });
     onProgress?.({ state: read ? 'ready' : 'failed', authUser, account: state.account ?? null, done: found.length, total: limit,
       reason: read ? null : projectState === 'scan_timeout' ? 'scan_timeout' : projectState === 'no_project' ? 'no_project' : projectState === 'project_open_failed' ? 'project_open_failed' : 'credits_not_shown' });
     if (projectState === 'scan_timeout') break;

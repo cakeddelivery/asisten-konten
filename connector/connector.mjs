@@ -26,6 +26,7 @@ import { createResourceGuard, readResources, resourceGuardConfig } from "./resou
 import { maintenanceOnlyWhileHeld, nextGuardReopen, planIdleWindowClose } from "./guard-recovery.mjs";
 import { chromeDeathNote, classifyChromeDeath, nextWatchdogReopen, profileWasUsed, watchdogBackoffMs } from "./chrome-watchdog.mjs";
 import { UPDATE_BUSY_RETRY_MS, UPDATE_CHECK_EVERY_MS, UPDATE_RETRY_MS, updateLaneDecision } from "./update-lane.mjs";
+import { flowScanDecision, flowScanEveryMs, flowScanStaggerMs, oldestBalanceReadAt } from "./flow-scan-schedule.mjs";
 
 const port = Number(process.env.ASKO_CONNECTOR_PORT || 8787);
 // How many Google account slots one Flow window is scanned for. Google numbers the accounts of a window /u/0/, /u/1/,
@@ -378,7 +379,7 @@ async function inspect(profile, { forceScan = false, generation = scanGeneration
       setScanProgress(profile, { state: 'scanning', startedAt: new Date().toISOString(), done: 0, total: FLOW_ACCOUNT_SCAN_LIMIT, results: [], reason: null });
       const scanned = await discoverAccounts(port, { limit: FLOW_ACCOUNT_SCAN_LIMIT, balance: () => pilotBalance(profile),
         deadlineAt: startedAt + SCAN_WINDOW_TIMEOUT_MS, known: previous,
-        shouldStop: () => generation !== scanGeneration || Date.now() - startedAt > SCAN_WINDOW_TIMEOUT_MS,
+        shouldStop: () => generation !== scanGeneration || Date.now() - startedAt > SCAN_WINDOW_TIMEOUT_MS || isRendering() || isPosting() || isControlling() || maintenanceBusy || (loadHeld() && !swapOnlyHeld()),
         onProgress: progress => {
           const results = [...(profile.scanProgress?.results ?? [])];
           if (progress.state === 'ready' || progress.state === 'failed' || progress.state === 'timeout')
@@ -489,6 +490,8 @@ async function scanNow() {
   if (isRendering() || isPosting()) throw Error("Sedang merender atau memposting");
   if (cycle) await cycle.catch(() => {});
   lastScan = Date.now();
+  for (const p of profiles) p.lastAutoScanAt = new Date(lastScan).toISOString();
+  save();
   const generation = ++scanGeneration;
   cycle = (async () => { try { for (const p of profiles) await inspect(p, { forceScan: true, generation }); save(); } finally { cycle = null; lastCycle = Date.now(); } })();
   // Window timeout: the scan is cancelled cooperatively at the next account
@@ -504,30 +507,70 @@ function scanCancel() {
   void worker.report().catch(() => {});
 }
 
-// The Google accounts signed in to each Flow window are found by themselves: once shortly after the connector starts
-// (that is, when the PC is switched on), every hour, and right after the owner finishes with the window in "Layar
-// connector" (where accounts are signed in), never while a video is rendering. A new account signed in to the
-// window, or one signed out, shows up with its balance without anyone pressing "Pindai akun".
-const RESCAN_MS = Number(process.env.ASKO_CONNECTOR_RESCAN_MS || 900_000);
-// Machines stagger their automatic scans (hostname hash) so Desktop and VPS
-// never scan at the same minute; each scan still respects the resource
-// guard and never runs during render/posting/controlling/maintenance.
-const SCAN_STAGGER_MS = [...(process.env.COMPUTERNAME || process.env.HOSTNAME || '')].reduce((n, c) => n + c.charCodeAt(0), 0) % 300 * 1000;
+// The Google accounts signed in to each Flow window are found by
+// themselves: shortly after the connector starts, then EVERY 5 MINUTES on
+// every active connector (owner order 2026-12-18), and right after the
+// owner finishes with the window in "Layar connector". A new account
+// signed in to the window, or one signed out, shows up with its balance
+// without anyone pressing "Pindai akun". The cadence logic and its guards
+// live in flow-scan-schedule.mjs: render/posting/controlling/maintenance
+// and the resource guard defer the scan with a reported reason and a
+// 30-second retry, never a silent skip of a whole interval.
+const RESCAN_MS = flowScanEveryMs();
+const SCAN_STAGGER_MS = flowScanStaggerMs(process.env.ASKO_MACHINE_NAME || hostname());
 let lastScan = 0;
-async function rescan() {
-  // Swap-only hold: scanning is the recovery (balances unreadable locks
-  // the queue while Chrome stays loaded); other holds still wait.
-  if (loadHeld() && !swapOnlyHeld()) return false;
-  if (isRendering() || isPosting() || isControlling() || maintenanceBusy || cycle) return false;
-  lastScan = Date.now();
+// Last auto-scan decision, reported to the dashboard per machine so a
+// deferred scan says why (rendering, resource_held, ...) instead of
+// balances silently going stale.
+let autoScanState = { everyMs: RESCAN_MS, lastAt: null, nextAt: null, state: "scheduled", reason: null };
+function scanDecisionNow(force = false) {
+  // Persisted last-scan START counts after a restart. Deliberately NOT
+  // profile.scannedAt: that is refreshed by every active-balance read,
+  // which used to postpone the full scan forever (balances 40 min stale
+  // while the dashboard looked alive, 2026-12-18).
+  const persisted = Math.max(0, ...profiles.map(p => Date.parse(p.lastAutoScanAt ?? "") || 0));
+  return flowScanDecision({
+    now: Date.now(), lastScanAt: force ? 0 : Math.max(lastScan, persisted),
+    everyMs: RESCAN_MS, staggerMs: SCAN_STAGGER_MS,
+    held: loadHeld(), swapOnlyHeld: swapOnlyHeld(),
+    rendering: isRendering(), posting: isPosting(), controlling: isControlling(),
+    maintenanceBusy, scanning: !!cycle,
+  });
+}
+async function rescan(force = false) {
+  const decision = scanDecisionNow(force);
+  if (decision.action === "wait" || decision.action === "idle") {
+    autoScanState = { everyMs: RESCAN_MS, lastAt: autoScanState.lastAt,
+      nextAt: new Date(decision.nextAt).toISOString(),
+      state: decision.action === "wait" ? "deferred" : "scheduled", reason: decision.reason };
+    return false;
+  }
   lastCycle = 0;
   scanGeneration++;
   // Swap-only held: refresh the active balance only. A full force scan of
   // every account is the load that keeps swap high, so auto-rescan must not
   // feed the hold it is meant to recover from (2026-12-18). Manual scan and
   // the not-held rescan still discover every account.
-  const run = refresh(!swapOnlyHeld());
-  if (run) await run.catch(() => {});
+  const run = refresh(decision.action === "scan");
+  if (!run) {
+    // Refresh throttled/refused: do not stamp the scan as done; the loop
+    // retries in 30 s with the reason visible.
+    autoScanState = { everyMs: RESCAN_MS, lastAt: autoScanState.lastAt,
+      nextAt: new Date(Date.now() + 30_000).toISOString(), state: "deferred", reason: "refresh_throttled" };
+    return false;
+  }
+  // Stamp only once the scan really starts, persisted so a restart does
+  // not rescan immediately nor forget the cadence.
+  lastScan = Date.now();
+  for (const p of profiles) p.lastAutoScanAt = new Date(lastScan).toISOString();
+  save();
+  autoScanState = { everyMs: RESCAN_MS, lastAt: new Date(lastScan).toISOString(),
+    nextAt: new Date(lastScan + RESCAN_MS + SCAN_STAGGER_MS).toISOString(),
+    state: decision.action === "active-only" ? "active-only" : "scanning", reason: decision.reason };
+  void worker.report().catch(() => {});
+  await run.catch(() => {});
+  autoScanState = { ...autoScanState, state: decision.action === "active-only" ? "active-only" : "done" };
+  void worker.report().catch(() => {});
   return true;
 }
 // Scans the windows once the owner has finished in "Layar connector"; waits for a render or a post to end first.
@@ -535,7 +578,7 @@ function afterRelease(tries = 0) {
   setTimeout(() => {
     (async () => {
       if (cycle) await cycle.catch(() => {});
-      if (!(await rescan()) && tries < 20) return afterRelease(tries + 1);
+      if (!(await rescan(true)) && tries < 20) return afterRelease(tries + 1);
       // The TikTok sign-in is read again too: the owner may have just signed in (or verified) there.
       await checkTikTok().catch(() => {});
       await worker.report().catch(() => {});
@@ -543,14 +586,15 @@ function afterRelease(tries = 0) {
   }, tries ? 30_000 : 2_000).unref();
 }
 setTimeout(function scanLoop() {
-  // Persisted scan time counts after a restart, so balances stay fresh
-  // without a manual button and without rescanning on every boot.
-  const persisted = Math.max(0, ...profiles.map(p => Date.parse(p.scanProgress?.updatedAt ?? p.scannedAt ?? '') || 0));
-  const since = Math.max(lastScan, persisted);
-  const due = !since || Date.now() - since >= RESCAN_MS + SCAN_STAGGER_MS;
-  (due ? rescan() : Promise.resolve(false)).catch(() => {})
-    .finally(() => setTimeout(scanLoop, due ? 60_000 : 60_000).unref());
-}, 45_000).unref();
+  // Ask the schedule every 15 s: a due scan runs, a deferred one retries
+  // in 30 s, an idle one wakes at its next slot. First check shortly
+  // after start so a freshly booted connector reads balances at once
+  // (unless the persisted cadence says it scanned minutes ago).
+  const decision = scanDecisionNow();
+  const delay = decision.action === "idle" ? Math.min(decision.retryMs, 60_000) : 15_000;
+  (decision.due ? rescan() : Promise.resolve(false)).catch(() => {})
+    .finally(() => setTimeout(scanLoop, delay).unref());
+}, 20_000).unref();
 // The TikTok account signed in to each window, so Asiko can post to it there (TikTok Studio, see tiktok-poster.mjs).
 // Read shortly after start, every hour and right after the owner leaves "Layar connector", never during a render or
 // a post. A sign-out is seen within the hour and the owner's phone is told (statusPayload `signedOut`). profiles.json may name the account
@@ -692,7 +736,7 @@ async function reopenGuardClosedWindows(snapshot) {
     await open(profile);
     save();
     // Its accounts are read again so the pool/status see them at once.
-    rescan().catch(() => {});
+    rescan(true).catch(() => {});
     checkTikTok().catch(() => {});
   } catch (error) {
     profile.guardClosed = true;
@@ -764,6 +808,9 @@ function statusPayload() {
     // Self-update lane state (update-lane.mjs): checking/downloading/
     // restarting/waiting_idle/failed/current, so a stuck update is visible.
     update: updateStatus,
+    // Auto-scan cadence state (every 5 min per connector): last/next run
+    // and the deferral reason, so stale balances always say why.
+    autoScan: { ...autoScanState, oldestBalanceReadAt: (() => { const at = oldestBalanceReadAt(profiles.flatMap(p => p.accounts ?? [])); return at ? new Date(at).toISOString() : null; })() },
     worker: { running: worker.state.running, configured: !!startupWorkerSettings.server, renderer: !!renderer.settings.pilot,
       busy: isRendering() || isPosting(), posting: isPosting(), controlling: isControlling(), maintenance: maintenanceBusy, lastError: worker.state.lastError, handled: worker.state.handled, failed: worker.state.failed, posted: worker.state.posted } };
 }
@@ -785,7 +832,7 @@ async function reviveWindow(profile, force = false) {
   await stopChrome(profileDir(owner)).catch(() => false);
   await new Promise(resolve => setTimeout(resolve, 2000));
   await open(owner).catch(error => console.log("Chrome gagal dinyalakan ulang: " + error.message));
-  rescan().catch(() => {});
+  rescan(true).catch(() => {});
   return true;
 }
 async function renderJob(job, profile) {
@@ -1213,7 +1260,7 @@ async function chromeWatchdog() {
           profile.status = "OPEN"; profile.lastSeen = new Date().toISOString();
           markChromeAlive(profile); save();
           console.log(`Chrome profil ${profile.id} menjawab lagi; status dipulihkan dan akun dipindai ulang.`);
-          rescan().catch(() => {}); checkTikTok().catch(() => {});
+          rescan(true).catch(() => {}); checkTikTok().catch(() => {});
           void worker.report().catch(() => {});
         }
       } else if (profileWasUsed(profile) && profile.status !== "DISCONNECTED" && !profile.guardClosed) {
@@ -1231,7 +1278,7 @@ async function chromeWatchdog() {
     try {
       await open(profile);
       save();
-      rescan().catch(() => {}); checkTikTok().catch(() => {});
+      rescan(true).catch(() => {}); checkTikTok().catch(() => {});
       void worker.report().catch(() => {});
     } catch (error) {
       profile.chromeReopenAttempts = (profile.chromeReopenAttempts ?? 0) + 1;
@@ -1334,7 +1381,7 @@ const screen = createScreen({
         ?? profiles[0];
       if (!profile) throw Error("belum ada profil connector di mesin ini");
       await open(profile, { manual: true });
-      rescan().catch(() => {}); checkTikTok().catch(() => {});
+      rescan(true).catch(() => {}); checkTikTok().catch(() => {});
       return profile.id;
     },
     tiktok: async () => { if (loadHeld()) throw Error("Baca akun TikTok ditahan: " + heldReason()); return checkTikTok(true); } },
@@ -1405,7 +1452,7 @@ server.listen(port,"127.0.0.1",()=>{ console.log("AsKO Local Connector: http://1
         if (!waited) { waited = true; console.log("Pembukaan Chrome profil ditunda: " + heldReason()); }
         await new Promise(resolve => setTimeout(resolve, 15_000));
       }
-      try { await open(p); console.log("Chrome profil " + p.id + " dibuka."); rescan().catch(() => {}); checkTikTok().catch(() => {}); }
+      try { await open(p); console.log("Chrome profil " + p.id + " dibuka."); rescan(true).catch(() => {}); checkTikTok().catch(() => {}); }
       catch (error) { console.error("Profil " + p.id + " gagal dibuka: " + error.message); }
       await new Promise(resolve => setTimeout(resolve, 3000));
     }
