@@ -72,17 +72,25 @@ export const SELECTORS = Object.freeze({
   scheduleOption: [
     { xpath: "//input[@type='radio' and (@value='schedule' or @value='SCHEDULE')]/ancestor::label[1]" },
     { xpath: "//label[.//input[@type='radio'] and (normalize-space(.)='Schedule' or normalize-space(.)='Jadwalkan' or normalize-space(.)='Jadwal')]" },
-    { xpath: "//*[@role='radio' and (normalize-space(.)='Schedule' or normalize-space(.)='Jadwalkan')]" },
+    // The label may carry a description next to the word ("Schedule — pick a date and time").
+    { xpath: "//label[.//input[@type='radio'] and (starts-with(normalize-space(.),'Schedule') or starts-with(normalize-space(.),'Jadwalkan') or starts-with(normalize-space(.),'Jadwal'))]" },
+    { xpath: "//*[@role='radio' and (normalize-space(.)='Schedule' or normalize-space(.)='Jadwalkan' or @aria-label='Schedule' or @aria-label='Jadwalkan')]" },
+    { xpath: "//*[contains(@data-e2e,'schedule') and (@role='radio' or @role='switch' or @role='button' or self::label)]" },
     { xpath: "//div[@data-e2e='schedule_container' or contains(@class,'schedule-switch')]//*[@role='switch']" },
-    { xpath: "//*[contains(., 'When to post') or contains(., 'Kapan posting') or contains(., 'Waktu posting')]//*[self::label or @role='radio' or @role='switch' or @role='button'][contains(normalize-space(.), 'Schedule') or contains(normalize-space(.), 'Jadwalkan') or contains(normalize-space(.), 'Jadwal')]" },
+    { xpath: "//*[contains(., 'When to post') or contains(., 'Kapan posting') or contains(., 'Waktu posting') or contains(., 'Jadwal posting')]//*[self::label or @role='radio' or @role='switch' or @role='button'][contains(normalize-space(.), 'Schedule') or contains(normalize-space(.), 'Jadwalkan') or contains(normalize-space(.), 'Jadwal')]" },
     { text: "Schedule" }, { text: "Jadwalkan" },
   ],
   datePicker: [{ xpath: "//div[contains(@class,'date-picker-input')]" }, { xpath: "//input[contains(@class,'date-picker')]" }, { css: '[data-e2e="schedule_date_picker"]' },
-    { xpath: "//*[contains(@data-e2e,'schedule') and contains(@data-e2e,'date')]//input" }, { xpath: "//input[contains(@placeholder,'date') or contains(@placeholder,'tanggal') or contains(@aria-label,'date') or contains(@aria-label,'tanggal')]" }],
+    { xpath: "//*[contains(@data-e2e,'schedule') and contains(@data-e2e,'date')]" },
+    { xpath: "//*[contains(@class,'DatePicker') or contains(@class,'datePicker')]//input" },
+    { xpath: "//input[contains(@placeholder,'date') or contains(@placeholder,'Date') or contains(@placeholder,'tanggal') or contains(@placeholder,'Tanggal') or contains(@aria-label,'date') or contains(@aria-label,'tanggal')]" }],
   timePicker: [{ xpath: "//div[contains(@class,'time-picker-input')]" }, { xpath: "//input[contains(@class,'time-picker')]" }, { css: '[data-e2e="schedule_time_picker"]' },
-    { xpath: "//*[contains(@data-e2e,'schedule') and contains(@data-e2e,'time')]//input" }, { xpath: "//input[contains(@placeholder,'time') or contains(@placeholder,'waktu') or contains(@aria-label,'time') or contains(@aria-label,'waktu')]" }],
+    { xpath: "//*[contains(@data-e2e,'schedule') and contains(@data-e2e,'time')]" },
+    { xpath: "//*[contains(@class,'TimePicker') or contains(@class,'timePicker')]//input" },
+    { xpath: "//input[contains(@placeholder,'time') or contains(@placeholder,'Time') or contains(@placeholder,'waktu') or contains(@placeholder,'Waktu') or contains(@aria-label,'time') or contains(@aria-label,'waktu')]" }],
   scheduled: [{ text: "Your video has been scheduled", exact: false }, { text: "Video scheduled", exact: false }, { text: "Video dijadwalkan", exact: false },
-    { text: "telah dijadwalkan", exact: false }],
+    { text: "telah dijadwalkan", exact: false }, { text: "will be scheduled", exact: false }, { text: "scheduled for", exact: false },
+    { text: "akan dijadwalkan", exact: false }, { text: "berhasil dijadwalkan", exact: false }],
   posted: [{ xpath: "//div[contains(text(), 'Your video has been uploaded') or contains(text(), 'Video published')]" },
     { text: "Your video has been uploaded", exact: false }, { text: "Video published", exact: false }, { text: "Video telah diunggah", exact: false }, { text: "Video Anda telah diunggah", exact: false }],
 });
@@ -644,13 +652,14 @@ export const CALENDAR = `((y, m, d) => {
   if (!month) return { error: 'unreadable_month', text };
   const diff = (y - year) * 12 + (m - month);
   if (diff) {
-    const arrows = [...document.querySelectorAll('[class*="arrow"]')].filter(shown);
+    const arrows = [...document.querySelectorAll('[class*="arrow"],[aria-label*="prev" i],[aria-label*="next" i],[aria-label*="sebelum" i],[aria-label*="berikut" i]')].filter(shown);
     if (arrows.length < 2) return { error: 'no_arrows' };
     return { move: diff > 0 ? 1 : -1, ...at(diff > 0 ? arrows[arrows.length - 1] : arrows[0]) };
   }
   const box = title.closest('[class*="calendar"]') || document;
-  const cells = [...box.querySelectorAll('[class*="day"]')].filter(e => shown(e) && !e.children.length && Number((e.innerText || '').trim()) === d
-    && !/disabled|invalid|other|prev|next|outside/i.test(e.className + ' ' + (e.parentElement ? e.parentElement.className : '')));
+  const cells = [...box.querySelectorAll('[class*="day"],[class*="Day"],td,button,[role="gridcell"]')].filter(e => shown(e) && Number((e.innerText || '').trim()) === d
+    && !/disabled|invalid|other|prev|next|outside/i.test(e.className + ' ' + (e.parentElement ? e.parentElement.className : ''))
+    && e.getAttribute('aria-disabled') !== 'true');
   if (!cells.length) return { error: 'day_not_selectable' };
   return at(cells[0]);
 })`;
@@ -658,8 +667,10 @@ export const CALENDAR = `((y, m, d) => {
 export const READ_SCHEDULE = `(() => {
   const text = e => e ? String(e.value || e.innerText || e.textContent || '').trim() : '';
   const pick = list => { for (const x of list) { const r = document.evaluate(x, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue; if (r) return r; } return null; };
-  const date = pick(["//div[contains(@class,'date-picker-input')]", "//input[contains(@class,'date-picker')]", "//*[@data-e2e='schedule_date_picker']"]);
-  const time = pick(["//div[contains(@class,'time-picker-input')]", "//input[contains(@class,'time-picker')]", "//*[@data-e2e='schedule_time_picker']"]);
+  const date = pick(["//div[contains(@class,'date-picker-input')]", "//input[contains(@class,'date-picker')]", "//*[@data-e2e='schedule_date_picker']",
+    "//*[contains(@data-e2e,'schedule') and contains(@data-e2e,'date')]", "//*[contains(@class,'DatePicker')]//input"]);
+  const time = pick(["//div[contains(@class,'time-picker-input')]", "//input[contains(@class,'time-picker')]", "//*[@data-e2e='schedule_time_picker']",
+    "//*[contains(@data-e2e,'schedule') and contains(@data-e2e,'time')]", "//*[contains(@class,'TimePicker')]//input"]);
   const inner = e => e && e.querySelector ? (e.querySelector('input') ? e.querySelector('input').value : '') : '';
   return { date: text(date) || inner(date), time: text(time) || inner(time) };
 })()`;
@@ -701,9 +712,20 @@ export async function setSchedule(page, at) {
     // "Allow your video to be saved for scheduled posting?": Allow (TikTok keeps the video until its time).
     if (await clickIfVisible(page, SELECTORS.scheduleAllow, 4000)) await pause(page, 900, 1600);
     await clickIfVisible(page, SELECTORS.gotIt, 2000);
-    // The date: open the calendar, go to the month, pick the day.
+    // The date: open the calendar, go to the month, pick the day. On a slow
+    // VPS the fields can take well over 8s to appear, and the first click
+    // sometimes only scrolls the section into view: wait longer and click
+    // the Schedule choice once more before giving up.
     let date = await page.find(SELECTORS.datePicker, true).catch(() => null);
-    for (let i = 0; i < 8 && !date; i++) { await page.sleep(1000); date = await page.find(SELECTORS.datePicker, true).catch(() => null); }
+    for (let i = 0; i < 15 && !date; i++) {
+      await page.sleep(1000);
+      date = await page.find(SELECTORS.datePicker, true).catch(() => null);
+      if (!date && i === 7) {
+        const again = await page.find(SELECTORS.scheduleOption, true).catch(() => null);
+        if (again && !again.disabled) { await clickFound(page, again); await pause(page, 900, 1600);
+          if (await clickIfVisible(page, SELECTORS.scheduleAllow, 3000)) await pause(page, 900, 1600); }
+      }
+    }
     if (!date) throw unavailable("schedule_date");
     await clickFound(page, date);
     await pause(page, 700, 1200);
@@ -718,17 +740,21 @@ export async function setSchedule(page, at) {
     if (!picked) throw unavailable("schedule_calendar");
     // The time: open the list, pick the hour, then the minute.
     let time = await page.find(SELECTORS.timePicker, true).catch(() => null);
-    for (let i = 0; i < 8 && !time; i++) { await page.sleep(1000); time = await page.find(SELECTORS.timePicker, true).catch(() => null); }
+    for (let i = 0; i < 15 && !time; i++) { await page.sleep(1000); time = await page.find(SELECTORS.timePicker, true).catch(() => null); }
     if (!time) throw unavailable("schedule_time");
     await clickFound(page, time);
     await pause(page, 700, 1200);
     const hour = await page.find([{ xpath: `//span[contains(@class,'timepicker-left') and number(normalize-space(.))=${want.h}]` },
-      { xpath: `//*[contains(@class,'hour')]//*[not(*) and number(normalize-space(.))=${want.h}]` }], true).catch(() => null);
+      { xpath: `//*[contains(@class,'hour')]//*[not(*) and number(normalize-space(.))=${want.h}]` },
+      { xpath: `//*[@role='option' or @role='listbox']//*[not(*) and (normalize-space(.)='${want.h}' or normalize-space(.)='${String(want.h).padStart(2, '0')}')]` },
+      { xpath: `//li[not(*) and (normalize-space(.)='${want.h}' or normalize-space(.)='${String(want.h).padStart(2, '0')}')]` }], true).catch(() => null);
     if (!hour) throw unavailable("schedule_hour");
     await clickFound(page, hour);
     await pause(page, 500, 900);
     const minute = await page.find([{ xpath: `//span[contains(@class,'timepicker-right') and number(normalize-space(.))=${want.min}]` },
-      { xpath: `//*[contains(@class,'minute')]//*[not(*) and number(normalize-space(.))=${want.min}]` }], true).catch(() => null);
+      { xpath: `//*[contains(@class,'minute')]//*[not(*) and number(normalize-space(.))=${want.min}]` },
+      { xpath: `//*[@role='option' or @role='listbox']//*[not(*) and (normalize-space(.)='${want.min}' or normalize-space(.)='${String(want.min).padStart(2, '0')}')]` },
+      { xpath: `//li[not(*) and (normalize-space(.)='${want.min}' or normalize-space(.)='${String(want.min).padStart(2, '0')}')]` }], true).catch(() => null);
     if (!minute) throw unavailable("schedule_minute");
     await clickFound(page, minute);
     await pause(page, 500, 900);
@@ -895,6 +921,11 @@ export async function runPost(page, { videoPath, caption, coverPath, onCover = (
     for (let i = 0; i < 60 && button.disabled; i++) { await page.sleep(2000); button = await waitFor(page, SELECTORS.post, { timeoutMs: 5000, step: "post" }); }
     if (button.disabled) throw new PostError("post_button_disabled", { retry: true, step: "post" });
     // A scheduled post's button says Schedule: if it still says Post, pressing it would publish NOW.
+    // On a slow VPS the label flips seconds after the date/time fields are set, so wait for it.
+    for (let i = 0; scheduleAt && i < 15 && !/schedul|jadwal/i.test(button.text ?? ""); i++) {
+      await page.sleep(1000);
+      button = await waitFor(page, SELECTORS.post, { timeoutMs: 5000, step: "post" });
+    }
     if (scheduleAt && !/schedul|jadwal/i.test(button.text ?? "")) throw new PostError("schedule_unavailable", { step: "schedule_button" });
     await clickFound(page, button);
   } catch (error) {

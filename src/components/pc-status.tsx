@@ -20,7 +20,7 @@ export type FlowStatus = {
   profiles?: { id: string; status: string; credits: number | null; account?: string | null; accounts?: FlowAccount[]; scanState?: string | null; scanReason?: string | null; scannedAt?: string | null; scanProgress?: ScanProgress | null; chromeDeadSince?: string | null; chromeDeadReason?: string | null; chromeReopenNextAt?: number | null; machine?: string; fresh?: boolean }[];
   queue?: QueueItem[];
   lastReportAt?: number | null;
-  machines?: { machine: string; profiles: number; renderer: boolean; busy: boolean; screen?: boolean; fresh?: boolean; reportedAt?: number; resources?: MachineResources; version?: string; release?: number; briefVersion?: string; flowReady?: boolean; scanProgress?: ScanProgress | null }[];
+  machines?: { machine: string; profiles: number; renderer: boolean; busy: boolean; screen?: boolean; fresh?: boolean; reportedAt?: number; resources?: MachineResources; version?: string; release?: number; briefVersion?: string; flowReady?: boolean; scanProgress?: ScanProgress | null; update?: MachineUpdate }[];
   connectorBundle?: { release?: number | null; hash?: string | null; briefVersion?: string };
   resources?: MachineResources;
   scheduler?: { lastRun: number | null; error: string | null };
@@ -32,6 +32,23 @@ const autopilotProblems: Record<string, string> = {
   no_products: 'belum ada produk aktif di profil ini (menu Produk)', no_business_profile: 'akun TikTok ini belum terhubung ke profil bisnis',
   quota_full: 'kuota konten penuh; hapus konten lama yang sudah tayang',
 };
+export type MachineUpdate = { state?: string; at?: string; fromRelease?: number; toRelease?: number; note?: string };
+/** Self-update lane in owner words; empty when there is nothing to say. */
+export function machineUpdateText(update?: MachineUpdate | null): string {
+  if (!update?.state) return '';
+  const to = update.toRelease ? ` ke rilis ${update.toRelease}` : '';
+  switch (update.state) {
+    case 'checking': return 'memeriksa pembaruan connector…';
+    case 'downloading': return `mengunduh pembaruan connector${to}…`;
+    case 'restarting': return `pembaruan connector${to} terpasang; dimulai ulang otomatis`;
+    case 'waiting_idle': return `pembaruan connector${to} menunggu pekerjaan selesai, lalu dimulai ulang otomatis`;
+    case 'failed': return `pembaruan connector gagal${update.note ? ': ' + update.note : ''}; dicoba lagi otomatis`;
+    case 'diverged': return 'versi connector berbeda dari server; perlu pemasangan ulang';
+    case 'current': return 'connector versi terbaru';
+    case 'off': return 'pembaruan otomatis tidak aktif di mesin ini';
+    default: return '';
+  }
+}
 export type MachineResources = {
   held?: boolean; reason?: string | null;
   ram?: { usedPercent?: number | null }; swap?: { usedPercent?: number | null };
@@ -501,7 +518,7 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
 
       <ProductionCheck status={status}/>
       {(status?.machines?.length ?? 0) > 0 && <div className="pc-pop-list"><b>Mesin connector</b>
-        {status!.machines!.filter(item => !machineRetired(item)).map(item => <p key={item.machine}><span>{item.machine} {item.screen && item.fresh && <RescanButton machine={item.machine} busy={item.busy} progress={item.scanProgress}/>}</span><small data-tone={item.renderer && item.flowReady ? (item.busy ? 'busy' : 'ok') : 'bad'}>{item.resources?.held ? 'pekerjaan baru ditahan: ' + (item.resources.reason ?? 'sumber daya mesin menipis') : item.busy ? 'sedang bekerja (render/storyboard/posting)' : item.renderer && item.flowReady ? 'siap merender (saldo akun aktif terbaca)' : item.renderer && item.profiles ? 'belum siap: saldo akun aktif belum terbaca / Flow belum siap' : 'belum bisa merender'} · {item.profiles} jendela Flow · {machineFreshnessText(item)} · {machineVersionText(item)}</small></p>)}
+        {status!.machines!.filter(item => !machineRetired(item)).map(item => <p key={item.machine}><span>{item.machine} {item.screen && item.fresh && <RescanButton machine={item.machine} busy={item.busy} progress={item.scanProgress}/>}</span><small data-tone={item.renderer && item.flowReady ? (item.busy ? 'busy' : 'ok') : 'bad'}>{item.resources?.held ? 'pekerjaan baru ditahan: ' + (item.resources.reason ?? 'sumber daya mesin menipis') : item.busy ? 'sedang bekerja (render/storyboard/posting)' : item.renderer && item.flowReady ? 'siap merender (saldo akun aktif terbaca)' : item.renderer && item.profiles ? 'belum siap: saldo akun aktif belum terbaca / Flow belum siap' : 'belum bisa merender'} · {item.profiles} jendela Flow · {machineFreshnessText(item)} · {machineVersionText(item)}{machineUpdateText(item.update) ? ' · ' + machineUpdateText(item.update) : ''}</small></p>)}
       </div>}
       {(status?.machines ?? []).some(item => machineRetired(item)) && <details className="pc-more"><summary>Mesin lama ({(status?.machines ?? []).filter(item => machineRetired(item)).length})</summary>
         {(status?.machines ?? []).filter(item => machineRetired(item)).map(item => <p key={item.machine} className="compact-help">{item.machine} · {machineFreshnessText(item)}</p>)}
