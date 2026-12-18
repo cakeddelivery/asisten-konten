@@ -21,7 +21,7 @@ export type FlowStatus = {
   profiles?: { id: string; status: string; credits: number | null; account?: string | null; accounts?: FlowAccount[]; scanState?: string | null; scanReason?: string | null; scannedAt?: string | null; scanProgress?: ScanProgress | null; chromeDeadSince?: string | null; chromeDeadReason?: string | null; chromeReopenNextAt?: number | null; machine?: string; fresh?: boolean }[];
   queue?: QueueItem[];
   lastReportAt?: number | null;
-  machines?: { machine: string; profiles: number; renderer: boolean; busy: boolean; screen?: boolean; fresh?: boolean; reportedAt?: number; resources?: MachineResources; version?: string; release?: number; briefVersion?: string; flowReady?: boolean; scanProgress?: ScanProgress | null; update?: MachineUpdate }[];
+  machines?: { machine: string; profiles: number; renderer: boolean; busy: boolean; screen?: boolean; fresh?: boolean; reportedAt?: number; resources?: MachineResources; version?: string; release?: number; briefVersion?: string; flowReady?: boolean; scanProgress?: ScanProgress | null; update?: MachineUpdate; autoScan?: AutoScan | null }[];
   connectorBundle?: { release?: number | null; hash?: string | null; briefVersion?: string };
   resources?: MachineResources;
   scheduler?: { lastRun: number | null; error: string | null };
@@ -33,6 +33,7 @@ const autopilotProblems: Record<string, string> = {
   no_products: 'belum ada produk aktif di profil ini (menu Produk)', no_business_profile: 'akun TikTok ini belum terhubung ke profil bisnis',
   quota_full: 'kuota konten penuh; hapus konten lama yang sudah tayang',
 };
+export type AutoScan = { everyMs?: number; lastAt?: string | null; nextAt?: string | null; state?: string; reason?: string | null; oldestBalanceReadAt?: string | null };
 export type MachineUpdate = { state?: string; at?: string; fromRelease?: number; toRelease?: number; note?: string };
 /** Self-update lane in owner words; empty when there is nothing to say. */
 export function machineUpdateText(update?: MachineUpdate | null, release?: number | null, briefRelease: number = CONNECTOR_BRIEF_RELEASE): string {
@@ -132,6 +133,16 @@ export const scanReasonNames: Record<string, string> = {
   age_restricted: 'perlu verifikasi umur di Google',
   scan_timeout: 'pindai timeout di akun ini (Flow/Chrome tidak menjawab)',
   scan_cancelled: 'pindai dibatalkan',
+  scan_failed: 'pindai gagal (Flow/Chrome tidak menjawab)',
+  no_flow_tab: 'tab Flow tidak terbuka di jendela ini',
+  resource_held: 'pindai ditunda: mesin ditahan penjaga sumber daya, dicoba lagi otomatis',
+  swap_only_held: 'swap penuh: hanya saldo akun aktif yang dibaca, akun lain menunggu mesin longgar',
+  rendering: 'pindai ditunda: sedang merender, dicoba lagi otomatis',
+  posting: 'pindai ditunda: sedang memposting, dicoba lagi otomatis',
+  controlling: 'pindai ditunda: jendela sedang dipakai lewat Layar connector',
+  maintenance: 'pindai ditunda: perawatan connector berjalan',
+  scanning: 'pindai sedang berjalan',
+  refresh_throttled: 'pindai ditunda sebentar, dicoba lagi otomatis',
 };
 export function creditsReadText(item: FlowAccount) {
   if (!item.creditsReadAt) return typeof item.credits === 'number' ? 'waktu baca saldo tidak tercatat' : '';
@@ -153,24 +164,60 @@ export function scanProgressText(progress: ScanProgress | null | undefined, now 
 export function scanIsStale(progress: ScanProgress | null | undefined, now = Date.now()) {
   return !!progress && progress.state === 'scanning' && !!progress.updatedAt && now - Date.parse(progress.updatedAt) > SCAN_STALE_MS;
 }
+/** Auto-scan cadence in owner words, per machine. */
+export function autoScanText(autoScan?: AutoScan | null, now = Date.now()) {
+  if (!autoScan?.state) return '';
+  const clock = (value?: string | null) => value ? new Date(value).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', hour12: false }) + ' WIB' : '';
+  const every = autoScan.everyMs ? Math.round(autoScan.everyMs / 60_000) : 5;
+  if (autoScan.state === 'scanning') return `memindai akun Flow sekarang (otomatis tiap ${every} menit)`;
+  if (autoScan.state === 'deferred')
+    return (scanReasonNames[autoScan.reason ?? ''] ?? 'pindai akun Flow ditunda, dicoba lagi otomatis') +
+      (autoScan.nextAt ? ` · coba lagi ${clock(autoScan.nextAt)}` : '');
+  if (autoScan.state === 'active-only')
+    return scanReasonNames.swap_only_held + (autoScan.nextAt ? ` · pindai penuh berikutnya ${clock(autoScan.nextAt)}` : '');
+  const oldest = autoScan.oldestBalanceReadAt ? Date.parse(autoScan.oldestBalanceReadAt) : NaN;
+  const staleNote = Number.isFinite(oldest) && now - oldest > 10 * 60_000
+    ? ` · saldo tertua dibaca ${clock(autoScan.oldestBalanceReadAt)}` : '';
+  return `pindai akun Flow otomatis tiap ${every} menit` +
+    (autoScan.lastAt ? ` · terakhir ${clock(autoScan.lastAt)}` : '') +
+    (autoScan.nextAt ? ` · berikutnya ${clock(autoScan.nextAt)}` : '') + staleNote;
+}
 // Every Google account the connector found in its Flow windows, with its balance and what is wrong with it, if anything.
-export type FlowAccountView = { window: string; machine?: string; stale?: boolean; account: string; credits: number | null; active: boolean; reset: string; note: string; readAt?: string };
+export type FlowAccountView = { window: string; machine?: string; stale?: boolean; account: string; credits: number | null; active: boolean; reset: string; note: string; readAt?: string; readAtMs?: number };
 export function flowAccountsOf(status: FlowStatus | undefined): FlowAccountView[] {
-  return (status?.profiles ?? []).flatMap(profile => {
+  const views: FlowAccountView[] = (status?.profiles ?? []).flatMap(profile => {
     // A window nobody is signed in to yet still shows, so it is clear a sign-in is waiting there.
     if (!profile.accounts?.length && !profile.account && ['NEEDS_LOGIN', 'NO_ACCOUNT_BUTTON', 'DISCONNECTED'].includes(profile.status))
-      return [{ window: profile.id, machine: profile.machine, stale: profile.fresh === false, account: profile.id, credits: null, active: false, reset: '', readAt: '',
+      return [{ window: profile.id, machine: profile.machine, stale: profile.fresh === false, account: profile.id, credits: null, active: false, reset: '', readAt: '', readAtMs: undefined,
         note: (profile.fresh === false ? 'laporan mesin basi · ' : '') + (scanReasonNames[profile.scanReason ?? ''] ?? (profile.status === 'NEEDS_LOGIN' ? 'perlu login Google di jendela Chrome (VNC)' : 'jendela Flow belum siap')) }];
     const list = profile.accounts?.length ? profile.accounts : profile.account ? [{ account: profile.account, credits: profile.credits, scanState: profile.scanState, scanReason: profile.scanReason }] : [];
     return list.map((item: FlowAccount) => ({ window: profile.id, machine: profile.machine, stale: profile.fresh === false, account: item.account ?? profile.id, credits: typeof item.credits === 'number' ? item.credits : null,
-      reset: resetText(item), readAt: creditsReadText(item),
+      reset: resetText(item), readAt: creditsReadText(item), readAtMs: item.creditsReadAt ? Date.parse(item.creditsReadAt) : undefined,
       active: item.account === profile.account,
       note: [profile.fresh === false ? 'laporan mesin basi' : '',
         item.gate === 'AGE_RESTRICTED' ? problemNames.account_age_restricted
         : item.problem ? (problemNames[item.problem] ?? item.problem)
-        : item.scanState && item.scanState !== 'ready' ? (scanReasonNames[item.scanReason ?? ''] ?? 'kredit belum terbaca') : '']
+        : item.scanState && item.scanState !== 'ready' ? (scanReasonNames[item.scanReason ?? ''] ?? 'kredit belum terbaca')
+        : item.creditsReadAt && Date.now() - Date.parse(item.creditsReadAt) > 10 * 60_000 ? 'saldo belum segar; pindai otomatis tiap 5 menit' : '']
         .filter(Boolean).join(' · ') }));
   });
+  // One row per account: the same Google account signed in on the VPS and
+  // remembered by a stale machine (or two windows) is ONE account. The
+  // fresh machine's row wins, then the newest balance read, then the
+  // active window — the stale duplicate used to sit under the live row
+  // with an old balance (2026-12-18 panel).
+  const byAccount = new Map<string, FlowAccountView>();
+  for (const view of views) {
+    const key = view.account.toLowerCase();
+    const seen = byAccount.get(key);
+    if (!seen) { byAccount.set(key, view); continue; }
+    const better = (a: FlowAccountView, b: FlowAccountView) =>
+      (!a.stale && !!b.stale) ||
+      (!!a.stale === !!b.stale && (a.readAtMs ?? 0) > (b.readAtMs ?? 0)) ||
+      (!!a.stale === !!b.stale && (a.readAtMs ?? 0) === (b.readAtMs ?? 0) && a.active && !b.active);
+    if (better(view, seen)) byAccount.set(key, view);
+  }
+  return [...byAccount.values()];
 }
 // Siap render requires the ACTIVE account's balance actually read recently.
 export function profileFlowReady(profile: NonNullable<FlowStatus['profiles']>[number], now = Date.now()) {
@@ -574,7 +621,7 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
 
       <ProductionCheck status={status}/>
       {(status?.machines?.length ?? 0) > 0 && <div className="pc-pop-list"><b>Mesin connector</b>
-        {status!.machines!.filter(item => !machineRetired(item)).map(item => <p key={item.machine}><span>{item.machine} {item.screen && item.fresh && <RescanButton machine={item.machine} busy={item.busy} progress={item.scanProgress}/>}</span><small data-tone={item.renderer && item.flowReady ? (item.busy ? 'busy' : 'ok') : 'bad'}>{item.resources?.held ? 'pekerjaan baru ditahan: ' + (item.resources.reason ?? 'sumber daya mesin menipis') : item.busy ? 'sedang bekerja (render/storyboard/posting)' : item.renderer && item.flowReady ? 'siap merender (saldo akun aktif terbaca)' : item.renderer && item.profiles ? 'belum siap: saldo akun aktif belum terbaca / Flow belum siap' : 'belum bisa merender'} · {item.profiles} jendela Flow · {machineFreshnessText(item)} · {machineVersionText(item)}{machineUpdateText(item.update, item.release) ? ' · ' + machineUpdateText(item.update, item.release) : ''}</small></p>)}
+        {status!.machines!.filter(item => !machineRetired(item)).map(item => <p key={item.machine}><span>{item.machine} {item.screen && item.fresh && <RescanButton machine={item.machine} busy={item.busy} progress={item.scanProgress}/>}</span><small data-tone={item.renderer && item.flowReady ? (item.busy ? 'busy' : 'ok') : 'bad'}>{item.resources?.held ? 'pekerjaan baru ditahan: ' + (item.resources.reason ?? 'sumber daya mesin menipis') : item.busy ? 'sedang bekerja (render/storyboard/posting)' : item.renderer && item.flowReady ? 'siap merender (saldo akun aktif terbaca)' : item.renderer && item.profiles ? 'belum siap: saldo akun aktif belum terbaca / Flow belum siap' : 'belum bisa merender'} · {item.profiles} jendela Flow · {machineFreshnessText(item)} · {machineVersionText(item)}{machineUpdateText(item.update, item.release) ? ' · ' + machineUpdateText(item.update, item.release) : ''}{autoScanText(item.autoScan) ? ' · ' + autoScanText(item.autoScan) : ''}</small></p>)}
       </div>}
       {(status?.machines ?? []).some(item => machineRetired(item)) && <details className="pc-more"><summary>Mesin lama ({(status?.machines ?? []).filter(item => machineRetired(item)).length})</summary>
         {(status?.machines ?? []).filter(item => machineRetired(item)).map(item => <p key={item.machine} className="compact-help">{item.machine} · {machineFreshnessText(item)}</p>)}
