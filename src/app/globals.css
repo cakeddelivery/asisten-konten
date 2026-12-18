@@ -1482,3 +1482,25 @@ button.status-chip{cursor:pointer;color:inherit;font-family:inherit}
 @keyframes submit-pop{0%{transform:scale(.4)}60%{transform:scale(1.25)}100%{transform:scale(1)}}
 .field-invalid{outline:2px solid var(--bad)!important;outline-offset:1px}
 @media (prefers-reduced-motion:reduce){.status-icon,.submit-feedback,.submit-feedback-icon{animation:none!important}}
+
+/* Audit live 2026-12-18: warnings wrap (never clipped mid-word), capability
+   pills wrap on phones, connector popup stays inside small viewports. */
+.urgent-alerts li p,.warn-alerts li p,.urgent-alerts li strong,.warn-alerts li strong{overflow-wrap:anywhere;min-width:0}
+.urgent-alerts li>div,.warn-alerts li>div{min-width:0}
+.pc-capabilities small{text-align:right;overflow-wrap:anywhere}
+@media (max-width:760px){
+  .pill{white-space:normal;text-align:left}
+  .pc-pop{max-height:calc(100dvh - 76px);overflow-y:auto;overflow-x:hidden}
+  .pc-pop-list p{flex-wrap:wrap}
+  .pc-pop-list p span{white-space:normal;overflow-wrap:anywhere}
+  .pc-pop-list small{max-width:100%;text-align:left}
+  .urgent-head small,.warn-head small{overflow-wrap:anywhere}
+}
+.modal{max-height:calc(100dvh - 24px - env(safe-area-inset-bottom));overflow-y:auto}
+.modal-head{position:sticky;top:-22px;background:var(--surface);padding:22px 0 10px;margin-top:-22px;z-index:2}
+@media (max-width:480px){
+  .modal{width:calc(100% - 16px);padding:16px;border-radius:16px}
+  .modal-head{top:-16px;margin-top:-16px;padding-top:16px}
+  .storyboard-actions{flex-wrap:wrap}
+  .storyboard-actions .btn{flex:1 1 130px;white-space:normal}
+}

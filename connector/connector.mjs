@@ -1112,7 +1112,13 @@ if (process.env.ASKO_MAINTENANCE !== "0") setInterval(() => {
     if (/flow_ui_changed|flow_unreachable/.test(error)) triggers.add("flow");
   }
   seenError = error;
-  if (maintenanceBusy || restartAfterUpdate || isRendering() || isPosting() || isControlling()) return;
+  if (maintenanceBusy || restartAfterUpdate || isRendering() || isPosting() || isControlling()) {
+    // A busy machine must not lag releases forever (audit 2026-12-18: VPS and
+    // Desktop both behind): remember the update check is due and run it the
+    // moment the job ends, instead of waiting for the next 30-minute slot.
+    if (Date.now() - maintenance.lastRunAt() >= 15 * 60_000) triggers.add("update-due");
+    return;
+  }
   // Held: periodic disk cleanup / cooled-down update (runMaintenance limits itself);
   // error triggers wait for the full run after recovery.
   if (loadHeld()) {

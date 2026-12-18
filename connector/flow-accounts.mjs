@@ -330,12 +330,16 @@ async function openProject(port, authUser, { create = true, deadline = Infinity,
   // buttons whose accessible name is just "Create"/"Buat". Returns the
   // element centre so the click can go through real CDP mouse events:
   // synthetic .click() is ignored by some Flow buttons.
-  const NEW_PROJECT = `(() => { const label = e => (e.getAttribute('aria-label') ?? e.innerText ?? '').replace(/\\s+/g,' ').trim();
+  // Label from aria-label AND visible text AND title combined: Flow's home
+  // button may carry an aria-label that differs from its text, or be an
+  // icon-only "+" (audit 2026-12-18: "Hi Asko!" home, no button found).
+  const NEW_PROJECT = `(() => { const label = e => [e.getAttribute('aria-label'), e.innerText, e.getAttribute('title')].filter(Boolean).join(' ').replace(/\\s+/g,' ').trim();
     const e = [...document.querySelectorAll('button,[role=button],a')].find(e =>
-      /^(add\\s*)?(new|create|buat|tambah)\\s*(project|proyek)\\b/i.test(label(e))
-      || /\\b(new|create|buat|tambah)\\s+(project|proyek)\\b/i.test(label(e)));
+      /\\b(new|create|buat|tambah)\\s+(project|proyek)\\b/i.test(label(e))
+      || /^(create|buat|new|baru|\\+)$/i.test(label(e)));
     if (!e) return ''; e.scrollIntoView({ block: 'center' });
     const r = e.getBoundingClientRect();
+    if (!r.width || !r.height) return '';
     return JSON.stringify({ x: r.left + r.width / 2, y: r.top + r.height / 2, label: label(e) }); })()`;
   const PROJECTS_TAB = `(() => { const label = e => (e.getAttribute('aria-label') ?? e.innerText ?? '').replace(/\\s+/g,' ').trim();
     const e = [...document.querySelectorAll('button,[role=button],a,[role=tab]')].find(e => /^(projects|proyek|my projects|proyek saya)$/i.test(label(e)));
@@ -438,12 +442,20 @@ async function openProject(port, authUser, { create = true, deadline = Infinity,
         point = await onTab(await tabNow(), cdp => cdp.eval(NEW_PROJECT)).catch(() => '');
       }
     }
-    if (!point) { lastOpen.steps.push('tombol New project tidak ada'); await sleep(1000); continue; }
+    // The home page renders its actions late on a slow VPS: wait for the
+    // button instead of three instant misses.
+    for (let wait = 0; !point && wait < 8 && Date.now() < deadline; wait++) {
+      await sleep(1000);
+      point = await onTab(await tabNow(), cdp => cdp.eval(NEW_PROJECT)).catch(() => '');
+    }
+    if (!point) { lastOpen.steps.push('tombol New project tidak ada'); continue; }
     lastOpen.steps.push('buat proyek baru');
-    if (!(await realClick(await tabNow(), point))) {
+    // Attempt 2+ clicks synthetically first: a CDP click at stale coords
+    // (page scrolled after measuring) silently misses.
+    if (attempt > 0 || !(await realClick(await tabNow(), point))) {
       // Fall back to a synthetic click when CDP mouse events are refused.
       await onTab(await tabNow(), cdp => cdp.eval(`(() => { const label = e => (e.getAttribute('aria-label') ?? e.innerText ?? '').replace(/\\s+/g,' ').trim();
-        const e = [...document.querySelectorAll('button,[role=button],a')].find(e => /\\b(new|create|buat|tambah)\\s+(project|proyek)\\b/i.test(label(e)));
+        const e = [...document.querySelectorAll('button,[role=button],a')].find(e => /\\b(new|create|buat|tambah)\\s+(project|proyek)\\b/i.test(label(e)) || /^(create|buat|new|baru)$/i.test(label(e)));
         if (!e) return false; e.click(); return true; })()`)).catch(() => false);
     }
     if (await waitProject(15_000)) return true;

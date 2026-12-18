@@ -13,7 +13,7 @@ export function AccountMenu({ profileName, persona, username, label, privateMode
   profileName: string; persona: string; username?: string; label: string; privateMode: boolean; tiktokNames?: Record<string, string>;
 }) {
   const [open, setOpen] = useState(false);
-  const [data, setData] = useState<{ profiles: Profile[]; active: string; limit: number }>();
+  const [data, setData] = useState<{ profiles: Profile[]; active: string; limit: number; warnings?: Record<string, number> }>();
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -56,7 +56,7 @@ export function AccountMenu({ profileName, persona, username, label, privateMode
       {privateMode && <div className="account-list">
         {others.map(item => <button type="button" key={item.id} className="account-row" disabled={busy} onClick={() => send('PATCH', { id: item.id })}>
           <span className="avatar">{initial(item.name)}</span>
-          <span><b>{item.name}</b><small>{personaNames[item.persona] ?? item.persona} · {item.tiktokAccountId ? (tiktokNames[item.tiktokAccountId] ?? 'TikTok tersambung') : 'belum ada TikTok'} · {item.drafts} konten</small></span>
+          <span><b>{item.name}</b>{(data?.warnings?.[item.id] ?? 0) > 0 && <span className="chip-badge" title={data!.warnings![item.id] + ' peringatan di profil ini'}>{data!.warnings![item.id]}</span>}<small>{personaNames[item.persona] ?? item.persona} · {item.tiktokAccountId ? (tiktokNames[item.tiktokAccountId] ?? 'TikTok tersambung') : 'belum ada TikTok'} · {item.drafts} konten{(data?.warnings?.[item.id] ?? 0) > 0 ? ` · ${data!.warnings![item.id]} peringatan` : ''}</small></span>
         </button>)}
         {data && !adding && <button type="button" className="account-row" disabled={busy || full} onClick={() => setAdding(true)}>
           <span className="avatar account-add"><Plus size={18}/></span>

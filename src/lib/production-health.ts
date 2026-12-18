@@ -118,6 +118,15 @@ export function productionBlockers(input: HealthInput): Blocker[] {
       href: '/dashboard/settings#flow', action: 'Buka Google Flow' });
   }
 
+  // Reconciliation: credit exists on paper but render says no usable
+  // account (stale read, wrong machine, scan pending). Say so plainly
+  // instead of "10 punya kredit" next to "render gagal kredit".
+  const creditBlocked = queue.filter(item => ['no_profile', 'insufficient_credits', 'flow_balance_wait'].includes(failCode(item.reason)));
+  if (!offline && creditBlocked.length && input.credits?.some(value => typeof value === 'number' && value > 0))
+    for (const items of groupByProfile(creditBlocked)) add({ key: 'flow-credit-unusable:' + (items[0].profileId ?? items[0].profileName ?? 'profile'), level: 'urgent', ...scopeOf(items[0]),
+      title: scopedTitle(items, 'kredit Flow ada tapi belum bisa dipakai render'),
+      body: `${list(items.map(item => item.title))} menunggu akun Flow yang siap. Saldo yang tampil mungkin basi, belum terbaca segar, atau akunnya di mesin yang belum siap; pindai akun berjalan otomatis dan render dilanjutkan begitu ada akun siap dengan kredit cukup.`,
+      href: '/dashboard/settings#flow', action: 'Lihat akun Flow' });
   const failedRenders = queue.filter(item => item.state === 'failed' && item.retry);
   const code = failCode(input.workerError);
   if (!offline && code && needsPc.length && !failedRenders.length && !QUIET.has(code) && !code.startsWith('posting: '))
@@ -233,8 +242,8 @@ export function maintenanceBlockers(reports: MaintenanceReport[], now: number, a
       if (seen.has(key)) continue;
       seen.add(key);
       const at = Date.parse(item.at ?? '');
-      out.push({ key, level: 'urgent', push: true, scope: 'shared', title: `Mesin bersama${where}: agent perawatan gagal: ${item.label}`,
-        body: item.note + (affectedProfiles ? ` Profil terdampak: ${affectedProfiles}.` : '') + (Number.isFinite(at) ? ` Diperiksa ${wib(at)}.` : ''), ...fix(item.id) });
+      out.push({ key, level: 'urgent', push: true, scope: 'shared', title: `Mesin bersama${where}: ${item.label} belum beres`,
+        body: [item.note?.trim().replace(/\.*$/, '.'), affectedProfiles ? `Profil terdampak: ${affectedProfiles}.` : '', Number.isFinite(at) ? `Diperiksa ${wib(at)}.` : '', 'Perbaikan dicoba lagi otomatis.'].filter(Boolean).join(' '), ...fix(item.id) });
     }
     for (const event of report.events ?? []) {
       const at = Date.parse(event.at);
@@ -242,7 +251,7 @@ export function maintenanceBlockers(reports: MaintenanceReport[], now: number, a
       // A later failure of the same thing is what counts.
       if (seen.has('maintenance-failed:' + machine + ':' + event.id)) continue;
       out.push({ key: `maintenance-done:${machine}:${event.id}:${at}`, level: 'warn', push: true, notify: true, report: true, scope: 'shared',
-        title: `Mesin bersama${where}: agent perawatan ${event.state === 'adapted' ? 'menyesuaikan diri' : 'berhasil memperbaiki'}: ${event.label}`,
+        title: `Mesin bersama${where}: ${event.label} ${event.state === 'adapted' ? 'disesuaikan otomatis' : 'sudah diperbaiki otomatis'}`,
         body: `${event.note} ${wib(at)}.`, ...fix(event.id) });
     }
   }

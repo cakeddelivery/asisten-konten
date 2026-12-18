@@ -4,7 +4,7 @@ import { VirtualOffice } from './virtual-office';
 import type { OfficeStatus } from '@/lib/virtual-office';
 import { renderLocalVideo } from '@/lib/local-video';
 import { VideoThumb, type ThumbTone } from './video-thumb';
-import { RetryButton, failName, nextRefill, queueLabel, type FlowStatus as PcFlowStatus, type QueueItem } from './pc-status';
+import { RetryButton, capabilitySummary, failName, nextRefill, pcStateOf, queueLabel, type FlowStatus as PcFlowStatus, type QueueItem } from './pc-status';
 import { failDetail } from '@/lib/fail-code';
 
 type Asset = { id: string; kind: 'product' | 'background' | 'video'; target: string; file: File; approved?: boolean };
@@ -161,10 +161,14 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
     } catch { setQueueMessage('Video belum tersedia untuk pratinjau.'); }
   }
 
-  const flowReady = !!flowStatus?.worker?.running && !!flowStatus.worker.renderer;
+  // Honest readiness: worker running is not Flow ready. Only a fresh profile
+  // with a freshly read active balance counts (audit 2026-12-18).
+  const pcState = pcStateOf(flowStatus as PcFlowStatus | undefined);
+  const flowReady = pcState === 'ok' || pcState === 'busy';
+  const capabilities = capabilitySummary(flowStatus as PcFlowStatus | undefined);
   const scheduled = drafts.filter(draft => draft.scheduledAt);
-  // Accounts the connector sees, those with credit, and those whose balance it has not read yet (not the same as 0).
-  const accounts = flowStatus?.profiles?.flatMap(profile => profile.accounts ?? []) ?? [];
+  // Accounts on fresh machines only; stale machines must not inflate counts.
+  const accounts = flowStatus?.profiles?.filter(profile => (profile as { fresh?: boolean }).fresh !== false).flatMap(profile => profile.accounts ?? []) ?? [];
   const withCredit = accounts.filter(account => typeof account.credits === 'number' && account.credits > 0).length;
   const unread = accounts.filter(account => typeof account.credits !== 'number').length;
   const accountLine = !accounts.length ? 'Belum ada akun Flow terdeteksi' : `${accounts.length} akun Flow · ${withCredit} punya kredit` + (unread ? ` · ${unread} kreditnya belum terbaca` : '');
@@ -172,11 +176,12 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
   if (review && privateMode) return <>
     <section className="work-card">
       <h2>Produksi otomatis</h2>
-      <p role="status" aria-live="polite">{flowStatus === undefined ? 'Memeriksa Flow…' : flowReady ? 'Flow siap · produksi berjalan otomatis' : 'Flow offline · nyalakan PC dan Asiko Connector'}</p>
+      <p role="status" aria-live="polite">{flowStatus === undefined ? 'Memeriksa Flow…' : flowReady ? 'Flow siap · produksi berjalan otomatis' : 'Produksi tertahan · ' + capabilities.filter(item => item.tone !== 'ok').map(item => `${item.label}: ${item.text}`).join(' · ')}</p>
+      <div className="btn-row">{capabilities.map(item => <span key={item.key} className={'pill ' + (item.tone === 'ok' ? 'pill-ok' : item.tone === 'warn' ? 'pill-warn' : 'pill-bad')}>{item.label}: {item.text}</span>)}</div>
       {flowStatus?.posting && <p role="note" className="compact-help" data-tone={flowStatus.posting.ready ? 'ok' : 'warn'}>{flowStatus.posting.ready ? '✓ ' : '⚠ '}{flowStatus.posting.text}</p>}
       {flowStatus?.worker?.lastError && !flowReady && <p role="alert" className="compact-help">Kendala terakhir: {failName(flowStatus.worker.lastError)}</p>}
       {queueMessage && <p role="status">{queueMessage}</p>}
-      <p className="compact-help">{accountLine} · {flowReady ? 'video dirender otomatis sekarang' : 'video dirender begitu PC menyala lagi'}.</p>
+      <p className="compact-help">{accountLine} · {flowReady ? 'video dirender otomatis sekarang' : 'video dirender begitu hambatan di atas beres (otomatis, tanpa menunggu Anda)'}.</p>
     </section>
     <VirtualOffice status={flowStatus as OfficeStatus | undefined}/>
     <section className="work-card">

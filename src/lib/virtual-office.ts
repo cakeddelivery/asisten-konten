@@ -19,11 +19,11 @@ export const divisions: Division[] = [
   { id: 'bima', name: 'Bima', division: 'Divisi Kreatif Visual', task: 'Menyusun prompt video, karakter, dan background untuk Flow', color: '#8B5CF6',
     blockers: key => key.startsWith('scheduler-') || key === 'backup-stale' || key.startsWith('maintenance-failed:') },
   { id: 'dewi', name: 'Dewi', division: 'Divisi Produksi Render', task: 'Merender video di Google Flow lewat PC connector', color: '#FF5A00',
-    blockers: key => ['pc-offline', 'flow-no-credit', 'flow-no-account', 'render-failed', 'worker-error', 'render-late'].includes(key) },
+    blockers: key => key.startsWith('signed-out:flow') || ['pc-offline', 'flow-no-credit', 'flow-no-account', 'render-failed', 'worker-error', 'render-late', 'flow-credit-unusable'].some(prefix => key === prefix || key.startsWith(prefix + ':')) },
   { id: 'joko', name: 'Joko', division: 'Divisi Editing & QC', task: 'Menyambung klip, subtitle, backsound, lalu cek visual', color: '#10B981',
-    blockers: key => key === 'held' },
+    blockers: key => key === 'held' || key.startsWith('held:') },
   { id: 'laras', name: 'Laras', division: 'Divisi Publikasi', task: 'Memposting ke TikTok sesuai jadwal dan memasang keranjang kuning', color: '#0EA5E9',
-    blockers: key => ['post-stopped', 'posting-stuck', 'ready-late', 'cart-gap', 'cart-held', 'cart-none'].includes(key) || key.startsWith('not-queued:') || key.startsWith('shop-expiry:') },
+    blockers: key => ['post-stopped', 'posting-stuck', 'ready-late', 'cart-gap', 'cart-held', 'cart-none'].some(prefix => key === prefix || key.startsWith(prefix + ':')) || key.startsWith('not-queued:') || key.startsWith('shop-expiry:') || key.startsWith('signed-out:tiktok') },
 ];
 
 type Item = { draftId: string; scheduledAt: string; state: string; reason: string | null; title?: string };
@@ -40,12 +40,14 @@ const RECENT = 15 * 60_000;
 
 // What every division is doing now. `undefined` status: still loading, everyone idle.
 export function crewOf(status: OfficeStatus | undefined, now = Date.now()): Crew[] {
+  if (!status) return divisions.map(division => ({ id: division.id, name: division.name, division: division.division, task: division.task,
+    color: division.color, state: 'idle' as const, bubble: 'Memeriksa status…', note: 'Status produksi sedang dimuat.', blockers: [] }));
   const queue = status?.queue ?? [];
   const health = status?.health ?? [];
   const pcOff = status?.code === 'flow_host_unavailable';
   const by = (state: string) => queue.filter(item => item.state === state);
   const queued = by('queued'), rendering = by('rendering'), ready = by('ready'), posting = by('posting');
-  const upcoming = queue.filter(item => Date.parse(item.scheduledAt) > now && !['posted', 'post_failed', 'failed'].includes(item.state))
+  const upcoming = queue.filter(item => Date.parse(item.scheduledAt) > now && !['posted', 'post_failed', 'failed', 'not_queued'].includes(item.state))
     .sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt));
   const wrote = !!status?.autopilot?.lastCreatedAt && now - status.autopilot.lastCreatedAt < RECENT;
   const waiting = queue.filter(item => item.state === 'not_queued' && item.reason === 'waiting_scheduler');
@@ -74,10 +76,14 @@ export function crewOf(status: OfficeStatus | undefined, now = Date.now()): Crew
       case 'dewi':
         work = pcOff ? ['away', 'Connector mati', 'Video dibuat selama Asiko Connector (PC atau VPS) menyala. Antrean dilanjutkan otomatis.']
           : rendering.length ? ['working', 'Merender: ' + short(rendering[0].title), `${rendering.length} video sedang dirender di Google Flow.`]
-          : ['idle', 'Menunggu antrean render', 'Flow siap. Video dirender saat jadwalnya dekat.'];
+          : queue.some(item => item.state === 'failed' || (item.reason ?? '').includes('credit') || item.reason === 'no_profile' || item.reason === 'flow_balance_wait')
+            ? ['attention', 'Render tertahan kredit Flow', 'Ada video yang belum bisa dirender karena akun Flow siap/kredit belum terbaca. Lihat peringatan di Beranda.']
+            : ['idle', 'Menunggu antrean render', 'Video dirender saat jadwalnya dekat.'];
         break;
       case 'joko':
-        work = ready.length ? ['working', `Mengecek ${ready.length} video`, `Siap tayang: ${ready.slice(0, 3).map(item => short(item.title)).join(', ')}.`]
+        work = queue.some(item => (item.reason ?? '').startsWith('storyboard_') || item.reason === 'qc_failed' || item.reason === 'qc_regenerated')
+          ? ['working', 'QC storyboard/video', 'Scene dan hasil render dicek sistem terhadap foto produk sebelum tayang.']
+          : ready.length ? ['idle', `${ready.length} video siap`, `Siap tayang: ${ready.slice(0, 3).map(item => short(item.title)).join(', ')}.`]
           : ['idle', 'Menunggu hasil render', 'Video yang selesai dirender disambung, diberi subtitle, lalu dicek di sini.'];
         break;
       case 'laras':

@@ -6,6 +6,7 @@ import { addProfile, activeProfileId, linkTikTok, profilesOf, removeProfile, sum
 import { isRevokedAccount } from '@/lib/account-slots';
 import { listTikTokAccountIdentities, setActiveTikTokAccount, tiktokAccountIds } from '@/lib/tiktok';
 import { database, readPayload, readRow, startingWorkspace, updateWorkspace } from '@/lib/workspace-store';
+import { serverBlockers } from '@/lib/production-health-server';
 
 const persona = z.enum(['SELLER', 'AFFILIATOR', 'SERVICE', 'UMKM_OFFLINE']);
 const limitOf = (account: Parameters<typeof effectivePlan>[0]) => planFor(effectivePlan(account)).profiles;
@@ -21,7 +22,19 @@ export async function GET(request: Request) {
     const row = readRow(db, account);
     const data = row ? readPayload(row.payload) : startingWorkspace(account);
     syncTikTokBindings(data, listTikTokAccountIdentities());
-    return reply({ profiles: summaries(data), active: activeProfileId(data), limit: limitOf(account) });
+    // Warning badge per profile in the picker, so a blocked profile is
+    // visible before switching into it (audit 2026-12-18).
+    const warnings: Record<string, number> = {};
+    if (account.role === 'super_admin') {
+      try {
+        for (const blocker of serverBlockers()) {
+          if (blocker.report) continue;
+          const key = blocker.profileId ?? 'shared';
+          warnings[key] = (warnings[key] ?? 0) + 1;
+        }
+      } catch { /* picker still works without badges */ }
+    }
+    return reply({ profiles: summaries(data), active: activeProfileId(data), limit: limitOf(account), warnings });
   } finally { db.close(); }
 }
 

@@ -443,3 +443,13 @@ export function regenerateBlockingStoryboardScenes(draftId: string, now = Date.n
   for (const scene of blocking) if (regenerateStoryboardScene(scene.id, now)) count++;
   return count;
 }
+
+/** Scenes being remade after `since` (QC regenerate / owner regenerate):
+ * the finished video is superseded, so the queue must not call it ready.
+ * Freshly ensured, never-drawn scenes (attempts 0, qc pending) do not count:
+ * opening the detail of an already-rendered draft creates those rows. */
+export function storyboardRemakePending(draftId: string, since = 0): boolean {
+  return storyboardScenes(draftId).some(scene =>
+    scene.updatedAt > since && scene.state !== 'ready' &&
+    (scene.attempts > 0 || scene.owner === 'regenerate' || scene.qc === 'fix' || scene.qc === 'unverified'));
+}
