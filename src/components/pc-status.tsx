@@ -284,6 +284,10 @@ const chipText: Record<PcState, string> = { wait: 'Memeriksa connector…', off:
 /** Why a queued video cannot be taken by a ready machine yet, in plain words. */
 export function queueWaitReason(item: QueueItem): string | null {
   const reason = item.reason ?? '';
+  // Ready videos waiting on TikTok scheduling are waiting work, not done:
+  // without this the panel said "0 antre" while 3 videos waited (2026-12-18).
+  if (item.state === 'ready' && reason === 'schedule_retry') return 'menunggu penjadwalan TikTok dicoba lagi otomatis';
+  if (item.state === 'ready' && reason === 'schedule_unavailable') return 'menunggu posting tepat pada jamnya (penjadwalan TikTok belum berhasil)';
   if (reason.startsWith('storyboard_')) return 'menunggu storyboard/QC scene';
   if (['insufficient_credits', 'no_profile'].includes(failCode(reason))) return 'menunggu saldo kredit Flow';
   if (reason === 'higher_priority_machine_available') return 'menunggu mesin prioritas (PC)';
@@ -603,6 +607,11 @@ export function productionCheckSummary(status: FlowStatus | undefined) {
   const queue = status?.queue ?? [];
   const count = (states: string[]) => queue.filter(item => states.includes(item.state)).length;
   const working = (status?.machines ?? []).filter(item => item.busy).map(item => item.machine);
+  // Fresh + ready + idle is not "no worker machine": name it, and name held
+  // machines too, so Desktop-ready/VPS-held never reads as nothing moving.
+  const readyIdle = (status?.machines ?? []).filter(item => item.fresh && !item.busy && item.flowReady && !item.resources?.held).map(item => item.machine);
+  const heldMachines = (status?.machines ?? []).filter(item => item.fresh && item.resources?.held).map(item => item.machine);
+  const scheduleRetry = queue.filter(item => item.state === 'ready' && ['schedule_retry', 'schedule_unavailable'].includes(item.reason ?? '')).length;
   const next = queue.filter(item => ['queued', 'not_queued', 'ready'].includes(item.state))
     .sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt))[0];
   const waitingItem = queue.find(item => queueWaitReason(item));
@@ -612,7 +621,8 @@ export function productionCheckSummary(status: FlowStatus | undefined) {
     schedulerLastRun: status?.scheduler?.lastRun ?? null,
     queued: count(['queued', 'not_queued']), running: count(['rendering', 'posting']),
     done: count(['ready', 'posted']), failed: count(['failed', 'post_failed']),
-    workingMachines: working,
+    scheduleRetry,
+    workingMachines: working, readyIdleMachines: readyIdle, heldMachines,
     nextAt: next?.scheduledAt ?? null, nextTitle: next?.title ?? null,
     waiting: waitingItem ? (queueWaitReason(waitingItem) + (waitingItem.detail ? ': ' + waitingItem.detail : '')) : null,
     waitingDraftId: waitingItem?.draftId ?? null, waitingReason: waitingItem?.reason ?? null, waitingTitle: waitingItem?.title ?? null,
@@ -624,8 +634,12 @@ export function ProductionCheck({ status }: { status: FlowStatus | undefined }) 
   return <div className="pc-pop-list"><b>Cek produksi otomatis</b>
     <p><span>Autopilot terakhir jalan</span><small>{when(check.autopilotLastRun)} · {check.autopilotCreated} konten dibuat sejak server menyala</small></p>
     <p><span>Penjadwal antrean</span><small>terakhir {when(check.schedulerLastRun)}</small></p>
-    <p><span>Job</span><small>{check.queued} antre · {check.running} berjalan · {check.done} selesai/siap · {check.failed} gagal/ditahan</small></p>
-    <p><span>Mesin pekerja</span><small>{check.workingMachines.length ? check.workingMachines.join(', ') + ' sedang bekerja' : 'tidak ada mesin yang sedang bekerja'}</small></p>
+    <p><span>Job</span><small>{check.queued} antre · {check.running} berjalan · {check.done} selesai/siap{check.scheduleRetry ? ` (${check.scheduleRetry} menunggu penjadwalan TikTok)` : ''} · {check.failed} gagal/ditahan</small></p>
+    <p><span>Mesin pekerja</span><small>{[
+      check.workingMachines.length ? check.workingMachines.join(', ') + ' sedang bekerja' : '',
+      check.readyIdleMachines.length ? check.readyIdleMachines.join(', ') + ' siap, menunggu pekerjaan berikutnya' : '',
+      check.heldMachines.length ? check.heldMachines.join(', ') + ' ditahan sumber daya' : '',
+    ].filter(Boolean).join(' · ') || 'tidak ada mesin yang sedang bekerja'}</small></p>
     <p><span>Jadwal berikutnya</span><small>{check.nextAt ? new Date(check.nextAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) + ' WIB' + (check.nextTitle ? ' · ' + check.nextTitle : '') : 'belum ada'}</small></p>
     {check.waiting && <p><span>Alasan menunggu</span><small data-tone="bad">{check.waiting}</small></p>}
     {check.waitingDraftId && (check.waitingReason ?? '').startsWith('storyboard_') && <StoryboardActionButton draftId={check.waitingDraftId} reason={check.waitingReason} title={check.waitingTitle ?? 'video'}/>}

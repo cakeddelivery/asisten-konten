@@ -86,8 +86,11 @@ export function evaluateResources(reading = {}, config = resourceGuardConfig({})
   const ramAvailableMin = wasHeld ? config.ramAvailableMinBytes * 1.25 : config.ramAvailableMinBytes;
   const ramUsedMax = config.ramUsedMaxPercent > 100 ? config.ramUsedMaxPercent
     : wasHeld ? config.ramUsedMaxPercent - 5 : config.ramUsedMaxPercent;
+  // Swap hysteresis is only 2 points: swapped-out idle Chrome pages stay in
+  // swap until touched, so demanding a 5-point drop (<85% from a 90% hold)
+  // held the VPS forever at 92% swap with RAM half free (2026-12-18).
   const swapUsedMax = config.swapUsedMaxPercent > 100 ? config.swapUsedMaxPercent
-    : wasHeld ? config.swapUsedMaxPercent - 5 : config.swapUsedMaxPercent;
+    : wasHeld ? config.swapUsedMaxPercent - 2 : config.swapUsedMaxPercent;
   const diskFreeMin = wasHeld ? config.diskFreeMinBytes * 1.25 : config.diskFreeMinBytes;
   const diskUsedMax = config.diskUsedMaxPercent > 100 ? config.diskUsedMaxPercent
     : wasHeld ? config.diskUsedMaxPercent - 2 : config.diskUsedMaxPercent;
@@ -98,8 +101,15 @@ export function evaluateResources(reading = {}, config = resourceGuardConfig({})
       reasons.push({ code: "ram_available_low", label: `RAM tersedia tinggal ${Math.round(ramAvailable / MiB)} MB` });
     else if (ramUsed !== null && pct(ramUsed, ramTotal) >= ramUsedMax)
       reasons.push({ code: "ram_used_high", label: `RAM terpakai ${pct(ramUsed, ramTotal)}%` });
-    if (swapUsed !== null && swapTotal >= 256 * MiB && pct(swapUsed, swapTotal) >= swapUsedMax)
-      reasons.push({ code: "swap_used_high", label: `Swap terpakai ${pct(swapUsed, swapTotal)}%` });
+    // Swap occupancy alone is not thrashing: Linux keeps idle pages swapped
+    // out long after pressure ends (VPS 2026-12-18: swap 92%, RAM 50% used,
+    // yet every claim/post was held and nothing could loosen it). Swap only
+    // holds with corroborating RAM pressure (available RAM near the floor),
+    // an unreadable RAM figure (fail-safe), or near-total swap (>=98%).
+    const swapPct = swapUsed !== null ? pct(swapUsed, swapTotal) : null;
+    const ramPressure = ramAvailable === null || ramAvailable < config.ramAvailableMinBytes * 1.25;
+    if (swapPct !== null && swapTotal >= 256 * MiB && swapPct >= swapUsedMax && (ramPressure || swapPct >= 98))
+      reasons.push({ code: "swap_used_high", label: `Swap terpakai ${swapPct}%` });
     if (diskFree !== null && diskFree < diskFreeMin)
       reasons.push({ code: "disk_free_low", label: `Disk kosong tinggal ${(diskFree / GiB).toFixed(1).replace(".", ",")} GB` });
     else if (diskUsed !== null && pct(diskUsed, diskTotal) >= diskUsedMax)

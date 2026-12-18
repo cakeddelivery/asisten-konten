@@ -204,10 +204,10 @@ test('windows pagefile usage parses and holds on swap pressure; unreadable pagef
   assert.equal(parseWindowsPageFileUsage('{}'), null);
 
   const execOk = (_file: string, _args: string[], _opts: unknown, cb: (e: Error | null, out: string) => void) =>
-    cb(null, '{"AllocatedBaseSize":4096,"CurrentUsage":3900}');
+    cb(null, '{"AllocatedBaseSize":4096,"CurrentUsage":4096}');
   const heldWin = await readResources({ platform: 'win32', execFileImpl: execOk, env: {} });
-  assert.equal(heldWin.swap.usedPercent, 95.2);
-  assert.equal(heldWin.held, true, 'pagefile pressure holds like Linux swap');
+  assert.equal(heldWin.swap.usedPercent, 100);
+  assert.equal(heldWin.held, true, 'near-total pagefile holds like Linux swap');
 
   const execFail = (_file: string, _args: string[], _opts: unknown, cb: (e: Error | null, out: string) => void) =>
     cb(new Error('powershell missing'), '');
