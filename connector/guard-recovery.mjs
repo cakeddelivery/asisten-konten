@@ -18,7 +18,11 @@
 
 export const GUARD_REOPEN_SPACING_MS = 20_000;
 export const GUARD_REOPEN_RETRY_MS = 5 * 60_000;
-export const HELD_UPDATE_COOLDOWN_MS = 6 * 3600_000;
+// 15 minutes, not 6 hours: the version check is one cheap GET and the
+// download only happens for a newer release. A 6-hour cooldown burned by a
+// check that ran BEFORE a deploy left a held VPS on the old connector for
+// hours after the fix shipped (2026-12-18, 1803 vs 1804).
+export const HELD_UPDATE_COOLDOWN_MS = 15 * 60_000;
 
 /**
  * Which answering windows to close while held: keep `maxActiveWindows`

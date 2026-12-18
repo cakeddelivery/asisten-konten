@@ -316,6 +316,8 @@ async function openProject(port, authUser, { create = true, deadline = Infinity,
   const PROJECT_LINKS = `(() => {
     const seen = new Set(); const out = [];
     for (const a of document.querySelectorAll('a[href*="/project/"]')) {
+      const r = a.getBoundingClientRect();
+      if (!r.width || !r.height) continue; // hidden feed/panel links are not the account's list
       const href = a.getAttribute('href') ?? '';
       const id = /\\/project\\/([0-9a-f-]{36})/i.exec(href)?.[1];
       if (!id || seen.has(id)) continue;
@@ -333,18 +335,38 @@ async function openProject(port, authUser, { create = true, deadline = Infinity,
   // Label from aria-label AND visible text AND title combined: Flow's home
   // button may carry an aria-label that differs from its text, or be an
   // icon-only "+" (audit 2026-12-18: "Hi Asko!" home, no button found).
-  const NEW_PROJECT = `(() => { const label = e => [e.getAttribute('aria-label'), e.innerText, e.getAttribute('title')].filter(Boolean).join(' ').replace(/\\s+/g,' ').trim();
-    const e = [...document.querySelectorAll('button,[role=button],a')].find(e =>
-      /\\b(new|create|buat|tambah)\\s+(project|proyek)\\b/i.test(label(e))
-      || /^(create|buat|new|baru|\\+)$/i.test(label(e)));
+  // The newer home ("Hi Asko! What should we create?", 2026-12-18) has no
+  // "New project" button at all: its entry points are "Create video" /
+  // "Create image" cards. Clicking a card opens a fresh project editor; it
+  // generates nothing (no prompt is ever submitted here). Video first: the
+  // pilot renders video. Ranked below a real New-project button.
+  const NEW_PROJECT = `(() => { const labels = e => [e.getAttribute('aria-label'), e.innerText, e.getAttribute('title')].filter(Boolean).map(v => v.replace(/\\s+/g,' ').trim());
+    const rank = e => { const ls = labels(e);
+      if (ls.some(l => /\\b(new|create|buat|tambah)\\s+(project|proyek)\\b/i.test(l)) || ls.some(l => /^(create|buat|new|baru|\\+)$/i.test(l))) return 0;
+      if (ls.some(l => /^(create|buat)\\s+(video|film)\\b/i.test(l))) return 1;
+      if (ls.some(l => /^(create|buat)\\s+(image|gambar|foto)\\b/i.test(l))) return 2;
+      return -1; };
+    const candidates = [...document.querySelectorAll('button,[role=button],a,[role=link]')]
+      .map(e => ({ e, rank: rank(e) })).filter(item => item.rank >= 0)
+      .sort((a, b) => a.rank - b.rank);
+    for (const { e, rank: r } of candidates) {
+      e.scrollIntoView({ block: 'center' });
+      const rect = e.getBoundingClientRect();
+      if (!rect.width || !rect.height) continue;
+      return JSON.stringify({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, label: labels(e).join(' '), rank: r });
+    }
+    return ''; })()`;
+  // The Projects chip on the new home: its innerText may carry a Material
+  // icon ligature ("folder Projects") or a count, so labels are checked
+  // separately and "projects" only has to be a word in one of them. A
+  // zero-size chip returns no point (a dispatched click that hits nothing
+  // used to count as success and was never retried).
+  const PROJECTS_TAB = `(() => { const labels = e => [e.getAttribute('aria-label'), e.innerText, e.getAttribute('title')].filter(Boolean).map(v => v.replace(/\\s+/g,' ').trim());
+    const e = [...document.querySelectorAll('button,[role=button],a,[role=tab],[role=link]')].find(e =>
+      labels(e).some(l => /^(projects|proyek|my projects|proyek saya)$/i.test(l) || /\\b(projects|proyek saya|my projects)\\b/i.test(l) && l.length <= 40));
     if (!e) return ''; e.scrollIntoView({ block: 'center' });
     const r = e.getBoundingClientRect();
     if (!r.width || !r.height) return '';
-    return JSON.stringify({ x: r.left + r.width / 2, y: r.top + r.height / 2, label: label(e) }); })()`;
-  const PROJECTS_TAB = `(() => { const label = e => (e.getAttribute('aria-label') ?? e.innerText ?? '').replace(/\\s+/g,' ').trim();
-    const e = [...document.querySelectorAll('button,[role=button],a,[role=tab]')].find(e => /^(projects|proyek|my projects|proyek saya)$/i.test(label(e)));
-    if (!e) return ''; e.scrollIntoView({ block: 'center' });
-    const r = e.getBoundingClientRect();
     return JSON.stringify({ x: r.left + r.width / 2, y: r.top + r.height / 2 }); })()`;
   const realClick = async (tab, pointJson) => {
     if (!pointJson) return false;
@@ -392,17 +414,35 @@ async function openProject(port, authUser, { create = true, deadline = Infinity,
   let links = [];
   let newProjectPoint = '';
   let projectsTabClicked = false;
+  // Project ids already linked from the home feed are showcase/template
+  // cards, not this account's projects: opening one under /u/N/ bounces
+  // home. Only links that appear after the Projects chip (or already carry
+  // this account's /u/N/) are candidates.
+  const homeIds = new Set();
   const searchUntil = Math.min(deadline, Date.now() + 25_000);
   while (Date.now() < searchUntil) {
     const tab = await tabNow();
     await clickUntilGone(tab, DISMISS);
-    links = JSON.parse(await onTab(tab, cdp => cdp.eval(PROJECT_LINKS)).catch(() => '[]'));
-    if (links.length) break;
+    const found = JSON.parse(await onTab(tab, cdp => cdp.eval(PROJECT_LINKS)).catch(() => '[]'));
     if (!projectsTabClicked) {
-      projectsTabClicked = true;
+      for (const link of found) if (!link.own) homeIds.add(link.id);
       const point = await onTab(tab, cdp => cdp.eval(PROJECTS_TAB)).catch(() => '');
-      if (point && await realClick(tab, point)) { lastOpen.steps.push('tab Projects dibuka'); await sleep(1500); continue; }
+      if (point && await realClick(tab, point)) {
+        projectsTabClicked = true;
+        lastOpen.steps.push('tab Projects dibuka');
+        await sleep(1500);
+        continue;
+      }
+      // Chip not hydrated yet: keep looking for it (one early miss used to
+      // disable the chip for the whole search), but a New-project/Create
+      // card already visible is enough to proceed.
+      newProjectPoint = await onTab(tab, cdp => cdp.eval(NEW_PROJECT)).catch(() => '');
+      if (newProjectPoint) break;
+      await sleep(800);
+      continue;
     }
+    links = found.filter(link => link.own || !homeIds.has(link.id));
+    if (links.length) break;
     newProjectPoint = await onTab(tab, cdp => cdp.eval(NEW_PROJECT)).catch(() => '');
     if (newProjectPoint) break;
     await sleep(800);
@@ -411,17 +451,21 @@ async function openProject(port, authUser, { create = true, deadline = Infinity,
   // Try the account's own projects first; a dead link (redirect home) falls
   // through to the next candidate and finally to creating a project,
   // instead of failing the whole account.
+  const triedIds = new Set();
   for (const link of links) {
-    const url = `https://flow.google.com/u/${account}/project/${link.id}`;
+    if (triedIds.has(link.id)) continue;
+    triedIds.add(link.id);
+    const url = account ? `https://flow.google.com/u/${account}/project/${link.id}` : `https://flow.google.com/project/${link.id}`;
     lastOpen.steps.push('buka ' + short(url));
     const tab = await tabNow();
     await onTab(tab, cdp => cdp.call('Page.navigate', { url })).catch(() => {});
     if (await waitProject(12_000)) return true;
     lastOpen.steps.push('proyek tidak terbuka, coba berikutnya');
     if (Date.now() > deadline) { lastOpen.steps.push('timeout membuka proyek'); return false; }
-    // Back home for the next attempt / the create button.
+    // Back to THIS account's home for the next attempt / the create button:
+    // a bounce may have landed on the default account's home, and creating
+    // there would put the project on the wrong account.
     const home = await tabNow();
-    if (!/\/project\//.test(home.url ?? '')) continue;
     await onTab(home, cdp => cdp.call('Page.navigate', { url: flowUrl(account) })).catch(() => {});
     await sleep(1500);
   }
@@ -437,8 +481,18 @@ async function openProject(port, authUser, { create = true, deadline = Infinity,
       const tabPoint = await onTab(tab, cdp => cdp.eval(PROJECTS_TAB)).catch(() => '');
       if (tabPoint && await realClick(tab, tabPoint)) {
         await sleep(1500);
-        const retryLinks = JSON.parse(await onTab(await tabNow(), cdp => cdp.eval(PROJECT_LINKS)).catch(() => '[]'));
-        if (retryLinks.length) return openProject(port, authUser, { create, deadline, expectedAccount });
+        const retryLinks = JSON.parse(await onTab(await tabNow(), cdp => cdp.eval(PROJECT_LINKS)).catch(() => '[]'))
+          .filter(link => (link.own || !homeIds.has(link.id)) && !triedIds.has(link.id));
+        for (const link of retryLinks) {
+          triedIds.add(link.id);
+          const url = account ? `https://flow.google.com/u/${account}/project/${link.id}` : `https://flow.google.com/project/${link.id}`;
+          lastOpen.steps.push('buka ' + short(url));
+          await onTab(await tabNow(), cdp => cdp.call('Page.navigate', { url })).catch(() => {});
+          if (await waitProject(12_000)) return true;
+          lastOpen.steps.push('proyek tidak terbuka, coba berikutnya');
+          await onTab(await tabNow(), cdp => cdp.call('Page.navigate', { url: flowUrl(account) })).catch(() => {});
+          await sleep(1500);
+        }
         point = await onTab(await tabNow(), cdp => cdp.eval(NEW_PROJECT)).catch(() => '');
       }
     }
@@ -454,8 +508,15 @@ async function openProject(port, authUser, { create = true, deadline = Infinity,
     // (page scrolled after measuring) silently misses.
     if (attempt > 0 || !(await realClick(await tabNow(), point))) {
       // Fall back to a synthetic click when CDP mouse events are refused.
-      await onTab(await tabNow(), cdp => cdp.eval(`(() => { const label = e => (e.getAttribute('aria-label') ?? e.innerText ?? '').replace(/\\s+/g,' ').trim();
-        const e = [...document.querySelectorAll('button,[role=button],a')].find(e => /\\b(new|create|buat|tambah)\\s+(project|proyek)\\b/i.test(label(e)) || /^(create|buat|new|baru)$/i.test(label(e)));
+      await onTab(await tabNow(), cdp => cdp.eval(`(() => { const labels = e => [e.getAttribute('aria-label'), e.innerText, e.getAttribute('title')].filter(Boolean).map(v => v.replace(/\\s+/g,' ').trim());
+        const rank = e => { const ls = labels(e);
+          if (ls.some(l => /\\b(new|create|buat|tambah)\\s+(project|proyek)\\b/i.test(l)) || ls.some(l => /^(create|buat|new|baru|\\+)$/i.test(l))) return 0;
+          if (ls.some(l => /^(create|buat)\\s+(video|film)\\b/i.test(l))) return 1;
+          if (ls.some(l => /^(create|buat)\\s+(image|gambar|foto)\\b/i.test(l))) return 2;
+          return -1; };
+        const e = [...document.querySelectorAll('button,[role=button],a,[role=link]')]
+          .map(el => ({ el, rank: rank(el) })).filter(item => item.rank >= 0)
+          .sort((a, b) => a.rank - b.rank)[0]?.el;
         if (!e) return false; e.click(); return true; })()`)).catch(() => false);
     }
     if (await waitProject(15_000)) return true;
@@ -499,7 +560,13 @@ export function mergeScannedAccounts(previous, scanned) {
 /** @typedef {{state:string,authUser?:number,account?:string|null,done?:number,total?:number,reason?:string|null}} ScanProgressEvent */
 export const SCAN_ACCOUNT_TIMEOUT_MS = 90_000;
 /** @param {number} port @param {{limit?:number,balance?:()=>Promise<number|undefined>,onProgress?:(progress:ScanProgressEvent)=>void,shouldStop?:()=>boolean,accountTimeoutMs?:number}} [options] */
-export async function discoverAccounts(port, { limit = 30, balance, onProgress, shouldStop, accountTimeoutMs = SCAN_ACCOUNT_TIMEOUT_MS } = {}) {
+export async function discoverAccounts(port, { limit = 30, balance, onProgress, shouldStop, accountTimeoutMs = SCAN_ACCOUNT_TIMEOUT_MS, deadlineAt = Infinity, known = [] } = {}) {
+  // Balances read minutes ago do not need a project opened again: that
+  // per-account project open is the expensive part of a scan (and what
+  // failed on every account on the new home, 2026-12-18).
+  const knownFresh = new Map((Array.isArray(known) ? known : [])
+    .filter(a => a?.account && Number.isFinite(a.credits) && Date.now() - Date.parse(a.creditsReadAt ?? '') < 15 * 60_000)
+    .map(a => [String(a.account).toLowerCase(), a]));
   const first = (await flowTabs(port))[0];
   if (!first) return [];
   const home = first.tab.url;
@@ -508,7 +575,7 @@ export async function discoverAccounts(port, { limit = 30, balance, onProgress, 
   let misses = 0;
   for (let authUser = 0; authUser < limit; authUser++) {
     if (shouldStop?.()) { onProgress?.({ state: 'cancelled', authUser, done: found.length, total: limit, reason: 'scan_cancelled' }); break; }
-    let deadline = Date.now() + accountTimeoutMs;
+    let deadline = Math.min(Date.now() + accountTimeoutMs, deadlineAt);
     onProgress?.({ state: 'scanning', authUser, done: found.length, total: limit });
     const state = await gotoAccount(port, first.tab, authUser, deadline);
     if (state?.state === 'SCAN_TIMEOUT') {
@@ -530,12 +597,18 @@ export async function discoverAccounts(port, { limit = 30, balance, onProgress, 
     // Flow's home page no longer shows the balance; a project page still does. So an account whose balance the
     // home page hid is read again inside its first project (no project is created for this).
     let projectState = null;
+    const fresh = knownFresh.get(String(state.account ?? '').toLowerCase());
+    if (!Number.isFinite(state.credits) && fresh) {
+      Object.assign(state, { credits: fresh.credits, refresh: fresh.refresh ?? state.refresh, refreshKind: fresh.refreshKind ?? state.refreshKind });
+    }
     if (!Number.isFinite(state.credits)) {
       // Opening/creating a project on a slow VPS needs its own budget:
       // gotoAccount may already have spent most of the per-account
       // deadline, and starving openProject is what left every balance
       // unreadable. The window-level scan timeout still caps the total.
-      deadline = Math.max(deadline, Date.now() + 45_000);
+      // The global scan deadline caps this too: extending per account
+      // without a cap let one scan run far past its window timeout.
+      deadline = Math.min(Math.max(deadline, Date.now() + 45_000), deadlineAt);
       const opened = await openFirstProject(port, authUser, { create: true, deadline, expectedAccount: state.account }).catch(() => false);
       projectState = opened ? 'project_open' : Date.now() > deadline ? 'scan_timeout' : lastOpen.steps.some(step => step.includes('belum ada proyek')) ? 'no_project' : 'project_open_failed';
       if (opened) {

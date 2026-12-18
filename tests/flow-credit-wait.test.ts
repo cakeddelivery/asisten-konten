@@ -37,7 +37,7 @@ test('openProject: showcase links excluded, dead links fall through, real CDP cl
   assert.match(flow, /proyek tidak terbuka, coba berikutnya/);
   assert.match(flow, /Input\.dispatchMouseEvent/);
   assert.match(flow, /closeDuplicateFlowTabs/);
-  assert.match(flow, /deadline = Math\.max\(deadline, Date\.now\(\) \+ 45_000\)/);
+  assert.match(flow, /deadline = Math\.min\(Math\.max\(deadline, Date\.now\(\) \+ 45_000\), deadlineAt\)/);
   assert.match(flow, /SCAN_ACCOUNT_TIMEOUT_MS = 90_000/);
   // Balance patterns both orders, not only "50 credits".
   assert.match(flow, /credits\?/);

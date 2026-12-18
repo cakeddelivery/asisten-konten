@@ -376,6 +376,7 @@ async function inspect(profile, { forceScan = false, generation = scanGeneration
       const startedAt = Date.now();
       setScanProgress(profile, { state: 'scanning', startedAt: new Date().toISOString(), done: 0, total: FLOW_ACCOUNT_SCAN_LIMIT, results: [], reason: null });
       const scanned = await discoverAccounts(port, { limit: FLOW_ACCOUNT_SCAN_LIMIT, balance: () => pilotBalance(profile),
+        deadlineAt: startedAt + SCAN_WINDOW_TIMEOUT_MS, known: previous,
         shouldStop: () => generation !== scanGeneration || Date.now() - startedAt > SCAN_WINDOW_TIMEOUT_MS,
         onProgress: progress => {
           const results = [...(profile.scanProgress?.results ?? [])];
@@ -520,7 +521,11 @@ async function rescan() {
   lastScan = Date.now();
   lastCycle = 0;
   scanGeneration++;
-  const run = refresh(true);
+  // Swap-only held: refresh the active balance only. A full force scan of
+  // every account is the load that keeps swap high, so auto-rescan must not
+  // feed the hold it is meant to recover from (2026-12-18). Manual scan and
+  // the not-held rescan still discover every account.
+  const run = refresh(!swapOnlyHeld());
   if (run) await run.catch(() => {});
   return true;
 }
@@ -1094,11 +1099,17 @@ async function runMaintenance() {
   if (!held) triggers.clear();
   const only = maintenanceOnlyWhileHeld({ held,
     reasons: resourceGuard.current().reasons, lastHeldUpdateAt });
-  if (only?.includes("update")) lastHeldUpdateAt = Date.now();
   maintenanceBusy = true;
   // A window check or account scan already under way finishes first, so it never moves the Flow tab mid-check.
-  if (cycle) await cycle.catch(() => {});
-  try { await maintenance.run(trigger, only ? { only } : {}); }
+  // The disk+update subset touches no Flow tab: it must not queue behind a
+  // long account scan, or the fix for a held machine arrives late.
+  const tabFreeSubset = only && only.every(id => id === "disk" || id === "update");
+  if (cycle && !tabFreeSubset) await cycle.catch(() => {});
+  try {
+    await maintenance.run(trigger, only ? { only } : {});
+    // Cooldown starts only once the update check really ran.
+    if (only?.includes("update")) lastHeldUpdateAt = Date.now();
+  }
   catch (error) { console.error("Perawatan berhenti: " + error?.message); }
   finally { maintenanceBusy = false; }
   // The new version starts as soon as this one exits (systemd: Restart=always).
