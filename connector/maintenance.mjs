@@ -63,10 +63,24 @@ export function createMaintenance({ checks, file, now = Date.now, log = () => {}
   // the machine, only the disk cleanup (which frees space, i.e. helps the
   // machine recover) may run; Chrome/TikTok/Flow probes and self-update are
   // load and wait until the hold clears (review PR #59, Tinggi 7).
+  let queuedSubset = null;
   async function run(trigger = "jadwal", { only, skip } = {}) {
-    if (running) return running;
+    // A subset run (disk/update while held) must never be dropped because
+    // a full run is in flight: dropping it consumed the held-update
+    // cooldown in the caller and the old connector stayed old for hours.
+    // Queue it and run it right after the current run finishes.
+    if (running) {
+      if (only?.length) queuedSubset = { trigger, only, skip };
+      return running.then(() => { const queued = queuedSubset; queuedSubset = null; return queued ? run(queued.trigger, queued) : last; });
+    }
+    // Update/disk first: they are cheap and the update may be the fix for
+    // whatever the slow Chrome/Flow probes are about to report. Waiting
+    // behind those probes (and the account scan) is why a held VPS stayed
+    // on an old release through restarts.
+    const order = { update: 0, disk: 1 };
     const selected = checks.filter(check =>
-      (!only || only.includes(check.id)) && !(skip ?? []).includes(check.id));
+      (!only || only.includes(check.id)) && !(skip ?? []).includes(check.id))
+      .sort((a, b) => (order[a.id] ?? 2) - (order[b.id] ?? 2));
     const partial = selected.length !== checks.length;
     running = (async () => {
       const items = [];

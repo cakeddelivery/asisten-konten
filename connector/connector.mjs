@@ -924,7 +924,7 @@ let restartAfterUpdate = false;
 // Self-update lane state, reported to the dashboard (statusPayload.update).
 let updateStatus = { state: "waiting", at: new Date().toISOString() };
 let updateInFlight = null;
-let nextUpdateAt = Date.now() + 20_000;
+let nextUpdateAt = Date.now() + 5_000;
 const setUpdateStatus = (state, extra = {}) => {
   updateStatus = { state, at: new Date().toISOString(), ...extra };
   console.log(`Pembaruan connector: ${state}${extra.toRelease ? " ke rilis " + extra.toRelease : ""}${extra.note ? " — " + extra.note : ""}`);
@@ -978,10 +978,12 @@ async function runUpdateCheck() {
     }
     setUpdateStatus("checking", { fromRelease: bundleRelease(appDir) });
     const server = screenSettings.server.replace(/\/$/, "");
+    let versionFail = "server tidak menjawab cek versi";
     const answer = await fetch(server + "/api/connector/bundle?version=1", { headers: { authorization: serverAuth() }, redirect: "error", signal: AbortSignal.timeout(20_000) })
-      .then(response => response.ok ? response.json() : null).catch(() => null);
+      .then(response => { if (!response.ok) { versionFail = `cek versi ditolak server (HTTP ${response.status})`; return null; } return response.json(); })
+      .catch(error => { versionFail = `cek versi gagal (${String(error?.name ?? "jaringan")})`; return null; });
     if (!answer?.version) {
-      setUpdateStatus("failed", { fromRelease: bundleRelease(appDir), note: "server tidak menjawab cek versi" });
+      setUpdateStatus("failed", { fromRelease: bundleRelease(appDir), note: versionFail });
       nextUpdateAt = Date.now() + UPDATE_RETRY_MS;
       return { state: "failed", note: "Cek pembaruan connector gagal: server tidak menjawab. Dicoba lagi otomatis." };
     }
@@ -1294,7 +1296,7 @@ const screenSettings = { ...startupWorkerSettings };
 // Self-update lane timer: every 30s it asks updateLaneDecision. Held,
 // scanning and maintenance-busy never block it; a render/post in flight
 // only delays the restart, never the check for long.
-setInterval(() => {
+const updateLaneTick = () => {
   const decision = updateLaneDecision({
     autoUpdate, hasServer: !!screenSettings.server,
     busy: isRendering() || isPosting() || isControlling(),
@@ -1312,7 +1314,11 @@ setInterval(() => {
   } else if (decision.action === "off" && updateStatus.state !== "off") {
     setUpdateStatus("off", { fromRelease: bundleRelease(appDir) });
   }
-}, 30_000).unref();
+};
+setInterval(updateLaneTick, 30_000).unref();
+// Bootstrap: first check seconds after start, not after the first timer
+// slot — a connector that only just restarted must rise promptly.
+setTimeout(updateLaneTick, 5_000).unref();
 const screen = createScreen({
   server: () => screenSettings.server,
   auth: () => screenSettings.password.startsWith("asikoc_") ? "Bearer " + screenSettings.password : "Basic " + Buffer.from("owner:" + screenSettings.password).toString("base64"),

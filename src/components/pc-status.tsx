@@ -6,7 +6,7 @@ import { disablePush, enablePush, pushDeviceList, pushState, sendTestPush, stand
 import type { Blocker } from '@/lib/production-health';
 import { failCode, failName } from '@/lib/fail-code';
 import { RENDER_AHEAD_MS } from '@/lib/render-ahead';
-import { briefStateOf, briefStateText } from '@/lib/connector-brief';
+import { CONNECTOR_BRIEF_RELEASE, briefStateOf, briefStateText } from '@/lib/connector-brief';
 import { Modal } from './ui';
 import { Storyboard } from './storyboard';
 
@@ -34,8 +34,14 @@ const autopilotProblems: Record<string, string> = {
 };
 export type MachineUpdate = { state?: string; at?: string; fromRelease?: number; toRelease?: number; note?: string };
 /** Self-update lane in owner words; empty when there is nothing to say. */
-export function machineUpdateText(update?: MachineUpdate | null): string {
-  if (!update?.state) return '';
+export function machineUpdateText(update?: MachineUpdate | null, release?: number | null, briefRelease: number = CONNECTOR_BRIEF_RELEASE): string {
+  // A connector too old to report an update lane (pre-2026121806) must
+  // still say why it has not risen: its only update path is maintenance,
+  // queued behind the account scan while held. Restarting it restarts
+  // the scan and pushes the update further away.
+  if (!update?.state) return release && release < briefRelease
+    ? `connector lama rilis ${release}; pembaruan otomatis menunggu perawatan/scan selesai (jangan restart berulang)`
+    : '';
   const to = update.toRelease ? ` ke rilis ${update.toRelease}` : '';
   switch (update.state) {
     case 'checking': return 'memeriksa pembaruan connector…';
@@ -518,7 +524,7 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
 
       <ProductionCheck status={status}/>
       {(status?.machines?.length ?? 0) > 0 && <div className="pc-pop-list"><b>Mesin connector</b>
-        {status!.machines!.filter(item => !machineRetired(item)).map(item => <p key={item.machine}><span>{item.machine} {item.screen && item.fresh && <RescanButton machine={item.machine} busy={item.busy} progress={item.scanProgress}/>}</span><small data-tone={item.renderer && item.flowReady ? (item.busy ? 'busy' : 'ok') : 'bad'}>{item.resources?.held ? 'pekerjaan baru ditahan: ' + (item.resources.reason ?? 'sumber daya mesin menipis') : item.busy ? 'sedang bekerja (render/storyboard/posting)' : item.renderer && item.flowReady ? 'siap merender (saldo akun aktif terbaca)' : item.renderer && item.profiles ? 'belum siap: saldo akun aktif belum terbaca / Flow belum siap' : 'belum bisa merender'} · {item.profiles} jendela Flow · {machineFreshnessText(item)} · {machineVersionText(item)}{machineUpdateText(item.update) ? ' · ' + machineUpdateText(item.update) : ''}</small></p>)}
+        {status!.machines!.filter(item => !machineRetired(item)).map(item => <p key={item.machine}><span>{item.machine} {item.screen && item.fresh && <RescanButton machine={item.machine} busy={item.busy} progress={item.scanProgress}/>}</span><small data-tone={item.renderer && item.flowReady ? (item.busy ? 'busy' : 'ok') : 'bad'}>{item.resources?.held ? 'pekerjaan baru ditahan: ' + (item.resources.reason ?? 'sumber daya mesin menipis') : item.busy ? 'sedang bekerja (render/storyboard/posting)' : item.renderer && item.flowReady ? 'siap merender (saldo akun aktif terbaca)' : item.renderer && item.profiles ? 'belum siap: saldo akun aktif belum terbaca / Flow belum siap' : 'belum bisa merender'} · {item.profiles} jendela Flow · {machineFreshnessText(item)} · {machineVersionText(item)}{machineUpdateText(item.update, item.release) ? ' · ' + machineUpdateText(item.update, item.release) : ''}</small></p>)}
       </div>}
       {(status?.machines ?? []).some(item => machineRetired(item)) && <details className="pc-more"><summary>Mesin lama ({(status?.machines ?? []).filter(item => machineRetired(item)).length})</summary>
         {(status?.machines ?? []).filter(item => machineRetired(item)).map(item => <p key={item.machine} className="compact-help">{item.machine} · {machineFreshnessText(item)}</p>)}
