@@ -25,10 +25,10 @@ export const SCENE_PARTS: Record<SceneKey, string> = {
 // What each still must show, so QC can judge it against its own purpose and
 // no two scenes may collapse into the same long shot of the model talking.
 export const SCENE_SHOTS: Record<SceneKey, string> = {
-  hook: 'extreme close-up of the product filling most of the frame, held toward the lens, model face absent or only at the edge',
-  model: 'medium shot of the presenter speaking to camera while clearly holding or wearing the product, expression matching the line',
+  hook: 'hook action already in progress on the first frame: product large and readable while the presenter is mid-action/reaction (never standing still, never a logo-only macro)',
+  model: 'relate beat: presenter in motion wearing/using the product so the viewer problem/target is clear, eyes on the product, expression matching the line (never a standing catalogue pose)',
   tryon: 'wider process/use shot: the presenter trying on / using the product in action with an honest reaction, full product visible on the body or in use',
-  detail: 'macro detail cutaway insert of the product material, stitching, fastening or key feature, fingers pointing at the detail without covering it',
+  detail: 'relevant proof close-up: an action and its visible result (water running off, items going in, zipper closing, bite/texture, task finished) for at most 2 seconds, never a logo, still fabric, packaging or face alone',
   cta: 'presenter smiling and pointing down toward the comment / yellow-cart area, product clearly visible beside them',
   thumbnail: 'bold vertical cover composition: product large and sharp in the centre-lower frame, presenter reacting beside it, clean empty space in the top safe zone for the hook text',
 };
@@ -75,8 +75,9 @@ export function storyboardScenePlans(input: {
   const rowFor = (key: SceneKey) => {
     const part = SCENE_PARTS[key].toLowerCase();
     return input.rows.find(row => row.part.toLowerCase() === part)
-      ?? (key === 'tryon' ? input.rows.find(row => /try on/i.test(row.part)) : undefined)
-      ?? (key === 'detail' ? input.rows.find(row => /detail|spesifikasi|bedah/i.test(row.part)) : undefined);
+      ?? (key === 'model' ? input.rows.find(row => /relate/i.test(row.part)) : undefined)
+      ?? (key === 'tryon' ? input.rows.find(row => /try on|bukti/i.test(row.part)) : undefined)
+      ?? (key === 'detail' ? input.rows.find(row => /detail|spesifikasi|bedah|bukti/i.test(row.part)) : undefined);
   };
   const hook = coverHook({ seed: `${input.seed}|thumbnail|${variant}`, title: input.title ?? input.productName,
     caption: input.caption, goal: input.goal });
