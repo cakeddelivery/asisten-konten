@@ -58,6 +58,8 @@ const failNames: Record<string, string> = {
   storyboard_qc_unverified: 'storyboard belum terverifikasi QC',
   storyboard_owner_pending: 'storyboard menunggu persetujuan pemilik',
   storyboard_regenerate: 'scene storyboard menunggu regenerate',
+  connector_error: 'connector melaporkan kendala terakhir; antrean tetap dicoba otomatis di mesin yang segar',
+  resource_held: 'pekerjaan baru ditahan agar mesin tetap responsif (RAM/swap/disk); dicoba lagi otomatis',
 };
 // A failure as the owner reads it: known codes by name, a raw tool error (JSON from the pilot) unwrapped.
 export function failName(reason: string | null | undefined) {

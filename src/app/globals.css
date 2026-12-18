@@ -1459,3 +1459,8 @@ button.status-chip{cursor:pointer;color:inherit;font-family:inherit}
 .rotation-preview li span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rotation-preview li span:last-child{flex:none;font-variant-numeric:tabular-nums}
 .rotation-preview li[data-current]{background:color-mix(in srgb,var(--orange) 12%,transparent);font-weight:700}
+/* Compact product form: no description paragraphs, short labels, rotation
+   number + slider stay one row on phones. */
+.rotation-fields{grid-template-columns:110px minmax(0,1fr)}
+.rotation-fields .rotation-preview{grid-column:1/-1}
+@media (max-width:720px){.rotation-fields{grid-template-columns:96px minmax(0,1fr)}}

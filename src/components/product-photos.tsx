@@ -36,12 +36,12 @@ export function ProductPhotos({ productId, productName }: { productId: string; p
   }
   const count = photos?.length ?? 0;
   return <div className="full product-photos">
-    <div className="section-title-row"><div><h3>Foto produk · {count}/{max}</h3><p className="compact-help">Foto pertama menjadi sampul video {productName}. Tersimpan di server Asiko, jadi bisa dibuka dari perangkat mana pun.</p></div>
+    <div className="section-title-row"><div><h3>Foto produk · {count}/{max}</h3></div>
       <label className={'btn btn-outline btn-small' + (count >= max || busy ? ' is-disabled' : '')}><ImagePlus size={15}/> Tambah foto
         <input type="file" accept="image/jpeg,image/png,image/webp" multiple hidden disabled={count >= max || !!busy} onChange={add}/></label></div>
     {busy && <p className="compact-help" role="status">{busy}</p>}
     {error && <p className="work-notice" role="alert">{error}</p>}
-    {photos === undefined ? <p className="compact-help">Memuat foto…</p> : !count ? <p className="compact-help">Belum ada foto. Tambahkan foto produk dari berbagai sisi.</p>
+    {photos === undefined ? <p className="compact-help">Memuat foto…</p> : !count ? <p className="compact-help">Belum ada foto.</p>
       : <ul className="photo-grid">{photos.map((photo, index) => <li key={photo.id}>
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src={'/api/media/' + photo.id} alt={photo.name || 'Foto produk'} loading="lazy"/>

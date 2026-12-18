@@ -168,6 +168,26 @@ export function pcStateOf(status: FlowStatus | undefined): PcState {
  * Unknown freshness (fresh undefined, e.g. an older status payload) is not
  * fresh and never gets a link (review PR #59, Sedang 6). The status payload
  * must carry fresh + reportedAt per machine. */
+/** Machines reporting fresh right now. While any machine is fresh (e.g. the
+ * VPS with the PC off) production runs there: the owner is never told to
+ * switch the PC on, and the real blocker on the fresh machine is named. */
+export function freshMachinesOf(status: FlowStatus | undefined) {
+  return (status?.machines ?? []).filter(item => item.fresh === true);
+}
+export function warnReasonText(status: FlowStatus | undefined): string {
+  const fresh = freshMachinesOf(status);
+  const held = fresh.find(item => item.resources?.held);
+  if (held) return `Mesin ${held.machine} laporan segar, tetapi pekerjaan baru ditahan: ${held.resources?.reason ?? 'sumber daya mesin menipis'}. Antrean dicoba lagi otomatis begitu mesin longgar — PC tidak perlu dinyalakan.`;
+  if (status?.resources?.held) return `Pekerjaan baru ditahan: ${status.resources.reason ?? 'sumber daya mesin menipis'}. Antrean dicoba lagi otomatis — PC tidak perlu dinyalakan.`;
+  const worker = status?.worker;
+  if (worker && !worker.configured) return 'Connector belum tersambung ke Asiko; pasang ulang connector di mesin itu.';
+  if (worker && !worker.renderer) return 'Renderer Flow belum diatur di mesin connector yang segar.';
+  const names = fresh.map(item => item.machine).join(', ');
+  const where = names ? `Mesin ${names} laporan segar dan mengambil antrean otomatis (PC mati tidak masalah). ` : '';
+  const disconnected = (status?.profiles ?? []).some(item => item.status === 'DISCONNECTED');
+  if (disconnected) return where + 'Jendela Chrome Flow belum terbuka: tekan “Buka Chrome/Flow” di Layar connector, lalu saldo akun dibaca otomatis.';
+  return where + 'Saldo akun Flow aktif belum terbaca segar: pindai akun berjalan otomatis, antrean jalan begitu saldo terbaca.';
+}
 export function screenLinkMachines(status: FlowStatus | undefined) {
   return (status?.machines ?? []).filter(item => item.screen === true && item.fresh === true);
 }
@@ -189,7 +209,7 @@ export function renderProvenanceText(item: QueueItem) {
   const state = briefStateOf({ briefVersion: render.briefVersion, release: render.release });
   return `Dirender ${when} · mesin ${render.machine ?? 'tidak tercatat'} · connector rilis ${render.release ?? 'tidak tercatat'}${render.hash ? ` · hash ${render.hash}` : ''} · brief ${render.briefVersion ?? 'tidak tercatat'} (${briefStateText(state)}).`;
 }
-const chipText: Record<PcState, string> = { wait: 'Memeriksa PC…', off: 'Connector mati', warn: 'Flow belum siap', busy: 'Merender video', ok: 'PC siap', queue: 'Antrean tertahan' };
+const chipText: Record<PcState, string> = { wait: 'Memeriksa connector…', off: 'Connector mati', warn: 'Flow belum siap', busy: 'Merender video', ok: 'Connector siap', queue: 'Antrean tertahan' };
 /** Why a queued video cannot be taken by a ready machine yet, in plain words. */
 export function queueWaitReason(item: QueueItem): string | null {
   const reason = item.reason ?? '';
@@ -313,10 +333,11 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
   const worker = status?.worker;
   const heading = state === 'off' ? 'Connector belum menyala'
     : state === 'warn' ? (worker && !worker.configured ? 'Connector belum tersambung ke Asiko' : worker && !worker.renderer ? 'Renderer Flow belum diatur' : 'Google Flow belum siap')
-    : state === 'busy' ? (worker?.posting ? 'Connector sedang memposting ke TikTok' : 'Connector sedang membuat video') : state === 'queue' ? chipLabelOf(status) : state === 'ok' ? 'PC dan Google Flow siap' : 'Memeriksa PC…';
+    : state === 'busy' ? (worker?.posting ? 'Connector sedang memposting ke TikTok' : 'Connector sedang membuat video') : state === 'queue' ? chipLabelOf(status) : state === 'ok' ? 'Connector dan Google Flow siap' : 'Memeriksa connector…';
+  const anyFresh = freshMachinesOf(status).length > 0;
   const text = state === 'off' ? 'Video hanya dibuat dan diposting selama Asiko Connector menyala (di PC Windows atau VPS).'
-    : state === 'warn' ? (worker && !worker.configured ? 'Pasang ulang connector di PC ini agar tersambung ke akun Asiko Anda.' : 'Tekan “Lihat layar”, login Google di jendela Flow, lalu buka satu proyek Flow.')
-    : state === 'busy' ? (worker?.posting ? 'Video diunggah lewat TikTok Studio di jendela Chrome connector. Jangan klik apa pun di jendela itu sampai selesai.' : 'Biarkan PC menyala dan jangan klik apa pun di jendela Flow sampai selesai.')
+    : state === 'warn' ? warnReasonText(status)
+    : state === 'busy' ? (worker?.posting ? 'Video diunggah lewat TikTok Studio di jendela Chrome connector. Jangan klik apa pun di jendela itu sampai selesai.' : 'Biarkan mesin connector menyala dan jangan klik apa pun di jendela Flow sampai selesai.')
     : state === 'queue' ? 'Mesin sehat, tetapi video berikutnya belum bisa diambil: ' + ((status?.queue ?? []).find(item => queueWaitReason(item))?.detail ?? queueWaitReason((status?.queue ?? []).find(item => queueWaitReason(item))!) ?? 'menunggu giliran') + '.'
     : 'Video terjadwal dibuat otomatis begitu masuk antrean, lalu diposting pada jamnya.';
   const start = () => { setStarted(true); onStart(); };
@@ -333,7 +354,7 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
       {/* While everything is ready a past problem is not shown here: a failed video carries its own reason and button below. */}
       {worker?.lastError && state === 'warn' && <p className="compact-help pc-pop-error">Kendala terakhir: {worker.lastError.startsWith('posting: ') ? 'posting TikTok: ' + postName(worker.lastError.slice(9)) : failName(worker.lastError)}</p>}
 
-      {(state === 'off' || state === 'warn') && <>
+      {(state === 'off' || (state === 'warn' && !anyFresh)) && <>
         <ConnectorStart className="btn btn-primary pc-pop-start" onStart={start}/>
         {started && <p className="compact-help">Bila browser bertanya “Buka Asiko Connector?”, pilih <b>Buka</b>. Status berubah dalam ±30 detik. Tidak terjadi apa-apa? Connector belum terpasang di PC ini: pasang dulu di bawah.</p>}
         <button type="button" className="text-link pc-pop-more" onClick={() => setInstall(value => !value)}>{install ? 'Tutup cara pasang' : 'Belum pernah memasang connector?'}</button>

@@ -19,8 +19,10 @@ export async function GET(request: Request) {
   if (accessMode() !== 'private') return denied(503);
   if (!authorizedHeaders(request.headers)) return denied(401);
   const production = {
-    requiresPcOn: true,
-    message: 'Produksi video berjalan hanya saat PC dan Asiko Connector menyala. Antrean akan dilanjutkan otomatis saat PC dinyalakan.',
+    // PC-first, VPS fallback: production runs on whichever connector
+    // machine reports fresh; the PC does not have to stay on.
+    requiresPcOn: false,
+    message: 'Produksi berjalan di mesin connector yang menyala: PC diutamakan bila segar/siap, VPS mengambil antrean otomatis bila PC mati.',
     queueResumesOnStartup: true,
   };
   // Where every upcoming video stands (queued, rendering, ready, or why it is not queued).

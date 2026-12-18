@@ -107,41 +107,38 @@ export function Catalog({label,persona,category,products,save,privateMode=true}:
     }
   }
   return <>
-    <section className="work-card add-product-card"><div><h2>Produk</h2><p>Tambahkan produk agar Asiko bisa membuat konten yang spesifik.</p></div><button type="button" className="btn btn-dark" onClick={()=>openEditor()}>Tambah produk</button></section>
+    <section className="work-card add-product-card"><div><h2>Produk</h2></div><button type="button" className="btn btn-dark" onClick={()=>openEditor()}>Tambah produk</button></section>
     {(showEditor||!!editing)&&<Modal title={editing?'Edit produk':'Tambah produk'} wide onClose={closeEditor}><form key={editing?.id??(found?'link-'+found.grab:'new')} className="form-grid" onSubmit={submit}>
-      <div className="full form-intro"><p>Isi nama dan jelaskan produk atau layanan. Asiko memakai informasi ini untuk caption dan video.</p></div>
       {!editing&&shop&&privateMode&&<ProductLink onFound={next=>{setFound(next);setChosen(Array.from({length:next.photos},(_,index)=>index));setError('');setSaved(linkSummary(next));}}/>}
-      <label>Nama produk<input name="name" defaultValue={editing?.name??found?.name} maxLength={100} required placeholder="Contoh: Sewa Playbox PS3"/></label>
+      <label>Nama<input name="name" defaultValue={editing?.name??found?.name} maxLength={100} required placeholder="Contoh: Sewa Playbox PS3"/></label>
       {kuliner&&<fieldset className="full form-grid food-fields"><legend>Review kuliner</legend>
-        <p className="full compact-help">Diisi untuk video review 9 shot: hook sambil makan, sapa di outlet, pamer menu dan harganya, gigitan pertama, lalu ajakan pesan. Harga diucapkan dan tampil di teks hook. Foto produk: foto pertama = menu dari dekat, foto kedua = depan outlet/banner (keduanya disisipkan asli ke video).</p>
         <label>Harga (Rp)<input name="price" inputMode="numeric" defaultValue={editing?.food?rupiah(editing.food.price):''} maxLength={20} placeholder="15000"/></label>
-        <label>Nama outlet<input name="outlet" defaultValue={editing?.food?.outlet} maxLength={60} placeholder="Warung Mbah Mijan"/></label>
-        <label>Lokasi outlet<input name="location" defaultValue={editing?.food?.location} maxLength={60} placeholder="Desa Balun, Lamongan"/></label>
-        <label>Keunggulan / keunikan<input name="highlight" defaultValue={editing?.food?.highlight} maxLength={80} placeholder="Kuliner unik hanya ada di Desa Balun"/></label>
-        <label className="full">Ajakan pesan (diucapkan di akhir dan jadi banner)<input name="order" defaultValue={editing?.food?.order} maxLength={100} placeholder="Pesen lewat Cak Ed Delivery, tak terno sampe omah!"/><span className="compact-help">Banner diambil dari kalimat sebelum koma, misalnya “PESEN LEWAT CAK ED DELIVERY”. Kosong: ajakan mampir ke outlet.</span></label>
+        <label>Outlet<input name="outlet" defaultValue={editing?.food?.outlet} maxLength={60} placeholder="Warung Mbah Mijan"/></label>
+        <label>Lokasi<input name="location" defaultValue={editing?.food?.location} maxLength={60} placeholder="Desa Balun, Lamongan"/></label>
+        <label>Keunggulan<input name="highlight" defaultValue={editing?.food?.highlight} maxLength={80} placeholder="Kuliner unik hanya ada di Desa Balun"/></label>
+        <label className="full">Ajakan pesan<input name="order" defaultValue={editing?.food?.order} maxLength={100} placeholder="Pesen lewat Cak Ed Delivery, tak terno sampe omah!"/></label>
       </fieldset>}
-      <label className="full">Deskripsi produk<textarea name="knowledge" defaultValue={editing?.knowledge??found?.description} maxLength={1500} required placeholder="Apa yang didapat, manfaat, lokasi, dan cara pesan?"/></label>
-      <details className="full"><summary>Product Knowledge terstruktur (opsional, makin lengkap makin tepat)</summary><div className="form-grid">
+      <label className="full">Deskripsi<textarea name="knowledge" defaultValue={editing?.knowledge??found?.description} maxLength={1500} required placeholder="Apa yang didapat, manfaat, lokasi, dan cara pesan?"/></label>
+      <details className="full"><summary>Detail produk</summary><div className="form-grid">
         <label>Harga<input name="priceText" defaultValue={editing?.knowledgeFields?.priceText} maxLength={80} placeholder="Rp79.000"/></label>
         <label>Manfaat utama<input name="benefits" defaultValue={editing?.knowledgeFields?.benefits} maxLength={300} placeholder="Adem, tidak menerawang"/></label>
         <label>Target pembeli<input name="audience" defaultValue={editing?.knowledgeFields?.audience} maxLength={200} placeholder="Ibu muda, hijabers"/></label>
         <label>Keunggulan<input name="advantages" defaultValue={editing?.knowledgeFields?.advantages} maxLength={300} placeholder="Rayon premium, busui friendly"/></label>
         <label>Varian<input name="variants" defaultValue={editing?.knowledgeFields?.variants} maxLength={200} placeholder="Hitam, krem, sage"/></label>
         <label>Stok<input name="stockNote" defaultValue={editing?.knowledgeFields?.stockNote} maxLength={120} placeholder="Ready, kirim hari ini"/></label>
-        <label>Area layanan (jasa)<input name="serviceArea" defaultValue={editing?.knowledgeFields?.serviceArea} maxLength={120} placeholder="Lamongan & sekitarnya"/></label>
-        <label>Jam operasional (jasa)<input name="serviceHours" defaultValue={editing?.knowledgeFields?.serviceHours} maxLength={80} placeholder="07.00–22.00 WIB"/></label>
+        <label>Area layanan<input name="serviceArea" defaultValue={editing?.knowledgeFields?.serviceArea} maxLength={120} placeholder="Lamongan & sekitarnya"/></label>
+        <label>Jam operasional<input name="serviceHours" defaultValue={editing?.knowledgeFields?.serviceHours} maxLength={80} placeholder="07.00–22.00 WIB"/></label>
       </div></details>
-{shop&&<label>ID produk TikTok Shop (boleh kosong)<input name="shopId" defaultValue={editing?.shopId??found?.shopId} maxLength={300} placeholder="1729… atau tempel link produk"/><span className="compact-help">Isi agar keranjang kuning tepat. Boleh tempel link produk; kosong berarti dicari lewat nama.</span></label>}
-      <fieldset className="full form-grid rotation-fields"><legend>Prioritas rotasi</legend>
-        <label>Angka prioritas<input name="weight" type="number" min={0} max={100} value={weight} required onChange={event=>setWeight(Math.min(100,Math.max(0,Math.trunc(Number(event.target.value)||0))))}/><span className="compact-help">Makin besar angka, makin sering produk ini tampil. 0 = jeda produk ini.</span></label>
-        <label>Geser prioritas<input type="range" min={0} max={100} step={1} value={weight} aria-label="Geser prioritas rotasi" onChange={event=>setWeight(Number(event.target.value))}/><span className="compact-help">Produk ini: <strong>{weight===0?'jeda (0%)':percent(previewShares[previewItems.findIndex(item=>item.current)]??0)}</strong> dari rotasi.</span></label>
+{shop&&<label className="full">ID TikTok Shop<input name="shopId" defaultValue={editing?.shopId??found?.shopId} maxLength={300} placeholder="1729… atau tempel link produk"/></label>}
+      <fieldset className="full form-grid rotation-fields"><legend>Rotasi</legend>
+        <label>Angka<input name="weight" type="number" min={0} max={100} value={weight} required onChange={event=>setWeight(Math.min(100,Math.max(0,Math.trunc(Number(event.target.value)||0))))}/></label>
+        <label>Geser<input type="range" min={0} max={100} step={1} value={weight} aria-label="Geser prioritas rotasi" onChange={event=>setWeight(Number(event.target.value))}/><span className="compact-help"><strong>{weight===0?'jeda · 0,0%':percent(previewShares[previewItems.findIndex(item=>item.current)]??0)}</strong></span></label>
         <div className="full rotation-preview" aria-live="polite">
-          <p className="compact-help">Porsi rotasi semua produk (berubah langsung saat angka digeser):</p>
           <ul>{previewItems.map((item,index)=><li key={item.id} data-current={item.current||undefined}><span>{item.name}{item.current?' · produk ini':''}</span><span>{item.weight===0?'jeda · 0,0%':`angka ${item.weight} · ${percent(previewShares[index])}`}</span></li>)}</ul>
-          <p className="compact-help"><strong>Total {percent(Math.round(previewTotal*10)/10)}</strong>{previewTotal===0?' — semua produk dijeda, tidak ada yang dirotasi.':''}</p>
+          <p className="compact-help"><strong>Total {percent(Math.round(previewTotal*10)/10)}</strong>{previewTotal===0?' · semua jeda':''}</p>
         </div>
       </fieldset>
-      <details className="full"><summary>Pengaturan lanjutan</summary><div className="form-grid"><label>{shop?'URL produk TikTok Shop':'URL tujuan CTA'}<input name="target" type="url" defaultValue={editing?.target??(found&&shop?found.url:undefined)} maxLength={500}/></label></div></details>
+      <details className="full"><summary>Lanjutan</summary><div className="form-grid"><label>{shop?'URL produk TikTok Shop':'URL tujuan CTA'}<input name="target" type="url" defaultValue={editing?.target??(found&&shop?found.url:undefined)} maxLength={500}/></label></div></details>
       {error&&<p className="full work-notice" role="status">{error}</p>}
       {saved&&<p className="full work-notice" role="status">{saved}</p>}
       {!editing&&found&&<LinkPhotos found={found} chosen={chosen} setChosen={setChosen}/>}
@@ -150,10 +147,9 @@ export function Catalog({label,persona,category,products,save,privateMode=true}:
       <button type="button" className="btn btn-outline" onClick={closeEditor}>{editing?'Selesai':'Batal'}</button></div>
     </form></Modal>}
     <section className="work-card">
-      <div className="section-title-row"><div><h2>Produk tersimpan</h2><p>{products.length ? `${products.length} produk siap dipakai.` : 'Belum ada produk.'}</p></div></div>
-      {products.length===0&&<p>Belum ada entri untuk persona ini.</p>}
+      <div className="section-title-row"><div><h2>Produk tersimpan</h2></div></div>
       <ul className="draft-list">{products.map((item,index)=><li key={item.id}><button onClick={()=>openEditor(item)}><span><strong>{item.name}{item.food&&<> · {rupiah(item.food.price)}</>}</strong><small>{item.food?`${item.food.outlet}, ${item.food.location} · `:''}{item.knowledge}</small></span><span>{item.weight===0?'jeda · 0,0%':`angka ${item.weight} · ${percent(shares[index])}`} · Edit</span></button></li>)}</ul>
-      {products.length>0&&<p className="compact-help">Total rotasi <strong>{percent(Math.round(shares.reduce((sum,value)=>sum+value,0)*10)/10)}</strong>. Klik produk untuk mengubah angka prioritasnya; persentase produk lain ikut berubah.</p>}
+      {products.length>0&&<p className="compact-help">Total rotasi <strong>{percent(Math.round(shares.reduce((sum,value)=>sum+value,0)*10)/10)}</strong></p>}
     </section>
   </>;
 }

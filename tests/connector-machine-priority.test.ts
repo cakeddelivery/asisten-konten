@@ -16,7 +16,7 @@ const env = { ASIKO_CONNECTOR_MACHINE_PRIORITY: `${PC},${VPS}` };
 const readyPc = (patch: Partial<ConnectorMachineReport> = {}): ConnectorMachineReport => ({
   machine: PC, fresh: true,
   worker: { running: true, configured: true, renderer: true, busy: false },
-  profiles: [{ id: 'pc-1', status: 'OPEN', account: 'flow.pc@gmail.com', credits: 100,
+  profiles: [{ id: 'pc-1', status: 'OPEN', account: 'flow.pc@gmail.com', credits: 100, creditsReadAt: new Date().toISOString(),
     tiktok: { username: 'diana.livina', loggedIn: true } }],
   tiktok: [{ username: 'diana.livina' }],
   ...patch,
@@ -82,7 +82,7 @@ function routeHarness(t: { after: (fn: () => void) => void }) {
   const reportPc = (now = Date.now(), busy = false) => recordConnectorStatus({
     machine: PC,
     worker: { running: true, configured: true, renderer: true, busy },
-    profiles: [{ id: 'pc-1', status: 'OPEN', account: 'flow.pc@gmail.com', credits: 100,
+    profiles: [{ id: 'pc-1', status: 'OPEN', account: 'flow.pc@gmail.com', credits: 100, creditsReadAt: new Date().toISOString(),
       tiktok: { username: 'diana.livina', loggedIn: true } }],
     tiktok: [{ profileId: 'pc-1', username: 'diana.livina' }],
   }, now);
