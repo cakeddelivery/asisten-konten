@@ -155,11 +155,11 @@ export function storyboardGate(scenes: SceneGateState[], mode: StoryboardMode):
     if (scene.owner === 'regenerate')
       return { ok: false, code: 'storyboard_regenerate', detail: `Scene ${SCENE_PARTS[scene.key]} menunggu regenerate.` };
     if (scene.state !== 'ready')
-      return { ok: false, code: 'storyboard_pending', detail: `Scene ${SCENE_PARTS[scene.key]} belum selesai digambar.` };
+      return { ok: false, code: 'storyboard_pending', detail: `Scene ${SCENE_PARTS[scene.key]} sedang digambar dan di-QC sistem otomatis.` };
     if (scene.qc === 'fix' && scene.owner !== 'approved')
-      return { ok: false, code: 'storyboard_qc_fix', detail: `Scene ${SCENE_PARTS[scene.key]} perlu perbaiki (QC storyboard).` };
+      return { ok: false, code: 'storyboard_qc_fix', detail: `Scene ${SCENE_PARTS[scene.key]} gagal QC sistem berulang — perlu keputusan pemilik (produk beda foto/glitch).` };
     if (scene.qc !== 'pass' && scene.owner !== 'approved')
-      return { ok: false, code: 'storyboard_qc_unverified', detail: `Scene ${SCENE_PARTS[scene.key]} belum lulus QC storyboard.` };
+      return { ok: false, code: 'storyboard_qc_unverified', detail: `Scene ${SCENE_PARTS[scene.key]} belum terverifikasi QC sistem berulang — perlu keputusan pemilik.` };
     if (mode === 'owner' && scene.owner !== 'approved')
       return { ok: false, code: 'storyboard_owner_pending', detail: `Scene ${SCENE_PARTS[scene.key]} menunggu persetujuan pemilik.` };
   }

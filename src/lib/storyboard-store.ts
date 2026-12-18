@@ -191,8 +191,40 @@ export function storyboardGateForDraft(draftId: string) {
   if (!storyboardApplies(draftId)) return { ok: true as const };
   const mode = storyboardModeForDraft(draftId);
   if (mode === 'off') return { ok: true as const };
-  const scenes = ensureStoryboard(draftId);
-  return storyboardGate(scenes, mode);
+  ensureStoryboard(draftId);
+  // Auto mode is system-QC'd end to end: scenes already sitting in QC
+  // fix/unverified (e.g. from before this rule) are requeued by the system
+  // here, bounded by attempts, instead of waiting for the owner.
+  if (mode === 'auto') autoRetryBlockingStoryboardScenes(draftId);
+  return storyboardGate(storyboardScenes(draftId), mode);
+}
+
+/** System QC loop (mode auto): a ready scene that QC rejected or could not
+ * verify is regenerated automatically with the QC reason in the prompt,
+ * bounded by STORYBOARD_MAX_ATTEMPTS failures. Only when the budget is
+ * exhausted (product keeps differing / glitch repeats) does the scene stay
+ * QC-fix and escalate to the owner. Fallback composites never pass. */
+export function autoRetryBlockingStoryboardScenes(draftId: string, now = Date.now()) {
+  let count = 0;
+  for (const scene of storyboardScenes(draftId)) {
+    if (scene.state !== 'ready' || scene.owner === 'approved') continue;
+    if (scene.qc !== 'fix' && scene.qc !== 'unverified') continue;
+    if (scene.source === 'server-fallback') continue; // Flow budget already exhausted
+    if (scene.attempts >= STORYBOARD_MAX_ATTEMPTS) continue; // already escalated
+    const attempts = scene.attempts + 1;
+    if (attempts >= STORYBOARD_MAX_ATTEMPTS) {
+      table(db => db.prepare('UPDATE asiko_storyboard_scene SET attempts=?, updated_at=? WHERE id=?')
+        .run(attempts, now, scene.id));
+      continue;
+    }
+    const reason = scene.qcReason ?? (scene.qc === 'unverified' ? 'QC belum terverifikasi' : 'produk beda dengan foto');
+    if (regenerateStoryboardScene(scene.id, now, false, reason)) {
+      table(db => db.prepare('UPDATE asiko_storyboard_scene SET attempts=?, error=? WHERE id=?')
+        .run(attempts, `qc:${scene.qc}`, scene.id));
+      count++;
+    }
+  }
+  return count;
 }
 
 // --- Connector queue (same lease shape as character pictures) ---
@@ -203,7 +235,7 @@ export function claimStoryboardScene(machine?: string, now = Date.now()) {
       SET state='claimed', machine=?, claim_expires=?, lease_token=?, updated_at=?
       WHERE id=(SELECT id FROM asiko_storyboard_scene
         WHERE state='queued' OR (state='claimed' AND claim_expires<?)
-        ORDER BY created_at LIMIT 1)
+        ORDER BY attempts, created_at LIMIT 1)
       RETURNING id, draft_id, scene_key, prompt, hook, lease_token`).get(
       machine ?? null, now + 10 * 60_000, randomUUID(), now, now) as Row | undefined;
     return row ? { id: String(row.id), draftId: String(row.draft_id), key: String(row.scene_key),
@@ -331,6 +363,8 @@ export async function runStoryboardQc(id: string, ask?: (request: {
     table(db => db.prepare(`UPDATE asiko_storyboard_scene SET qc='unverified',
       qc_reason='QC storyboard belum terverifikasi (Gemini tidak tersedia)', updated_at=? WHERE id=?`)
       .run(Date.now(), id));
+    if (storyboardModeForDraft(String(scene.draft_id)) === 'auto')
+      autoRetryBlockingStoryboardScenes(String(scene.draft_id));
     return { qc: 'unverified' as const };
   }
   try {
@@ -343,10 +377,14 @@ export async function runStoryboardQc(id: string, ask?: (request: {
     const verdict = parseStoryboardVerdict(answer);
     table(db => db.prepare(`UPDATE asiko_storyboard_scene SET qc=?, qc_reason=?, updated_at=? WHERE id=?`)
       .run(verdict.ok ? 'pass' : 'fix', verdict.ok ? null : verdict.problems.join(', ').slice(0, 300), Date.now(), id));
+    if (!verdict.ok && storyboardModeForDraft(String(scene.draft_id)) === 'auto')
+      autoRetryBlockingStoryboardScenes(String(scene.draft_id));
     return { qc: verdict.ok ? 'pass' as const : 'fix' as const, problems: verdict.problems };
   } catch {
     table(db => db.prepare(`UPDATE asiko_storyboard_scene SET qc='unverified',
       qc_reason='QC storyboard belum terverifikasi (Gemini gagal)', updated_at=? WHERE id=?`).run(Date.now(), id));
+    if (storyboardModeForDraft(String(scene.draft_id)) === 'auto')
+      autoRetryBlockingStoryboardScenes(String(scene.draft_id));
     return { qc: 'unverified' as const };
   }
 }
@@ -360,7 +398,7 @@ export function approveStoryboardScene(id: string, now = Date.now()) {
 
 /** Owner asks for a new take of one scene: variant bumps (new background /
  * pose / composition), the still is redrawn in Flow and QC'd again. */
-export function regenerateStoryboardScene(id: string, now = Date.now(), resetAttempts = true) {
+export function regenerateStoryboardScene(id: string, now = Date.now(), resetAttempts = true, fixReason?: string) {
   const scene = table(db => db.prepare(`SELECT ${COLUMNS} FROM asiko_storyboard_scene WHERE id=?`).get(id) as Row | undefined);
   if (!scene) return false;
   const context = readDraftContext(String(scene.draft_id));
@@ -374,11 +412,16 @@ export function regenerateStoryboardScene(id: string, now = Date.now(), resetAtt
     variant,
   }).find(item => item.key === scene.scene_key);
   if (!plan) return false;
+  const prompt = fixReason
+    ? `${plan.prompt} QC FIX REQUIRED — the previous still was rejected: ${fixReason}. Correct exactly that: ` +
+      'product identical to the reference photo (shape, dimensions, colour, pattern, logo), correct distinct shot for this scene, ' +
+      'no glitch (nothing floating/spinning/duplicated/clipping, intact hands/face), thumbnail text only in the safe zone.'
+    : plan.prompt;
   return table(db => Number(db.prepare(`UPDATE asiko_storyboard_scene SET variant=?, prompt=?, hook=?,
       visual=?, state='queued', qc='pending', qc_reason=NULL, owner='pending', source=NULL,
       error=NULL, image=NULL, mime=NULL, lease_token=NULL, claim_expires=NULL,
       attempts=CASE WHEN ? THEN 0 ELSE attempts END, updated_at=?
-    WHERE id=?`).run(variant, plan.prompt, plan.hook ?? null, plan.visual, resetAttempts ? 1 : 0, now, id).changes) > 0);
+    WHERE id=?`).run(variant, prompt, plan.hook ?? null, plan.visual, resetAttempts ? 1 : 0, now, id).changes) > 0);
 }
 
 /** Owner approves the whole storyboard at once (the direct action on the
