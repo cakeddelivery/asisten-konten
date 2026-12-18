@@ -3,6 +3,7 @@ import { useState, type FormEvent } from 'react';
 import { isShop, rotationShares, shopHost, shopIdFrom, type Product } from '@/lib/catalog';
 import { Modal } from './ui';
 import { ProductPhotos } from './product-photos';
+import { SubmitFeedback, busyFeedback, errorFeedback, focusField, okFeedback, type SubmitFeedbackState } from './submit-feedback';
 import { LinkPhotos, ProductLink, linkSummary, type LinkFound } from './product-link';
 import { isKuliner, parsePrice, rupiah, type Food } from '@/lib/food';
 
@@ -21,6 +22,8 @@ export function Catalog({label,persona,category,products,save,privateMode=true}:
   // Draft rotation weight of the product in the popup: changing it recomputes
   // every product's percentage live (total always 100%, 0 = paused).
   const [weight,setWeight]=useState(1);
+  const [feedback,setFeedback]=useState<SubmitFeedbackState>(null);
+  const [submitting,setSubmitting]=useState(false);
   const shop=isShop(persona);
   const kuliner=isKuliner(persona,category);
   const shares=rotationShares(products.map(item=>item.weight));
@@ -32,11 +35,13 @@ export function Catalog({label,persona,category,products,save,privateMode=true}:
     : [...products.map(item=>({id:item.id,name:item.name,weight:item.weight,current:false})),{id:'__new__',name:'Produk ini (baru)',weight,current:true}];
   const previewShares=rotationShares(previewItems.map(item=>item.weight));
   const previewTotal=previewShares.reduce((sum,value)=>sum+value,0);
-  function openEditor(item?:Product){setEditing(item);setWeight(item?.weight??1);setShowEditor(true);setError('');setSaved('');if(!item){setFound(undefined);setChosen([]);}}
-  function closeEditor(){setEditing(undefined);setShowEditor(false);setError('');setSaved('');setFound(undefined);setChosen([]);}
+  function openEditor(item?:Product){setEditing(item);setWeight(item?.weight??1);setShowEditor(true);setError('');setSaved('');setFeedback(null);if(!item){setFound(undefined);setChosen([]);}}
+  function closeEditor(){setEditing(undefined);setShowEditor(false);setError('');setSaved('');setFeedback(null);setFound(undefined);setChosen([]);}
   async function submit(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if(submitting)return;
     const form=event.currentTarget;
+    setSubmitting(true);setFeedback(busyFeedback('Menyimpan produk…'));setError('');
     const data=new FormData(form);
     const field=(name:string)=>String(data.get(name)??'').trim();
     const name=field('name'),knowledge=field('knowledge');
@@ -58,17 +63,20 @@ export function Catalog({label,persona,category,products,save,privateMode=true}:
       else note='ID produk tidak bisa dibaca dari tautan ini. Tautan tetap tersimpan; saat posting produk dicari dengan namanya. Agar keranjang kuning pasti benar, isi ID dari Seller Center → Produk (angka 17…).';
       setSaved('');
     }
+    const fail=(text:string,field?:string,action?:NonNullable<SubmitFeedbackState>['action'])=>{setSubmitting(false);setError(text);setFeedback(errorFeedback(text,field,action));focusField(form,field);};
+    if(!name)return fail('Isi nama produk.','name');
+    if(!knowledge)return fail('Isi deskripsi produk.','knowledge');
+    if(!Number.isInteger(weight)||weight<0||weight>100)return fail('Bobot rotasi harus 0–100.','weight');
     try {
-      if(!name || !knowledge || !Number.isInteger(weight) || weight<0 || weight>100) throw Error('Isi nama, pengetahuan produk, dan bobot 0–100.');
       if(target) {
         const url=new URL(target);
         if(url.protocol!=='https:' || url.username || url.password) throw Error('Gunakan URL HTTPS.');
         if(shop && !shopHost(url.hostname)) throw Error('Gunakan URL produk TikTok Shop atau Tokopedia.');
       }
-      if(shop && typedId && !typedLink && !shopId) throw Error('ID produk TikTok Shop berupa angka panjang (biasanya diawali 17…). Kosongkan saja bila belum tahu: produk dicari dengan namanya di etalase.');
     } catch(cause) {
-      return setError(cause instanceof Error ? cause.message : 'Periksa kembali data katalog.');
+      return fail(cause instanceof Error ? cause.message : 'Periksa kembali data katalog.','target');
     }
+    if(shop && typedId && !typedLink && !shopId)return fail('ID produk TikTok Shop berupa angka panjang (biasanya diawali 17…). Kosongkan saja bila belum tahu: produk dicari dengan namanya di etalase.','shopId',{label:'Kosongkan ID',onClick:()=>{const el=form.elements.namedItem('shopId') as HTMLInputElement|null;if(el){el.value='';el.focus();}}});
     // Review kuliner: price, outlet and location make the 9-shot review; without them the usual video is made.
     let food:Food|undefined;
     try {
@@ -82,7 +90,8 @@ export function Catalog({label,persona,category,products,save,privateMode=true}:
         }
       }
     } catch(cause) {
-      return setError(cause instanceof Error ? cause.message : 'Periksa kembali data katalog.');
+      const text=cause instanceof Error ? cause.message : 'Periksa kembali data katalog.';
+      return fail(text,text.includes('harga')?'price':text.includes('outlet')||text.includes('lokasi')?'outlet':undefined);
     }
     const kf=(key:string)=>field(key)||undefined;
     const knowledgeFields={priceText:kf('priceText'),benefits:kf('benefits'),audience:kf('audience'),advantages:kf('advantages'),variants:kf('variants'),stockNote:kf('stockNote'),serviceArea:kf('serviceArea'),serviceHours:kf('serviceHours')};
@@ -99,11 +108,15 @@ export function Catalog({label,persona,category,products,save,privateMode=true}:
         setPhotosKey(key=>key+1);
       }
       if(found){setFound(undefined);setChosen([]);}
-      // A new product stays open so its photos can be added right away; one whose ID was looked up stays open too,
-      // so the owner reads what was found.
-      if(!editing&&privateMode){setEditing(product);setWeight(product.weight);setSaved((note?note+' ':'')+'Produk tersimpan.'+(note.includes('ditambahkan')?' Foto lain bisa ditambahkan di bawah.':' Tambahkan fotonya di bawah.'));}
-      else if(note){setEditing(product);setWeight(product.weight);setSaved(note+' Produk tersimpan.');}
-      else {form.reset();closeEditor();}
+      setSubmitting(false);
+      setFeedback(okFeedback((note?note+' ':'')+'Produk tersimpan.'));
+      setSaved((note?note+' ':'')+'Produk tersimpan.');
+      // Success closes the form by itself after the check animation; photos
+      // can be added later from Edit produk.
+      setTimeout(()=>{form.reset();closeEditor();},900);
+    } else {
+      setSubmitting(false);
+      setFeedback(errorFeedback('Produk belum tersimpan. Periksa kolom yang ditandai, lalu coba lagi.',undefined,{label:'Coba simpan lagi',onClick:()=>form.requestSubmit()}));
     }
   }
   return <>
@@ -143,7 +156,8 @@ export function Catalog({label,persona,category,products,save,privateMode=true}:
       {saved&&<p className="full work-notice" role="status">{saved}</p>}
       {!editing&&found&&<LinkPhotos found={found} chosen={chosen} setChosen={setChosen}/>}
       {editing&&privateMode&&<ProductPhotos key={photosKey} productId={editing.id} productName={editing.name}/>}
-      <div className="btn-row full"><button className="btn btn-dark">Simpan produk</button>
+      <SubmitFeedback feedback={feedback}/>
+      <div className="btn-row full"><button className="btn btn-dark" disabled={submitting}>{submitting?'Menyimpan…':'Simpan produk'}</button>
       <button type="button" className="btn btn-outline" onClick={closeEditor}>{editing?'Selesai':'Batal'}</button></div>
     </form></Modal>}
     <section className="work-card">

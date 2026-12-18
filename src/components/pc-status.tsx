@@ -1,7 +1,7 @@
 'use client';
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
-import { Bell, BellOff, CalendarClock, Download, Monitor, Power, RotateCcw, X } from 'lucide-react';
+import { Bell, BellOff, CalendarClock, CheckCircle2, Clapperboard, Cloud, Download, Hourglass, Images, LoaderCircle, Monitor, Power, RotateCcw, Send, Server, TriangleAlert, X } from 'lucide-react';
 import { disablePush, enablePush, pushDeviceList, pushState, sendTestPush, standalone, type PushDevice, type PushState } from '@/lib/push-client';
 import type { Blocker } from '@/lib/production-health';
 import { failCode, failName } from '@/lib/fail-code';
@@ -53,6 +53,11 @@ const postNames: Record<string, string> = {
   publication_uncertain: 'Post sudah ditekan tapi konfirmasi tidak terbaca; periksa akun dulu', browser_post_interrupted: 'posting terputus (connector dinyalakan ulang); periksa akun dulu',
   caption_not_set: 'caption tidak masuk', post_button_disabled: 'tombol Post tidak aktif', video_unavailable: 'video tidak bisa diunduh dari server',
   qc_failed: 'ditahan cek visual (karakter tidak konsisten); tonton dulu',
+  qc_regenerated: 'QC sistem membuat ulang video; posting otomatis dilanjutkan tanpa menunggu Anda',
+  ai_label_not_set: 'label AI belum aktif; video tidak diposting, dicoba lagi otomatis',
+  content_check_not_set: 'pengecekan konten belum aktif; video tidak diposting, dicoba lagi otomatis',
+  schedule_retry: 'penjadwalan TikTok dicoba lagi otomatis',
+  schedule_unavailable: 'penjadwalan TikTok belum berhasil sesudah dicoba otomatis; video tetap tayang tepat pada jamnya',
   post_status_unknown: 'TikTok tidak memberi kabar hasil posting selama 3 jam; periksa akun dulu', shop_post_failed: 'TikTok Shop menolak posting',
   cart_unavailable: 'ditahan: ID produk TikTok Shop tidak ditemukan, keranjang kuning tidak bisa dipasang. Isi ID di Produk lalu coba posting lagi',
   shop_creator_disconnected: 'ditahan: akun TikTok Shop profil ini tidak tersambung, keranjang kuning tidak bisa dipasang',
@@ -274,7 +279,9 @@ export function queueLabel(item: QueueItem | undefined, pc: PcState, refill = ''
   // Handed to TikTok's own scheduler (lib/tiktok-direct-queue): it is in TikTok Studio, not in Asiko any more.
   if (item.state === 'posted' && item.reason === 'tiktok_scheduled') return { tone: 'ok', text: 'Dijadwalkan lewat TikTok · jamnya sudah lewat, cek di akun TikTok' };
   if (item.state === 'ready' && item.reason === 'tiktok_scheduled') return { tone: 'ok', text: 'Terjadwal di TikTok ' + wibTime(item.scheduledAt) + ' · lihat di TikTok Studio › Postingan › Terjadwal' };
-  if (item.state === 'ready' && item.reason === 'schedule_unavailable') return { tone: 'ok', text: 'Video siap · TikTok Studio tidak bisa menjadwalkannya, jadi diposting dari jendela connector tepat pada jamnya' };
+  if (item.state === 'ready' && item.reason === 'schedule_retry') return { tone: 'busy', text: 'Video siap · penjadwalan TikTok dicoba lagi otomatis' + (item.detail ? ' (' + item.detail + ')' : '') + ' · tayang tetap ' + wibTime(item.scheduledAt) };
+  if (item.state === 'ready' && item.reason === 'schedule_unavailable') return { tone: 'warn', text: 'Video siap · penjadwalan TikTok belum berhasil sesudah dicoba otomatis' + (item.detail ? ' (' + item.detail + ')' : '') + '; tetap diposting tepat pada jamnya' };
+  if (item.state === 'ready' && item.reason === 'qc_regenerated') return { tone: 'busy', text: 'QC sistem membuat ulang video · posting otomatis dilanjutkan' };
   if (item.state === 'posted') return { tone: 'ok', text: 'Sudah diposting' };
   if (item.state === 'posting') return { tone: 'busy', text: 'Sedang diposting' };
   if (item.state === 'post_failed' && item.reason === 'qc_failed') return { tone: 'warn', text: 'Ditahan cek visual' + (item.detail ? ': ' + item.detail : '') + ' · tonton lalu setujui' };
@@ -316,6 +323,49 @@ export async function fixQueued(draftIds: string[]) {
   }
   // The stored workspace changed on the server: load it fresh.
   location.reload();
+}
+
+export type StatusIconKind = 'posting' | 'rendering' | 'storyboard' | 'queue' | 'ready' | 'failed' | 'vps' | 'pc' | 'ok' | 'off' | 'warn' | 'wait';
+/** Icon that matches what is actually happening (never a generic PC/render
+ * icon): posting, rendering, storyboard/QC, queue, ready, failed, or the
+ * fresh machine doing the work (VPS vs PC). */
+export function statusIconOf(status: FlowStatus | undefined): StatusIconKind {
+  const queue = status?.queue ?? [];
+  if (status?.worker?.posting || queue.some(item => item.state === 'posting')) return 'posting';
+  if (queue.some(item => item.state === 'rendering')) return 'rendering';
+  if (queue.some(item => (item.reason ?? '').startsWith('storyboard_'))) return 'storyboard';
+  if (queue.some(item => item.state === 'post_failed' || item.state === 'failed')) return 'failed';
+  const busy = (status?.machines ?? []).find(item => item.busy);
+  if (busy) return /^(VM-|vps)/i.test(busy.machine) ? 'vps' : 'pc';
+  const state = pcStateOf(status);
+  if (state === 'busy') return 'rendering';
+  if (state === 'queue') return 'queue';
+  if (queue.some(item => item.state === 'ready')) return 'ready';
+  return state;
+}
+export function queueIconOf(item: QueueItem | undefined): StatusIconKind {
+  if (!item) return 'queue';
+  if (item.state === 'posting') return 'posting';
+  if (item.state === 'rendering') return 'rendering';
+  if ((item.reason ?? '').startsWith('storyboard_')) return 'storyboard';
+  if (item.state === 'post_failed' || item.state === 'failed') return 'failed';
+  if (item.state === 'ready' || item.state === 'posted') return 'ready';
+  return 'queue';
+}
+export function StatusIcon({ kind, size = 16 }: { kind: StatusIconKind; size?: number }) {
+  const props = { size, 'aria-hidden': true, className: 'status-icon status-icon-' + kind } as const;
+  switch (kind) {
+    case 'posting': return <Send {...props}/>;
+    case 'rendering': return <Clapperboard {...props}/>;
+    case 'storyboard': return <Images {...props}/>;
+    case 'queue': return <Hourglass {...props}/>;
+    case 'ready': case 'ok': return <CheckCircle2 {...props}/>;
+    case 'failed': case 'warn': return <TriangleAlert {...props}/>;
+    case 'vps': return <Server {...props}/>;
+    case 'pc': return <Monitor {...props}/>;
+    case 'off': return <Power {...props}/>;
+    default: return <LoaderCircle {...props}/>;
+  }
 }
 
 // Explains what the PC/connector is doing and, when it is off, starts it with one click (the asiko-connector: link
@@ -363,11 +413,11 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
   return <div className="account-menu pc-menu" ref={box}>
     <button type="button" className="status-chip" data-state={state} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(value => !value)}
       aria-label={`Status connector: ${worker?.posting ? 'Memposting ke TikTok' : chipLabelOf(status)}${heldCount ? `, ${heldCount} video menunggu persetujuan` : ''}. Ketuk untuk detail`}
-      title={worker?.posting ? 'Memposting ke TikTok' : chipLabelOf(status)}><i/><span>{worker?.posting ? 'Memposting ke TikTok' : chipLabelOf(status)}</span>
+      title={worker?.posting ? 'Memposting ke TikTok' : chipLabelOf(status)}><StatusIcon kind={statusIconOf(status)}/><span>{worker?.posting ? 'Memposting ke TikTok' : chipLabelOf(status)}</span>
       {heldCount > 0 && <b className="chip-badge" title={heldCount + ' video menunggu persetujuan'}>{heldCount}</b>}</button>
     {open && <div className="account-pop pc-pop" role="dialog" aria-label="Status PC dan connector">
       <button type="button" className="account-close" aria-label="Tutup" onClick={() => setOpen(false)}><X size={18}/></button>
-      <p className="pc-pop-title" data-state={state}><i/>{heading}</p>
+      <p className="pc-pop-title" data-state={state}><StatusIcon kind={statusIconOf(status)}/>{heading}</p>
       <p className="compact-help">{text}</p>
       {/* While everything is ready a past problem is not shown here: a failed video carries its own reason and button below. */}
       {worker?.lastError && state === 'warn' && <p className="compact-help pc-pop-error">Kendala terakhir: {worker.lastError.startsWith('posting: ') ? 'posting TikTok: ' + postName(worker.lastError.slice(9)) : failName(worker.lastError)}</p>}

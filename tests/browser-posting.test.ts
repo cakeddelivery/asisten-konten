@@ -217,11 +217,19 @@ test('only times TikTok can schedule are handed over; when TikTok Studio cannot,
   assert.equal(row().state, 'scheduled');
   // An hour on, only the close video is taken (posted at its time); the one TikTok could not schedule waits.
   const close = claimBrowserPost([account], now + 3600_000);
-  assert.equal(close?.id, soon, 'not handed over again');
+  assert.equal(close?.id, soon, 'due video first');
   assert.equal(close?.scheduleAt, undefined);
   finishBrowserPost(soon, { ok: true }, now + 3600_000);
+  // One schedule_unavailable hiccup retries the TikTok hand-over automatically.
+  const retry = claimBrowserPost([account], now + 3600_000 + 5 * 60_000);
+  assert.equal(retry?.id, later, 'schedule hand-over retried automatically');
+  assert.ok(retry?.scheduleAt, 'retried as a TikTok schedule, not posted early');
+  finishBrowserPost(later, { ok: false, code: 'schedule_unavailable', step: 'schedule_option' }, now + 3600_000 + 5 * 60_000);
+  const retry2 = claimBrowserPost([account], now + 3600_000 + 15 * 60_000);
+  assert.equal(retry2?.id, later);
+  finishBrowserPost(later, { ok: false, code: 'schedule_unavailable', step: 'schedule_option' }, now + 3600_000 + 15 * 60_000);
   const atTime = claimBrowserPost([account], now + 2 * 86_400_000);
-  assert.equal(atTime?.id, later, 'posted from the window at its time');
+  assert.equal(atTime?.id, later, 'after retries, posted from the window at its time');
   assert.equal(atTime?.scheduleAt, undefined, 'posted, not scheduled');
   // A hand-over that keeps failing before anything was sent also ends up posted at its time, never early.
   const again = 'f4444444-4444-4444-8444-444444444444';

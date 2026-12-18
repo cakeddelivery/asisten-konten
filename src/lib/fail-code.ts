@@ -59,6 +59,11 @@ const failNames: Record<string, string> = {
   storyboard_owner_pending: 'storyboard menunggu persetujuan pemilik',
   storyboard_regenerate: 'scene storyboard menunggu regenerate',
   connector_error: 'connector melaporkan kendala terakhir; antrean tetap dicoba otomatis di mesin yang segar',
+  qc_regenerated: 'QC sistem membuat ulang video; posting otomatis dilanjutkan',
+  ai_label_not_set: 'label AI belum aktif; video tidak diposting dan dicoba lagi otomatis',
+  content_check_not_set: 'pengecekan konten belum aktif; video tidak diposting dan dicoba lagi otomatis',
+  schedule_retry: 'penjadwalan TikTok dicoba lagi otomatis',
+  schedule_unavailable: 'penjadwalan TikTok belum berhasil sesudah dicoba otomatis; video tetap tayang tepat pada jamnya',
   resource_held: 'pekerjaan baru ditahan agar mesin tetap responsif (RAM/swap/disk); dicoba lagi otomatis',
 };
 // A failure as the owner reads it: known codes by name, a raw tool error (JSON from the pilot) unwrapped.
