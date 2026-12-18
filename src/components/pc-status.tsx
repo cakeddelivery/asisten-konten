@@ -9,6 +9,7 @@ import { RENDER_AHEAD_MS } from '@/lib/render-ahead';
 import { CONNECTOR_BRIEF_RELEASE, briefStateOf, briefStateText } from '@/lib/connector-brief';
 import { Modal } from './ui';
 import { Storyboard } from './storyboard';
+import { SubmitButton } from './submit-feedback';
 
 export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued'; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; suggest?: string[];
   render?: { renderedAt?: number | null; machine?: string | null; release?: number | null; hash?: string | null; briefVersion?: string | null }; proof?: { aiLabelAt?: number | null; contentCheckAt?: number | null; handedAt?: number | null } };
@@ -688,7 +689,7 @@ export function StoryboardActionButton({ draftId, reason, title }: { draftId: st
     <button type="button" className="btn btn-primary btn-small" onClick={() => setOpen(true)}>Tinjau</button>
     {open && <Modal title={title} wide onClose={() => setOpen(false)}>
       {video && <video src={video} controls playsInline style={{ width: '100%', maxHeight: '50vh', borderRadius: 12 }} />}
-      <Storyboard draftId={draftId} fallback={<p className="compact-help">Storyboard belum tersedia untuk draft ini.</p>} />
+      <Storyboard draftId={draftId} onDone={() => setOpen(false)} fallback={<p className="compact-help">Storyboard belum tersedia untuk draft ini.</p>} />
     </Modal>}
   </>;
 }
@@ -714,9 +715,9 @@ export function RescanButton({ machine, busy, progress }: { machine: string; bus
   return <span className="pc-scan-actions">
     {scanning
       ? <button type="button" className="btn btn-outline btn-small" onClick={() => void send('scan_cancel')}>Batalkan pindai</button>
-      : <button type="button" className="btn btn-outline btn-small" disabled={busy || state === 'sending'} onClick={() => void send('scan')}
+      : <SubmitButton className="btn btn-outline btn-small" busy={state === 'sending'} busyLabel="Mengirim…" disabled={busy} onClick={() => void send('scan')}
           title={busy ? 'Tunggu render/posting selesai' : 'Pindai ulang akun Flow di mesin ini'}>
-          {state === 'sending' ? 'Mengirim…' : state === 'error' ? 'Gagal, coba lagi' : stale || progress?.state === 'timeout' || progress?.state === 'cancelled' ? 'Pindai ulang' : 'Pindai ulang'}</button>}
+          {state === 'error' ? 'Gagal, coba lagi' : 'Pindai ulang'}</SubmitButton>}
     {(progress || stale) && <small className="pc-scan-progress" data-tone={stale || progress?.state === 'timeout' ? 'bad' : undefined}>{scanProgressText(progress, now)}</small>}
   </span>;
 }
@@ -725,8 +726,8 @@ export function FixButton({ ids }: { ids: string[] }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   return <>
-    <button type="button" className="btn btn-primary btn-small" disabled={busy} onClick={() => { setBusy(true); setError(''); fixQueued(ids).catch(problem => { setBusy(false); setError(problem instanceof Error ? problem.message : 'gagal'); }); }}>
-      {busy ? 'Memperbaiki…' : `Perbaiki ${ids.length} video: pakai akun TikTok profil ini`}</button>
+    <SubmitButton className="btn btn-primary btn-small" busy={busy} busyLabel="Memperbaiki…" onClick={() => { setBusy(true); setError(''); fixQueued(ids).catch(problem => { setBusy(false); setError(problem instanceof Error ? problem.message : 'gagal'); }); }}>
+      {`Perbaiki ${ids.length} video: pakai akun TikTok profil ini`}</SubmitButton>
     {error && <p className="compact-help pc-pop-error">Belum berhasil ({error}). Coba lagi.</p>}
   </>;
 }
@@ -745,9 +746,9 @@ export function RetryButton({ id, title, post = false, approve = false, regenera
     setState(response?.ok ? 'done' : 'error');
   }
   // `strong`: shown right under the failed video, so the button says only what it does, in the primary colour.
-  return <button type="button" className={`btn ${strong && !quiet ? 'btn-primary' : 'btn-outline'} btn-small retry-btn`} disabled={state === 'busy' || state === 'done'} onClick={retry}>
-    {state !== 'done' && state !== 'busy' && <RotateCcw size={15}/>}
-    {state === 'done' ? (regenerate ? 'Regenerate masuk antrean' : post || approve ? 'Diposting sebentar lagi' : 'Masuk antrean lagi') : state === 'busy' ? 'Memproses…' : state === 'error' ? 'Gagal, coba lagi' : regenerate ? 'Regenerate' : approve ? 'Setujui & posting' : strong ? (post ? 'Coba posting lagi' : 'Coba lagi') : `${post ? 'Coba posting lagi' : 'Coba lagi'}: ${title}`}</button>;
+  return <SubmitButton className={`btn ${strong && !quiet ? 'btn-primary' : 'btn-outline'} btn-small retry-btn`} busy={state === 'busy'} busyLabel="Memproses…" disabled={state === 'done'} onClick={retry}>
+    {state !== 'done' && <RotateCcw size={15}/>}
+    {state === 'done' ? (regenerate ? 'Regenerate masuk antrean' : post || approve ? 'Diposting sebentar lagi' : 'Masuk antrean lagi') : state === 'error' ? 'Gagal, coba lagi' : regenerate ? 'Regenerate' : approve ? 'Setujui & posting' : strong ? (post ? 'Coba posting lagi' : 'Coba lagi') : `${post ? 'Coba posting lagi' : 'Coba lagi'}: ${title}`}</SubmitButton>;
 }
 
 // "Jadwalkan ulang" for a finished video that missed its time: Asiko's next free posting time is offered first, the
@@ -771,8 +772,8 @@ export function RescheduleButton({ id, title, suggest, onDone }: { id: string; t
         {suggest.map((slot, index) => <option key={slot} value={slot}>{slotText(slot)}{index === 0 ? ' · paling cepat' : ''}</option>)}
       </select>
     </label>
-    <button type="button" className="btn btn-primary btn-small retry-btn" disabled={state === 'busy'} onClick={move}>
-      <CalendarClock size={15}/> {state === 'busy' ? 'Memproses…' : state === 'error' ? 'Gagal, coba lagi' : 'Jadwalkan ulang'}</button>
+    <SubmitButton className="btn btn-primary btn-small retry-btn" busy={state === 'busy'} busyLabel="Memproses…" onClick={move}>
+      <CalendarClock size={15}/> {state === 'error' ? 'Gagal, coba lagi' : 'Jadwalkan ulang'}</SubmitButton>
   </div>;
 }
 

@@ -1476,12 +1476,13 @@ button.status-chip{cursor:pointer;color:inherit;font-family:inherit}
 .submit-feedback[data-kind="ok"]{background:color-mix(in srgb,var(--ok) 16%,var(--surface))}
 .submit-feedback[data-kind="error"]{background:color-mix(in srgb,var(--bad) 12%,var(--surface))}
 .submit-feedback-icon{flex:none}
-.submit-feedback[data-kind="busy"] .submit-feedback-icon{animation:status-spin 1s linear infinite}
+.submit-feedback[data-kind="busy"] .submit-feedback-icon,.submit-spin{animation:status-spin 1s linear infinite}
+.btn[aria-busy="true"]{cursor:progress;opacity:.85}
 .submit-feedback[data-kind="ok"] .submit-feedback-icon{animation:submit-pop .45s var(--ease)}
 @keyframes submit-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 @keyframes submit-pop{0%{transform:scale(.4)}60%{transform:scale(1.25)}100%{transform:scale(1)}}
 .field-invalid{outline:2px solid var(--bad)!important;outline-offset:1px}
-@media (prefers-reduced-motion:reduce){.status-icon,.submit-feedback,.submit-feedback-icon{animation:none!important}}
+@media (prefers-reduced-motion:reduce){.status-icon,.submit-feedback,.submit-feedback-icon,.submit-spin{animation:none!important}}
 
 /* Audit live 2026-12-18: warnings wrap (never clipped mid-word), capability
    pills wrap on phones, connector popup stays inside small viewports. */
