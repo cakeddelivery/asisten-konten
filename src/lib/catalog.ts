@@ -20,6 +20,21 @@ export function catalogLabel(persona: string, category: string) {
   if (persona === 'UMKM_OFFLINE') return ({Kuliner:'Menu',Hospitality:'Layanan',Pendidikan:'Program'} as Record<string,string>)[category] ?? 'Produk & layanan';
   return 'Produk';
 }
+// Rotation share of each product as a percentage (one decimal) of the total
+// weight, so changing one product's weight visibly moves every other share.
+// Largest-remainder rounding keeps the displayed percentages summing to
+// exactly 100.0; weight 0 (paused) is 0%, and all-zero weights are all 0%.
+export function rotationShares(weights: number[]): number[] {
+  const clean = weights.map(weight => Number.isFinite(weight) ? Math.max(0, weight) : 0);
+  const total = clean.reduce((sum, weight) => sum + weight, 0);
+  if (!total) return clean.map(() => 0);
+  const tenths = clean.map(weight => Math.floor(weight / total * 1000));
+  let left = 1000 - tenths.reduce((sum, value) => sum + value, 0);
+  const order = clean.map((weight, index) => ({ index, rest: weight / total * 1000 - tenths[index], weight }))
+    .sort((a, b) => b.rest - a.rest || b.weight - a.weight || a.index - b.index);
+  for (const item of order) { if (left <= 0) break; if (item.weight > 0) { tenths[item.index]++; left--; } }
+  return tenths.map(value => value / 10);
+}
 export function nextProduct(products: Product[], used: string[], trendingId?: string) {
   const eligible = products.filter(item => item.weight > 0);
   const trending = eligible.find(item => item.id === trendingId);
