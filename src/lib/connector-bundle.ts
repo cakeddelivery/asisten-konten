@@ -5,7 +5,11 @@ import { gzipSync } from 'node:zlib';
 
 // The connector's own files as a .tar.gz, so the Windows installer can fetch them from the Asiko server with the
 // tools every Windows 10/11 PC has (PowerShell and tar.exe), without git or a copy of the repository.
-const SKIP = /(\.log|\.tgz|\.bak)$/i;
+// Allowlist, not denylist: a stray worker.json/profiles.json (connector
+// token, profile metadata) in a colocated connector folder must never ride
+// along in a bundle any connector token can download.
+const ALLOWED = /(\.mjs|\.mts|\.js|\.md|\.ps1)$/i;
+const ALLOWED_NAMES = new Set(['VERSION', 'package.json']);
 const MAX_FILE = 5_000_000;
 
 export function connectorFiles(root: string) {
@@ -16,7 +20,7 @@ export function connectorFiles(root: string) {
       const full = join(dir, name);
       const info = statSync(full);
       if (info.isDirectory()) walk(full);
-      else if (info.isFile() && !SKIP.test(name) && info.size <= MAX_FILE) files.push({ path: relative(root, full).split(sep).join('/'), bytes: readFileSync(full) });
+      else if (info.isFile() && (ALLOWED.test(name) || ALLOWED_NAMES.has(name)) && info.size <= MAX_FILE) files.push({ path: relative(root, full).split(sep).join('/'), bytes: readFileSync(full) });
     }
   };
   walk(root);

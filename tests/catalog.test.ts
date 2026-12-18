@@ -23,3 +23,28 @@ test('slot mingguan berganti tepat pada Senin pukul 00.00 WIB',()=>{
   notEqual(jakartaWeek(Date.parse('2026-11-22T16:59:59Z')),jakartaWeek(Date.parse('2026-11-22T17:00:00Z')));
   equal(jakartaWeek(Date.parse('2026-11-22T17:00:00Z')),jakartaWeek(Date.parse('2026-11-29T16:59:59Z')));
 });
+
+import { rotationShares } from '../src/lib/catalog';
+import { readFileSync } from 'node:fs';
+
+test('persentase rotasi total tepat 100 dan satu angka menggeser yang lain',()=>{
+  deepEqual(rotationShares([1,1,1]),[33.4,33.3,33.3]);
+  deepEqual(rotationShares([3,1,0]),[75,25,0]);
+  deepEqual(rotationShares([0,0]),[0,0]);
+  deepEqual(rotationShares([5]),[100]);
+  const before=rotationShares([1,1,1,1,1,1,1]);
+  const after=rotationShares([7,1,1,1,1,1,1]);
+  equal(Math.round(after.reduce((sum,value)=>sum+value,0)*10)/10,100);
+  equal(after[0]>before[0]&&after[1]<before[1],true);
+});
+
+test('edit/tambah produk membuka popup dan prioritas tampil angka+persentase live',()=>{
+  const source=readFileSync(new URL('../src/components/catalog.tsx',import.meta.url),'utf8');
+  equal(source.includes('<Modal title={editing?\'Edit produk\':\'Tambah produk\'} wide onClose={closeEditor}>'),true);
+  equal(source.includes('onClick={()=>openEditor()}>Tambah produk'),true);
+  equal(source.includes('onClick={()=>openEditor(item)}'),true);
+  equal(source.includes('scrollTo('),false);
+  equal(source.includes('rotationShares(previewItems.map(item=>item.weight))'),true);
+  equal(source.includes('Total {percent('),true);
+  equal(source.includes('jeda · 0,0%'),true);
+});

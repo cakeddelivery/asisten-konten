@@ -1447,3 +1447,15 @@ button.status-chip{cursor:pointer;color:inherit;font-family:inherit}
 @media (pointer:coarse){.btn-small{min-height:44px}.seg button,.seg a{min-height:40px}summary{min-height:44px}}
 @media (max-width:480px){.work-card .btn{white-space:normal}.pill{white-space:normal}}
 @media (prefers-reduced-motion:reduce){.help-details-body,.help-details>summary svg,.maintenance-head>svg,.skip-link{transition:none!important}.hub-link:hover,.stat:hover,.step:hover{transform:none}}
+
+/* Product popup + live rotation shares: the long product form opens in a
+   modal (edit/add), and every product's percentage moves together. */
+.modal{overflow-y:auto}
+.rotation-fields{border:1px solid var(--line);border-radius:14px;padding:14px;margin:0}
+.rotation-fields legend{font-weight:700;padding:0 6px}
+.rotation-fields input[type=range]{padding:0;accent-color:var(--orange)}
+.rotation-preview ul{list-style:none;padding:0;margin:6px 0;display:grid;gap:4px}
+.rotation-preview li{display:flex;justify-content:space-between;gap:12px;font-size:13.5px;padding:6px 8px;border-radius:8px;min-width:0}
+.rotation-preview li span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rotation-preview li span:last-child{flex:none;font-variant-numeric:tabular-nums}
+.rotation-preview li[data-current]{background:color-mix(in srgb,var(--orange) 12%,transparent);font-weight:700}
