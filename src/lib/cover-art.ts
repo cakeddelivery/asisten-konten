@@ -20,15 +20,51 @@ export function coverHash(seed: string) {
   for (const ch of seed) { hash ^= ch.codePointAt(0) ?? 0; hash = Math.imul(hash, 16777619); }
   return hash >>> 0;
 }
-const variants = ['Lihat detail aslinya!', 'Dipakai langsung!', 'Close-up produknya!', 'Cek sebelum checkout!', 'Detailnya kelihatan jelas!', 'Bukti nyatanya di sini!'];
+// Hookable cover text (Cak, 2026-12-18): a curiosity question in the
+// creator's voice, e.g. "Jas Hujan Syar'i kok sekeren ini? Seriusan?" —
+// never a price/nominal/diskon, never a greeting naming the account owner,
+// never the caption's bland first sentence. Unique per draft seed.
+const PRICE_WORDS = /\brp\.?\s?\d|\d+\s?(ribu|rb|k|juta|jt)\b|\bharga\b|\bdiskon\b|\bmurah\b|%/i;
+const OWNER_GREETING = /^(hai|halo|hei)\s+[\p{L}'-]+\s*[,!:]/iu;
+const FILLER = new Set(['wanita','pria','premium','casual','elegan','terbaru','original','berkualitas','menggunakan','dengan','untuk','yang','dan','di','ini','itu','baru','best','seller','terlaris','murah','promo','gratis','ongkir']);
+const DISTINCTIVE = /syar|waterproof|anti|busui|wudhu|jumbo|portable|lipat|instan|electric|elektrik/i;
+const titleCase = (word: string) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+export function shortProductName(title?: string) {
+  const words = clean(title).split(/\s+/).filter(Boolean).filter(word => !FILLER.has(word.toLowerCase()));
+  if (!words.length) return 'Produk ini';
+  const picked = words.slice(0, 3);
+  // Keep the distinctive word (Syar'i in "Jas Hujan Gamis Syar'i ...") even
+  // when it sits past the third word: first two + distinctive.
+  const distinctive = words.slice(3).find(word => DISTINCTIVE.test(word));
+  const chosen = distinctive ? [...words.slice(0, 2), distinctive] : picked;
+  return chosen.map(titleCase).join(' ');
+}
+const HOOK_TEMPLATES = [
+  '{p} kok sekeren ini? Seriusan?',
+  '{p} kenapa beda? Seriusan?',
+  'Stop scroll! {p} beda!',
+  '{p} baru nemu sekarang?',
+  'Ternyata {p} begini!',
+  '{p} wajib lihat dulu!',
+  '{p} kok bisa begini?',
+  'Kenapa {p} ini beda?',
+];
 export function coverHook(input: { seed: string; title?: string; caption?: string; goal?: string }) {
-  const caption = clean(input.caption).split(/[.!?\n]/)[0].trim();
+  const product = shortProductName(input.title);
+  // A caption opening is used only when it already is a hookable question
+  // without price/greeting; otherwise the seeded template guarantees one.
+  const caption = clean(input.caption).split(/[\n]/)[0].split(/(?<=[.!?])\s/)[0].trim();
   const captionWords = caption.split(/\s+/).filter(Boolean);
-  if (captionWords.length >= 3 && captionWords.length <= COVER_MAX_WORDS) return caption;
-  const product = clean(input.title).split(/\s+/).filter(Boolean).slice(0, 3).join(' ') || 'Produk ini';
-  const phrase = variants[coverHash(input.seed) % variants.length];
-  const hook = `${product} — ${phrase}`;
-  return hook.split(/\s+/).slice(0, COVER_MAX_WORDS).join(' ');
+  if (caption.endsWith('?') && captionWords.length >= 3 && captionWords.length <= COVER_MAX_WORDS
+    && !PRICE_WORDS.test(caption) && !OWNER_GREETING.test(caption)) return caption;
+  const template = HOOK_TEMPLATES[coverHash(`${input.seed}|${input.caption ?? ''}`) % HOOK_TEMPLATES.length];
+  return template.replace('{p}', product).split(/\s+/).slice(0, COVER_MAX_WORDS).join(' ');
+}
+/** A stored hook from before this rule (price/greeting/bland) is regenerated. */
+export function sanitizeCoverHook(hook: string, seed: string, title?: string) {
+  const text = clean(hook);
+  if (text && !PRICE_WORDS.test(text) && !OWNER_GREETING.test(text) && /[?!]$/.test(text)) return text;
+  return coverHook({ seed, title: title ?? text });
 }
 export function coverLines(hook: string) {
   const words = clean(hook).split(/\s+/).filter(Boolean).slice(0, COVER_MAX_WORDS);
@@ -50,7 +86,7 @@ function assCover(lines: string[], accent: string, top: number) {
   const bgr = accent.slice(4, 6) + accent.slice(2, 4) + accent.slice(0, 2);
   const text = lines.map((line, i) => i === lines.length - 1 && lines.length > 1
     ? `{\\c&H${bgr}&}${assText(line)}` : assText(line)).join('\\N');
-  return `[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Cover,Poppins SemiBold,82,&H00FFFFFF,&H00FFFFFF,&H00000000,&HC0000000,-1,0,0,0,100,100,0,0,3,14,0,8,${COVER_SAFE_ZONE.left},${COVER_SAFE_ZONE.right},${top},1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:10.00,Cover,,0,0,0,,${text}\n`;
+  return `[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Cover,Poppins SemiBold,88,&H00FFFFFF,&H00FFFFFF,&H00000000,&HC0000000,-1,0,0,0,100,100,0,0,3,14,0,8,${COVER_SAFE_ZONE.left},${COVER_SAFE_ZONE.right},${top},1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:10.00,Cover,,0,0,0,,${text}\n`;
 }
 /** Deterministic authentic cover: the real product photo is never stretched or redrawn.
  * A blurred enlargement fills the frame; the untouched-aspect photo sits below a unique,
@@ -81,7 +117,7 @@ export async function renderCoverArt(photo: { bytes: Buffer; mime: string }, inp
  * they always sit inside the TikTok safe zone and never get cropped. */
 export async function overlayCoverHook(image: { bytes: Buffer; mime: string }, input: { seed: string; hook: string }) {
   const design = coverDesign(input.seed);
-  const lines = coverLines(input.hook);
+  const lines = coverLines(sanitizeCoverHook(input.hook, input.seed));
   const dir = await mkdtemp(join(tmpdir(), 'asiko-thumb-'));
   try {
     const ext = /png/.test(image.mime) ? 'png' : /webp/.test(image.mime) ? 'webp' : 'jpg';

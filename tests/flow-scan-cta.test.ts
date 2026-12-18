@@ -64,10 +64,10 @@ test('CTA rotation is deterministic per profile+schedule and never repeats back-
   assert.equal(new Set(lines).size, lines.length, 'consecutive slots differ: ' + lines.join(' | '));
   assert.equal(ctaLineFor('fashion', 'Keranjang kuning', seeds[0]), lines[0], 'same draft, same CTA');
   const all = CTA_ROTATION.map(variant => variant.line).join(' ');
-  assert.match(all, /Coba cek kamu dapat harga berapa, tulis di komen/);
+  assert.match(all, /Coba cek sendiri, tulis di komen/);
   assert.match(all, /ketik MAU di komentar/);
   assert.ok(CTA_ROTATION.some(variant => /keranjang kuning/i.test(variant.line)), 'cart direction still in rotation');
-  assert.ok(CTA_ROTATION.every(variant => !/Rp\s?\d|diskon|gratis/i.test(variant.line + variant.caption)), 'no fake price claims');
+  assert.ok(CTA_ROTATION.every(variant => !/Rp\s?\d|harga|diskon|gratis/i.test(variant.line + variant.caption + variant.short)), 'no price wording at all');
   // Caption and spoken CTA are the same variant for the same seed.
   for (const seed of seeds) {
     assert.equal(ctaVariant(seed).line, ctaLineFor('fashion', 'Keranjang kuning', seed));

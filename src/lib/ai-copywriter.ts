@@ -76,10 +76,20 @@ export function chat(messages: {role:'system'|'user'; content:string}[], maxToke
 const str = (value: unknown) => typeof value === 'string' ? value.trim() : '';
 const tag = (value: unknown) => '#' + str(value).replace(/^#+/, '').replace(/[\s#,]+/g, '');
 
+// The caption speaks AS the account owner/creator to viewers. A greeting that
+// names a person ('Hai Diana, aku nemu...') addresses the owner on her own
+// account, so it is stripped; generic viewer greetings (bestie/kak/teman) stay.
+const VIEWER_GREETING = /^(bestie|kak|kakak|teman|teman-teman|semuanya|guys|bunda|sista|sayang)$/i;
+export function stripOwnerGreeting(value: string) {
+  return value.replace(/^(hai|halo|hei)\s+([\p{L}][\p{L}'-]{1,30})\s*[,!:]\s*/iu,
+    (whole, _greet, name) => VIEWER_GREETING.test(name) ? whole : '')
+    .replace(/^\s*([a-z])/, (_m, ch: string) => ch.toUpperCase());
+}
 export function cleanAiCaption(value: string) {
-  return value.replace(/#dibuatdengan[ \t]*ai(?![\p{L}\p{N}_])/giu, '').trim().slice(0, 1800);
+  return stripOwnerGreeting(value.replace(/#dibuatdengan[ \t]*ai(?![\p{L}\p{N}_])/giu, '').trim()).slice(0, 1800);
 }
 
+const NO_PRICE = /\brp\.?\s?\d|\d+\s?(ribu|rb|k|juta|jt)\b|\bharga\b|\bdiskon\b|%/i;
 // Tags that say nothing about the video: TikTok does not reward them and they crowd out specific ones.
 const GENERIC_TAG = /^#(fyp|fypシ|foryou|foryoupage|viral|tiktok|xyzbca|trending)$/i;
 
@@ -102,6 +112,7 @@ export async function aiCaption(brief: BriefLike, product?: ProductLike, write: 
       lexiconRules(kind),
       voiceOf(brief.persona), '',
       'Aturan:',
+      '- Sudut pandang KREATOR pemilik akun yang bicara ke penonton: jangan menyapa nama pemilik akun/profil/orang tertentu (jangan "Hai <nama>, aku nemu..."); sapa penonton umum saja atau langsung ke hook.',
       '- Pembuka (hook) 1 kalimat yang langsung menarik perhatian target.',
       '- Isi 1-2 kalimat manfaat atau detail SPESIFIK dari deskripsi produk, bukan basa-basi.',
       '- Satu kalimat yang mengajak penonton berkomentar (misalnya pertanyaan ringan untuk mereka).',
@@ -125,10 +136,13 @@ export async function aiCaption(brief: BriefLike, product?: ProductLike, write: 
   type Answer = {hook?: unknown; body?: unknown; cta?: unknown; hashtags?: unknown};
   let parsed: Answer = parseJsonLoose(await write(messages(), 500) ?? '') ?? {}; // a fenced or prefixed JSON answer is accepted; anything else falls back to the template
   // A word that does not fit the product (a drink called "bagus") gets one rewrite; a second miss uses the template.
-  const wrong = textMisfit([parsed.hook, parsed.body, parsed.cta].map(str).join(' '), kind);
+  const joined = () => [parsed.hook, parsed.body, parsed.cta].map(str).join(' ');
+  // No price anywhere outside a culinary review: a caption naming harga/Rp/
+  // diskon gets one rewrite, then the template (which never names a price).
+  const wrong = textMisfit(joined(), kind) ?? (!product?.food && NO_PRICE.test(joined()) ? 'harga' : undefined);
   if (wrong) {
-    parsed = parseJsonLoose(await write(messages(`- PERBAIKI: jawaban sebelumnya memakai kata "${wrong}" yang tidak cocok untuk ${kindOf(kind).label.toLowerCase()}. Tulis ulang tanpa kata itu.`), 500) ?? '') ?? {};
-    if (textMisfit([parsed.hook, parsed.body, parsed.cta].map(str).join(' '), kind)) return undefined;
+    parsed = parseJsonLoose(await write(messages(`- PERBAIKI: jawaban sebelumnya memakai kata "${wrong}" yang tidak boleh dipakai. Tulis ulang tanpa kata itu, tanpa menyebut harga/nominal/diskon, dan tanpa menyapa nama pemilik akun.`), 500) ?? '') ?? {};
+    if (textMisfit(joined(), kind) || (!product?.food && NO_PRICE.test(joined()))) return undefined;
   }
   const hashtags = Array.isArray(parsed.hashtags)
     ? [...new Set(parsed.hashtags.map(tag).filter(item => item.length > 1 && !GENERIC_TAG.test(item)))].slice(0, 6) : [];
@@ -143,7 +157,6 @@ export type AiDirection = { lines: string[]; product_notes: string };
 // Spoken Indonesian lines and product facts for the video. The prompt planner keeps its tested timeline and
 // uses each line in the beat whose speech window it fits.
 // Spoken lines never name a price: it differs per channel and changes with promos, and the cart shows the real one.
-const NO_PRICE = /\brp\.?\s?\d|\d+\s?(ribu|rb|k|juta|jt)\b|\bharga\b|\bdiskon\b|%/i;
 
 export async function aiVideoDirection(brief: BriefLike, product: ProductLike | undefined, write: Writer = chat, options: StyleOptions = {}) {
   const kind = kindFor(brief, product);
