@@ -174,7 +174,11 @@ export function flowAccountsOf(status: FlowStatus | undefined): FlowAccountView[
 }
 // Siap render requires the ACTIVE account's balance actually read recently.
 export function profileFlowReady(profile: NonNullable<FlowStatus['profiles']>[number], now = Date.now()) {
-  if (profile.status !== 'READY') return false;
+  // Mirror the server's flowReadyOf: a window just reopened reports
+  // OPEN/UNKNOWN while its active balance was already read fresh; only a
+  // dead/signed-out window is not ready (2026-12-18 chip said "Flow belum
+  // siap" while CCTV said "siap merender" for the same window).
+  if (['DISCONNECTED', 'NEEDS_LOGIN', 'NO_ACCOUNT_BUTTON'].includes(profile.status)) return false;
   const active = profile.accounts?.find(item => item.account === profile.account);
   const credits = active ? active.credits : profile.credits;
   const readAt = active?.creditsReadAt ? Date.parse(active.creditsReadAt) : NaN;
@@ -191,6 +195,10 @@ export function pcStateOf(status: FlowStatus | undefined): PcState {
   // machine is busy or one profile happens to be ready (audit 2026-12-18).
   if ((status.health ?? []).some(item => item.level === 'urgent' && !item.report)) return 'warn';
   if ((status.queue ?? []).some(item => item.state === 'post_failed' || (item.state === 'failed' && item.retry))) return 'warn';
+  // A render that failed and is being retried automatically is not green
+  // either; the chip label says it is recovering by itself.
+  if ((status.queue ?? []).some(item => item.state === 'failed' &&
+    ['render_failed', 'flow_render_failed', 'flow_queue_failed', 'flow_result_mismatch', 'flow_file_missing', 'flow_file_empty', 'flow_render_timeout', 'flow_page_changed'].includes(failCode(item.reason)))) return 'warn';
   if (worker?.busy) return 'busy';
   if (status.resources?.held || status.machines?.some(item => item.fresh && item.resources?.held)) return 'warn';
   if (worker && (!worker.running || !worker.configured || !worker.renderer)) return 'warn';
@@ -203,13 +211,31 @@ export function pcStateOf(status: FlowStatus | undefined): PcState {
 export type Capability = { key: string; label: string; tone: 'ok' | 'warn' | 'bad'; text: string };
 /** Readiness per capability, never one green for everything: connector
  * alive != Flow ready != credit read != TikTok scheduled (audit 2026-12-18). */
-export function capabilitySummary(status: FlowStatus | undefined): Capability[] {
+export function capabilitySummary(status: FlowStatus | undefined, now = Date.now()): Capability[] {
   if (!status) return [{ key: 'connector', label: 'Connector', tone: 'warn', text: 'memeriksa…' }];
   const fresh = freshMachinesOf(status);
-  const readyProfiles = (status.profiles ?? []).filter(item => item.fresh !== false && profileFlowReady(item));
-  const accounts = (status.profiles ?? []).filter(item => item.fresh !== false).flatMap(item => item.accounts ?? []);
-  const withCredit = accounts.filter(item => typeof item.credits === 'number' && item.credits > 0).length;
-  const unread = accounts.filter(item => typeof item.credits !== 'number').length;
+  const readyProfiles = (status.profiles ?? []).filter(item => item.fresh !== false && profileFlowReady(item, now));
+  // One row per account (the same account in the PC and VPS windows is one
+  // account), and only a balance read fresh (<=20 min, scan ready) counts
+  // as known credit: a stale figure is "belum terbaca", exactly as the
+  // server's creditsOf judges it (2026-12-18 counts disagreed per panel).
+  const byAccount = new Map<string, FlowAccount>();
+  for (const item of (status.profiles ?? []).filter(p => p.fresh !== false).flatMap(p => p.accounts ?? [])) {
+    const key = (item.account ?? '').toLowerCase();
+    if (!key) continue;
+    const seen = byAccount.get(key);
+    const at = item.creditsReadAt ? Date.parse(item.creditsReadAt) : NaN;
+    const seenAt = seen?.creditsReadAt ? Date.parse(seen.creditsReadAt) : NaN;
+    if (!seen || (Number.isFinite(at) && (!Number.isFinite(seenAt) || at > seenAt))) byAccount.set(key, item);
+  }
+  const accounts = [...byAccount.values()];
+  const freshBalance = (item: FlowAccount) => {
+    const readAt = item.creditsReadAt ? Date.parse(item.creditsReadAt) : NaN;
+    return typeof item.credits === 'number' && Number.isFinite(readAt) &&
+      Math.abs(now - readAt) <= 20 * 60_000 && (!item.scanState || item.scanState === 'ready');
+  };
+  const withCredit = accounts.filter(item => freshBalance(item) && (item.credits ?? 0) > 0).length;
+  const unread = accounts.filter(item => !freshBalance(item)).length;
   const queue = status.queue ?? [];
   const scheduledNative = queue.filter(item => item.reason === 'tiktok_scheduled').length;
   const scheduleProblem = queue.filter(item => item.state === 'ready' && ['schedule_retry', 'schedule_unavailable'].includes(item.reason ?? '')).length;
@@ -321,6 +347,19 @@ export function queueWaitReason(item: QueueItem): string | null {
 }
 export function chipLabelOf(status: FlowStatus | undefined): string {
   const state = pcStateOf(status);
+  if (state === 'warn') {
+    // "Flow belum siap" only when Flow really is not ready: a failed render
+    // or an urgent blocker under a ready Flow must say so, not blame Flow
+    // (2026-12-18: chip "Flow belum siap", CCTV "Google Flow: siap merender").
+    const queue = status?.queue ?? [];
+    if (queue.some(item => item.state === 'failed' && item.retry)) return 'Render gagal — perlu tindakan';
+    if (queue.some(item => item.state === 'failed')) return 'Render gagal, dicoba lagi otomatis';
+    if ((status?.profiles ?? []).some(item => item.fresh !== false && profileFlowReady(item))) {
+      if ((status?.machines ?? []).some(item => item.fresh && item.resources?.held)) return 'Mesin ditahan sumber daya';
+      return 'Produksi perlu tindakan';
+    }
+    return chipText.warn;
+  }
   if (state !== 'queue') return chipText[state];
   const waiting = (status?.queue ?? []).find(item => queueWaitReason(item));
   const why = waiting ? queueWaitReason(waiting) : null;
@@ -344,7 +383,17 @@ export function nextRefill(status: FlowStatus | undefined, now = new Date()) {
 const waitingFor: Record<string, string> = { no_profile: 'Menunggu kredit Flow', insufficient_credits: 'Menunggu kredit Flow', flow_balance_wait: 'Menunggu saldo kredit Flow terbaca/terisi', flow_not_ready: 'Menunggu Flow siap (login/proyek)',
   flow_unreachable: 'Menunggu Chrome Flow menjawab (dicoba lagi otomatis)',
   flow_ui_changed: 'Tertunda: tampilan Google Flow berubah (kredit tidak terpakai, dicoba lagi otomatis tiap beberapa menit)',
-  flow_usage_limit: 'Tertunda: akun Flow mencapai batas pemakaian Google (kredit tidak terpakai, dicoba di akun lain otomatis)' };
+  flow_usage_limit: 'Tertunda: akun Flow mencapai batas pemakaian Google (kredit tidak terpakai, dicoba di akun lain otomatis)',
+  render_failed: 'Render gagal di Flow; dicoba lagi otomatis tanpa menunggu pemilik',
+  flow_render_failed: 'Scene gagal dibuat Flow; dicoba lagi otomatis tanpa menunggu pemilik',
+  flow_queue_failed: 'Flow tidak menerima antrean scene; dicoba lagi otomatis',
+  flow_result_mismatch: 'Hasil Flow tidak lengkap; dicoba lagi otomatis',
+  flow_file_missing: 'File hasil Flow tidak ditemukan; dicoba lagi otomatis',
+  flow_file_empty: 'File hasil Flow kosong; dicoba lagi otomatis',
+  chrome_not_started: 'Chrome connector gagal mulai; watchdog membuka lagi otomatis',
+  chrome_not_found: 'Chrome tidak ditemukan di mesin connector; dicoba lagi otomatis',
+  resource_held: 'Mesin ditahan penjaga sumber daya; dicoba lagi otomatis begitu longgar',
+  disk_free_low: 'Ruang disk mesin connector hampir habis; ditahan sampai longgar' };
 const wibTime = (iso: string) => new Date(iso).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) + ' WIB';
 /** Posting proof recorded at upload: AI label + content checks were read
  * back ON in TikTok Studio, and when TikTok took the schedule. */

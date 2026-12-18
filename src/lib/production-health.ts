@@ -51,7 +51,13 @@ export type Blocker = { key: string; level: 'urgent' | 'warn'; title: string; bo
   // panel and told to the phone once; nothing to do.
   report?: boolean };
 
-const QUIET = new Set(['no_profile', 'insufficient_credits', 'flow_not_ready', 'flow_unreachable', 'flow_ui_changed', 'flow_usage_limit', 'not_ready_to_render', 'delivery_pending', 'render_interrupted']);
+// Readiness waits and failures the system retries by itself (bounded
+// auto-recovery, lib/production-scheduler AUTO_RETRY_CODES) are not a
+// separate worker-error banner: the failed video already says it is being
+// retried automatically (2026-12-18).
+const QUIET = new Set(['no_profile', 'insufficient_credits', 'flow_not_ready', 'flow_unreachable', 'flow_ui_changed', 'flow_usage_limit', 'not_ready_to_render', 'delivery_pending', 'render_interrupted',
+  'render_failed', 'flow_render_failed', 'flow_queue_failed', 'flow_result_mismatch', 'flow_file_missing', 'flow_file_empty',
+  'chrome_not_started', 'chrome_not_found', 'resource_held', 'disk_free_low']);
 export const OFFLINE_AFTER_MS = 10 * 60_000;
 const HOUR = 3600_000;
 const short = (text: string | undefined) => (text ?? 'Video').replace(/\s+/g, ' ').trim().slice(0, 60) || 'Video';

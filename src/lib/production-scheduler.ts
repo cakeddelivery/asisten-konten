@@ -2,7 +2,7 @@ import { failCode } from './fail-code';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { ensureScheduledConnectorJob, listConnectorJobs } from './connector-jobs';
+import { ensureScheduledConnectorJob, jobCreditsCharged, listConnectorJobs } from './connector-jobs';
 import { reschedulePost, unpostedDraftIds } from './tiktok-direct-queue';
 import { nextRecommendedSlot } from './domain';
 import type { z } from 'zod';
@@ -42,20 +42,70 @@ function readWorkspace(): z.infer<typeof workspaceSchema> | undefined {
 // live job is left alone.
 // Failure codes raised before Flow is asked to generate anything, so no credit was spent.
 export const BEFORE_SPEND = new Set(['no_profile', 'flow_not_ready', 'insufficient_credits', 'pilot_not_configured', 'profile_port_missing',
-  'brief_missing', 'invalid_duration', 'too_many_scenes', 'render_not_configured', 'draft_not_scheduled', 'server_not_configured', 'stale_claim',
+  'brief_missing', 'brief_invalid', 'prompt_missing', 'invalid_duration', 'too_many_scenes', 'render_not_configured', 'draft_not_scheduled', 'server_not_configured', 'stale_claim',
   'flow_unreachable', 'flow_ui_changed', 'flow_usage_limit',
+  // The window/machine never got as far as generating: Chrome missing or
+  // not started, the resource guard held the machine, or the disk was
+  // full before the render began (2026-12-18: these collapsed into the
+  // generic render_failed and waited for the owner forever).
+  'chrome_not_found', 'chrome_not_started', 'chrome_unreachable', 'cdp_unreachable', 'resource_held', 'disk_free_low',
   'no_active_flow_slot', 'active_flow_slot_unconnected', 'active_flow_slot_insufficient', 'active_flow_slot_not_ready', 'flow_balance_wait']);
 // A connector from before flow_unreachable reported the pilot's raw error. Each render starts its own pilot, which
 // attaches to Chrome on its first call (the balance check, before anything is generated), so an attach timeout
 // means nothing was spent either.
 export { failCode };
 export const spentNothing = (code: string | null | undefined) => BEFORE_SPEND.has(failCode(code));
-type JobLite = { draftId: string; state: string; error: string | null; creditsCharged?: number | null; createdAt: number };
+type JobLite = { draftId: string; state: string; error: string | null; creditsCharged?: number | null; billing?: unknown; createdAt: number };
 // Drafts whose latest job failed after credits were (or may have been) spent.
 export function spentFailures(jobs: JobLite[]) {
   const latest = new Map<string, JobLite>();
   for (const job of jobs) { const seen = latest.get(job.draftId); if (!seen || job.createdAt > seen.createdAt) latest.set(job.draftId, job); }
-  return [...latest.values()].filter(job => job.state === 'failed' && (Number(job.creditsCharged ?? 0) > 0 || !spentNothing(job.error))).map(job => job.draftId);
+  // The charge may sit in the billing JSON instead of the column; both count.
+  return [...latest.values()].filter(job => job.state === 'failed' && (jobCreditsCharged(job) > 0 || !spentNothing(job.error))).map(job => job.draftId);
+}
+// A failure whose billing explicitly attests Flow charged 0 (total 0 and no
+// scene charged) spent nothing, whatever its code: the generic render_failed
+// of a scene Flow refused (charged 0) must not wait for the owner
+// (2026-12-18 Mukena: render_failed, no charge recorded, production stuck
+// on "tekan Coba lagi" while the owner asked the system to work by itself).
+export function attestedZeroCharge(job: JobLite): boolean {
+  if (jobCreditsCharged(job) > 0) return false;
+  const billing = job.billing;
+  if (!billing || typeof billing !== 'object' || Array.isArray(billing)) return false;
+  const value = billing as { charged?: unknown; scenes?: unknown };
+  if (value.charged !== 0) return false;
+  if (value.scenes === undefined) return true;
+  return Array.isArray(value.scenes) && value.scenes.every(scene =>
+    !!scene && typeof scene === 'object' && (scene as { charged?: unknown }).charged === 0);
+}
+// Transient Flow failures the system retries by itself, bounded: the same
+// 3-attempt budget as storyboard QC regeneration. A charge actually
+// recorded (>0) still waits for the owner, so a paid render is never
+// silently paid for twice; after the budget the owner is escalated to.
+export const AUTO_RETRY_CODES = new Set(['render_failed', 'flow_render_failed', 'flow_queue_failed',
+  'flow_result_mismatch', 'flow_file_missing', 'flow_file_empty', 'flow_render_timeout', 'flow_page_changed']);
+export const AUTO_RETRY_ATTEMPTS = 3;
+export function autoRetryableFailures(jobs: JobLite[]): string[] {
+  const byDraft = new Map<string, JobLite[]>();
+  for (const job of jobs) byDraft.set(job.draftId, [...(byDraft.get(job.draftId) ?? []), job]);
+  const out: string[] = [];
+  for (const [draftId, own] of byDraft) {
+    const sorted = [...own].sort((a, b) => b.createdAt - a.createdAt);
+    const latest = sorted[0];
+    if (!latest || latest.state !== 'failed') continue;
+    if (attestedZeroCharge(latest)) { out.push(draftId); continue; }
+    if (!AUTO_RETRY_CODES.has(failCode(latest.error))) continue;
+    if (jobCreditsCharged(latest) > 0) continue;
+    let consecutive = 0;
+    while (consecutive < sorted.length && sorted[consecutive].state === 'failed') consecutive++;
+    if (consecutive < AUTO_RETRY_ATTEMPTS) out.push(draftId);
+  }
+  return out;
+}
+/** Drafts whose failed render truly waits for the owner (not auto-retried). */
+export function ownerWaitFailures(jobs: JobLite[]): string[] {
+  const auto = new Set(autoRetryableFailures(jobs));
+  return spentFailures(jobs).filter(draftId => !auto.has(draftId));
 }
 
 // A failure that spent nothing is tried again by itself, but not every 5 seconds: after the second failure in a row
@@ -70,7 +120,12 @@ export function retryAt(jobs: (JobLite & { finishedAt?: number | null })[], draf
   if (!failures) return 0;
   const last = own[0];
   const slow = failCode(last.error) === 'flow_ui_changed';
-  const wait = slow ? 2 * 60_000 * 2 ** (failures - 1) : failures >= 2 ? 30_000 * 2 ** (failures - 2) : 0;
+  // An auto-retried Flow failure waits a minute before the next attempt:
+  // retrying the same page instantly only fails the same way again.
+  const auto = AUTO_RETRY_CODES.has(failCode(last.error));
+  const wait = slow ? 2 * 60_000 * 2 ** (failures - 1)
+    : auto ? 60_000 * 2 ** (failures - 1)
+    : failures >= 2 ? 30_000 * 2 ** (failures - 2) : 0;
   return wait ? (last.finishedAt ?? last.createdAt) + Math.min(RETRY_CAP_MS, wait) : 0;
 }
 
@@ -116,8 +171,10 @@ export function autoEnqueueScheduledDrafts(now = Date.now()) {
   const queued = new Set(jobs.filter(job => job.state !== 'failed').map(job => job.draftId));
   // A video whose render failed AFTER Flow charged credits is not tried again by itself: every retry would cost the
   // same credits again. It waits for "Coba lagi" in the dashboard. Failures before anything was spent (no account
-  // ready, not enough credits, Flow not signed in) are retried automatically.
-  for (const draftId of spentFailures(jobs)) queued.add(draftId);
+  // ready, not enough credits, Flow not signed in), failures attested charged 0, and transient Flow failures
+  // inside their bounded auto-retry budget are retried automatically, so production runs from the existing
+  // products without waiting for the owner (2026-12-18).
+  for (const draftId of ownerWaitFailures(jobs)) queued.add(draftId);
   const profiles = data.productionProfiles ?? [];
   // Posting times already taken, so a moved draft never lands on top of another one.
   const taken = data.drafts.flatMap(draft => draft.scheduledAt ? [draft.scheduledAt] : []);
@@ -283,7 +340,7 @@ export function productionQueue(now = Date.now(), profile?: string): QueueItem[]
           reason: !gate.ok ? gate.code : live.state === 'waiting' ? live.error : null,
           ...(!gate.ok ? { detail: gate.detail } : {}) } as QueueItem;
       }
-      if (own[0]) return { ...base, state: 'failed', reason: own[0].error ? failCode(own[0].error) : 'failed', retry: spentFailures(own).length > 0 } as QueueItem;
+      if (own[0]) return { ...base, state: 'failed', reason: own[0].error ? failCode(own[0].error) : 'failed', retry: ownerWaitFailures(own).length > 0 } as QueueItem;
       const profile = draft.tiktokAccountId ? profiles.find(item => item.accountId === draft.tiktokAccountId) : profiles.find(item => item.enabled);
       // A draft made for a TikTok account that is no longer connected (reconnected with another app, removed)
       // never matches the current account's production settings.

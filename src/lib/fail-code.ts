@@ -65,6 +65,17 @@ const failNames: Record<string, string> = {
   schedule_retry: 'penjadwalan TikTok dicoba lagi otomatis',
   schedule_unavailable: 'penjadwalan TikTok belum berhasil sesudah dicoba otomatis; video tetap tayang tepat pada jamnya',
   resource_held: 'pekerjaan baru ditahan agar mesin tetap responsif (RAM/swap/disk); dicoba lagi otomatis',
+  render_failed: 'render gagal di Flow; dicoba lagi otomatis (bila berulang, perlu tindakan pemilik)',
+  flow_render_failed: 'scene gagal dibuat Flow; dicoba lagi otomatis',
+  flow_queue_failed: 'Flow tidak menerima antrean scene; dicoba lagi otomatis',
+  flow_result_mismatch: 'hasil Flow tidak lengkap; dicoba lagi otomatis',
+  flow_file_missing: 'file video hasil Flow tidak ditemukan; dicoba lagi otomatis',
+  flow_file_empty: 'file video hasil Flow kosong; dicoba lagi otomatis',
+  prompt_missing: 'prompt scene kosong; brief diperiksa lalu dicoba lagi otomatis',
+  chrome_not_found: 'Chrome tidak ditemukan di mesin connector; dicoba lagi otomatis',
+  chrome_not_started: 'Chrome connector gagal mulai; watchdog membuka lagi otomatis',
+  chrome_unreachable: 'Chrome connector tidak menjawab; dicoba lagi otomatis',
+  disk_free_low: 'ruang disk mesin connector hampir habis; pekerjaan ditahan sampai longgar',
 };
 // A failure as the owner reads it: known codes by name, a raw tool error (JSON from the pilot) unwrapped.
 export function failName(reason: string | null | undefined) {

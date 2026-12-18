@@ -229,7 +229,13 @@ export function createRenderer(options = {}) {
       const answered = Array.isArray(state?.jobs) ? state.jobs : [];
       const byId = new Map(answered.filter(item => item?.id).map(item => [item.id, item]));
       const results = ids.map((id, index) => byId.get(id) ?? (ids.length === 1 ? answered[index] : undefined));
-      if (results.some(item => !item)) throw fail("flow_result_mismatch");
+      if (results.some(item => !item)) throw fail("flow_result_mismatch", { billing: {
+        scenes: results.map((item, index) => ({ scene: index + 1, seconds: scenes[index].duration,
+          estimated: sceneCredits(scenes[index]), charged: Number.isFinite(item?.credits) ? item.credits : null,
+          status: item?.status ?? "missing" })),
+        estimated: needed,
+        charged: results.reduce((sum, item) => sum + (Number.isFinite(item?.credits) ? item.credits : 0), 0),
+        balanceBefore: flow?.credits_remaining } });
       // What Flow charged for the scenes it DID finish is reported even when the video as a whole fails, so the
       // credits that left the account are never lost from the record.
       const spent = results.reduce((sum, item) => sum + (Number.isFinite(item?.credits) ? item.credits : 0), 0);
@@ -297,9 +303,9 @@ export function createRenderer(options = {}) {
       const billing = [];
       for (const [index, item] of results.entries()) {
         const file = item.files.find(name => /\.(mp4|mov)$/i.test(name));
-        if (!file) throw fail("flow_file_missing");
-        const bytes = new Uint8Array(await readFile(file));
-        if (!bytes.length) throw fail("flow_file_empty");
+        if (!file) throw fail("flow_file_missing", { billing: partialBilling() });
+        const bytes = new Uint8Array(await readFile(file).catch(() => Buffer.alloc(0)));
+        if (!bytes.length) throw fail("flow_file_empty", { billing: partialBilling() });
         clips.push({ bytes, duration: scenes[index].duration, file });
         // THE REAL CHARGE, per scene, exactly as Flow reported it. Never recomputed from a formula.
         billing.push({ scene: index + 1, seconds: scenes[index].duration, estimated: sceneCredits(scenes[index]),

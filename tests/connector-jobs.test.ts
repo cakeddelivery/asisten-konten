@@ -204,10 +204,12 @@ test('the connector\'s last problem is not repeated when a video already shows i
   const base = { now: Date.now(), lastReportAt: Date.now(), queue: [{ draftId: 'd', scheduledAt: new Date(Date.now() + 3_600_000).toISOString(), state: 'queued', reason: null as string | null, retry: false }] };
   const keys = (workerError: string, queue = base.queue) => productionBlockers({ ...base, queue, workerError }).map(item => item.key);
   assert.ok(!keys('not_ready_to_render').includes('worker-error'), 'a readiness code is old news once the machines are ready');
-  assert.ok(keys('flow_result_mismatch').includes('worker-error'));
+  // Auto-retried by the system now (bounded): no separate worker-error banner.
+  assert.ok(!keys('flow_result_mismatch').some(key => key.startsWith('worker-error')));
+  assert.ok(keys('flow_policy_refused').some(key => key.startsWith('worker-error')));
   const failed = [{ ...base.queue[0], state: 'failed', reason: 'flow_page_changed', retry: true }];
   assert.ok(!keys('flow_page_changed', failed).includes('worker-error'), 'the failed video already has its own notice');
-  assert.match(productionBlockers({ ...base, workerError: '{ "error": "kotak hilang" }' }).find(item => item.key === 'worker-error')!.body, /^kotak hilang$/);
+  assert.match(productionBlockers({ ...base, workerError: '{ "error": "kotak hilang" }' }).find(item => item.key.startsWith('worker-error'))!.body, /^kotak hilang\b/);
 });
 
 test('listConnectorJobs returns newest first', t => {
