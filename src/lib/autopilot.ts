@@ -142,7 +142,10 @@ export function planAutopilot(data: Data, now = Date.now(), limit = AUTOPILOT_BA
   const slots: AutopilotSlot[] = [];
   const problems: Record<string, AutopilotProblem> = {};
   const diagnostics: Record<string, AutopilotDiagnostic> = {};
-  const taken = new Set(data.drafts.flatMap(item => item.scheduledAt ? [Math.floor(Date.parse(item.scheduledAt) / 60_000)] : []));
+  // Schedule slots are per TikTok account: two profiles may post at the same
+  // minute (Diana 09.00 and ASIKO 09.00), so a global minute set starves the
+  // second account forever.
+  const taken = new Set(data.drafts.flatMap(item => item.scheduledAt ? [`${item.tiktokAccountId ?? ''}:${Math.floor(Date.parse(item.scheduledAt) / 60_000)}`] : []));
   let room = MAX_DRAFTS - data.drafts.length;
   const today = wibDay(now);
   const tomorrow = wibDay(now + 86_400_000);
@@ -177,14 +180,14 @@ export function planAutopilot(data: Data, now = Date.now(), limit = AUTOPILOT_BA
         if (planned >= production.videosPerDay || slots.length >= limit) break;
         const instant = Date.parse(`${day}T${time}:00+07:00`);
         const minute = Math.floor(instant / 60_000);
-        if (instant < now + AUTOPILOT_LEAD_MS || taken.has(minute)) continue;
+        if (instant < now + AUTOPILOT_LEAD_MS || taken.has(`${accountId}:${minute}`)) continue;
         if (room <= 0) { problems[accountId] = 'quota_full'; diagnostics[accountId] = { code: 'quota_full', account, profileId: profile.id, profileName: profile.name, profiles: [profile.name], detail: `Kuota konten profil ${profile.name} untuk ${account} penuh.` }; break; }
         const product = nextProduct(products, used) as Product | undefined;
         if (!product) break;
         // The angle follows how many videos of this product Autopilot made before, so consecutive ones differ.
         const angle = used.filter(id => id === product.id).length;
         slots.push({ accountId, profile, product, production, scheduledAt: new Date(instant).toISOString(), angle });
-        taken.add(minute); used.push(product.id); planned++; room--;
+        taken.add(`${accountId}:${minute}`); used.push(product.id); planned++; room--;
       }
     }
   }
@@ -274,8 +277,9 @@ export function addAutopilotDrafts(drafts: Draft[]) {
     const row = db.prepare('SELECT version, payload FROM workspace WHERE id=1').get() as { version: number; payload: Uint8Array } | undefined;
     if (!row?.payload) { db.exec('ROLLBACK'); return 0; }
     const data = readPayload(row.payload);
-    const taken = new Set(data.drafts.flatMap(item => item.scheduledAt ? [Math.floor(Date.parse(item.scheduledAt) / 60_000)] : []));
-    const fresh = drafts.filter(item => !taken.has(Math.floor(Date.parse(item.scheduledAt!) / 60_000))).slice(0, Math.max(0, MAX_DRAFTS - data.drafts.length));
+    // Per-account slot check, same as planAutopilot.
+    const taken = new Set(data.drafts.flatMap(item => item.scheduledAt ? [`${item.tiktokAccountId ?? ''}:${Math.floor(Date.parse(item.scheduledAt) / 60_000)}`] : []));
+    const fresh = drafts.filter(item => { const key = `${item.tiktokAccountId ?? ''}:${Math.floor(Date.parse(item.scheduledAt!) / 60_000)}`; if (taken.has(key)) return false; taken.add(key); return true; }).slice(0, Math.max(0, MAX_DRAFTS - data.drafts.length));
     if (!fresh.length) { db.exec('ROLLBACK'); return 0; }
     const parsed = workspaceSchema.safeParse({ ...data, drafts: [...fresh, ...data.drafts] });
     if (!parsed.success) { db.exec('ROLLBACK'); return 0; }

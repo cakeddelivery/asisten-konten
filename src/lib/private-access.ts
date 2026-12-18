@@ -26,9 +26,15 @@ export function authorized(header: string | null) {
 }
 
 export const privateHeaders = {'Cache-Control':'private, no-store', 'X-Robots-Tag':'noindex'};
+
+// CSRF defense-in-depth for owner writes that spend Flow credits or purge
+// data: the dashboard's own origin only, like accountRequest writes.
+export function sameOriginWrite(request: Request) {
+  return request.headers.get('origin') === process.env.ASKO_PRIVATE_ORIGIN;
+}
 // No WWW-Authenticate header: browsers would answer it with their own password popup. People sign in on /login;
 // the connector and scripts send their Basic credentials up front and do not need the challenge.
-export function denied(status: 401 | 503) {
+export function denied(status: 401 | 403 | 503) {
   return new Response(null, {status, headers: privateHeaders});
 }
 

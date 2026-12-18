@@ -1,4 +1,4 @@
-import { accessMode, authorizedHeaders, denied, privateHeaders } from '@/lib/private-access';
+import { accessMode, authorizedHeaders, denied, privateHeaders, sameOriginWrite } from '@/lib/private-access';
 import { connectorAuthorized } from '@/lib/connector-token';
 import { listBrowserSessions, purgeBrowserSessions } from '@/lib/browser-session';
 
@@ -21,6 +21,7 @@ export async function GET(request: Request) {
 export async function DELETE(request: Request) {
   if (accessMode() !== 'private') return denied(503);
   if (!authorizedHeaders(request.headers)) return denied(401);
+  if (!sameOriginWrite(request)) return denied(403);
   const body = await request.json().catch(() => undefined) as { confirm?: unknown } | undefined;
   if (body?.confirm !== true) return Response.json({ code: 'confirm_required' }, { status: 400, headers: privateHeaders });
   return Response.json({ ok: true, purged: purgeBrowserSessions() }, { headers: privateHeaders });

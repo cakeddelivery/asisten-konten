@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { accessMode, authorizedHeaders, denied, privateHeaders } from '@/lib/private-access';
+import { accessMode, authorizedHeaders, denied, privateHeaders, sameOriginWrite } from '@/lib/private-access';
 import { storyboardForDraft } from '@/lib/storyboard';
 import {
   approveStoryboardDraft, approveStoryboardScene, ensureStoryboard, regenerateBlockingStoryboardScenes, regenerateStoryboardScene, storyboardApplies,
@@ -52,6 +52,7 @@ const actionSchema = z.union([
 export async function POST(request: Request) {
   if (accessMode() !== 'private') return denied(503);
   if (!authorizedHeaders(request.headers)) return denied(401);
+  if (!sameOriginWrite(request)) return denied(403);
   const body = await request.json().catch(() => undefined);
   const parsed = actionSchema.safeParse(body);
   if (!parsed.success) return Response.json({ code: 'invalid_action' }, { status: 400, headers: privateHeaders });
