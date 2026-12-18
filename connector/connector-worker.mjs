@@ -93,7 +93,10 @@ export function createWorker(options = {}) {
     "render_failed", "render_interrupted", "render_not_configured",
     "no_profile", "flow_not_ready", "flow_unreachable", "flow_ui_changed",
     "flow_page_changed", "flow_usage_limit", "flow_policy_refused",
-    "flow_render_timeout", "flow_host_unavailable", "insufficient_credits",
+    "flow_render_timeout", "flow_render_failed", "flow_queue_failed",
+    "flow_result_mismatch", "flow_file_missing", "flow_file_empty", "prompt_missing",
+    "flow_host_unavailable", "insufficient_credits", "disk_free_low",
+    "tiktok_window_missing", "ai_label_not_set", "content_check_not_set",
     "pilot_not_configured", "profile_port_missing", "brief_missing",
     "brief_invalid", "invalid_duration", "invalid_clips", "too_many_scenes",
     "draft_not_found", "draft_not_scheduled", "server_not_configured",
@@ -118,6 +121,14 @@ export function createWorker(options = {}) {
     const code = typeof value === "string" ? value.trim().toLowerCase() : "";
     if (KNOWN_FAIL_CODES.has(code)) return code;
     if (/^(?:upload_http|deliver_failed|http)_[1-5]\d\d$/.test(code)) return code;
+    // "chrome_not_started: <tail>" / "resource_held: <reason>": the known
+    // code before the colon is the diagnosis; the tail never leaves the
+    // machine. Without this they collapsed into the generic render_failed,
+    // which the server treated as a possibly-paid render waiting for the
+    // owner, although nothing was ever generated (2026-12-18).
+    const prefix = code.split(":")[0].trim();
+    if (KNOWN_FAIL_CODES.has(prefix)) return prefix;
+    if (/ruang disk hampir habis|no space left/.test(code)) return "disk_free_low";
     return fallback;
   };
   let claimFailures = 0;
