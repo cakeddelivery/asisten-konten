@@ -28,8 +28,8 @@ test('storyboard plans cover the five-shot grammar plus a unique Flow thumbnail'
     assert.match(scene.prompt, /PRODUCT LOCK/);
     assert.match(scene.prompt, /dimensions and size relative to hand\/body/);
   }
-  assert.match(scenes[0].prompt, /extreme close-up/);
-  assert.match(scenes[3].prompt, /macro detail/);
+  assert.match(scenes[0].prompt, /hook action already in progress/);
+  assert.match(scenes[3].prompt, /relevant proof close-up/);
   const thumb = scenes[5];
   assert.ok(thumb.hook && thumb.hook.split(/\s+/).length <= 7);
   assert.match(thumb.prompt, /safe zone/);
@@ -160,7 +160,7 @@ test('storyboard/QC adopt affiliate craft: varied shots, anti-glitch physics, sa
   assert.match(all, /one video, one product, one message/);
   assert.match(all, /wider process\/use shot/);
   assert.match(all, /honest reaction/);
-  assert.match(all, /macro detail cutaway insert/);
+  assert.match(all, /relevant proof close-up/);
   assert.match(all, /never floating, spinning on its own, appearing\/disappearing or switching hands/);
   assert.match(all, /no text covering the face or chest-to-head/);
   assert.match(all, /never a black or blank frame/);

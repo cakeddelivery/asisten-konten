@@ -11,6 +11,8 @@ export type Plan = {
   speech?: SpeechWindow[][];
   // The storyboard of this script (Indonesian), one row per beat, seconds from the start of the video.
   storyboard?: StoryboardRow[];
+  // Script style terpilih (sektor + rotasi slot): tiap konten beda style.
+  style?: { id: string; label: string; sector: string; opening: string; camera: string; location: string };
 };
 export type StoryboardRow = { part: string; clip: number; start: number; end: number; visual: string; line: string };
 export type SpeechWindow = { start: number; end: number; text: string };
