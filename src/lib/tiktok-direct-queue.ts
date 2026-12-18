@@ -306,11 +306,11 @@ export const browserPostDailyMax = () => { const value = Number(process.env.ASIK
 export const BROWSER_POST_ATTEMPTS = 3;
 type BrowserJob = { id: string; account: string; due: number; duration: number; draft_id: string | null; media: Uint8Array; attempts: number };
 // TIKTOK SCHEDULES THE POST. A finished video is handed to TikTok Studio's own scheduler as soon as it is ready
-// (between SCHEDULE_MIN_LEAD_MS and SCHEDULE_MAX_LEAD_MS before its time), so the owner sees it in TikTok Studio
+// (from SCHEDULE_MIN_LEAD_MS before its time), so the owner sees it in TikTok Studio
 // (Postingan > Terjadwal) and TikTok publishes it at that time even when the connector is off. Asiko keeps no copy
 // once TikTok has it. TikTok takes times in steps of 5 minutes, at least 15 minutes and at most 10 days ahead.
 // A video closer to its time, or one TikTok Studio could not schedule, is posted at its time from the window.
-export const SCHEDULE_MIN_LEAD_MS = 30 * 60_000;
+export const SCHEDULE_MIN_LEAD_MS = 15 * 60_000;
 export const SCHEDULE_MAX_LEAD_MS = 9 * 86_400_000;
 export const TIKTOK_SCHEDULE_STEP_MS = 5 * 60_000;
 export const tiktokScheduleTime = (due: number) => Math.ceil(due / TIKTOK_SCHEDULE_STEP_MS) * TIKTOK_SCHEDULE_STEP_MS;
@@ -366,7 +366,10 @@ export function claimBrowserPost(accounts: string[], now = Date.now()) {
       // Every upload counts, a post or a hand-over to TikTok's scheduler: both are an upload in TikTok Studio.
       const recent = db.prepare(`SELECT COUNT(*) AS n, MAX(COALESCE(handed_at, posted_at)) AS last FROM direct_job WHERE account=? AND COALESCE(handed_at, posted_at)>?`).get(account, now - 86_400_000) as { n: number; last: number | null };
       const busy = db.prepare(`SELECT 1 FROM direct_job WHERE account=? AND state='posting'`).get(account);
-      return !busy && recent.n < browserPostDailyMax() && (!recent.last || now - recent.last >= BROWSER_POST_GAP_MS);
+      // A finished video is uploaded to TikTok's scheduler immediately,
+      // back-to-back with the previous hand-over: no artificial gap waits
+      // for the airtime. Daily cap + one-at-a-time lease still apply.
+      return !busy && recent.n < browserPostDailyMax();
     });
     if (!ready.length) return undefined;
     const marks = ready.map(() => '?').join(',');

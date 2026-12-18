@@ -65,7 +65,7 @@ test('the dashboard lists the Chrome account next to API accounts', async t => {
   assert.equal((accounts[0] as { browser?: boolean }).browser, true);
 });
 
-test('a browser post is handed out at its time, once, spaced from the previous post, and retried only before Post was pressed', t => {
+test('a browser post is handed out immediately once ready, once, back-to-back, and retried only before Post was pressed', t => {
   env(t);
   const account = browserAccountId('diana.livina');
   const now = Date.parse('2026-12-04T12:00:00Z');
@@ -79,11 +79,11 @@ test('a browser post is handed out at its time, once, spaced from the previous p
   assert.equal(claimBrowserPost([account], now + 120_000), undefined, 'one post at a time per account');
   assert.ok(finishBrowserPost(first!.id, { ok: true, url: 'https://www.tiktok.com/@diana.livina/video/123' }, now + 300_000));
   assert.equal(stateOf(first!.id)?.state, 'PUBLISH_COMPLETE');
-  assert.equal(claimBrowserPost([account], now + 300_000 + BROWSER_POST_GAP_MS - 1000), undefined, 'spaced from the previous post');
-  const second = claimBrowserPost([account], now + 300_000 + BROWSER_POST_GAP_MS);
+  const second = claimBrowserPost([account], now + 300_000 + 1000);
+  assert.ok(second, 'next ready video uploads immediately, no artificial gap');
   assert.equal(second?.id, 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
   // Failed before Post: tried again 20 minutes later, at most three times, then left for the owner.
-  let at = now + 300_000 + BROWSER_POST_GAP_MS;
+  let at = now + 300_000 + 1000;
   finishBrowserPost(second!.id, { ok: false, code: 'ui_changed_processing', retry: true }, at);
   assert.equal(stateOf(second!.id)?.state, 'scheduled');
   assert.equal(claimBrowserPost([account], at + 60_000), undefined);
