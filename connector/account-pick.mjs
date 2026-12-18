@@ -360,12 +360,16 @@ export function recoverProblemAccounts(accounts, restingUntilOf, now = Date.now(
  */
 const KNOWN_PROBLEM_CODES = new Set(["account_age_restricted",
   "account_not_in_window", "account_switch_failed", "account_mismatch",
-  "account_not_detected", "reauth_required", "flow_not_ready",
+  "account_not_detected", "reauth_required", "flow_not_ready", "project_open_failed",
   "flow_usage_limit", "usage_limit", "unavailable"]);
+/** @param {any} account @param {string} rawCode @param {number} [now] @param {number} [restMs] */
 export function recordAccountProblem(account, rawCode, now = Date.now(),
-  restMs = PROBLEM_REST_MS) {
+  restMs = undefined) {
   if (!account) return undefined;
   const code = KNOWN_PROBLEM_CODES.has(rawCode) ? rawCode : "account_switch_failed";
+  // A UI project-open failure is not a balance/account fault: rest briefly
+  // so the next job/scan retries soon instead of losing the account 30 min.
+  if (restMs === undefined) restMs = code === "project_open_failed" ? 2 * 60_000 : PROBLEM_REST_MS;
   account.problem = code;
   account.problemAt = now;
   if (AGE_PROBLEMS.has(code)) delete account.restingUntil;

@@ -828,7 +828,7 @@ async function renderJob(job, profile) {
       const owner = profiles.find(p => p.id === current.id);
       const known = (owner?.accounts ?? []).find(a => a.authUser === current.authUser);
       const refill = limited ? Date.parse(refreshAtOf(known?.refresh, known?.refreshKind) ?? "") : NaN;
-      const restUntil = limited ? (Number.isFinite(refill) && refill > Date.now() ? refill : Date.now() + 6 * 3600_000) : Date.now() + 30 * 60_000;
+      const restUntil = limited ? (Number.isFinite(refill) && refill > Date.now() ? refill : Date.now() + 6 * 3600_000) : Date.now() + 5 * 60_000; // UI/balance hiccup: short rest, retry soon
       if (known) recordAccountProblem(known, limited ? "flow_usage_limit" : "flow_not_ready", Date.now(), restUntil - Date.now());
       setRest(owner ?? current, current, restUntil);
       if (slotConstraintOf(job)) {

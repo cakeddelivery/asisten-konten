@@ -593,7 +593,10 @@ export async function switchAccount(port, authUser, known) {
     throw Error(state?.account && known ? 'account_mismatch' : 'account_not_in_window');
   }
   // An account's address is its home page; a job can only be rendered inside a project, so one is opened now.
-  await openFirstProject(port, authUser);
+  // Honour the result: proceeding on the home page only made the pilot fail
+  // flow_not_ready and rest a healthy account for 30 minutes (audit live).
+  const opened = await openFirstProject(port, authUser, { deadline: Date.now() + 60_000, expectedAccount: known ?? state.account });
+  if (!opened) throw Error('project_open_failed');
   // The home page hides the balance; inside the project it shows, so it is read there right after the switch.
   if (!Number.isFinite(state.credits)) {
     const inside = await readActiveAccount(port).catch(() => undefined);

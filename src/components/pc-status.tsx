@@ -154,7 +154,7 @@ export function profileFlowReady(profile: NonNullable<FlowStatus['profiles']>[nu
   const active = profile.accounts?.find(item => item.account === profile.account);
   const credits = active ? active.credits : profile.credits;
   const readAt = active?.creditsReadAt ? Date.parse(active.creditsReadAt) : NaN;
-  return typeof credits === 'number' && Number.isFinite(readAt) && Math.abs(now - readAt) <= 20 * 60_000 &&
+  return typeof credits === 'number' && credits > 0 && Number.isFinite(readAt) && Math.abs(now - readAt) <= 20 * 60_000 &&
     (!active?.scanState || active.scanState === 'ready');
 }
 
