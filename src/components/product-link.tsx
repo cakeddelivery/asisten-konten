@@ -53,7 +53,7 @@ export function ProductLink({ onFound }: { onFound: (found: LinkFound) => void }
         <button type="button" className="btn btn-outline" disabled={!link.trim() || !!busy} onClick={() => void read()}><Link2 size={15}/> {busy ? 'Membaca…' : 'Ambil info'}</button>
       </span>
     </label>
-    <span className="compact-help">Asiko membuka link itu di Chrome connector, lalu mengisi nama, deskripsi dari penjual, ID produk, dan fotonya. Periksa dulu hasilnya sebelum disimpan.</span>
+    
     {busy && <p className="compact-help" role="status">{busy}</p>}
     {error && <div className="work-notice product-link-error" role="alert"><p>{error}</p>
       {['captcha', 'no_connector'].includes(code) && <Link className="btn btn-dark btn-small" href="/dashboard/layar">Buka Layar connector</Link>}</div>}

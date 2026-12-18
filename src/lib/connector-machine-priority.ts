@@ -30,7 +30,7 @@ export type ConnectorMachineReport = {
   tiktok?: { username?: unknown }[];
   worker?: {
     running?: boolean; configured?: boolean; renderer?: boolean;
-    busy?: boolean; posting?: boolean; controlling?: boolean;
+    busy?: boolean; posting?: boolean; controlling?: boolean; maintenance?: boolean;
   };
   resources?: ConnectorResources;
 };
@@ -42,7 +42,7 @@ const record = (value: unknown): Record<string, unknown> =>
 function baseReady(report: ConnectorMachineReport): boolean {
   const worker = report.worker;
   if (!report.fresh || !worker?.running || !worker.configured) return false;
-  if (worker.busy || worker.posting || worker.controlling) return false;
+  if (worker.busy || worker.posting || worker.controlling || worker.maintenance) return false;
   // Resource guard: a held or stale snapshot cannot vouch for readiness.
   // Older connectors without resources keep working (undefined = no hold).
   if (report.resources?.held || report.resources?.stale) return false;
@@ -53,12 +53,16 @@ function flowAccountReady(account: Record<string, unknown>): boolean {
   if (typeof account.account !== 'string' || !account.account.includes('@')) return false;
   if (account.gate || account.problem || account.resting === true) return false;
   if (typeof account.restingUntil === 'number' && account.restingUntil > Date.now()) return false;
-  // Ready means a known positive balance; when the read time is reported it
-  // must be fresh (5 min, same as slot status) so a stale balance never
-  // blocks fallback to another machine.
+  // Ready means a known positive balance read recently. creditsReadAt
+  // arrives as an ISO string from the connector (older reports used epoch
+  // ms): both parse, and a missing/stale/future read time never counts as
+  // ready — otherwise a PC with a stale balance blocks the VPS fallback
+  // forever while the PC itself cannot claim (audit 2026-12-17).
   if (typeof account.credits !== 'number' || account.credits <= 0) return false;
-  const readAt = account.creditsReadAt;
-  return typeof readAt !== 'number' || Date.now() - readAt <= 5 * 60_000;
+  const raw = account.creditsReadAt;
+  const readAt = typeof raw === 'number' ? raw
+    : typeof raw === 'string' ? Date.parse(raw) : NaN;
+  return Number.isFinite(readAt) && Math.abs(Date.now() - readAt) <= 5 * 60_000;
 }
 
 export function machineReadyForRender(report: ConnectorMachineReport): boolean {

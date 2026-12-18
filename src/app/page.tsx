@@ -123,7 +123,7 @@ export default function Home() {
           <article className="bento-card b-wide reveal" style={{ ['--d' as string]: 1 }} data-observe>
             <span className="stat-icon"><Cpu size={20}/></span>
             <h3>PC dan akun Flow terpantau</h3>
-            <p>Status PC tampil di setiap halaman. Kalau PC mati, antrean menunggu dan Anda mendapat notifikasi, lalu produksi lanjut sendiri saat PC menyala.</p>
+            <p>Status PC tampil di setiap halaman. PC diutamakan bila menyala; kalau PC mati, VPS connector mengambil antrean otomatis.</p>
             <div className="bento-visual queue-bars">
               {[['Akun Flow 1', '1.240 kredit', 82], ['Akun Flow 2', '610 kredit', 46], ['Akun Flow 3', '180 kredit', 14]].map(([name, credits, width]) =>
                 <div key={name}><span><b>{name}</b><small>{credits}</small></span><i style={{ ['--w' as string]: width + '%' }}/></div>)}

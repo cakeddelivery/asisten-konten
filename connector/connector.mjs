@@ -688,7 +688,7 @@ function statusPayload() {
     resources: resourceGuard.current(),
     // Revoked accounts this connector is honouring (server-sent, persisted).
     excludedAccounts: [...excludedAccounts],
-    profiles: profiles.map(p => ({ id: p.id, status: p.status, credits: p.credits, account: p.account, lastSeen: p.lastSeen, scanState: p.scanState ?? null, scanReason: p.scanReason ?? null, scannedAt: p.scannedAt ?? null, scanProgress: p.scanProgress ?? null,
+    profiles: profiles.map(p => ({ id: p.id, status: p.status, credits: p.credits, creditsReadAt: (Array.isArray(p.accounts) ? p.accounts.find(a => a.account === p.account)?.creditsReadAt : undefined) ?? null, account: p.account, lastSeen: p.lastSeen, scanState: p.scanState ?? null, scanReason: p.scanReason ?? null, scannedAt: p.scannedAt ?? null, scanProgress: p.scanProgress ?? null,
       accounts: Array.isArray(p.accounts) ? p.accounts.map(a => {
         const restingUntil = restingUntilOf(p, a);
         return { ...a, refreshAt: refreshAtOf(a.refresh, a.refreshKind),
@@ -704,7 +704,7 @@ function statusPayload() {
     // The maintenance agent's last run and its recent repairs and failures (maintenance.mjs), shown on the Beranda.
     maintenance: maintenance.report(),
     worker: { running: worker.state.running, configured: !!startupWorkerSettings.server, renderer: !!renderer.settings.pilot,
-      busy: isRendering() || isPosting(), posting: isPosting(), controlling: isControlling(), lastError: worker.state.lastError, handled: worker.state.handled, failed: worker.state.failed, posted: worker.state.posted } };
+      busy: isRendering() || isPosting(), posting: isPosting(), controlling: isControlling(), maintenance: maintenanceBusy, lastError: worker.state.lastError, handled: worker.state.handled, failed: worker.state.failed, posted: worker.state.posted } };
 }
 // Renders on the chosen account; when that account's Flow page is not ready (checked before any credit is spent),
 // the account rests for 30 minutes and the next account that can pay is tried.

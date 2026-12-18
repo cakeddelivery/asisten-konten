@@ -13,7 +13,7 @@ export const id = {
     {label:'Pengaturan',href:'/dashboard/settings',icon:'settings'},
   ],
   faq: [
-    {q:'Apakah saya perlu PC sendiri?',a:'Ya. Video dirender di PC Anda lewat Asiko Connector dan akun Google Flow milik Anda. Selama PC dan Connector menyala, antrean berjalan sendiri. Saat PC mati, antrean menunggu dan dilanjutkan otomatis.'},
+    {q:'Apakah saya perlu PC sendiri?',a:'Video dirender lewat Asiko Connector dan akun Google Flow milik Anda, di PC atau VPS. PC diutamakan bila menyala dan siap; saat PC mati, VPS mengambil antrean otomatis.'},
     {q:'Berapa kredit Flow yang terpakai untuk satu video?',a:'Estimasinya 3 kredit per detik di 720p dan 1 kredit per detik di 360p. Video 10 detik 720p sekitar 30 kredit. Asiko menampilkan estimasi ini sebelum render; tagihan akhir mengikuti penawaran Flow saat render.'},
     {q:'Berapa durasi video yang bisa dibuat?',a:'8, 10, 15, 20, 25, atau 30 detik. Video 8 detik paling hemat (24 kredit di 720p) dan berisi 3 kalimat pendek. Setiap video dipotong menjadi paling banyak 4 klip, lalu disambung dan diedit otomatis dengan hook di detik pertama.'},
     {q:'Apakah Asiko langsung posting ke TikTok?',a:'Ya. Asiko mengunggah video ke akun TikTok Anda sesuai jadwal, lengkap dengan keranjang kuning bila produknya terhubung ke TikTok Shop. Anda tidak perlu mengunggah manual.'},
