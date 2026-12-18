@@ -30,7 +30,7 @@ import { captionInBrowser, geminiErrorMessage } from '@/lib/gemini-browser';
 import { AccountMenu } from './account-menu';
 import { TikTokShopSettings } from './tiktok-shop-settings';
 import { ConnectorStart, FixButton, PcStatus, RescheduleButton, RetryButton, StatusIcon, capabilitySummary, fixable, flowAccountsOf, nextRefill, pcStateOf, proofText, queueIconOf, queueLabel, renderProvenanceText, type FlowStatus, type QueueItem } from './pc-status';
-import { SubmitFeedback, busyFeedback, errorFeedback, focusField, okFeedback, type SubmitFeedbackState } from './submit-feedback';
+import { SubmitButton, SubmitFeedback, busyFeedback, errorFeedback, focusField, okFeedback, type SubmitFeedbackState } from './submit-feedback';
 import { BackgroundLibrary } from './background-library';
 import { moveBrowserPhotos } from '@/lib/media-client';
 import { ProfilesManager } from './profiles-manager';
@@ -182,6 +182,8 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
   const [briefFeedback,setBriefFeedback]=useState<SubmitFeedbackState>(null);
   const [profileFeedback,setProfileFeedback]=useState<SubmitFeedbackState>(null);
   const [draftFeedback,setDraftFeedback]=useState<SubmitFeedbackState>(null);
+  const [captionFeedback,setCaptionFeedback]=useState<SubmitFeedbackState>(null);
+  const [productFeedback,setProductFeedback]=useState<SubmitFeedbackState>(null);
   const [qualityFeedback,setQualityFeedback]=useState<SubmitFeedbackState>(null);
   const [filter, setFilter] = useState('all');
   const version = useRef(0);
@@ -363,17 +365,19 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
   function openDraft(draft: Draft) {
     setActiveDraft(draft.id);
     setCaption(cleanCaption(draft.caption));
-    setNotice('');
+    setNotice(''); setCaptionFeedback(null); setProductFeedback(null); setDraftFeedback(null);
   }
   const catalogName = demo ? catalogLabel(demo.profile.persona,demo.profile.category) : 'Katalog';
   const products = (demo?.products ?? []).filter(item=>item.persona===demo?.profile.persona && (item.persona!=='UMKM_OFFLINE' || item.category===demo.profile.category));
   async function linkProduct(draft:Draft, productId:string) {
     if (!demo) return;
     const product = products.find(item=>item.id===productId && item.persona===draft.brief.persona);
-    if (productId && !product) return;
+    if (productId && !product) { setProductFeedback(errorFeedback('Produk itu tidak ditemukan di katalog profil ini.')); return; }
+    setProductFeedback(busyFeedback('Menyimpan produk…'));
     if (await save({...demo,drafts:demo.drafts.map(item=>item.id===draft.id?{...item,product}:item)})) {
       setNotice(product ? 'Katalog ditautkan ke draft.' : 'Tautan katalog dilepas.');
-    }
+      setProductFeedback(okFeedback(product ? 'Produk tersimpan di draft.' : 'Tautan produk dilepas.'));
+    } else setProductFeedback(errorFeedback('Produk belum tersimpan. Coba lagi.'));
   }
   const title = navItems[section]?.label ?? 'Asiko';
   const addButton = <Link href="/dashboard/brief" className="btn btn-primary"><Plus size={18}/> Briefing baru</Link>;
@@ -674,7 +678,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           <details className="full"><summary>Lanjutan</summary><div className="form-grid"><Field label="Gaya penyampaian" name="tone" defaultValue="Santai, natural, dan meyakinkan" maxLength={100}/><label>Ajakan<select name="cta">{personaCTAs[demo.profile.persona].map(value=><option key={value}>{value}</option>)}</select></label><Field label="Hal yang harus dihindari" name="restrictions" optional defaultValue="Tidak ada batasan khusus." maxLength={300}/><Field label="Catatan" name="cadence" optional defaultValue="Slot berikutnya" maxLength={150}/>{(!privateMode||!tiktokAccountId)&&<DurationPicker/>}</div></details>
           <p className="full compact-help">{ops||!privateMode?'Asiko membuat caption, video, editing, lalu memposting otomatis di jam yang dipilih.':'Asiko menyimpan caption dan jadwalnya. Video dan posting otomatis berjalan setelah admin mengaktifkan produksi untuk akun Anda.'}</p>
           <SubmitFeedback feedback={briefFeedback}/>
-          <div className="btn-row full"><button className="btn btn-primary" type="submit" disabled={busy}><Sparkles size={16}/> {busy?'Menyimpan…':'Mulai produksi'}</button><button className="btn btn-outline" type="button" onClick={()=>{setShowBriefForm(false);setBriefSeed(undefined)}}>Batal</button></div>
+          <div className="btn-row full"><SubmitButton className="btn btn-primary" type="submit" busy={busy} busyLabel="Menyimpan…"><Sparkles size={16}/> Mulai produksi</SubmitButton><button className="btn btn-outline" type="button" onClick={()=>{setShowBriefForm(false);setBriefSeed(undefined)}}>Batal</button></div>
         </form>}
         {section==='content'&&<section className="work-card">
           <div className="section-title-row"><div className="seg" role="group" aria-label="Filter status">{([['all','Semua'],['ready','Siap ditinjau'],['scheduled','Terjadwal']] as const).map(([value,label])=><button type="button" key={value} aria-pressed={filter===value} onClick={()=>setFilter(value)}>{label}</button>)}</div></div>
@@ -777,7 +781,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
             <Field label="Alamat outlet (UMKM)" name="address" defaultValue={demo.profile.address} optional maxLength={200}/>
             <Field label="Jam buka (UMKM)" name="hours" defaultValue={demo.profile.hours} optional maxLength={100}/>
             <label>Logat di video review kuliner<select name="dialect" defaultValue={demo.profile.dialect ?? ''}><option value="">Indonesia santai</option>{Object.entries(DIALECTS).filter(([id])=>id!=='netral').map(([id,label])=><option key={id} value={id}>{label}</option>)}</select><span className="compact-help">Dipakai untuk UMKM offline · Kuliner: kreator bicara dengan logat ini.</span></label>
-            <p className="full">Zona waktu · Asia/Jakarta</p><SubmitFeedback feedback={profileFeedback}/><button type="submit" className="btn btn-dark" disabled={busy}>{busy?'Menyimpan…':'Simpan profil'}</button>
+            <p className="full">Zona waktu · Asia/Jakarta</p><SubmitFeedback feedback={profileFeedback}/><SubmitButton type="submit" className="btn btn-dark" busy={busy} busyLabel="Menyimpan…">Simpan profil</SubmitButton>
           </form>
         </section>}
         </div>}
@@ -786,7 +790,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
         <div className="draft-top"><span className="compact-help">{draft.brief.duration} detik · {labels[draft.brief.persona] ?? draft.brief.persona}{draft.scheduledAt ? ' · terjadwal ' + wib.format(new Date(draft.scheduledAt)) + ' WIB' : ' · belum dijadwalkan'}</span>
           <Link className="text-link" href="/dashboard/review" onClick={()=>setActiveDraft(undefined)}>Buka Ruang Tinjau <ArrowUpRight size={16} aria-hidden="true"/></Link></div>
         <section className="draft-section"><h3>1. Naskah per adegan</h3>
-          <Storyboard draftId={draft.id} version={JSON.stringify([draft.brief,draft.product?.id,draft.direction?.lines,draft.tiktokAccountId])} fallback={<div className="draft-preview"><h3>Ringkasan brief · {draft.brief.duration} detik</h3><ol><li>Hook · Perkenalkan {draft.brief.title} dengan gaya {draft.brief.tone.toLowerCase()}.</li><li>Isi · Sampaikan tujuan “{draft.brief.goal}” kepada {draft.brief.audience}.</li><li>Penutup · Arahkan penonton ke {draft.brief.cta}.</li></ol><p>Batasan · {draft.brief.restrictions}</p><p className="compact-help">Storyboard lengkap muncul di sini setelah draft tersimpan di dashboard produksi.</p></div>}/>
+          <Storyboard onDone={()=>{setActiveDraft(undefined);setNotice('Render masuk antrean — video dibuat otomatis.');}} draftId={draft.id} version={JSON.stringify([draft.brief,draft.product?.id,draft.direction?.lines,draft.tiktokAccountId])} fallback={<div className="draft-preview"><h3>Ringkasan brief · {draft.brief.duration} detik</h3><ol><li>Hook · Perkenalkan {draft.brief.title} dengan gaya {draft.brief.tone.toLowerCase()}.</li><li>Isi · Sampaikan tujuan “{draft.brief.goal}” kepada {draft.brief.audience}.</li><li>Penutup · Arahkan penonton ke {draft.brief.cta}.</li></ol><p>Batasan · {draft.brief.restrictions}</p><p className="compact-help">Storyboard lengkap muncul di sini setelah draft tersimpan di dashboard produksi.</p></div>}/>
         </section>
         <section className="draft-section"><h3>2. Produk di video</h3>
           {draft.product?<div className="draft-product"><strong>{draft.product.name}</strong>{draft.product.knowledge&&<p className="draft-clamp">{draft.product.knowledge}</p>}
@@ -801,7 +805,8 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
               {draft.product&&!products.some(item=>item.id===draft.product?.id)&&<option value={draft.product.id} disabled>{draft.product.name} · tersimpan di draft</option>}
               {products.filter(item=>item.persona===draft.brief.persona).map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
             </select></label>
-            <button className="btn btn-outline">Simpan produk</button>
+            <SubmitButton type="submit" className="btn btn-outline" busy={busy} busyLabel="Menyimpan…">Simpan produk</SubmitButton>
+            <SubmitFeedback feedback={productFeedback}/>
           </form>
         </section>
         <section className="draft-section"><h3>3. Caption</h3>
@@ -809,17 +814,20 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           <div className="draft-actions"><span className="compact-help">{cleanCaption(caption).length}/1800 karakter</span>
             <button type="button" className="btn btn-outline btn-small" disabled={!cleanCaption(caption)}
               onClick={() => void copyDraftText(cleanCaption(caption), 'Caption')}><Copy size={15}/> Salin</button>
-            <button type="button" className="btn btn-dark btn-small" onClick={async ()=>{
-              if (!cleanCaption(caption)) { setNotice('Caption tidak boleh kosong.'); setDraftFeedback(errorFeedback('Caption tidak boleh kosong.')); return; }
-              setDraftFeedback(busyFeedback('Menyimpan caption…'));
-              if (await save({...demo,drafts:demo.drafts.map(item=>item.id===draft.id?{...item,caption:cleanCaption(caption)}:item)})) { setCaption(cleanCaption(caption)); setNotice('Caption tersimpan.'); setDraftFeedback(okFeedback('Caption tersimpan.')); }
-              else setDraftFeedback(errorFeedback('Caption belum tersimpan. Coba lagi.'));
-            }}>Simpan caption</button></div>
+            <SubmitButton className="btn btn-dark btn-small" busy={busy} busyLabel="Menyimpan…" onClick={async ()=>{
+              if (!cleanCaption(caption)) { setNotice('Caption tidak boleh kosong.'); setCaptionFeedback(errorFeedback('Caption tidak boleh kosong.')); return; }
+              setCaptionFeedback(busyFeedback('Menyimpan caption…'));
+              if (await save({...demo,drafts:demo.drafts.map(item=>item.id===draft.id?{...item,caption:cleanCaption(caption)}:item)})) { setCaption(cleanCaption(caption)); setNotice('Caption tersimpan.'); setCaptionFeedback(okFeedback('Caption tersimpan.')); }
+              else setCaptionFeedback(errorFeedback('Caption belum tersimpan. Coba lagi.'));
+            }}>Simpan caption</SubmitButton></div>
+          <SubmitFeedback feedback={captionFeedback}/>
         </section>
         <section className="draft-section"><h3>4. Jadwal posting</h3>
           {draft.scheduledAt?<p>Terjadwal · <b>{wib.format(new Date(draft.scheduledAt))} WIB</b>. Video dibuat dan diposting otomatis.</p>:
           <form className="draft-inline" onSubmit={storeSchedule}>
-            <Field label="Tanggal (WIB)" name="date" type="date"/><Field label="Jam (WIB)" name="time" type="time"/><button className="btn btn-dark" type="submit">Simpan jadwal</button>
+            <Field label="Tanggal (WIB)" name="date" type="date"/><Field label="Jam (WIB)" name="time" type="time"/>
+            <SubmitButton className="btn btn-dark" type="submit" busy={busy} busyLabel="Menyimpan jadwal…">Simpan jadwal</SubmitButton>
+            <SubmitFeedback feedback={draftFeedback}/>
           </form>}
         </section>
         <details className="draft-section draft-manual"><summary>Buat video manual di Google Flow (opsional)</summary>
@@ -830,7 +838,6 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           <a className="btn btn-outline btn-small" href="https://labs.google/fx/tools/flow" target="_blank" rel="noopener noreferrer">Buka Google Flow <ArrowUpRight size={15}/></a></div>
         </details>
         {manualCopy && <label className="draft-section">{manualCopy.label}<textarea readOnly value={manualCopy.value} onFocus={event => event.target.select()}/></label>}
-        <SubmitFeedback feedback={draftFeedback}/>
         {notice&&<p className="work-notice" role="status">{notice}</p>}
       </Modal>}
       {calendarDraft&&<Modal title={calendarDraft.brief.title} onClose={()=>{if(calendarVideo?.url)URL.revokeObjectURL(calendarVideo.url);setCalendarVideo(undefined);setCalendarDraft(undefined);}} wide><div className="result">{(()=>{const onTikTok=queueOf.get(calendarDraft.id)?.reason==='tiktok_scheduled';const finished=!onTikTok&&['ready','posting','posted','post_failed'].includes(queueOf.get(calendarDraft.id)?.state??'');const shown=calendarVideo?.id===calendarDraft.id?calendarVideo:undefined;return <div className="calendar-video"><VideoThumb draftId={calendarDraft.id} title={calendarDraft.brief.title} productId={calendarDraft.product?.id} duration={calendarDraft.brief.duration+' dtk'} playable={finished&&!shown?.url} onPlay={finished?()=>void playCalendarVideo(calendarDraft.id):undefined} video={shown?.url}/>
@@ -849,7 +856,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           <p className="compact-help">{locked?'Video ini sudah dirender atau sedang dirender, jadi durasi dan resolusinya tidak bisa diubah lagi.':`Perkiraan ${flowCreditEstimate(calendarDraft.brief.duration, (calendarDraft.brief.resolution ?? '720p') as '720p')} kredit Flow dengan pengaturan sekarang. Bisa diubah selama belum dirender.`}</p>
           {(()=>{const own=demo?.productionProfiles?.find(item=>item.accountId===calendarDraft.tiktokAccountId);return <p className="compact-help">{calendarDraft.qualityOverride?'Diatur khusus untuk konten ini.':own?`Mengikuti pengaturan profil (${own.duration} detik · ${own.resolution}).`:'Mengikuti pengaturan profil.'}</p>;})()}
           <SubmitFeedback feedback={qualityFeedback}/>
-          {!locked&&<div className="btn-row"><button className="btn btn-outline btn-small" disabled={busy}>{busy?'Menyimpan…':'Simpan kualitas'}</button>
+          {!locked&&<div className="btn-row"><SubmitButton className="btn btn-outline btn-small" busy={busy} busyLabel="Menyimpan…">Simpan kualitas</SubmitButton>
             {calendarDraft.qualityOverride&&<button type="button" className="text-link" onClick={async()=>{const own=demo?.productionProfiles?.find(item=>item.accountId===calendarDraft.tiktokAccountId);const next={...calendarDraft,brief:{...calendarDraft.brief,...(own?{duration:own.duration,resolution:own.resolution}:{})},qualityOverride:false} as Draft;if(demo&&await save({...demo,drafts:demo.drafts.map(item=>item.id===next.id?next:item)})){setCalendarDraft(next);setNotice('Konten ini kembali mengikuti pengaturan profil.');}}}>Ikuti pengaturan profil</button>}</div>}
         </form>;})()}
         </div></div></Modal>}

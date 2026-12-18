@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import type { ErrorCleanupGroup, ErrorCleanupPreview } from '@/lib/error-cleanup';
+import { SubmitButton, SubmitFeedback, busyFeedback, errorFeedback, okFeedback, type SubmitFeedbackState } from './submit-feedback';
 
 type Props = {
   profileId?: string;
@@ -19,7 +20,7 @@ export function ErrorCleanup({ profileId, accountRef, compact = false }: Props) 
   const [preview, setPreview] = useState<ErrorCleanupPreview | null>(null);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState('');
+  const [message, setMessage] = useState<SubmitFeedbackState>(null);
 
   const load = useCallback(async () => {
     const params = new URLSearchParams();
@@ -42,7 +43,7 @@ export function ErrorCleanup({ profileId, accountRef, compact = false }: Props) 
     const draftIds = group.items.filter(item => !item.blocked).map(item => item.draftId);
     if (!draftIds.length || busy) return;
     setBusy(true);
-    setMessage('');
+    setMessage(busyFeedback('Membersihkan konten error…'));
     try {
       const response = await fetch('/api/production/cleanup-errors', {
         method: 'POST',
@@ -58,11 +59,11 @@ export function ErrorCleanup({ profileId, accountRef, compact = false }: Props) 
       });
       const result = await response.json().catch(() => ({})) as { deleted?: number; code?: string };
       if (!response.ok) throw new Error(result.code ?? 'cleanup_failed');
-      setMessage(`${result.deleted ?? draftIds.length} konten error Profil ${group.profileName} (${group.accountLabel}) sudah dibersihkan.`);
+      setMessage(okFeedback(`${result.deleted ?? draftIds.length} konten error Profil ${group.profileName} (${group.accountLabel}) sudah dibersihkan.`));
       setPreview(await load());
       window.setTimeout(() => window.location.reload(), 900);
     } catch {
-      setMessage('Pembersihan dibatalkan karena data berubah atau ada job aktif. Muat ulang preview lalu periksa lagi.');
+      setMessage(errorFeedback('Pembersihan dibatalkan karena data berubah atau ada job aktif. Muat ulang preview lalu periksa lagi.'));
       try { setPreview(await load()); } catch { /* keep the last preview */ }
     } finally {
       setBusy(false);
@@ -92,15 +93,15 @@ export function ErrorCleanup({ profileId, accountRef, compact = false }: Props) 
               {item.blocked && ` — tidak dihapus: ${item.blockedReason ?? 'job masih aktif'}`}
             </li>)}
           </ul>
-          {group.count > 0 && <button type="button" className="btn btn-small btn-primary" disabled={busy}
+          {group.count > 0 && <SubmitButton className="btn btn-small btn-primary" busy={busy} busyLabel="Membersihkan…"
             onClick={() => void clean(group)}>
-            <Trash2 size={15}/> {busy ? 'Membersihkan…' : `Ya, hapus ${group.count} konten error ini`}
-          </button>}
+            <Trash2 size={15}/> {`Ya, hapus ${group.count} konten error ini`}
+          </SubmitButton>}
         </div>)}
     {open && <button type="button" className="btn btn-small btn-outline" disabled={busy} onClick={() => setOpen(false)}>
       Batal
     </button>}
-    {message && <p role="status" className="compact-help">{message}</p>}
+    <SubmitFeedback feedback={message}/>
     {compact && <span className="compact-help">Preview selalu dicek ulang server sebelum penghapusan.</span>}
   </section>;
 }

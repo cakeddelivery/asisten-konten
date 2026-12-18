@@ -1,6 +1,7 @@
 'use client';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import type { StoryboardRow } from '../../connector/flow-prompt.mjs';
+import { SubmitButton, SubmitFeedback, busyFeedback, errorFeedback, okFeedback, type SubmitFeedbackState } from './submit-feedback';
 
 const seconds = (value: number) => (Number.isInteger(value) ? String(value) : value.toFixed(1)).replace('.', ',');
 
@@ -28,9 +29,10 @@ const sourceLabel = (scene: Scene) => scene.source === 'flow'
 // The storyboard of a saved draft: script rows plus one still image per scene
 // and the Flow thumbnail, drawn from the real product photo and QC'd before
 // any video credit is spent. The owner can approve or regenerate each scene.
-export function Storyboard({ draftId, version, fallback }: { draftId: string; version?: string; fallback: ReactNode }) {
+export function Storyboard({ draftId, version, fallback, onDone }: { draftId: string; version?: string; fallback: ReactNode; onDone?: () => void }) {
   const [state, setState] = useState<StoryboardData | 'loading' | 'none'>('loading');
   const [busy, setBusy] = useState('');
+  const [feedback, setFeedback] = useState<SubmitFeedbackState>(null);
   const load = useCallback(() => {
     fetch(`/api/production/storyboard?draft=${encodeURIComponent(draftId)}`, { cache: 'no-store' })
       .then(response => response.ok ? response.json() : undefined)
@@ -48,21 +50,45 @@ export function Storyboard({ draftId, version, fallback }: { draftId: string; ve
   }, [pending, load]);
   if (state === 'none') return <>{fallback}</>;
   if (state === 'loading') return <div className="draft-preview storyboard"><h3>Storyboard</h3><p className="compact-help">Menyiapkan storyboard…</p></div>;
+  // Every click shows its work right beside the button: spinner + busy
+  // label while sending, then success (popup closes for render) or the
+  // exact failure — never a silent no-op.
+  const post = async (body: object) => {
+    const response = await fetch('/api/production/storyboard', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body) }).catch(() => undefined);
+    const value = await response?.json().catch(() => undefined) as
+      { ok?: boolean; created?: number; code?: string; gate?: { ok: boolean; detail?: string; code?: string } } | undefined;
+    return { ok: !!response?.ok && value?.ok !== false, value };
+  };
   const act = async (action: 'approve' | 'regenerate', sceneId: string) => {
-    setBusy(sceneId);
-    try {
-      await fetch('/api/production/storyboard', { method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ action, sceneId }) });
+    if (busy) return;
+    setBusy(sceneId + ':' + action);
+    setFeedback(busyFeedback(action === 'approve' ? 'Menyetujui scene…' : 'Mengirim regenerate scene ke Flow…'));
+    const { ok, value } = await post({ action, sceneId });
+    setBusy('');
+    if (ok) {
+      setFeedback(okFeedback(action === 'approve' ? 'Scene disetujui.' : 'Regenerate masuk antrean — scene digambar ulang di Flow.'));
       load();
-    } finally { setBusy(''); }
+    } else setFeedback(errorFeedback(value?.gate?.detail ?? 'Belum berhasil. Coba lagi sebentar.'));
   };
   const actAll = async (action: 'approve_all' | 'regenerate_blocking' | 'render_now') => {
+    if (busy) return;
     setBusy(action);
-    try {
-      await fetch('/api/production/storyboard', { method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ action, draftId }) });
+    setFeedback(busyFeedback(action === 'render_now' ? 'Memasukkan render ke antrean…'
+      : action === 'approve_all' ? 'Menyetujui storyboard dan memasukkan render ke antrean…'
+      : 'Mengirim regenerate scene yang menghambat ke Flow…'));
+    const { ok, value } = await post({ action, draftId });
+    setBusy('');
+    if (ok) {
+      setFeedback(okFeedback(action === 'regenerate_blocking'
+        ? 'Regenerate masuk antrean — scene digambar ulang otomatis.'
+        : 'Render masuk antrean — video dibuat otomatis, tidak perlu menunggu di sini.'));
       load();
-    } finally { setBusy(''); }
+      // Render queued: show the success briefly, then close the popup so
+      // the click visibly finished instead of leaving a dead modal.
+      if (action !== 'regenerate_blocking' && onDone) setTimeout(onDone, 1200);
+    } else setFeedback(errorFeedback(value?.gate?.detail
+      ?? (action === 'render_now' ? 'Render belum bisa jalan. Periksa alasan di atas lalu coba lagi.' : 'Belum berhasil. Coba lagi sebentar.')));
   };
   return <div className="draft-preview storyboard">
     <h3>Storyboard · {state.duration} detik</h3>
@@ -75,14 +101,15 @@ export function Storyboard({ draftId, version, fallback }: { draftId: string; ve
     {state.applies && <span className="storyboard-actions">
       {state.gate && !state.gate.ok && <>
         {(state.mode === 'owner' || state.gate.code === 'storyboard_qc_fix' || state.gate.code === 'storyboard_qc_unverified') &&
-        <button type="button" className="btn btn-primary btn-small" disabled={!!busy}
-          onClick={() => actAll('approve_all')}>Setujui storyboard &amp; render</button>}
-        <button type="button" className="btn btn-small btn-outline" disabled={!!busy}
-          onClick={() => actAll('regenerate_blocking')}>Regenerate</button>
+        <SubmitButton className="btn btn-primary btn-small" busy={busy === 'approve_all'} busyLabel="Menyetujui…" disabled={!!busy}
+          onClick={() => void actAll('approve_all')}>Setujui storyboard &amp; render</SubmitButton>}
+        <SubmitButton className="btn btn-small btn-outline" busy={busy === 'regenerate_blocking'} busyLabel="Mengirim…" disabled={!!busy}
+          onClick={() => void actAll('regenerate_blocking')}>Regenerate</SubmitButton>
       </>}
-      {state.gate?.ok && <button type="button" className="btn btn-primary btn-small" disabled={!!busy}
-        onClick={() => actAll('render_now')}>Render sekarang</button>}
+      {state.gate?.ok && <SubmitButton className="btn btn-primary btn-small" busy={busy === 'render_now'} busyLabel="Memasukkan ke antrean…" disabled={!!busy}
+        onClick={() => void actAll('render_now')}>Render sekarang</SubmitButton>}
     </span>}
+    <SubmitFeedback feedback={feedback}/>
     {!!state.scenes?.length && <div className="storyboard-scenes">
       {state.scenes.map(scene => <figure className="storyboard-scene" key={scene.id}>
         {scene.image
@@ -95,10 +122,10 @@ export function Storyboard({ draftId, version, fallback }: { draftId: string; ve
           <small>{sourceLabel(scene)}{scene.owner === 'approved' ? ' · disetujui pemilik' : ''}</small>
           <span className="storyboard-actions">
             {(state.mode === 'owner' || (scene.state === 'ready' && scene.qc !== 'pass' && (scene.attempts ?? 0) >= 3)) &&
-            <button type="button" className="btn btn-primary btn-small" disabled={busy === scene.id || scene.state !== 'ready' || scene.owner === 'approved'}
-              onClick={() => act('approve', scene.id)}>Setujui</button>}
-            <button type="button" className="btn btn-small btn-outline" disabled={busy === scene.id}
-              onClick={() => act('regenerate', scene.id)}>Regenerate</button>
+            <SubmitButton className="btn btn-primary btn-small" busy={busy === scene.id + ':approve'} busyLabel="Menyetujui…" disabled={!!busy || scene.state !== 'ready' || scene.owner === 'approved'}
+              onClick={() => void act('approve', scene.id)}>Setujui</SubmitButton>}
+            <SubmitButton className="btn btn-small btn-outline" busy={busy === scene.id + ':regenerate'} busyLabel="Mengirim…" disabled={!!busy}
+              onClick={() => void act('regenerate', scene.id)}>Regenerate</SubmitButton>
           </span>
         </figcaption>
       </figure>)}

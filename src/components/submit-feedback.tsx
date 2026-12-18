@@ -41,3 +41,16 @@ export const busyFeedback = (text = 'Menyimpan…'): SubmitFeedbackState => ({ k
 export const okFeedback = (text: string): SubmitFeedbackState => ({ kind: 'ok', text });
 export const errorFeedback = (text: string, field?: string, action?: NonNullable<SubmitFeedbackState>['action']): SubmitFeedbackState =>
   ({ kind: 'error', text, field, action });
+
+/** A submit/action button that visibly works: spinner + busy label while the
+ * request runs, disabled + aria-busy so a second click cannot double-submit.
+ * Every important dashboard submit uses this (or shows SubmitFeedback right
+ * beside it) — a click must never look like nothing happened. */
+export function SubmitButton({ busy, busyLabel, children, ...props }:
+  React.ButtonHTMLAttributes<HTMLButtonElement> & { busy?: boolean; busyLabel?: string }) {
+  return <button {...props} type={props.type ?? 'button'} disabled={busy || props.disabled} aria-busy={busy || undefined}>
+    {busy
+      ? <><LoaderCircle size={15} aria-hidden="true" className="submit-feedback-icon submit-spin"/> {busyLabel ?? 'Memproses…'}</>
+      : children}
+  </button>;
+}

@@ -3,7 +3,7 @@ import { useState, type FormEvent } from 'react';
 import { isShop, rotationShares, shopHost, shopIdFrom, type Product } from '@/lib/catalog';
 import { Modal } from './ui';
 import { ProductPhotos } from './product-photos';
-import { SubmitFeedback, busyFeedback, errorFeedback, focusField, okFeedback, type SubmitFeedbackState } from './submit-feedback';
+import { SubmitButton, SubmitFeedback, busyFeedback, errorFeedback, focusField, okFeedback, type SubmitFeedbackState } from './submit-feedback';
 import { LinkPhotos, ProductLink, linkSummary, type LinkFound } from './product-link';
 import { isKuliner, parsePrice, rupiah, type Food } from '@/lib/food';
 
@@ -157,7 +157,7 @@ export function Catalog({label,persona,category,products,save,privateMode=true}:
       {!editing&&found&&<LinkPhotos found={found} chosen={chosen} setChosen={setChosen}/>}
       {editing&&privateMode&&<ProductPhotos key={photosKey} productId={editing.id} productName={editing.name}/>}
       <SubmitFeedback feedback={feedback}/>
-      <div className="btn-row full"><button className="btn btn-dark" disabled={submitting}>{submitting?'Menyimpan…':'Simpan produk'}</button>
+      <div className="btn-row full"><SubmitButton type="submit" className="btn btn-dark" busy={submitting} busyLabel="Menyimpan…">Simpan produk</SubmitButton>
       <button type="button" className="btn btn-outline" onClick={closeEditor}>{editing?'Selesai':'Batal'}</button></div>
     </form></Modal>}
     <section className="work-card">
