@@ -346,9 +346,14 @@ async function openProject(port, authUser, { create = true, deadline = Infinity,
       if (ls.some(l => /^(create|buat)\\s+(video|film)\\b/i.test(l))) return 1;
       if (ls.some(l => /^(create|buat)\\s+(image|gambar|foto)\\b/i.test(l))) return 2;
       return -1; };
-    const candidates = [...document.querySelectorAll('button,[role=button],a,[role=link]')]
+    const candidates = [...document.querySelectorAll('button,[role=button],a,[role=link],div,span,li')]
       .map(e => ({ e, rank: rank(e) })).filter(item => item.rank >= 0)
-      .sort((a, b) => a.rank - b.rank);
+      // A card and its inner label both match: the smallest element is the card's own face, and a
+      // page-sized ancestor that merely contains the words must never be clicked.
+      .filter(item => { const r = item.e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.width < innerWidth * 0.9 && r.height < innerHeight * 0.9; })
+      .sort((a, b) => a.rank - b.rank
+        || (a.e.getBoundingClientRect().width * a.e.getBoundingClientRect().height)
+         - (b.e.getBoundingClientRect().width * b.e.getBoundingClientRect().height));
     for (const { e, rank: r } of candidates) {
       e.scrollIntoView({ block: 'center' });
       const rect = e.getBoundingClientRect();
@@ -362,8 +367,11 @@ async function openProject(port, authUser, { create = true, deadline = Infinity,
   // zero-size chip returns no point (a dispatched click that hits nothing
   // used to count as success and was never retried).
   const PROJECTS_TAB = `(() => { const labels = e => [e.getAttribute('aria-label'), e.innerText, e.getAttribute('title')].filter(Boolean).map(v => v.replace(/\\s+/g,' ').trim());
-    const e = [...document.querySelectorAll('button,[role=button],a,[role=tab],[role=link]')].find(e =>
-      labels(e).some(l => /^(projects|proyek|my projects|proyek saya)$/i.test(l) || /\\b(projects|proyek saya|my projects)\\b/i.test(l) && l.length <= 40));
+    const e = [...document.querySelectorAll('button,[role=button],a,[role=tab],[role=link],div,span,li')]
+      .filter(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.width < innerWidth * 0.9 && r.height < 200; })
+      .sort((a, b) => (a.getBoundingClientRect().width * a.getBoundingClientRect().height)
+        - (b.getBoundingClientRect().width * b.getBoundingClientRect().height))
+      .find(e => labels(e).some(l => /^(projects|proyek|my projects|proyek saya)$/i.test(l) || /\\b(projects|proyek saya|my projects)\\b/i.test(l) && l.length <= 40));
     if (!e) return ''; e.scrollIntoView({ block: 'center' });
     const r = e.getBoundingClientRect();
     if (!r.width || !r.height) return '';
@@ -514,9 +522,12 @@ async function openProject(port, authUser, { create = true, deadline = Infinity,
           if (ls.some(l => /^(create|buat)\\s+(video|film)\\b/i.test(l))) return 1;
           if (ls.some(l => /^(create|buat)\\s+(image|gambar|foto)\\b/i.test(l))) return 2;
           return -1; };
-        const e = [...document.querySelectorAll('button,[role=button],a,[role=link]')]
+        const e = [...document.querySelectorAll('button,[role=button],a,[role=link],div,span,li')]
           .map(el => ({ el, rank: rank(el) })).filter(item => item.rank >= 0)
-          .sort((a, b) => a.rank - b.rank)[0]?.el;
+          .filter(item => { const r = item.el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.width < innerWidth * 0.9 && r.height < innerHeight * 0.9; })
+          .sort((a, b) => a.rank - b.rank
+            || (a.el.getBoundingClientRect().width * a.el.getBoundingClientRect().height)
+             - (b.el.getBoundingClientRect().width * b.el.getBoundingClientRect().height))[0]?.el;
         if (!e) return false; e.click(); return true; })()`)).catch(() => false);
     }
     if (await waitProject(15_000)) return true;

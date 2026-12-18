@@ -1371,7 +1371,11 @@ type Report = { profiles?: Record<string, unknown>[]; tiktok?: { username?: stri
 // not readiness, however READY the window looks.
 export function flowReadyOf(report: Report, now = Date.now()): boolean {
   return (report.profiles ?? []).some(profile => {
-    if (profile.status !== 'READY') return false;
+    // A window just reopened reports OPEN/UNKNOWN while its active
+    // account's balance was already read fresh (VPS restart 2026-12-18:
+    // credits 50 read, chip still "Flow belum siap"). That is ready to
+    // render; only a dead/signed-out window is not.
+    if (['DISCONNECTED', 'NEEDS_LOGIN', 'NO_ACCOUNT_BUTTON'].includes(String(profile.status ?? ''))) return false;
     const accounts = Array.isArray(profile.accounts) ? profile.accounts as Record<string, unknown>[] : [];
     const active = accounts.find(a => a.account === profile.account);
     const credits = active ? active.credits : profile.credits;
