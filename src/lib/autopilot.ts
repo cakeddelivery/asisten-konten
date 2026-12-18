@@ -199,7 +199,8 @@ export function autopilotBrief(slot: AutopilotSlot): Brief {
   const { product, profile, production } = slot;
   return {
     title: product.name.slice(0, 100), persona: product.persona, goal: goalOf(slot).slice(0, 200),
-    audience: ('Calon pelanggan ' + profile.name).slice(0, 200), tone: 'Ramah', duration: production.duration, resolution: production.resolution,
+    // Audience is the viewers, never the profile/owner name: 'Calon pelanggan Diana' made the AI open with 'Hai Diana' on Diana's own account.
+    audience: ('Penonton TikTok yang mencari ' + (product.category || 'produk ini')).slice(0, 200), tone: 'Ramah', duration: production.duration, resolution: production.resolution,
     // A culinary review says the outlet's real price; every other video leaves prices to the cart or the shop.
     restrictions: product.food ? 'Gunakan informasi dari katalog. Harga sesuai katalog.' : 'Gunakan informasi dari katalog. Tanpa harga.',
     cadence: 'Autopilot harian', cta: personaCTAs[product.persona][0],

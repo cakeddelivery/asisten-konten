@@ -222,7 +222,7 @@ export const KINDS = {
       reveal: ['Ini layanan kami.', 'Lihat hasil kerjanya.', 'Ini cara kerjanya.'],
       actOut: ['Lihat, prosesnya rapi.', 'Dikerjakan teliti, satu-satu.', 'Semua dicek satu-satu.'],
       tryIt: ['Lihat hasilnya. Rapi!', 'Sebelum dan sesudahnya, beda!', 'Beres dalam sekejap!'],
-      spec: ['Tepat waktu, harga jelas.', 'Dikerjakan tenaga berpengalaman.', 'Bisa konsultasi dulu.'],
+      spec: ['Tepat waktu, hasil jelas.', 'Dikerjakan tenaga berpengalaman.', 'Bisa konsultasi dulu.'],
       detail: ['Teliti sampai detail.', 'Rapi sampai ujung.', 'Bersih, tuntas.'],
       proof: ['Pelanggan balik lagi.', 'Banyak yang puas.', 'Aman, terpercaya.'],
       showcase: ['Ini dia hasilnya.', 'Siap bantu kamu.'],
@@ -342,7 +342,7 @@ const SHORT_CTA = {
   'Lokasi outlet': ['Lokasi di bawah, mampir!'], Reservasi: ['Reservasi lewat link bawah.'],
 };
 const GENERIC_CAPTION = {
-  'Keranjang kuning': 'Cek detail dan harga di keranjang kuning, ya.', WhatsApp: 'Tanya ketersediaan dan ongkir lewat WhatsApp.',
+  'Keranjang kuning': 'Cek detailnya di keranjang kuning, ya.', WhatsApp: 'Tanya ketersediaan dan ongkir lewat WhatsApp.',
   Website: 'Cek detail lengkap di website kami.', Reservasi: 'Pesan jadwalmu lewat link reservasi.', 'Lokasi outlet': 'Simpan lokasi dan mampir ke outlet kami.',
 };
 
@@ -416,14 +416,14 @@ export function hookLine(kind, persona, product, seed) {
 // carries profile + scheduled time, so consecutive slots of one profile
 // never repeat the same CTA, while the same draft always renders the same
 // line (caption and spoken CTA stay aligned). Comment CTAs never promise
-// a reply or a price: "cek harga berapa" asks what the viewer sees.
+// a reply; no variant names a price (Cak, 2026-12-18: jangan sebut harga).
 export const CTA_ROTATION = [
-  { id: 'harga-komen', line: 'Coba cek kamu dapat harga berapa, tulis di komen!', short: 'Cek harga, komen ya!',
-    caption: 'Coba cek kamu dapat harga berapa di keranjang kuning, tulis di komen ya.' },
+  { id: 'cek-komen', line: 'Coba cek sendiri, tulis di komen!', short: 'Cek sendiri, komen ya!',
+    caption: 'Coba cek sendiri di keranjang kuning, tulis di komen ya.' },
   { id: 'ketik-mau', line: 'Kalau mau produk ini, ketik MAU di komentar!', short: 'Ketik MAU di komentar!',
     caption: 'Kalau mau produk ini, ketik MAU di komentar. Detailnya ada di keranjang kuning.' },
   { id: 'keranjang', line: 'Cek keranjang kuning ya.', short: 'Cek keranjang kuning ya.',
-    caption: 'Cek detail dan harga di keranjang kuning, ya.' },
+    caption: 'Cek detailnya di keranjang kuning, ya.' },
   { id: 'warna-komen', line: 'Kamu tim warna apa? Tulis di komentar!', short: 'Komen warna favoritmu!',
     caption: 'Kamu tim warna apa? Tulis di komentar, pilihannya ada di keranjang kuning.' },
   { id: 'checkout', line: 'Klik produknya, langsung checkout ya!', short: 'Klik produk, checkout ya!',
@@ -433,7 +433,7 @@ export const CTA_ROTATION = [
   { id: 'simpan', line: 'Simpan dulu videonya, cek keranjang kuning nanti!', short: 'Simpan, cek keranjang kuning!',
     caption: 'Simpan dulu videonya biar nggak hilang, cek keranjang kuning kapan saja.' },
   { id: 'klik-keranjang', line: 'Langsung klik keranjang kuning!', short: 'Klik keranjang kuning!',
-    caption: 'Langsung klik keranjang kuning untuk lihat detail dan harganya.' },
+    caption: 'Langsung klik keranjang kuning untuk lihat detailnya.' },
 ];
 export function ctaVariantIndex(seed, count = CTA_ROTATION.length) {
   const text = String(seed ?? '');

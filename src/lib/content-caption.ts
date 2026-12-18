@@ -1,6 +1,7 @@
 import type { Brief } from './domain';
 import type { Product } from './catalog';
 import { captionCta, productKind } from '../../connector/product-lexicon.mjs';
+import { stripOwnerGreeting } from './ai-copywriter';
 
 function hashtag(value: string) {
   const parts = value.normalize('NFC').match(/[\p{L}\p{N}]+/gu) ?? [];
@@ -12,8 +13,12 @@ const usefulTerms = (value:string) => {
   return (value.match(/[\p{L}\p{N}]+/gu)??[]).filter(word=>word.length>2&&!stop.has(word.toLowerCase()));
 };
 
+const PRICE_SENTENCE = /\brp\.?\s?\d|\d+\s?(ribu|rb|k|juta|jt)\b|\bharga\b|\bdiskon\b|%/i;
 export function cleanCaption(caption: string) {
-  return caption.replace(/#dibuatdengan[ \t]*ai(?![\p{L}\p{N}_])/giu, '').trim();
+  // Creator POV, no price: drop any sentence naming harga/nominal/diskon and
+  // any greeting addressing the account owner by name.
+  const kept = caption.split(/(?<=[.!?])\s+|\n+/).filter(part => !PRICE_SENTENCE.test(part) || part.trim().startsWith('#'));
+  return stripOwnerGreeting(kept.join('\n\n').replace(/#dibuatdengan[ \t]*ai(?![\p{L}\p{N}_])/giu, '').trim());
 }
 
 export function contentCaption(brief: Brief, product?: Product, seed?: string) {

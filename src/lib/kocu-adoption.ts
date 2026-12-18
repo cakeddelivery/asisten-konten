@@ -113,7 +113,7 @@ export function hookVariants(productName: string, trendWords: string[] = []): st
   const hooks = [
     `Kenapa ${name} ini beda?`,
     `Ternyata ${name} bisa begini!`,
-    `Coba cek harga ${name} ini`,
+    `${name} kok bisa begini? Seriusan?`,
     `${name}: yang wajib kamu tahu`,
   ];
   const word = trendWords.map(item => item.trim()).find(item => item && item.length <= 30);
