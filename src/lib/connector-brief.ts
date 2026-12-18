@@ -3,8 +3,8 @@
 // makes auto-update take the bundle, the brief version is what a render
 // is attributed to. A machine/render without this exact brief version is
 // reported as not-yet-updated or unknown, never as using the new brief.
-export const CONNECTOR_BRIEF_VERSION = 'vps-fallback-v10';
-export const CONNECTOR_BRIEF_RELEASE = 2026121801;
+export const CONNECTOR_BRIEF_VERSION = 'chrome-watchdog-v11';
+export const CONNECTOR_BRIEF_RELEASE = 2026121802;
 
 export type BriefState = 'active' | 'outdated' | 'unknown';
 

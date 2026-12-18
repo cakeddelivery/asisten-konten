@@ -178,7 +178,7 @@ export function createScreen({ server, auth, machine, windows, busy, commands = 
 
   async function frame() {
     const win = window0();
-    if (!win) return { image: "", width: 0, height: 0, tabs: [], tabId: null, note: "Chrome connector mati/belum berjalan di mesin ini (profil DISCONNECTED). Tekan Buka Chrome/Flow — profil dan sesi tidak dihapus." };
+    if (!win) return { image: "", width: 0, height: 0, tabs: [], tabId: null, note: "Chrome connector mati/belum berjalan di mesin ini (profil DISCONNECTED). Watchdog membuka lagi otomatis; tekan Buka Chrome/Flow untuk membuka sekarang — profil dan sesi tidak dihapus." };
     const { pages, tab } = await currentTab(win.port);
     if (!tab) return { image: "", width: 0, height: 0, tabs: [], tabId: null, note: "Jendela Chrome tidak punya tab." };
     const page = await attach(tab);

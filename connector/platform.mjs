@@ -1,6 +1,6 @@
 // Where the connector keeps its data and which Chrome it starts, on Windows (the owner's PC) and on Linux (a VPS
 // with a desktop reached over VNC). ASKO_CONNECTOR_HOME and ASKO_CHROME_PATH override both.
-import { existsSync, readlinkSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, readlinkSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -34,6 +34,14 @@ export async function stopChrome(dir) {
   let pid;
   try { pid = Number(/-(\d+)$/.exec(readlinkSync(join(dir, "SingletonLock")))?.[1]); } catch { return false; }
   if (!Number.isInteger(pid) || pid <= 1) return false;
+  // PID reuse: the lock can name a pid that now belongs to an unrelated
+  // process. Only stop it when its command line really is this profile.
+  if (process.platform === "linux") {
+    try {
+      const cmdline = readFileSync(`/proc/${pid}/cmdline`, "utf8");
+      if (!cmdline.includes(dir)) return false;
+    } catch { return false; }
+  }
   try { process.kill(pid, "SIGTERM"); } catch { return false; }
   for (let i = 0; i < 20; i++) {
     await new Promise(resolve => setTimeout(resolve, 250));
@@ -48,10 +56,19 @@ export async function stopChrome(dir) {
  * browser process named by SingletonLock is dead. Profile/session files
  * are never touched; a live Chrome keeps its locks.
  */
-export function clearStaleSingletonLocks(dir, pidAlive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } }) {
+export function clearStaleSingletonLocks(dir, pidAlive = (pid, profileDir) => {
+  try { process.kill(pid, 0); } catch { return false; }
+  // Alive is not enough: a reused pid (or a hung non-Chrome process)
+  // would keep the locks forever and every relaunch would die with
+  // "profile in use". On Linux the owner must really be this profile's
+  // Chrome; elsewhere a live pid keeps its locks.
+  if (process.platform !== "linux") return true;
+  try { return readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(profileDir); }
+  catch { return false; }
+}) {
   let pid;
   try { pid = Number(/-(\d+)$/.exec(readlinkSync(join(dir, "SingletonLock")))?.[1]); } catch { pid = undefined; }
-  if (Number.isInteger(pid) && pid > 1 && pidAlive(pid)) return [];
+  if (Number.isInteger(pid) && pid > 1 && pidAlive(pid, dir)) return [];
   const removed = [];
   for (const name of ["SingletonCookie", "SingletonSocket", "SingletonLock"]) {
     try { rmSync(join(dir, name), { force: true }); removed.push(name); } catch { /* best effort */ }

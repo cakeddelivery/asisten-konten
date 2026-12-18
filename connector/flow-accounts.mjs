@@ -133,7 +133,15 @@ export const READ_PANEL = `(async () => {
   if (close) close.click();
   else document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
   await wait(300);
-  if (!link) return JSON.stringify({ state: 'NO_CREDIT_LINK' });
+  if (!link) {
+    // No credit link must not lose WHO is signed in: without the email the
+    // server sanitizer drops the account row and the VPS account vanishes
+    // from the panel ("akun VPS belum pernah terbaca").
+    const avatar = ${FIND_GOOGLE_AVATAR};
+    const account = (text.match(/[\w.+-]+@[\w-]+\.[\w.]+/) ?? [])[0]
+      ?? (avatar ? (name(avatar).match(/[\w.+-]+@[\w-]+\.[\w.]+/) ?? [])[0] ?? null : null);
+    return JSON.stringify({ state: 'NO_CREDIT_LINK', credits: null, account, href: location.href });
+  }
   const n = Number(link.innerText.replace(/[^0-9]/g, ''));
   // The refill time is worded "Credits refresh daily at 11:21 AM" while credits remain and "Resets Dec 1 at 3:49 PM"
   // once they are used up (so the next refill is a date, not daily).

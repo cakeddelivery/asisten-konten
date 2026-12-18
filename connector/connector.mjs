@@ -24,6 +24,7 @@ import { authUserOf, closeDuplicateFlowTabs, closeGateTabs, closeOverlays, disco
 import { clearStaleSingletonLocks, connectorHome, chromePath, stopChrome } from "./platform.mjs";
 import { createResourceGuard, readResources, resourceGuardConfig } from "./resource-guard.mjs";
 import { maintenanceOnlyWhileHeld, nextGuardReopen, planIdleWindowClose } from "./guard-recovery.mjs";
+import { chromeDeathNote, classifyChromeDeath, nextWatchdogReopen, profileWasUsed, watchdogBackoffMs } from "./chrome-watchdog.mjs";
 
 const port = Number(process.env.ASKO_CONNECTOR_PORT || 8787);
 // How many Google account slots one Flow window is scanned for. Google numbers the accounts of a window /u/0/, /u/1/,
@@ -97,6 +98,25 @@ function windowArgs() {
 }
 // A profile may point at an existing Chrome profile directory (e.g. the Flow pilot sessions), so no new sign-in is needed.
 function profileDir(p) { return p.profileDir ? p.profileDir : join(root,"chrome-profiles",p.id); }
+// Why a window is dead, persisted on the profile so the dashboard can say
+// it (and the watchdog can back off) instead of a bare DISCONNECTED.
+function markChromeDead(profile, code, detail) {
+  profile.status = "DISCONNECTED";
+  profile.scanState = "disconnected";
+  profile.scanReason = "chrome_unreachable";
+  profile.scannedAt = new Date().toISOString();
+  profile.credits = null;
+  if (!profile.chromeDeadSince) profile.chromeDeadSince = new Date().toISOString();
+  profile.chromeDeadReason = code;
+  if (detail) profile.chromeDeadDetail = String(detail).slice(0, 200);
+  save();
+}
+function markChromeAlive(profile) {
+  delete profile.guardClosed; delete profile.guardReopenFailedAt;
+  delete profile.chromeDeadSince; delete profile.chromeDeadReason;
+  delete profile.chromeDeadDetail; delete profile.chromeReopenAttempts;
+  delete profile.chromeReopenNextAt;
+}
 async function open(profile, { manual = false } = {}) {
   // Opening Chrome is load: automatic opens (startup, revive) wait out a
   // resource hold. The owner opening a profile by hand from the local page
@@ -108,7 +128,7 @@ async function open(profile, { manual = false } = {}) {
   // Reuse the existing managed browser. This guarantees one window and one active Flow tab per profile.
   try {
     const response=await fetch(`http://127.0.0.1:${profile.cdpPort}/json/version`,{signal:AbortSignal.timeout(700)});
-    if(response.ok){ profile.status="OPEN"; profile.lastSeen=new Date().toISOString(); delete profile.guardClosed; delete profile.guardReopenFailedAt; save(); return false; }
+    if(response.ok){ profile.status="OPEN"; profile.lastSeen=new Date().toISOString(); markChromeAlive(profile); save(); return false; }
   } catch { /* start it below */ }
   // A dead Chrome can leave Singleton locks that block relaunch; clear
   // only those three lock files (never profile/session data).
@@ -116,8 +136,11 @@ async function open(profile, { manual = false } = {}) {
   if (staleLocks.length) console.log(`Kunci Singleton basi profil ${profile.id} dibersihkan (${staleLocks.join(", ")}); profil/sesi utuh.`);
   profile.status="OPEN"; profile.lastSeen=new Date().toISOString(); save();
   // Google numbers the accounts of a window afresh in every browser session (/u/2/ was one account yesterday and
-  // another one after a restart), so the remembered list is void once Chrome starts again: it is read again below.
-  profile.accounts = []; profile.account = undefined; save();
+  // another one after a restart), so authUser numbers are re-read by the next scan. The known account list is
+  // KEPT meanwhile (balances keep their original creditsReadAt, so nothing reads as live): wiping it here made
+  // a VPS whose Chrome died mid-scan vanish from the panel entirely, leaving only the Desktop accounts.
+  // switchAccount verifies the email at an address before any job uses it, so a renumbered account is never
+  // rendered on by mistake.
   // NOT minimized and NOT off-screen: Chrome marks a tab `document.hidden` when its window is minimized or lies
   // outside every monitor, and Flow then ignores every click and key and never renders its asset list, so the pilot
   // waits for a list that cannot appear (seen 2026-11-27: every render ended in "waiting for Asset list"). The
@@ -130,15 +153,25 @@ async function open(profile, { manual = false } = {}) {
   const extra = (process.env.ASKO_CHROME_ARGS ?? "").split(/\s+/).filter(arg => /^--[\w-]+(=[^\s]*)?$/.test(arg));
   const child=spawn(exe,["--user-data-dir="+dir,"--remote-debugging-port="+profile.cdpPort,"--no-first-run","--no-default-browser-check",...windowArgs(),...extra,"https://flow.google.com/?hl=en"],{detached:true,stdio:["ignore",out,out],windowsHide:true});
   child.unref(); closeSync(out);
+  // A Chrome this connector spawned dying later (OOM kill, X server gone)
+  // is recorded with its exit code/signal at once; the watchdog reopens
+  // it. A guard-closed window is expected dead and keeps its own mark.
+  child.on("exit", (code, signal) => {
+    if (profile.guardClosed || profile.status === "DISCONNECTED") return;
+    markChromeDead(profile, classifyChromeDeath(signal ? `killed ${signal}` : "chrome_exited"),
+      `Chrome berhenti (kode ${code ?? "-"}${signal ? ", sinyal " + signal : ""})`);
+    console.log(`Chrome profil ${profile.id} mati (${profile.chromeDeadReason}); watchdog membuka lagi otomatis.`);
+    void worker.report().catch(() => {});
+  });
   // Only reported as open once Chrome answers on its debugging port.
   for (let i = 0; i < 30; i++) {
     await new Promise(resolve => setTimeout(resolve, 500));
     const up = await fetch(`http://127.0.0.1:${profile.cdpPort}/json/version`, { signal: AbortSignal.timeout(700) }).then(r => r.ok, () => false);
-    if (up) { delete profile.guardClosed; delete profile.guardReopenFailedAt; save(); return true; }
+    if (up) { markChromeAlive(profile); save(); return true; }
     if (child.exitCode !== null) break;
   }
-  profile.status = "DISCONNECTED"; save();
   const tail = (() => { try { return readFileSync(logFile, "utf8").split("\n").filter(line => line && !/dbus|fontconfig|gtk/i.test(line)).slice(-3).join(" | "); } catch { return ""; } })();
+  markChromeDead(profile, classifyChromeDeath("chrome_not_started " + tail), tail.slice(0, 200));
   throw Error("chrome_not_started" + (tail ? ": " + tail.slice(0, 300) : ""));
 }
 // The accounts of a window: [{ authUser, account, credits, refresh, refreshKind }]. A profile saved before windows
@@ -327,7 +360,13 @@ async function inspect(profile, { forceScan = false, generation = scanGeneration
     if (!(await flowTabs(port)).length) {
       await fetch(`http://127.0.0.1:${port}/json/new?https://flow.google.com/?hl=en`, { method: "PUT", signal: AbortSignal.timeout(3000) }).catch(() => {});
       for (let i = 0; i < 20 && !(await flowTabs(port)).length; i++) await new Promise(r => setTimeout(r, 500));
-      if (!(await flowTabs(port)).length) { profile.status = "DISCONNECTED"; profile.scanState = "disconnected"; profile.scanReason = "chrome_unreachable"; profile.scannedAt = new Date().toISOString(); profile.credits = null; return; }
+      if (!(await flowTabs(port)).length) {
+        // Chrome answering but no Flow tab is not a dead Chrome: keep the
+        // window usable instead of flipping it DISCONNECTED (which used
+        // to exclude it from every recovery path).
+        if (await chromeAnswers(port)) { profile.status = "OPEN"; profile.scanState = "scan_failed"; profile.scanReason = "no_flow_tab"; profile.scannedAt = new Date().toISOString(); return; }
+        markChromeDead(profile, "chrome_unreachable"); return;
+      }
     }
     // The list of a window's accounts is read once, when it is not known yet: the scan opens each account's
     // address in turn, which takes a while, so it is not repeated every cycle. Afterwards only the active
@@ -396,7 +435,14 @@ async function inspect(profile, { forceScan = false, generation = scanGeneration
     profile.scanReason = profile.scanState === "ready" ? null : profile.scanState === "needs_login" ? "needs_login" : "credits_not_shown";
     profile.scannedAt = new Date().toISOString();
     profile.lastSeen = new Date().toISOString();
-  } catch { profile.status = "DISCONNECTED"; profile.scanState = "disconnected"; profile.scanReason = "chrome_unreachable"; profile.scannedAt = new Date().toISOString(); profile.credits = null; }
+  } catch {
+    // A transient inspect error while Chrome still answers must not flip
+    // the window DISCONNECTED; only a dead debugging port is a death.
+    if (typeof profile.cdpPort === "number" && await chromeAnswers(profile.cdpPort)) {
+      profile.scanState = "scan_failed"; profile.scanReason = "scan_failed";
+      profile.scannedAt = new Date().toISOString();
+    } else markChromeDead(profile, "chrome_unreachable");
+  }
 }
 
 // Profiles are inspected one at a time: each check opens Flow's account panel, and overlapping checks on one
@@ -434,8 +480,10 @@ function kick() { refresh(); return profiles; }
 // runs even while the owner holds the window, but never during a render or a post.
 // A rescan starts from an empty account list, but the useful metadata of accounts that are still signed in is kept by
 // inspect()/mergeScannedAccounts: balances and refill times that the new scan cannot read yet are not thrown away.
+const swapOnlyHeld = () => loadHeld() &&
+  (resourceGuard.current().reasons ?? []).every(reason => reason.code === "swap_used_high");
 async function scanNow() {
-  if (loadHeld()) throw Error("Pindai akun ditahan: " + heldReason());
+  if (loadHeld() && !swapOnlyHeld()) throw Error("Pindai akun ditahan: " + heldReason());
   if (isRendering() || isPosting()) throw Error("Sedang merender atau memposting");
   if (cycle) await cycle.catch(() => {});
   lastScan = Date.now();
@@ -465,7 +513,9 @@ const RESCAN_MS = Number(process.env.ASKO_CONNECTOR_RESCAN_MS || 900_000);
 const SCAN_STAGGER_MS = [...(process.env.COMPUTERNAME || process.env.HOSTNAME || '')].reduce((n, c) => n + c.charCodeAt(0), 0) % 300 * 1000;
 let lastScan = 0;
 async function rescan() {
-  if (loadHeld()) return false;
+  // Swap-only hold: scanning is the recovery (balances unreadable locks
+  // the queue while Chrome stays loaded); other holds still wait.
+  if (loadHeld() && !swapOnlyHeld()) return false;
   if (isRendering() || isPosting() || isControlling() || maintenanceBusy || cycle) return false;
   lastScan = Date.now();
   lastCycle = 0;
@@ -613,6 +663,8 @@ async function closeIdleWindowsWhenHeld(snapshot) {
     await stopChrome(profileDir(profile)).catch(() => false);
     profile.status = "DISCONNECTED";
     profile.guardClosed = true;
+    profile.chromeDeadReason = "resource_held";
+    profile.chromeDeadSince = profile.chromeDeadSince ?? new Date().toISOString();
   }
   save();
 }
@@ -688,7 +740,7 @@ function statusPayload() {
     resources: resourceGuard.current(),
     // Revoked accounts this connector is honouring (server-sent, persisted).
     excludedAccounts: [...excludedAccounts],
-    profiles: profiles.map(p => ({ id: p.id, status: p.status, credits: p.credits, creditsReadAt: (Array.isArray(p.accounts) ? p.accounts.find(a => a.account === p.account)?.creditsReadAt : undefined) ?? null, account: p.account, lastSeen: p.lastSeen, scanState: p.scanState ?? null, scanReason: p.scanReason ?? null, scannedAt: p.scannedAt ?? null, scanProgress: p.scanProgress ?? null,
+    profiles: profiles.map(p => ({ id: p.id, status: p.status, credits: p.credits, creditsReadAt: (Array.isArray(p.accounts) ? p.accounts.find(a => a.account === p.account)?.creditsReadAt : undefined) ?? null, account: p.account, lastSeen: p.lastSeen, scanState: p.scanState ?? null, scanReason: p.scanReason ?? null, scannedAt: p.scannedAt ?? null, scanProgress: p.scanProgress ?? null, chromeDeadSince: p.chromeDeadSince ?? null, chromeDeadReason: p.chromeDeadReason ?? null, chromeReopenNextAt: p.chromeReopenNextAt ?? null,
       accounts: Array.isArray(p.accounts) ? p.accounts.map(a => {
         const restingUntil = restingUntilOf(p, a);
         return { ...a, refreshAt: refreshAtOf(a.refresh, a.refreshKind),
@@ -896,7 +948,7 @@ async function adaptNote(result) {
 }
 const maintenanceChecks = [
   { id: "chrome", label: "Jendela Chrome connector", run: async () => {
-    const list = profiles.filter(p => typeof p.cdpPort === "number" && (process.env.ASKO_OPEN_PROFILES_ON_START === "1" || p.status !== "DISCONNECTED" || p.guardClosed === true));
+    const list = profiles.filter(p => typeof p.cdpPort === "number" && (process.env.ASKO_OPEN_PROFILES_ON_START === "1" || p.status !== "DISCONNECTED" || profileWasUsed(p)));
     if (!list.length) return null;
     const dead = [];
     for (const p of list) if (!await answers(p.cdpPort)) dead.push(p);
@@ -1077,6 +1129,58 @@ if (process.env.ASKO_MAINTENANCE !== "0") setInterval(() => {
 // Nor while the owner works in the window from the dashboard.
 void refreshResources();
 setInterval(() => { void refreshResources(); }, 15_000).unref();
+// Chrome watchdog: a used window whose Chrome died is reopened by itself
+// (backoff 1/2/5/10/15 min), one at a time, never while held or while a
+// render/post/maintenance run is in flight. A window that answers again
+// (Chrome survived a connector restart, or the owner reopened it) heals
+// its status and is rescanned. This is the permanent fix for a profile
+// sitting DISCONNECTED until someone presses "Buka Chrome/Flow".
+let watchdogRunning = false;
+async function chromeWatchdog() {
+  if (watchdogRunning) return;
+  watchdogRunning = true;
+  try {
+    const answering = new Set();
+    for (const profile of profiles) {
+      if (typeof profile.cdpPort !== "number") continue;
+      if (await chromeAnswers(profile.cdpPort)) {
+        answering.add(profile.id);
+        if (profile.status === "DISCONNECTED" && profileWasUsed(profile)) {
+          profile.status = "OPEN"; profile.lastSeen = new Date().toISOString();
+          markChromeAlive(profile); save();
+          console.log(`Chrome profil ${profile.id} menjawab lagi; status dipulihkan dan akun dipindai ulang.`);
+          rescan().catch(() => {}); checkTikTok().catch(() => {});
+          void worker.report().catch(() => {});
+        }
+      } else if (profileWasUsed(profile) && profile.status !== "DISCONNECTED" && !profile.guardClosed) {
+        markChromeDead(profile, "chrome_unreachable");
+        console.log(`Chrome profil ${profile.id} tidak menjawab; watchdog membuka lagi otomatis.`);
+        void worker.report().catch(() => {});
+      }
+    }
+    const busy = isRendering() || isPosting() || maintenanceBusy
+      || (isControlling() && answering.size > 0);
+    const profile = nextWatchdogReopen(profiles,
+      { held: loadHeld(), busy, answering });
+    if (!profile) return;
+    console.log(`Watchdog membuka lagi Chrome profil ${profile.id} (${chromeDeathNote(profile.chromeDeadReason)}); profil/sesi utuh.`);
+    try {
+      await open(profile);
+      save();
+      rescan().catch(() => {}); checkTikTok().catch(() => {});
+      void worker.report().catch(() => {});
+    } catch (error) {
+      profile.chromeReopenAttempts = (profile.chromeReopenAttempts ?? 0) + 1;
+      profile.chromeReopenNextAt = Date.now() + watchdogBackoffMs(profile.chromeReopenAttempts);
+      save();
+      console.log(`Watchdog belum bisa membuka Chrome profil ${profile.id} (${error.message}); dicoba lagi ${new Date(profile.chromeReopenNextAt).toLocaleTimeString("id-ID")}.`);
+      void worker.report().catch(() => {});
+    }
+  } finally { watchdogRunning = false; }
+}
+setTimeout(() => { void chromeWatchdog(); }, 20_000).unref();
+setInterval(() => { void chromeWatchdog(); },
+  Number(process.env.ASKO_CHROME_WATCHDOG_MS || 60_000)).unref();
 const canClaim = () => !!renderer.settings.pilot && profiles.length > 0 && !isPosting() && !isControlling() && !maintenanceBusy && !resourceHeld();
 const worker = createWorker({ machine: machineName,
   connectorInfo: () => ({ release: connectorVersionInfo().release, hash: connectorVersionInfo().version, briefVersion: CONNECTOR_BRIEF_VERSION }),
@@ -1202,8 +1306,8 @@ const server=http.createServer(async(req,res)=>{const url=new URL(req.url,"http:
 server.listen(port,"127.0.0.1",()=>{ console.log("AsKO Local Connector: http://127.0.0.1:"+port); setInterval(refresh, REFRESH_MS); refresh();
   // On a server (the Linux service sets this) nobody clicks "Buka Flow": every profile's Chrome is started here,
   // one after another, so renders can begin as soon as the machine is up.
-  if (process.env.ASKO_OPEN_PROFILES_ON_START === "1") void (async () => {
-    for (const p of profiles) {
+  if (process.env.ASKO_OPEN_PROFILES_ON_START === "1" || process.env.INVOCATION_ID) void (async () => {
+    for (const p of profiles.filter(item => process.env.ASKO_OPEN_PROFILES_ON_START === "1" || profileWasUsed(item))) {
       // Opening every Chrome at once into a held machine is exactly the load
       // the guard exists to stop: wait for recovery, then open one by one.
       let waited = false;
@@ -1211,7 +1315,7 @@ server.listen(port,"127.0.0.1",()=>{ console.log("AsKO Local Connector: http://1
         if (!waited) { waited = true; console.log("Pembukaan Chrome profil ditunda: " + heldReason()); }
         await new Promise(resolve => setTimeout(resolve, 15_000));
       }
-      try { await open(p); console.log("Chrome profil " + p.id + " dibuka."); }
+      try { await open(p); console.log("Chrome profil " + p.id + " dibuka."); rescan().catch(() => {}); checkTikTok().catch(() => {}); }
       catch (error) { console.error("Profil " + p.id + " gagal dibuka: " + error.message); }
       await new Promise(resolve => setTimeout(resolve, 3000));
     }

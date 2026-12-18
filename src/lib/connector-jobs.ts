@@ -510,6 +510,9 @@ export function sanitizeConnectorReport(value: unknown): SanitizedConnectorRepor
       ['scanReason', cleanScanReason(item.scanReason)],
       ['scannedAt', cleanIsoDate(item.scannedAt)],
       ['scanProgress', cleanScanProgress(item.scanProgress)],
+      ['chromeDeadSince', cleanIsoDate(item.chromeDeadSince)],
+      ['chromeDeadReason', cleanCode(item.chromeDeadReason, 40)],
+      ['chromeReopenNextAt', cleanInt(item.chromeReopenNextAt, Number.MAX_SAFE_INTEGER)],
       ['accounts', accounts.length ? accounts : undefined],
       ['tiktok', tiktok && (tiktok === null || Object.keys(tiktok).length) ? tiktok : undefined],
     ])];
@@ -1417,6 +1420,11 @@ export function readConnectorStatus(now = Date.now()) {
     return { status: status as Record<string, unknown>, reportedAt: latest, fresh: false };
   }
   const reports = fresh.map(row => ({ machine: row.machine, reportedAt: row.reported_at, report: parse(row.payload) }));
+  // Stale machines stay in the merged view (labelled stale): dropping them
+  // whenever another machine was fresh made the VPS accounts vanish from
+  // the panel and only the Desktop accounts show.
+  const allReports = rows.map(row => ({ machine: row.machine, reportedAt: row.reported_at,
+    fresh: now - row.reported_at <= CONNECTOR_REPORT_FRESH_MS, report: parse(row.payload) }));
   const workers = reports.map(item => item.report.worker).filter(Boolean) as NonNullable<Report['worker']>[];
   // A machine that can render (has a renderer and Flow windows) speaks for the worker state first.
   const able = reports.find(item => item.report.worker?.renderer && (item.report.profiles?.length ?? 0) > 0)?.report.worker;
@@ -1424,11 +1432,13 @@ export function readConnectorStatus(now = Date.now()) {
     ok: true, online: true,
     // fresh + reportedAt per machine, so no consumer has to guess whether
     // this machine's screen/status may be trusted right now.
-    machines: reports.map(item => ({ machine: item.machine, profiles: item.report.profiles?.length ?? 0, renderer: !!item.report.worker?.renderer, busy: !!item.report.worker?.busy, screen: item.report.screen === true, fresh: now - item.reportedAt <= CONNECTOR_REPORT_FRESH_MS, reportedAt: item.reportedAt,
+    machines: allReports.map(item => ({ machine: item.machine, profiles: item.report.profiles?.length ?? 0, renderer: !!item.report.worker?.renderer, busy: item.fresh && !!item.report.worker?.busy, screen: item.report.screen === true, fresh: item.fresh, reportedAt: item.reportedAt,
       version: typeof item.report.version === 'string' ? item.report.version : undefined,
       release: typeof item.report.release === 'number' ? item.report.release : undefined,
-      briefVersion: typeof item.report.briefVersion === 'string' ? item.report.briefVersion : undefined, resources: normalizeConnectorResources(item.report.resources), flowReady: flowReadyOf(item.report, now), scanProgress: (item.report.profiles ?? []).find(profile => profile.scanProgress)?.scanProgress })),
-    profiles: reports.flatMap(item => (item.report.profiles ?? []).map(profile => ({ ...profile, id: reports.length > 1 ? `${item.machine}/${String(profile.id)}` : profile.id }))),
+      briefVersion: typeof item.report.briefVersion === 'string' ? item.report.briefVersion : undefined, resources: normalizeConnectorResources(item.report.resources), flowReady: item.fresh && flowReadyOf(item.report, now), scanProgress: (item.report.profiles ?? []).find(profile => profile.scanProgress)?.scanProgress })),
+    profiles: allReports.flatMap(item => (item.report.profiles ?? []).map(profile => ({ ...profile,
+      machine: item.machine, fresh: item.fresh, reportedAt: item.reportedAt,
+      id: allReports.length > 1 ? `${item.machine}/${String(profile.id)}` : profile.id }))),
     // Accounts signed out of a window, each with the machine it was on.
     signedOut: reports.flatMap(item => (Array.isArray(item.report.signedOut) ? item.report.signedOut : []).map(entry => ({ ...(entry as object), machine: item.machine }))),
     // Each machine's maintenance agent report (connector/maintenance.mjs).
