@@ -28,6 +28,18 @@ export function ensureDirectJobTables(db:DatabaseSync){
   // under the old shared 3-attempt budget (schedule_unavailable, posted at
   // their time instead) get a fresh hand-over budget once this column
   // lands, while their time is still far enough ahead to schedule.
+  // One-time revive (2026-12-18 evening): hand-overs that burned their
+  // budget on the content-check switch bug (wrong switch read, copyright
+  // dialog unrecognised) get a fresh budget and go again at once once the
+  // fixed connector lands, while their time is still schedulable.
+  if(!columns.has('schedule_revive_v17')){
+    try{db.exec('ALTER TABLE direct_job ADD COLUMN schedule_revive_v17 INTEGER DEFAULT 0');}catch{/* raced */}
+    try{db.prepare(`UPDATE direct_job SET no_tiktok_schedule=0, schedule_attempts=0, attempts=0, next_check=0
+      WHERE state='scheduled' AND due>?
+      AND id IN (SELECT id FROM direct_job_error WHERE code IN
+        ('content_check_not_set','ai_label_not_set','schedule_retry','schedule_unavailable'))`)
+      .run(Date.now()+15*60_000);}catch{/* a fresh DB has no such jobs */}
+  }
   if(!columns.has('schedule_attempts')){
     try{db.prepare(`UPDATE direct_job SET no_tiktok_schedule=0, schedule_attempts=0, next_check=0
       WHERE state='scheduled' AND COALESCE(no_tiktok_schedule,0)=1 AND due>?

@@ -3,8 +3,8 @@
 // makes auto-update take the bundle, the brief version is what a render
 // is attributed to. A machine/render without this exact brief version is
 // reported as not-yet-updated or unknown, never as using the new brief.
-export const CONNECTOR_BRIEF_VERSION = 'bootstrap-update-v16';
-export const CONNECTOR_BRIEF_RELEASE = 2026121807;
+export const CONNECTOR_BRIEF_VERSION = 'schedule-now-v17';
+export const CONNECTOR_BRIEF_RELEASE = 2026121808;
 
 export type BriefState = 'active' | 'outdated' | 'unknown';
 

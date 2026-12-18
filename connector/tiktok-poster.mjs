@@ -28,7 +28,7 @@ export const SELECTORS = Object.freeze({
     { xpath: "//button[(normalize-space(.)='Discard' or normalize-space(.)='Buang') and (following::button[1][normalize-space(.)='Continue' or normalize-space(.)='Lanjutkan'] or ancestor::div[contains(., 'Continue editing') or contains(., 'Lanjutkan mengedit') or contains(., 'wasn')][1])]" }],
   // "Turn on automatic content checks?": Turn on (owner's order, 2026-12-18) — content checks are mandatory,
   // exactly like the AI label, and verified active before Post/Schedule is pressed.
-  contentChecksTurnOn: [{ xpath: "//*[@role='dialog' or @aria-modal='true' or contains(@class,'TUXModal') or contains(@class,'Modal') or contains(@class,'modal')][contains(., 'automatic content checks') or contains(., 'pemeriksaan konten') or contains(., 'cek konten')]//button[normalize-space(.)='Turn on' or normalize-space(.)='Aktifkan' or normalize-space(.)='Nyalakan']", top: true }],
+  contentChecksTurnOn: [{ xpath: "//*[@role='dialog' or @aria-modal='true' or contains(@class,'TUXModal') or contains(@class,'Modal') or contains(@class,'modal')][contains(., 'automatic content checks') or contains(., 'content check') or contains(., 'copyright check') or contains(., 'pemeriksaan konten') or contains(., 'cek konten') or contains(., 'pemeriksaan hak cipta') or contains(., 'cek hak cipta')]//button[normalize-space(.)='Turn on' or normalize-space(.)='Aktifkan' or normalize-space(.)='Nyalakan' or normalize-space(.)='Enable']", top: true }],
   joyrideSkip: [{ xpath: "//button[contains(., 'Skip')]" }, { text: "Lewati" }],
   gotIt: [{ text: "Got it" }, { text: "Mengerti" }],
   splitWindowNotNow: [{ xpath: "//button[./div[text()='Not now']]" }, { text: "Not now" }, { text: "Lain kali" }],
@@ -40,7 +40,8 @@ export const SELECTORS = Object.freeze({
   visibility: [{ xpath: "//div[@data-e2e='video_visibility_container']//button[@role='combobox']" }, { xpath: "//div[contains(@class,'tiktok-select-selector')]" }],
   addLink: [{ xpath: "//div[@data-e2e='anchor_container']//button[contains(@class, 'Button__root') and contains(., 'Add')]" },
     { xpath: "//button[contains(@class, 'Button__root') and contains(., 'Add')]" }, { text: "Add link" }, { text: "Tambahkan tautan" }, { text: "Tambah tautan" }],
-  productSearch: [{ xpath: "//input[@placeholder='Search products']" }, { xpath: "//input[contains(@placeholder, 'Search product')]" }, { xpath: "//input[contains(@placeholder, 'Cari produk')]" }],
+  productSearch: [{ xpath: "//input[@placeholder='Search products']" }, { xpath: "//input[contains(@placeholder, 'Search product')]" }, { xpath: "//input[contains(@placeholder, 'Cari produk')]" },
+    { xpath: "//*[@role='dialog' or @aria-modal='true' or contains(@class,'TUXModal')]//input[contains(@placeholder, 'Search') or contains(@placeholder, 'Cari')]" }],
   // Next and Add of the product dialog: only the buttons of the open popup that are really on top. The form's own
   // "+ Add" (behind the popup) once took the click, and the post hung on the product list (December 2026).
   next: [{ xpath: "//*[@role='dialog' or @aria-modal='true' or contains(@class,'TUXModal') or contains(@class,'Modal') or contains(@class,'modal')]//button[normalize-space(.)='Next' or normalize-space(.)='Berikutnya' or normalize-space(.)='Selanjutnya']", top: true },
@@ -53,7 +54,7 @@ export const SELECTORS = Object.freeze({
   showMore: [{ xpath: "//*[(self::div or self::button or self::span) and (normalize-space(.)='Show more' or normalize-space(.)='Tampilkan lebih banyak' or normalize-space(.)='Lihat selengkapnya')]", top: true }],
   // "Labeling AI-generated content" after the switch: Turn on, only in that dialog (the content-checks dialog
   // has its own Turn on above).
-  aiLabelTurnOn: [{ xpath: "//*[@role='dialog' or @aria-modal='true' or contains(@class,'TUXModal') or contains(@class,'Modal') or contains(@class,'modal')][contains(., 'AI-generated') or contains(., 'buatan AI') or contains(., 'dibuat AI') or contains(., 'konten AI')][not(contains(., 'automatic content checks'))]//button[normalize-space(.)='Turn on' or normalize-space(.)='Aktifkan' or normalize-space(.)='Nyalakan']", top: true }],
+  aiLabelTurnOn: [{ xpath: "//*[@role='dialog' or @aria-modal='true' or contains(@class,'TUXModal') or contains(@class,'Modal') or contains(@class,'modal')][contains(., 'AI-generated') or contains(., 'buatan AI') or contains(., 'dibuat AI') or contains(., 'konten AI')][not(contains(., 'automatic content checks')) and not(contains(., 'copyright check'))]//button[normalize-space(.)='Turn on' or normalize-space(.)='Aktifkan' or normalize-space(.)='Nyalakan' or normalize-space(.)='Enable']", top: true }],
   productChip: [{ css: '[data-e2e="anchor_container"] .anchor-tag' }, { css: '[data-e2e="anchor_container"] [class*="anchor-tag"]' },
     { css: '[data-e2e="anchor_container"] [class*="product-item"]' }, { css: '[data-e2e="anchor_container"] [class*="AnchorTag"]' }],
   // The video's cover: "Edit cover" under the preview, the "Upload cover" tab of its dialog, the image field there,
@@ -83,11 +84,13 @@ export const SELECTORS = Object.freeze({
   datePicker: [{ xpath: "//div[contains(@class,'date-picker-input')]" }, { xpath: "//input[contains(@class,'date-picker')]" }, { css: '[data-e2e="schedule_date_picker"]' },
     { xpath: "//*[contains(@data-e2e,'schedule') and contains(@data-e2e,'date')]" },
     { xpath: "//*[contains(@class,'DatePicker') or contains(@class,'datePicker')]//input" },
-    { xpath: "//input[contains(@placeholder,'date') or contains(@placeholder,'Date') or contains(@placeholder,'tanggal') or contains(@placeholder,'Tanggal') or contains(@aria-label,'date') or contains(@aria-label,'tanggal')]" }],
+    { xpath: "//input[contains(@placeholder,'date') or contains(@placeholder,'Date') or contains(@placeholder,'tanggal') or contains(@placeholder,'Tanggal') or contains(@aria-label,'date') or contains(@aria-label,'tanggal')]" },
+    { xpath: "//input[contains(@placeholder,'YYYY') or contains(@placeholder,'yyyy') or contains(@placeholder,'MM/DD') or contains(@placeholder,'DD/MM')]" }],
   timePicker: [{ xpath: "//div[contains(@class,'time-picker-input')]" }, { xpath: "//input[contains(@class,'time-picker')]" }, { css: '[data-e2e="schedule_time_picker"]' },
     { xpath: "//*[contains(@data-e2e,'schedule') and contains(@data-e2e,'time')]" },
     { xpath: "//*[contains(@class,'TimePicker') or contains(@class,'timePicker')]//input" },
-    { xpath: "//input[contains(@placeholder,'time') or contains(@placeholder,'Time') or contains(@placeholder,'waktu') or contains(@placeholder,'Waktu') or contains(@aria-label,'time') or contains(@aria-label,'waktu')]" }],
+    { xpath: "//input[contains(@placeholder,'time') or contains(@placeholder,'Time') or contains(@placeholder,'waktu') or contains(@placeholder,'Waktu') or contains(@aria-label,'time') or contains(@aria-label,'waktu')]" },
+    { xpath: "//input[contains(@placeholder,'HH:MM') or contains(@placeholder,'hh:mm')]" }],
   scheduled: [{ text: "Your video has been scheduled", exact: false }, { text: "Video scheduled", exact: false }, { text: "Video dijadwalkan", exact: false },
     { text: "telah dijadwalkan", exact: false }, { text: "will be scheduled", exact: false }, { text: "scheduled for", exact: false },
     { text: "akan dijadwalkan", exact: false }, { text: "berhasil dijadwalkan", exact: false }],
@@ -133,7 +136,9 @@ export const FINDER = `((specs, token) => {
     if (!spec.hidden) target.scrollIntoView({ block: 'center', inline: 'center' });
     if (token) target.setAttribute('data-asiko-pick', token);
     const r = target.getBoundingClientRect();
+    const input = target.matches('input') ? target : target.querySelector('input[type=radio],input[type=checkbox]');
     return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height, text: norm(target.innerText).slice(0, 120),
+      checked: target.getAttribute('aria-checked') === 'true' || target.getAttribute('data-state') === 'checked' || !!(input && input.checked),
       disabled: target.disabled === true || target.getAttribute('aria-disabled') === 'true' || target.getAttribute('data-disabled') === 'true' };
   }
   return null;
@@ -508,10 +513,23 @@ export const PICK_PRODUCT = `((id, name, byId) => {
   const norm = t => String(t || '').replace(/\\s+/g, ' ').trim().toLowerCase();
   const words = norm(name).split(/[^\\p{L}\\p{N}]+/u).filter(w => w.length >= 3);
   const named = text => !!name && (text.includes(norm(name)) || (words.length >= 2 && words.every(w => text.includes(w))));
-  const rows = [...document.querySelectorAll('tr, [role=row]')].filter(r => r.querySelector('input[type=radio]'));
+  const radioOf = r => r.querySelector('input[type=radio],[role=radio]');
+  let rows = [...document.querySelectorAll('tr, [role=row]')].filter(r => radioOf(r));
+  if (!rows.length) {
+    // Card list instead of a table: each card carries its own radio; the card is the smallest ancestor
+    // that also carries a picture or a price, so the name read is the product's, not the whole dialog's.
+    const cards = new Set();
+    for (const radio of document.querySelectorAll('[role=dialog] input[type=radio], [role=dialog] [role=radio], [aria-modal=true] input[type=radio], [aria-modal=true] [role=radio]')) {
+      let box = radio.parentElement;
+      for (let i = 0; i < 6 && box; i++, box = box.parentElement)
+        if (box.querySelector('img') || /rp|\$/i.test(box.innerText || '')) break;
+      if (box) cards.add(box);
+    }
+    rows = [...cards];
+  }
   const row = (id && rows.find(r => norm(r.innerText).includes(norm(id)))) || rows.find(r => named(norm(r.innerText))) || (byId && rows.length === 1 ? rows[0] : null);
   if (!row) return { rows: rows.length };
-  const radio = row.querySelector('input[type=radio]');
+  const radio = radioOf(row);
   const shown = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
   let target = radio; while (target && !shown(target)) target = target.parentElement;
   target = target || row;
@@ -668,9 +686,11 @@ export const READ_SCHEDULE = `(() => {
   const text = e => e ? String(e.value || e.innerText || e.textContent || '').trim() : '';
   const pick = list => { for (const x of list) { const r = document.evaluate(x, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue; if (r) return r; } return null; };
   const date = pick(["//div[contains(@class,'date-picker-input')]", "//input[contains(@class,'date-picker')]", "//*[@data-e2e='schedule_date_picker']",
-    "//*[contains(@data-e2e,'schedule') and contains(@data-e2e,'date')]", "//*[contains(@class,'DatePicker')]//input"]);
+    "//*[contains(@data-e2e,'schedule') and contains(@data-e2e,'date')]", "//*[contains(@class,'DatePicker')]//input",
+    "//input[contains(@placeholder,'YYYY') or contains(@placeholder,'MM/DD') or contains(@placeholder,'DD/MM') or contains(@placeholder,'date') or contains(@placeholder,'tanggal')]"]);
   const time = pick(["//div[contains(@class,'time-picker-input')]", "//input[contains(@class,'time-picker')]", "//*[@data-e2e='schedule_time_picker']",
-    "//*[contains(@data-e2e,'schedule') and contains(@data-e2e,'time')]", "//*[contains(@class,'TimePicker')]//input"]);
+    "//*[contains(@data-e2e,'schedule') and contains(@data-e2e,'time')]", "//*[contains(@class,'TimePicker')]//input",
+    "//input[contains(@placeholder,'HH:MM') or contains(@placeholder,'hh:mm') or contains(@placeholder,'time') or contains(@placeholder,'waktu')]"]);
   const inner = e => e && e.querySelector ? (e.querySelector('input') ? e.querySelector('input').value : '') : '';
   return { date: text(date) || inner(date), time: text(time) || inner(time) };
 })()`;
@@ -707,7 +727,9 @@ export async function setSchedule(page, at) {
     const chosen = option ?? (page.learned?.schedule_option ? await page.find(page.learned.schedule_option, true).catch(() => null) : null)
       ?? (page.adapt ? await page.adapt("schedule_option").catch(() => null) : null);
     if (!chosen || chosen.disabled) throw unavailable("schedule_option");
-    await clickFound(page, chosen);
+    // Already chosen (a retry, or TikTok remembered it): clicking again would switch Schedule OFF and the
+    // date/time fields would vanish, which is how a hand-over used to fail schedule_date.
+    if (!chosen.checked) await clickFound(page, chosen);
     await pause(page, 900, 1600);
     // "Allow your video to be saved for scheduled posting?": Allow (TikTok keeps the video until its time).
     if (await clickIfVisible(page, SELECTORS.scheduleAllow, 4000)) await pause(page, 900, 1600);
@@ -722,7 +744,7 @@ export async function setSchedule(page, at) {
       date = await page.find(SELECTORS.datePicker, true).catch(() => null);
       if (!date && i === 7) {
         const again = await page.find(SELECTORS.scheduleOption, true).catch(() => null);
-        if (again && !again.disabled) { await clickFound(page, again); await pause(page, 900, 1600);
+        if (again && !again.disabled && !again.checked) { await clickFound(page, again); await pause(page, 900, 1600);
           if (await clickIfVisible(page, SELECTORS.scheduleAllow, 3000)) await pause(page, 900, 1600); }
       }
     }
@@ -747,14 +769,16 @@ export async function setSchedule(page, at) {
     const hour = await page.find([{ xpath: `//span[contains(@class,'timepicker-left') and number(normalize-space(.))=${want.h}]` },
       { xpath: `//*[contains(@class,'hour')]//*[not(*) and number(normalize-space(.))=${want.h}]` },
       { xpath: `//*[@role='option' or @role='listbox']//*[not(*) and (normalize-space(.)='${want.h}' or normalize-space(.)='${String(want.h).padStart(2, '0')}')]` },
-      { xpath: `//li[not(*) and (normalize-space(.)='${want.h}' or normalize-space(.)='${String(want.h).padStart(2, '0')}')]` }], true).catch(() => null);
+      { xpath: `//li[not(*) and (normalize-space(.)='${want.h}' or normalize-space(.)='${String(want.h).padStart(2, '0')}')]` },
+      { xpath: `//*[contains(@class,'time-picker') or contains(@class,'timepicker') or contains(@class,'TimePicker')]//*[not(*) and (normalize-space(.)='${want.h}' or normalize-space(.)='${String(want.h).padStart(2, '0')}')]` }], true).catch(() => null);
     if (!hour) throw unavailable("schedule_hour");
     await clickFound(page, hour);
     await pause(page, 500, 900);
     const minute = await page.find([{ xpath: `//span[contains(@class,'timepicker-right') and number(normalize-space(.))=${want.min}]` },
       { xpath: `//*[contains(@class,'minute')]//*[not(*) and number(normalize-space(.))=${want.min}]` },
       { xpath: `//*[@role='option' or @role='listbox']//*[not(*) and (normalize-space(.)='${want.min}' or normalize-space(.)='${String(want.min).padStart(2, '0')}')]` },
-      { xpath: `//li[not(*) and (normalize-space(.)='${want.min}' or normalize-space(.)='${String(want.min).padStart(2, '0')}')]` }], true).catch(() => null);
+      { xpath: `//li[not(*) and (normalize-space(.)='${want.min}' or normalize-space(.)='${String(want.min).padStart(2, '0')}')]` },
+      { xpath: `//*[contains(@class,'time-picker') or contains(@class,'timepicker') or contains(@class,'TimePicker')]//*[not(*) and (normalize-space(.)='${want.min}' or normalize-space(.)='${String(want.min).padStart(2, '0')}')]` }], true).catch(() => null);
     if (!minute) throw unavailable("schedule_minute");
     await clickFound(page, minute);
     await pause(page, 500, 900);
@@ -774,62 +798,64 @@ export async function setSchedule(page, at) {
 // With `scheduleAt` (ms) it is scheduled in TikTok Studio for that time instead, and returns { scheduled: true }.
 // "AI-generated content" (Settings → Show more) is ALWAYS turned on: every Asiko video is made with AI, and TikTok
 // may take down realistic AI videos without the label. Without the label a video is never posted.
-export const AI_LABEL = `(() => {
+// Finds the switch that belongs to a Settings label ("AI-generated content", "Automatic content checks").
+// The old reader took the FIRST switch inside an ancestor of the label: once the ancestor was the whole
+// Settings section, that was a neighbour's switch (Allow comments/duet/stitch), so clicking it never turned
+// the wanted check on and every hand-over failed content_check_not_set (2026-12-18, Tas/Mukena/Jas Hujan).
+// Now the switch is the one on the label's own row: vertically closest to the label, to its right when the
+// row offers one. Label wording variants TikTok uses are all accepted, descriptions next to the label too.
+export const SWITCH_STATE = pattern => `(() => {
   const norm = t => String(t || '').replace(/\\s+/g, ' ').trim().toLowerCase();
-  const shown = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-  const label = [...document.querySelectorAll('div,span,label,p')].find(e => shown(e) && !e.closest('[role=dialog],[aria-modal=true]')
-    && /^(ai-generated content|konten (buatan|yang dibuat( oleh)?) ai|konten ai)$/.test(norm(e.innerText)));
+  const shown = e => { if (!e || !e.isConnected) return false; const r = e.getBoundingClientRect(); const st = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity) !== 0; };
+  const label = [...document.querySelectorAll('div,span,label,p')]
+    .filter(e => shown(e) && !e.closest('[role=dialog],[aria-modal=true]') && ${pattern}.test(norm(e.innerText)))
+    .sort((a, b) => norm(a.innerText).length - norm(b.innerText).length)[0];
   if (!label) return null;
-  let box = label, sw = null;
-  for (let i = 0; i < 5 && box && !sw; i++, box = box.parentElement) sw = box.querySelector('[role=switch],input[type=checkbox],[class*=switch],[class*=Switch]');
-  if (!sw || !shown(sw)) return null;
+  const lr = label.getBoundingClientRect();
+  const switches = [...document.querySelectorAll('[role=switch],input[type=checkbox],[class*=switch],[class*=Switch]')]
+    .filter(e => shown(e) && !e.closest('[role=dialog],[aria-modal=true]'))
+    // A wrapper and its inner knob both match: keep the outermost of each nest.
+    .filter(e => ![...document.querySelectorAll('[role=switch],[class*=switch],[class*=Switch]')].some(o => o !== e && o.contains(e) && shown(o)));
+  if (!switches.length) return null;
+  const scored = switches.map(sw => { const r = sw.getBoundingClientRect();
+    return { sw, r, dy: Math.abs((r.top + r.height / 2) - (lr.top + lr.height / 2)), right: r.left >= lr.left ? 0 : 1 }; })
+    .sort((a, b) => a.dy - b.dy || a.right - b.right);
+  const { sw, r } = scored[0];
+  if (scored[0].dy > 120) return null; // no switch on this label's row: not verified, never a neighbour's
   const input = sw.matches('input') ? sw : sw.querySelector('input[type=checkbox]');
-  const on = sw.getAttribute('aria-checked') === 'true' || (input && input.checked) || /(^|[-_ ])(checked|on|active)([-_ ]|$)/i.test(String(sw.className));
+  const on = sw.getAttribute('aria-checked') === 'true' || sw.getAttribute('aria-pressed') === 'true'
+    || sw.getAttribute('data-state') === 'checked' || sw.getAttribute('data-checked') === 'true'
+    || (input && input.checked) || /(^|[-_ ])(checked|on|active)([-_ ]|$)/i.test(String(sw.className));
   sw.scrollIntoView({ block: 'center' });
-  const r = sw.getBoundingClientRect();
-  return { on: !!on, x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height };
+  const c = sw.getBoundingClientRect();
+  return { on: !!on, x: c.left + c.width / 2, y: c.top + c.height / 2, w: c.width, h: c.height,
+    labelX: lr.left + lr.width / 2, labelY: lr.top + lr.height / 2 };
 })()`;
-export async function setAiLabel(page) {
-  let state = await page.evaluate(AI_LABEL).catch(() => null);
-  if (!state) { await clickIfVisible(page, SELECTORS.showMore, 5000); await pause(page, 800, 1500); state = await page.evaluate(AI_LABEL).catch(() => null); }
-  for (let i = 0; i < 3 && state && !state.on; i++) {
-    await clickFound(page, state);
+export const AI_LABEL = SWITCH_STATE(String.raw`/^(ai-generated content|ai generated content|konten (buatan|yang dibuat( oleh)?) ai|konten ai|label (konten )?ai)(\b.*)?$/`);
+export const CONTENT_CHECK = SWITCH_STATE(String.raw`/^(automatic content checks?|content checks?|copyright checks?|run a copyright check|pemeriksaan konten( otomatis)?|cek konten( otomatis)?|pemeriksaan hak cipta|cek hak cipta)(\b.*)?$/`);
+
+// Turns one Settings switch on and reads it back: click the switch, accept its "Turn on" dialog, re-read.
+// A click that changed nothing is retried on the label row itself (some TikTok switches only answer there).
+async function turnSwitchOn(page, read, turnOnSelectors) {
+  let state = await page.evaluate(read).catch(() => null);
+  if (!state) { await clickIfVisible(page, SELECTORS.showMore, 5000); await pause(page, 800, 1500); state = await page.evaluate(read).catch(() => null); }
+  for (let i = 0; i < 4 && state && !state.on; i++) {
+    if (i === 2 && Number.isFinite(state.labelX)) await page.clickAt(state.labelX, state.labelY);
+    else await clickFound(page, state);
     await pause(page, 900, 1600);
-    // "Labeling AI-generated content": Turn on.
-    if (await clickIfVisible(page, SELECTORS.aiLabelTurnOn, 4000)) await pause(page, 900, 1600);
-    state = await page.evaluate(AI_LABEL).catch(() => null);
+    if (await clickIfVisible(page, turnOnSelectors, 4000)) await pause(page, 900, 1600);
+    state = await page.evaluate(read).catch(() => null);
   }
+  return state;
+}
+export async function setAiLabel(page) {
+  const state = await turnSwitchOn(page, AI_LABEL, SELECTORS.aiLabelTurnOn);
   if (!state?.on) throw new PostError("ai_label_not_set", { retry: true, step: "ai_label" });
 }
-
-// Automatic content checks are mandatory too: the "Turn on automatic content checks?" dialog is accepted, the
-// switch in Settings is turned on, and the active state is read back before Post/Schedule. If it cannot be
-// verified, nothing is posted — the job retries safely with a human reason instead of posting unchecked.
-export const CONTENT_CHECK = `(() => {
-  const norm = t => String(t || '').replace(/\\s+/g, ' ').trim().toLowerCase();
-  const shown = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-  const label = [...document.querySelectorAll('div,span,label,p')].find(e => shown(e) && !e.closest('[role=dialog],[aria-modal=true]')
-    && /^(automatic content checks?|content checks?|copyright check|pemeriksaan konten( otomatis)?|cek konten( otomatis)?|pemeriksaan hak cipta)$/.test(norm(e.innerText)));
-  if (!label) return null;
-  let box = label, sw = null;
-  for (let i = 0; i < 5 && box && !sw; i++, box = box.parentElement) sw = box.querySelector('[role=switch],input[type=checkbox],[class*=switch],[class*=Switch]');
-  if (!sw || !shown(sw)) return null;
-  const input = sw.matches('input') ? sw : sw.querySelector('input[type=checkbox]');
-  const on = sw.getAttribute('aria-checked') === 'true' || (input && input.checked) || /(^|[-_ ])(checked|on|active)([-_ ]|$)/i.test(String(sw.className));
-  sw.scrollIntoView({ block: 'center' });
-  const r = sw.getBoundingClientRect();
-  return { on: !!on, x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height };
-})()`;
 export async function setContentChecks(page, dialogTurnedOn = false) {
   if (await clickIfVisible(page, SELECTORS.contentChecksTurnOn, 3000)) { dialogTurnedOn = true; await pause(page, 900, 1600); }
-  let state = await page.evaluate(CONTENT_CHECK).catch(() => null);
-  if (!state) { await clickIfVisible(page, SELECTORS.showMore, 5000); await pause(page, 800, 1500); state = await page.evaluate(CONTENT_CHECK).catch(() => null); }
-  for (let i = 0; i < 3 && state && !state.on; i++) {
-    await clickFound(page, state);
-    await pause(page, 900, 1600);
-    if (await clickIfVisible(page, SELECTORS.contentChecksTurnOn, 4000)) await pause(page, 900, 1600);
-    state = await page.evaluate(CONTENT_CHECK).catch(() => null);
-  }
+  const state = await turnSwitchOn(page, CONTENT_CHECK, SELECTORS.contentChecksTurnOn);
   // Verified: switch read back ON, or TikTok's own dialog was accepted this run and no OFF switch is visible.
   if (state?.on || (dialogTurnedOn && !state)) return true;
   throw new PostError("content_check_not_set", { retry: true, step: "content_check" });
@@ -910,9 +936,11 @@ export async function runPost(page, { videoPath, caption, coverPath, onCover = (
     await setContentChecks(page, contentDialogOn);
     if (scheduleAt) { await mark("schedule"); await setSchedule(page, scheduleAt); await pause(page, 800, 1600); }
     // Final read-back right before Post/Schedule: both must still be active.
-    const aiFinal = await page.evaluate(AI_LABEL).catch(() => null);
+    let aiFinal = await page.evaluate(AI_LABEL).catch(() => null);
+    if (!aiFinal?.on) { await setAiLabel(page); aiFinal = await page.evaluate(AI_LABEL).catch(() => null); }
     if (!aiFinal?.on) throw new PostError("ai_label_not_set", { retry: true, step: "ai_label" });
-    const checkFinal = await page.evaluate(CONTENT_CHECK).catch(() => null);
+    let checkFinal = await page.evaluate(CONTENT_CHECK).catch(() => null);
+    if (checkFinal && !checkFinal.on) { await setContentChecks(page, contentDialogOn); checkFinal = await page.evaluate(CONTENT_CHECK).catch(() => null); }
     if (checkFinal && !checkFinal.on) throw new PostError("content_check_not_set", { retry: true, step: "content_check" });
     await pause(page, 600, 1200);
     await guard(page, "before_post");
