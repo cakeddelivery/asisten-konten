@@ -25,6 +25,7 @@ import { clearStaleSingletonLocks, connectorHome, chromePath, stopChrome } from 
 import { createResourceGuard, readResources, resourceGuardConfig } from "./resource-guard.mjs";
 import { maintenanceOnlyWhileHeld, nextGuardReopen, planIdleWindowClose } from "./guard-recovery.mjs";
 import { chromeDeathNote, classifyChromeDeath, nextWatchdogReopen, profileWasUsed, watchdogBackoffMs } from "./chrome-watchdog.mjs";
+import { UPDATE_BUSY_RETRY_MS, UPDATE_CHECK_EVERY_MS, UPDATE_RETRY_MS, updateLaneDecision } from "./update-lane.mjs";
 
 const port = Number(process.env.ASKO_CONNECTOR_PORT || 8787);
 // How many Google account slots one Flow window is scanned for. Google numbers the accounts of a window /u/0/, /u/1/,
@@ -760,6 +761,9 @@ function statusPayload() {
     screen: true,
     // The maintenance agent's last run and its recent repairs and failures (maintenance.mjs), shown on the Beranda.
     maintenance: maintenance.report(),
+    // Self-update lane state (update-lane.mjs): checking/downloading/
+    // restarting/waiting_idle/failed/current, so a stuck update is visible.
+    update: updateStatus,
     worker: { running: worker.state.running, configured: !!startupWorkerSettings.server, renderer: !!renderer.settings.pilot,
       busy: isRendering() || isPosting(), posting: isPosting(), controlling: isControlling(), maintenance: maintenanceBusy, lastError: worker.state.lastError, handled: worker.state.handled, failed: worker.state.failed, posted: worker.state.posted } };
 }
@@ -917,6 +921,14 @@ const connectorVersionInfo = () => {
 };
 let maintenanceBusy = false;
 let restartAfterUpdate = false;
+// Self-update lane state, reported to the dashboard (statusPayload.update).
+let updateStatus = { state: "waiting", at: new Date().toISOString() };
+let updateInFlight = null;
+let nextUpdateAt = Date.now() + 20_000;
+const setUpdateStatus = (state, extra = {}) => {
+  updateStatus = { state, at: new Date().toISOString(), ...extra };
+  console.log(`Pembaruan connector: ${state}${extra.toRelease ? " ke rilis " + extra.toRelease : ""}${extra.note ? " — " + extra.note : ""}`);
+};
 const settle = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function waitAnswer(port, ms = 45_000) { for (const until = Date.now() + ms; Date.now() < until; await settle(3000)) if (await answers(port)) return true; return false; }
 const serverAuth = () => String(screenSettings.password ?? "").startsWith("asikoc_") ? "Bearer " + screenSettings.password : "Basic " + Buffer.from("owner:" + (screenSettings.password ?? "")).toString("base64");
@@ -950,6 +962,77 @@ async function adaptNote(result) {
   } else maintenance.note({ id: "tiktok:" + result.step, label: "Tampilan TikTok Studio", state: "failed",
     note: `TikTok mengubah tampilan ${stepName(result.step)} dan Asiko belum bisa menemukannya, jadi posting berhenti di langkah ini. Video dicoba lagi otomatis; bila tetap gagal, connector perlu diperbarui (laporkan ke pengembang Asiko).` +
       (/gemini/.test(String(result.reason)) ? " Gemini belum tersambung di Asiko, jadi pencarian otomatis tidak bisa dipakai." : "") });
+}
+// THE SELF-UPDATE LANE (update-lane.mjs): runs on its own timer, never
+// behind maintenance, the account scan, or the resource guard. A held VPS
+// must still receive the fix for the hold. Only a render/post in flight or
+// the owner in the window makes it wait (restart would kill real work).
+async function runUpdateCheck() {
+  if (updateInFlight) return updateInFlight;
+  updateInFlight = (async () => {
+    if (!autoUpdate || !screenSettings.server) { setUpdateStatus("off"); return null; }
+    if (isRendering() || isPosting() || isControlling()) {
+      setUpdateStatus("waiting_idle", { fromRelease: bundleRelease(appDir) });
+      nextUpdateAt = Date.now() + UPDATE_BUSY_RETRY_MS;
+      return null;
+    }
+    setUpdateStatus("checking", { fromRelease: bundleRelease(appDir) });
+    const server = screenSettings.server.replace(/\/$/, "");
+    const answer = await fetch(server + "/api/connector/bundle?version=1", { headers: { authorization: serverAuth() }, redirect: "error", signal: AbortSignal.timeout(20_000) })
+      .then(response => response.ok ? response.json() : null).catch(() => null);
+    if (!answer?.version) {
+      setUpdateStatus("failed", { fromRelease: bundleRelease(appDir), note: "server tidak menjawab cek versi" });
+      nextUpdateAt = Date.now() + UPDATE_RETRY_MS;
+      return { state: "failed", note: "Cek pembaruan connector gagal: server tidak menjawab. Dicoba lagi otomatis." };
+    }
+    const mine = bundleVersion(appDir);
+    const decision = bundleUpdateDecision({ mineVersion: mine,
+      mineRelease: bundleRelease(appDir), serverVersion: answer.version,
+      serverRelease: answer.release });
+    if (decision === "same") { setUpdateStatus("current", { fromRelease: bundleRelease(appDir), toRelease: answer.release }); nextUpdateAt = Date.now() + UPDATE_CHECK_EVERY_MS; return { state: "ok", note: `Versi ${mine} (rilis ${bundleRelease(appDir)}), sama dengan server.` }; }
+    // Never downgrade: a connector installed manually ahead of the web
+    // deploy keeps its newer release; the old server's bundle is refused
+    // here and again inside selfUpdate. ASKO_AUTO_UPDATE=0 during the
+    // connector-first gap remains the runbook instruction.
+    if (decision === "downgrade_refused") {
+      setUpdateStatus("current", { fromRelease: bundleRelease(appDir), toRelease: answer.release, note: "connector lebih baru dari server; downgrade ditolak" });
+      nextUpdateAt = Date.now() + UPDATE_CHECK_EVERY_MS;
+      return { state: "ok", note: `Connector terpasang rilis ${bundleRelease(appDir)} lebih baru dari bundle server rilis ${answer.release}; tidak diturunkan (downgrade ditolak).` };
+    }
+    // Same release, different hash: report the divergence as a failure,
+    // never "ok" — the fleet must not silently split. Bumping VERSION on
+    // the changed bundle (or reinstalling the server archive) converges it.
+    if (decision === "same_release_diverged") {
+      setUpdateStatus("diverged", { fromRelease: bundleRelease(appDir), toRelease: answer.release });
+      nextUpdateAt = Date.now() + UPDATE_CHECK_EVERY_MS;
+      return { state: "failed", note: `Bundle server rilis ${answer.release} sama dengan connector terpasang tetapi isinya berbeda (hash server ${answer.version}, terpasang ${mine}). Naikkan VERSION pada perubahan connector atau pasang ulang arsip dari server; connector tidak diperbarui otomatis agar tidak menimpa perubahan manual.` };
+    }
+    try {
+      if (await freeBytes(root).catch(() => Infinity) < 100_000_000) throw new Error("ruang disk hampir habis");
+      setUpdateStatus("downloading", { fromRelease: bundleRelease(appDir), toRelease: answer.release });
+      const version = await selfUpdate({ appDir, server, auth: serverAuth(), log: line => console.log(line) });
+      await writeFile(join(root, "update.json"), JSON.stringify({ from: mine, to: version, at: new Date().toISOString() }));
+      restartAfterUpdate = true;
+      setUpdateStatus("restarting", { fromRelease: bundleRelease(appDir), toRelease: answer.release });
+      return { state: "repaired", note: `Connector diperbarui otomatis (versi ${mine} → ${version}) dengan perbaikan terbaru dari server, lalu dimulai ulang.` };
+    } catch (error) {
+      if (error?.code === "bundle_not_newer") {
+        setUpdateStatus("current", { fromRelease: bundleRelease(appDir), note: "downgrade ditolak" });
+        nextUpdateAt = Date.now() + UPDATE_CHECK_EVERY_MS;
+        return { state: "ok", note: `Bundle server tidak lebih baru dari connector terpasang (rilis ${bundleRelease(appDir)}); downgrade ditolak, connector baru tetap berjalan.` };
+      }
+      if (error?.code === "bundle_same_release_diverged") {
+        setUpdateStatus("diverged", { fromRelease: bundleRelease(appDir) });
+        nextUpdateAt = Date.now() + UPDATE_CHECK_EVERY_MS;
+        return { state: "failed", note: `Bundle server rilis sama dengan connector terpasang (rilis ${bundleRelease(appDir)}) tetapi isinya berbeda. Naikkan VERSION pada perubahan connector atau pasang ulang arsip dari server.` };
+      }
+      setUpdateStatus("failed", { fromRelease: bundleRelease(appDir), toRelease: answer.release, note: String(error?.message ?? error).slice(0, 120) });
+      nextUpdateAt = Date.now() + UPDATE_RETRY_MS;
+      return { state: "failed", note: `Pembaruan otomatis connector gagal (${String(error?.message ?? error).slice(0, 120)}). Connector lama tetap berjalan; jalankan perintah update connector di VPS.` };
+    }
+
+  })().finally(() => { updateInFlight = null; });
+  return updateInFlight;
 }
 const maintenanceChecks = [
   { id: "chrome", label: "Jendela Chrome connector", run: async () => {
@@ -1036,45 +1119,7 @@ const maintenanceChecks = [
     if (after >= 1e9) return { state: "repaired", note: `Ruang disk tinggal ${gb(free)}; file sementara lama dihapus, sekarang ${gb(after)} kosong.` };
     return { state: "failed", note: `Ruang disk tinggal ${gb(after)}, jadi video baru bisa gagal disimpan. Hapus file besar di ${process.platform === "win32" ? "PC" : "VPS"}.` };
   } },
-  { id: "update", label: "Versi connector", run: async () => {
-    if (!autoUpdate || !screenSettings.server) return null;
-    const server = screenSettings.server.replace(/\/$/, "");
-    const answer = await fetch(server + "/api/connector/bundle?version=1", { headers: { authorization: serverAuth() }, redirect: "error", signal: AbortSignal.timeout(20_000) })
-      .then(response => response.ok ? response.json() : null).catch(() => null);
-    if (!answer?.version) return null;
-    const mine = bundleVersion(appDir);
-    const decision = bundleUpdateDecision({ mineVersion: mine,
-      mineRelease: bundleRelease(appDir), serverVersion: answer.version,
-      serverRelease: answer.release });
-    if (decision === "same") return { state: "ok", note: `Versi ${mine} (rilis ${bundleRelease(appDir)}), sama dengan server.` };
-    // Never downgrade: a connector installed manually ahead of the web
-    // deploy keeps its newer release; the old server's bundle is refused
-    // here and again inside selfUpdate. ASKO_AUTO_UPDATE=0 during the
-    // connector-first gap remains the runbook instruction.
-    if (decision === "downgrade_refused") {
-      return { state: "ok", note: `Connector terpasang rilis ${bundleRelease(appDir)} lebih baru dari bundle server rilis ${answer.release}; tidak diturunkan (downgrade ditolak).` };
-    }
-    // Same release, different hash: report the divergence as a failure,
-    // never "ok" — the fleet must not silently split. Bumping VERSION on
-    // the changed bundle (or reinstalling the server archive) converges it.
-    if (decision === "same_release_diverged") {
-      return { state: "failed", note: `Bundle server rilis ${answer.release} sama dengan connector terpasang tetapi isinya berbeda (hash server ${answer.version}, terpasang ${mine}). Naikkan VERSION pada perubahan connector atau pasang ulang arsip dari server; connector tidak diperbarui otomatis agar tidak menimpa perubahan manual.` };
-    }
-    try {
-      const version = await selfUpdate({ appDir, server, auth: serverAuth(), log: line => console.log(line) });
-      await writeFile(join(root, "update.json"), JSON.stringify({ from: mine, to: version, at: new Date().toISOString() }));
-      restartAfterUpdate = true;
-      return { state: "repaired", note: `Connector diperbarui otomatis (versi ${mine} → ${version}) dengan perbaikan terbaru dari server, lalu dimulai ulang.` };
-    } catch (error) {
-      if (error?.code === "bundle_not_newer") {
-        return { state: "ok", note: `Bundle server tidak lebih baru dari connector terpasang (rilis ${bundleRelease(appDir)}); downgrade ditolak, connector baru tetap berjalan.` };
-      }
-      if (error?.code === "bundle_same_release_diverged") {
-        return { state: "failed", note: `Bundle server rilis sama dengan connector terpasang (rilis ${bundleRelease(appDir)}) tetapi isinya berbeda. Naikkan VERSION pada perubahan connector atau pasang ulang arsip dari server.` };
-      }
-      return { state: "failed", note: `Pembaruan otomatis connector gagal (${String(error?.message ?? error).slice(0, 120)}). Connector lama tetap berjalan; jalankan perintah update connector di VPS.` };
-    }
-  } },
+  { id: "update", label: "Versi connector", run: () => runUpdateCheck() },
 ];
 const maintenance = createMaintenance({ checks: maintenanceChecks, file: join(root, "maintenance.json"), log: line => console.log(line) });
 // After a self-update: was the new version really started?
@@ -1113,7 +1158,7 @@ async function runMaintenance() {
   catch (error) { console.error("Perawatan berhenti: " + error?.message); }
   finally { maintenanceBusy = false; }
   // The new version starts as soon as this one exits (systemd: Restart=always).
-  if (restartAfterUpdate) setTimeout(() => process.exit(0), 3000);
+  if (restartAfterUpdate && !isRendering() && !isPosting() && !isControlling()) setTimeout(() => process.exit(0), 3000);
 }
 if (process.env.ASKO_MAINTENANCE !== "0") setInterval(() => {
   // A step that failed because a page changed or a window stopped answering: checked soon, not in 30 minutes.
@@ -1198,7 +1243,7 @@ async function chromeWatchdog() {
 setTimeout(() => { void chromeWatchdog(); }, 20_000).unref();
 setInterval(() => { void chromeWatchdog(); },
   Number(process.env.ASKO_CHROME_WATCHDOG_MS || 60_000)).unref();
-const canClaim = () => !!renderer.settings.pilot && profiles.length > 0 && !isPosting() && !isControlling() && !maintenanceBusy && !resourceHeld();
+const canClaim = () => !!renderer.settings.pilot && profiles.length > 0 && !isPosting() && !isControlling() && !maintenanceBusy && !restartAfterUpdate && !resourceHeld();
 const worker = createWorker({ machine: machineName,
   connectorInfo: () => ({ release: connectorVersionInfo().release, hash: connectorVersionInfo().version, briefVersion: CONNECTOR_BRIEF_VERSION }),
   // Only accounts that could actually render right now are claimed for: a
@@ -1224,7 +1269,7 @@ const worker = createWorker({ machine: machineName,
       status: a.profile.status };
   }); },
   pendingDir: join(root, "pending-deliveries"), drawCharacter, drawStoryboard, canClaim, pickProfile: (credits, job) => takeAccount(credits, job), retake: (job, profile, shots) => renderer.retake(job, profile, shots), limit: Number(process.env.ASKO_WORKER_LIMIT || 0), report: () => statusPayload(),
-  postAccounts: () => isControlling() || maintenanceBusy || resourceHeld() ? [] : tiktokWindows().map(p => p.tiktok.username), postVideo,
+  postAccounts: () => isControlling() || maintenanceBusy || restartAfterUpdate || resourceHeld() ? [] : tiktokWindows().map(p => p.tiktok.username), postVideo,
   // The server's authoritative revoked-account list may ride on any claim or
   // report answer, not only on a job: the worker forwards those payloads here.
   onServerPayload: payload => updateExcludedAccounts(payload),
@@ -1246,6 +1291,28 @@ if (startupWorkerSettings.server && startupWorkerSettings.password) {
 // "Layar connector": the dashboard can watch this machine's Chrome window (a render's progress) and, when nothing
 // renders, use it (sign in to another Flow account). Uses the same server and key as the worker.
 const screenSettings = { ...startupWorkerSettings };
+// Self-update lane timer: every 30s it asks updateLaneDecision. Held,
+// scanning and maintenance-busy never block it; a render/post in flight
+// only delays the restart, never the check for long.
+setInterval(() => {
+  const decision = updateLaneDecision({
+    autoUpdate, hasServer: !!screenSettings.server,
+    busy: isRendering() || isPosting() || isControlling(),
+    held: loadHeld(), scanning: !!cycle, maintenanceBusy,
+    restartPending: restartAfterUpdate, nextAt: nextUpdateAt,
+  });
+  if (decision.action === "restart") {
+    setUpdateStatus("restarting", { fromRelease: bundleRelease(appDir) });
+    void worker.report().catch(() => {}).finally(() => setTimeout(() => process.exit(0), 1000));
+  } else if (decision.action === "run") {
+    void runUpdateCheck().then(() => worker.report().catch(() => {}));
+  } else if (decision.action === "wait_idle" && updateStatus.state !== "waiting_idle") {
+    setUpdateStatus("waiting_idle", { fromRelease: bundleRelease(appDir), note: decision.note });
+    nextUpdateAt = Date.now() + UPDATE_BUSY_RETRY_MS;
+  } else if (decision.action === "off" && updateStatus.state !== "off") {
+    setUpdateStatus("off", { fromRelease: bundleRelease(appDir) });
+  }
+}, 30_000).unref();
 const screen = createScreen({
   server: () => screenSettings.server,
   auth: () => screenSettings.password.startsWith("asikoc_") ? "Bearer " + screenSettings.password : "Basic " + Buffer.from("owner:" + screenSettings.password).toString("base64"),
@@ -1305,7 +1372,7 @@ const server=http.createServer(async(req,res)=>{const url=new URL(req.url,"http:
         return ok?send(res,202,{running:true,renderer:!!renderer.settings.pilot}):send(res,409,{code:"worker_not_started"});
         }
       return send(res,400,{code:"invalid_action"}); }
-    return send(res,200,{running:worker.state.running,configured:!!settings.server,renderer:!!renderer.settings.pilot,...worker.state,busy:isRendering() || isPosting()}); }
+    return send(res,200,{running:worker.state.running,configured:!!settings.server,renderer:!!renderer.settings.pilot,...worker.state,busy:isRendering() || isPosting(),update:updateStatus}); }
   if(req.method==="GET"&&url.pathname==="/"){ res.writeHead(200,{"content-type":"text/html; charset=utf-8","cache-control":"no-store","content-security-policy":"default-src 'self'; script-src 'unsafe-inline'"}); return res.end(pageHtml()); }
   if(req.method==="POST"&&url.pathname==="/refresh"){ if(loadHeld()) return send(res,409,{code:"resource_held",reason:heldReason()}); lastCycle = 0; const run = refresh(); if (run) await run; return send(res,200,profiles); }
   // Explicitly rescan every running window: useful after the user logs another Google account into it.

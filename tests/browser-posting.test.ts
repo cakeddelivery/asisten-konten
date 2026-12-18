@@ -9,7 +9,7 @@ import { createWorker } from '../connector/connector-worker.mjs';
 import { browserAccountId, listBrowserAccounts, recordBrowserAccounts } from '../src/lib/browser-tiktok';
 import { activeTikTokAccountId, listTikTokAccounts, tiktokAccountId, tiktokAccountIds, tiktokStatus } from '../src/lib/tiktok';
 import {
-  BROWSER_POST_ATTEMPTS, BROWSER_POST_GAP_MS, BROWSER_POST_LEASE_MS, SCHEDULE_MAX_LEAD_MS, SCHEDULE_MIN_LEAD_MS, claimBrowserPost as claimRaw, directDraftVideo, enqueueDirectJob, finishBrowserPost as finishRaw, listDirectJobs, reschedulePost, retryBrowserPost, unpostedDraftIds,
+  BROWSER_POST_ATTEMPTS, BROWSER_POST_GAP_MS, SCHEDULE_HANDOVER_ATTEMPTS, BROWSER_POST_LEASE_MS, SCHEDULE_MAX_LEAD_MS, SCHEDULE_MIN_LEAD_MS, claimBrowserPost as claimRaw, directDraftVideo, enqueueDirectJob, finishBrowserPost as finishRaw, listDirectJobs, reschedulePost, retryBrowserPost, unpostedDraftIds,
 } from '../src/lib/tiktok-direct-queue';
 
 import { seedWorkspaceRow } from './seed-workspace';
@@ -236,12 +236,12 @@ test('only times TikTok can schedule are handed over; when TikTok Studio cannot,
   enqueueDirectJob(again, account, 'd', now + 4 * 86_400_000, 10, VIDEO, undefined, account);
   let at = now + 2 * 86_400_000 + BROWSER_POST_GAP_MS + 60_000;
   finishBrowserPost(later, { ok: true }, at - BROWSER_POST_GAP_MS - 1);
-  for (let attempt = 1; attempt <= BROWSER_POST_ATTEMPTS; attempt++) {
+  for (let attempt = 1; attempt <= SCHEDULE_HANDOVER_ATTEMPTS; attempt++) {
     const next = claimBrowserPost([account], at);
     assert.equal(next?.id, again, 'attempt ' + attempt);
     assert.ok(next?.scheduleAt);
     finishBrowserPost(again, { ok: false, code: 'ui_changed_processing', retry: true }, at);
-    at += 20 * 60_000;
+    at += 61 * 60_000;
   }
   assert.notEqual(claimBrowserPost([account], at)?.id, again, 'no more hand-overs (the far video is now within TikTok\'s 10 days)');
   finishBrowserPost(far, { ok: false, code: 'schedule_unavailable' }, at);

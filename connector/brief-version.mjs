@@ -3,5 +3,5 @@
 // try-on/use, product detail, CTA), product lock and strict QC. Bump this
 // together with VERSION whenever that brief changes, so a render can be
 // attributed to the exact brief that produced it.
-export const CONNECTOR_BRIEF_VERSION = "stuck-recovery-v14";
-export const CONNECTOR_BRIEF_RELEASE = 2026121805;
+export const CONNECTOR_BRIEF_VERSION = "schedule-update-v15";
+export const CONNECTOR_BRIEF_RELEASE = 2026121806;

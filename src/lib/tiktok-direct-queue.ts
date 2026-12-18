@@ -18,11 +18,21 @@ export function ensureDirectJobTables(db:DatabaseSync){
   // no_tiktok_schedule when TikTok Studio could not schedule it (it is then posted at its time, as before).
   // lease_token: the browser-post claim's ownership token (claim answer only).
   for(const column of ['draft_id TEXT','open_id TEXT','posted_at INTEGER','attempts INTEGER DEFAULT 0',
-    'sent_at INTEGER','handed_at INTEGER','no_tiktok_schedule INTEGER DEFAULT 0','lease_token TEXT','business_profile_id TEXT','ai_label_at INTEGER','content_check_at INTEGER']){
+    'sent_at INTEGER','handed_at INTEGER','no_tiktok_schedule INTEGER DEFAULT 0','lease_token TEXT','business_profile_id TEXT','ai_label_at INTEGER','content_check_at INTEGER','schedule_attempts INTEGER DEFAULT 0']){
     if(columns.has(column.split(' ')[0]))continue;
     // Two processes migrating at once: the loser sees "duplicate column".
     try{db.exec('ALTER TABLE direct_job ADD COLUMN '+column);}
     catch(error){if(!/duplicate column/i.test(String((error as Error)?.message??error)))throw error;}
+  }
+  // One-time revive (2026-12-18): videos whose TikTok hand-over gave up
+  // under the old shared 3-attempt budget (schedule_unavailable, posted at
+  // their time instead) get a fresh hand-over budget once this column
+  // lands, while their time is still far enough ahead to schedule.
+  if(!columns.has('schedule_attempts')){
+    try{db.prepare(`UPDATE direct_job SET no_tiktok_schedule=0, schedule_attempts=0, next_check=0
+      WHERE state='scheduled' AND COALESCE(no_tiktok_schedule,0)=1 AND due>?
+      AND id IN (SELECT id FROM direct_job_error WHERE code='schedule_unavailable')`)
+      .run(Date.now()+15*60_000);}catch{/* a fresh DB has no such jobs */}
   }
 }
 function dbWork<T>(work:(db:DatabaseSync)=>T){
@@ -304,6 +314,13 @@ export const BROWSER_POST_GAP_MS = 15 * 60_000;
 export const browserPostDailyMax = () => { const value = Number(process.env.ASIKO_BROWSER_POST_DAILY_MAX); return Number.isInteger(value) && value > 0 ? value : 12; };
 // Failures before "Post" was pressed (page not ready, upload stuck) are tried again this many times, 20 minutes apart.
 export const BROWSER_POST_ATTEMPTS = 3;
+// Hand-overs to TikTok's scheduler have their OWN budget: a failure before
+// the Schedule step (AI label, product, processing) must not burn it, and
+// three selector hiccups on a slow VPS must not permanently disable native
+// scheduling for a video whose time is still days away (2026-12-18).
+export const SCHEDULE_HANDOVER_ATTEMPTS = 8;
+export const scheduleRetryDelayMs = (attempt: number) =>
+  Math.min(60, 5 * 2 ** Math.max(0, attempt - 1)) * 60_000;
 type BrowserJob = { id: string; account: string; due: number; duration: number; draft_id: string | null; media: Uint8Array; attempts: number };
 // TIKTOK SCHEDULES THE POST. A finished video is handed to TikTok Studio's own scheduler as soon as it is ready
 // (from SCHEDULE_MIN_LEAD_MS before its time), so the owner sees it in TikTok Studio
@@ -482,7 +499,7 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
     const job = db.prepare(`UPDATE direct_job SET state='review', lease_token=NULL
       WHERE id=? AND state='posting' AND account LIKE 'browser:%'
         AND lease_token IS NOT NULL AND lease_token=? AND next_check>?
-      RETURNING attempts, due`).get(id, leaseToken, now) as { attempts: number | null; due: number } | undefined;
+      RETURNING attempts, due, schedule_attempts`).get(id, leaseToken, now) as { attempts: number | null; due: number; schedule_attempts: number | null } | undefined;
     if (!job) return false;
     // Scheduled in TikTok Studio: TikTok publishes it at that time. Asiko drops its copy of the video.
     if (result.ok && result.scheduled) {
@@ -500,14 +517,14 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
     // disable TikTok scheduling for this video.
     if (!result.ok && result.code === 'schedule_unavailable') {
       const step = result.step && /^[a-z0-9_]{1,40}$/.test(result.step) ? `tahap ${result.step}` : null;
-      const attempts = job.attempts ?? 1;
-      if (attempts < BROWSER_POST_ATTEMPTS && job.due > now + SCHEDULE_MIN_LEAD_MS) {
-        const retryAt = Math.min(now + attempts * 5 * 60_000, job.due - SCHEDULE_MIN_LEAD_MS);
-        db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=0, next_check=? WHERE id=?`).run(retryAt, id);
+      const attempts = (job.schedule_attempts ?? 0) + 1;
+      if (attempts < SCHEDULE_HANDOVER_ATTEMPTS && job.due > now + SCHEDULE_MIN_LEAD_MS) {
+        const retryAt = Math.min(now + scheduleRetryDelayMs(attempts), job.due - SCHEDULE_MIN_LEAD_MS);
+        db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=0, schedule_attempts=?, attempts=0, next_check=? WHERE id=?`).run(attempts, Math.max(retryAt, now), id);
         db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'schedule_retry', step);
         return true;
       }
-      db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=1, attempts=MAX(COALESCE(attempts,1)-1,0), next_check=0 WHERE id=?`).run(id);
+      db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=1, schedule_attempts=?, attempts=0, next_check=0 WHERE id=?`).run(attempts, id);
       db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'schedule_unavailable', step);
       return true;
     }
@@ -531,7 +548,20 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
       : result.step && /^[a-z0-9_]{1,40}$/.test(result.step) ? `tahap ${result.step}` : null;
     db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)')
       .run(id, safeFailCode(result.code, 'browser_post_failed'), detail);
-    // A hand-over to TikTok's scheduler that keeps failing before anything was sent: posted at its time instead.
+    // A hand-over that fails before the Schedule step (label AI, product,
+    // processing) keeps its native-schedule chance while lead time and
+    // hand-over budget remain; only then is it posted at its time instead.
+    if (result.retry && job.due > now + SCHEDULE_MIN_LEAD_MS) {
+      const attempts = (job.schedule_attempts ?? 0) + 1;
+      if (attempts < SCHEDULE_HANDOVER_ATTEMPTS) {
+        const retryAt = Math.min(now + scheduleRetryDelayMs(attempts), job.due - SCHEDULE_MIN_LEAD_MS);
+        db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=0, schedule_attempts=?, attempts=0, next_check=? WHERE id=?`)
+          .run(attempts, Math.max(retryAt, now), id);
+        return true;
+      }
+      db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=1, schedule_attempts=?, attempts=0, next_check=0 WHERE id=?`).run(attempts, id);
+      return true;
+    }
     if (result.retry && job.due > now && (job.attempts ?? 1) >= BROWSER_POST_ATTEMPTS) {
       db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=1, attempts=0, next_check=0 WHERE id=?`).run(id);
       return true;
