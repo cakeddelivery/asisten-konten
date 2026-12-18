@@ -203,6 +203,17 @@ WantedBy=multi-user.target
 UNIT
 
 step 'Menyalakan otomatis setiap VPS menyala'
+# Chrome needs a display: prefer Xvfb with a free server number (a fixed
+# :99 orphaned by a dead Xvfb/X server made every Chrome start fail with
+# "cannot open display"); fall back to the given DISPLAY (VNC desktop).
+XVFB_RUN="$(command -v xvfb-run || true)"
+if [ -n "$XVFB_RUN" ]; then
+  EXEC_PREFIX="$XVFB_RUN --auto-servernum -s \"-screen 0 1400x1000x24\" "
+  DISPLAY_ENV="# DISPLAY diatur xvfb-run (nomor bebas)"
+else
+  EXEC_PREFIX=""
+  DISPLAY_ENV="$DISPLAY_ENV"
+fi
 sudo tee /etc/systemd/system/asiko-connector.service >/dev/null <<UNIT
 [Unit]
 Description=Asiko Connector (Google Flow + posting)
@@ -217,7 +228,11 @@ Environment=DISPLAY=$DISPLAY_NUM
 Environment=ASKO_CHROME_PATH=$CHROME
 Environment=ASKO_OPEN_PROFILES_ON_START=1
 Environment="ASKO_CHROME_ARGS=$CHROME_ARGS"
-ExecStart=$NODE $APP/connector.mjs
+ExecStart=\${EXEC_PREFIX}$NODE $APP/connector.mjs
+# Chrome is spawned detached by the connector and must survive a
+# connector restart/self-update; the default control-group kill took
+# every Chrome window down with the service ("sering mati").
+KillMode=process
 Restart=always
 RestartSec=15
 

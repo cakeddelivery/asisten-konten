@@ -17,7 +17,7 @@ export type FlowStatus = {
   production?: { requiresPcOn: boolean; message: string };
   sessions?: unknown[];
   worker?: { running: boolean; configured: boolean; renderer: boolean; busy: boolean; posting?: boolean; lastError: string | null; handled?: number; failed?: number; posted?: number };
-  profiles?: { id: string; status: string; credits: number | null; account?: string | null; accounts?: FlowAccount[]; scanState?: string | null; scanReason?: string | null; scannedAt?: string | null; scanProgress?: ScanProgress | null }[];
+  profiles?: { id: string; status: string; credits: number | null; account?: string | null; accounts?: FlowAccount[]; scanState?: string | null; scanReason?: string | null; scannedAt?: string | null; scanProgress?: ScanProgress | null; chromeDeadSince?: string | null; chromeDeadReason?: string | null; chromeReopenNextAt?: number | null; machine?: string; fresh?: boolean }[];
   queue?: QueueItem[];
   lastReportAt?: number | null;
   machines?: { machine: string; profiles: number; renderer: boolean; busy: boolean; screen?: boolean; fresh?: boolean; reportedAt?: number; resources?: MachineResources; version?: string; release?: number; briefVersion?: string; flowReady?: boolean; scanProgress?: ScanProgress | null }[];
@@ -125,20 +125,22 @@ export function scanIsStale(progress: ScanProgress | null | undefined, now = Dat
   return !!progress && progress.state === 'scanning' && !!progress.updatedAt && now - Date.parse(progress.updatedAt) > SCAN_STALE_MS;
 }
 // Every Google account the connector found in its Flow windows, with its balance and what is wrong with it, if anything.
-export type FlowAccountView = { window: string; account: string; credits: number | null; active: boolean; reset: string; note: string; readAt?: string };
+export type FlowAccountView = { window: string; machine?: string; stale?: boolean; account: string; credits: number | null; active: boolean; reset: string; note: string; readAt?: string };
 export function flowAccountsOf(status: FlowStatus | undefined): FlowAccountView[] {
   return (status?.profiles ?? []).flatMap(profile => {
     // A window nobody is signed in to yet still shows, so it is clear a sign-in is waiting there.
     if (!profile.accounts?.length && !profile.account && ['NEEDS_LOGIN', 'NO_ACCOUNT_BUTTON', 'DISCONNECTED'].includes(profile.status))
-      return [{ window: profile.id, account: profile.id, credits: null, active: false, reset: '', readAt: '',
-        note: scanReasonNames[profile.scanReason ?? ''] ?? (profile.status === 'NEEDS_LOGIN' ? 'perlu login Google di jendela Chrome (VNC)' : 'jendela Flow belum siap') }];
+      return [{ window: profile.id, machine: profile.machine, stale: profile.fresh === false, account: profile.id, credits: null, active: false, reset: '', readAt: '',
+        note: (profile.fresh === false ? 'laporan mesin basi · ' : '') + (scanReasonNames[profile.scanReason ?? ''] ?? (profile.status === 'NEEDS_LOGIN' ? 'perlu login Google di jendela Chrome (VNC)' : 'jendela Flow belum siap')) }];
     const list = profile.accounts?.length ? profile.accounts : profile.account ? [{ account: profile.account, credits: profile.credits, scanState: profile.scanState, scanReason: profile.scanReason }] : [];
-    return list.map((item: FlowAccount) => ({ window: profile.id, account: item.account ?? profile.id, credits: typeof item.credits === 'number' ? item.credits : null,
+    return list.map((item: FlowAccount) => ({ window: profile.id, machine: profile.machine, stale: profile.fresh === false, account: item.account ?? profile.id, credits: typeof item.credits === 'number' ? item.credits : null,
       reset: resetText(item), readAt: creditsReadText(item),
       active: item.account === profile.account,
-      note: item.gate === 'AGE_RESTRICTED' ? problemNames.account_age_restricted
+      note: [profile.fresh === false ? 'laporan mesin basi' : '',
+        item.gate === 'AGE_RESTRICTED' ? problemNames.account_age_restricted
         : item.problem ? (problemNames[item.problem] ?? item.problem)
-        : item.scanState && item.scanState !== 'ready' ? (scanReasonNames[item.scanReason ?? ''] ?? 'kredit belum terbaca') : '' }));
+        : item.scanState && item.scanState !== 'ready' ? (scanReasonNames[item.scanReason ?? ''] ?? 'kredit belum terbaca') : '']
+        .filter(Boolean).join(' · ') }));
   });
 }
 // Siap render requires the ACTIVE account's balance actually read recently.
@@ -184,8 +186,24 @@ export function warnReasonText(status: FlowStatus | undefined): string {
   if (worker && !worker.renderer) return 'Renderer Flow belum diatur di mesin connector yang segar.';
   const names = fresh.map(item => item.machine).join(', ');
   const where = names ? `Mesin ${names} laporan segar dan mengambil antrean otomatis (PC mati tidak masalah). ` : '';
-  const disconnected = (status?.profiles ?? []).some(item => item.status === 'DISCONNECTED');
-  if (disconnected) return where + 'Jendela Chrome Flow belum terbuka: tekan “Buka Chrome/Flow” di Layar connector, lalu saldo akun dibaca otomatis.';
+  const dead = (status?.profiles ?? []).find(item => item.status === 'DISCONNECTED');
+  if (dead) {
+    const reasons: Record<string, string> = {
+      display_unavailable: 'layar virtual (Xvfb/X server) tidak tersedia',
+      profile_locked: 'profil Chrome terkunci proses lama',
+      sandbox_blocked: 'sandbox Chrome diblokir sistem',
+      chrome_killed: 'Chrome dimatikan sistem (kemungkinan RAM/swap habis)',
+      chrome_exited: 'proses Chrome berhenti sendiri',
+      chrome_not_started: 'Chrome gagal mulai',
+      chrome_not_found: 'Chrome tidak ditemukan di mesin connector',
+      resource_held: 'mesin ditahan penjaga sumber daya',
+      chrome_unreachable: 'Chrome tidak menjawab',
+    };
+    const why = reasons[dead.chromeDeadReason ?? ''] ?? reasons.chrome_unreachable;
+    const retry = typeof dead.chromeReopenNextAt === 'number' && dead.chromeReopenNextAt > Date.now()
+      ? ` Percobaan otomatis berikutnya ${new Date(dead.chromeReopenNextAt).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })} WIB.` : '';
+    return where + `Jendela Chrome Flow mati (${why}). Watchdog connector membuka lagi otomatis dan saldo dibaca ulang; tombol “Buka Chrome/Flow” di Layar connector hanya untuk membuka sekarang.${retry}`;
+  }
   return where + 'Saldo akun Flow aktif belum terbaca segar: pindai akun berjalan otomatis, antrean jalan begitu saldo terbaca.';
 }
 export function screenLinkMachines(status: FlowStatus | undefined) {
@@ -385,7 +403,7 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
         {Object.entries(status.autopilot.problems ?? {}).map(([accountId, code]) => { const diagnostic = status.autopilot?.diagnostics?.[accountId]; return <p key={accountId}><span>{diagnostic?.profiles?.[0] ?? 'Profil bisnis'}{diagnostic?.account ? ` (${diagnostic.account})` : ''}</span><small data-tone="bad">{diagnostic?.detail ?? autopilotProblems[code] ?? code}</small></p>; })}
       </div>}
       {flowAccountsOf(status).length > 0 && <div className="pc-pop-list"><b>Akun Flow (terdeteksi otomatis)</b>
-        {flowAccountsOf(status).map(item => <p key={item.window + item.account}><span>{item.account}</span><small data-tone={item.note ? 'bad' : undefined}>{item.window.includes('/') ? item.window.split('/')[0] + ' · ' : ''}{item.credits !== null ? item.credits + ' kredit' : 'kredit belum terbaca'}{item.note ? ' · ' + item.note : ''}{item.readAt ? ' · ' + item.readAt : ''}{item.reset ? ' · ' + item.reset : ''}{item.active ? ' · aktif' : ''}</small></p>)}
+        {flowAccountsOf(status).map(item => <p key={item.window + item.account}><span>{item.account}</span><small data-tone={item.note ? 'bad' : undefined}>{item.machine ? item.machine + ' · ' : item.window.includes('/') ? item.window.split('/')[0] + ' · ' : ''}{item.credits !== null ? item.credits + ' kredit' : 'kredit belum terbaca'}{item.note ? ' · ' + item.note : ''}{item.readAt ? ' · ' + item.readAt : ''}{item.reset ? ' · ' + item.reset : ''}{item.active ? ' · aktif' : ''}</small></p>)}
       </div>}
       {waiting.some(fixable) && <FixButton ids={waiting.filter(fixable).map(item => item.draftId)}/>}
       {heldCount > 0 && <p className="pc-pop-title pc-held-title" data-state="warn"><i/>{heldCount} video menunggu persetujuan Anda</p>}
