@@ -1464,3 +1464,21 @@ button.status-chip{cursor:pointer;color:inherit;font-family:inherit}
 .rotation-fields{grid-template-columns:110px minmax(0,1fr)}
 .rotation-fields .rotation-preview{grid-column:1/-1}
 @media (max-width:720px){.rotation-fields{grid-template-columns:96px minmax(0,1fr)}}
+
+/* Status icon matches the real state; submit feedback sits by the button. */
+.status-icon{flex:none}
+.status-icon-rendering,.status-icon-posting,.status-icon-storyboard{animation:status-bob 1.4s ease-in-out infinite}
+.status-icon-wait{animation:status-spin 1.1s linear infinite}
+@keyframes status-bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-2px)}}
+@keyframes status-spin{to{transform:rotate(360deg)}}
+.submit-feedback{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0;padding:10px 12px;border-radius:12px;font-size:14px;animation:submit-in .35s var(--ease)}
+.submit-feedback[data-kind="busy"]{background:var(--accent-soft)}
+.submit-feedback[data-kind="ok"]{background:color-mix(in srgb,var(--ok) 16%,var(--surface))}
+.submit-feedback[data-kind="error"]{background:color-mix(in srgb,var(--bad) 12%,var(--surface))}
+.submit-feedback-icon{flex:none}
+.submit-feedback[data-kind="busy"] .submit-feedback-icon{animation:status-spin 1s linear infinite}
+.submit-feedback[data-kind="ok"] .submit-feedback-icon{animation:submit-pop .45s var(--ease)}
+@keyframes submit-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+@keyframes submit-pop{0%{transform:scale(.4)}60%{transform:scale(1.25)}100%{transform:scale(1)}}
+.field-invalid{outline:2px solid var(--bad)!important;outline-offset:1px}
+@media (prefers-reduced-motion:reduce){.status-icon,.submit-feedback,.submit-feedback-icon{animation:none!important}}

@@ -390,7 +390,7 @@ export const KNOWN_FAIL_CODES = new Set([
   'post_status_unknown', 'shop_post_failed', 'cart_unavailable',
   'shop_creator_disconnected', 'tiktok_login_required',
   'tiktok_window_missing', 'tiktok_publication_failed', 'captcha',
-  'captcha_after_post', 'rate_limited', 'ai_label_not_set',
+  'captcha_after_post', 'rate_limited', 'ai_label_not_set', 'content_check_not_set',
   'product_link_unavailable', 'product_not_attached', 'product_not_found',
   'invalid_video_metadata', 'invalid_upload', 'invalid_upload_url',
   'direct_post_disabled', 'direct_post_init_failed', 'account_changed',

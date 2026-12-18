@@ -29,7 +29,8 @@ import { TrendWords } from './trend-words';
 import { captionInBrowser, geminiErrorMessage } from '@/lib/gemini-browser';
 import { AccountMenu } from './account-menu';
 import { TikTokShopSettings } from './tiktok-shop-settings';
-import { ConnectorStart, FixButton, PcStatus, RescheduleButton, RetryButton, fixable, flowAccountsOf, nextRefill, pcStateOf, queueLabel, renderProvenanceText, type FlowStatus } from './pc-status';
+import { ConnectorStart, FixButton, PcStatus, RescheduleButton, RetryButton, StatusIcon, fixable, flowAccountsOf, nextRefill, pcStateOf, queueIconOf, queueLabel, renderProvenanceText, type FlowStatus } from './pc-status';
+import { SubmitFeedback, busyFeedback, errorFeedback, focusField, okFeedback, type SubmitFeedbackState } from './submit-feedback';
 import { BackgroundLibrary } from './background-library';
 import { moveBrowserPhotos } from '@/lib/media-client';
 import { ProfilesManager } from './profiles-manager';
@@ -178,6 +179,10 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
   }
   const [manualCopy, setManualCopy] = useState<{ label: string; value: string }>();
   const [notice, setNotice] = useState('');
+  const [briefFeedback,setBriefFeedback]=useState<SubmitFeedbackState>(null);
+  const [profileFeedback,setProfileFeedback]=useState<SubmitFeedbackState>(null);
+  const [draftFeedback,setDraftFeedback]=useState<SubmitFeedbackState>(null);
+  const [qualityFeedback,setQualityFeedback]=useState<SubmitFeedbackState>(null);
   const [filter, setFilter] = useState('all');
   const version = useRef(0);
   // The stored workspace as this tab last received it: the base of the merge when a save meets a newer version.
@@ -402,7 +407,10 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
   async function createBrief(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!demo) return;
-    const form = new FormData(event.currentTarget);
+    const formEl=event.currentTarget;
+    setBriefFeedback(busyFeedback('Menyimpan brief dan memasukkan produksi ke antrean…'));
+    const briefFail=(text:string,field?:string,action?:NonNullable<SubmitFeedbackState>['action'])=>{setNotice(text);setBriefFeedback(errorFeedback(text,field,action));focusField(formEl,field);};
+    const form = new FormData(formEl);
     const fields = ['title','goal','audience','tone','restrictions','cadence','cta'] as const;
     const values = Object.fromEntries(fields.map(field => [field, String(form.get(field) ?? '').trim()]));
     if(!values.restrictions)values.restrictions='Tidak ada klaim atau detail di luar informasi produk.';
@@ -412,7 +420,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
     const resolution=savedProduction?.resolution??(form.get('resolution')==='360p'?'360p':'720p');
     const brief = {...values,duration,resolution, persona: demo.profile.persona} as Brief;
     const error = validateBrief(brief, demo.drafts.length, currentPlan.videos);
-    if (error) return setNotice(error);
+    if (error) return briefFail(error,error.toLowerCase().includes('topik')||error.toLowerCase().includes('judul')?'title':error.toLowerCase().includes('manfaat')?'goal':error.toLowerCase().includes('siapa')?'audience':undefined);
     const product = products.find(item=>item.id===form.get('product'));
     let productionProfiles=demo.productionProfiles??[];
     if(ops&&tiktokAccountId&&!savedProduction){
@@ -422,11 +430,11 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
     if(form.get('when')==='custom'){
       // A time the person picked (WIB). The video needs time to render on the PC first, so it must be at least 30 minutes away.
       const date=String(form.get('postDate')??''), time=String(form.get('postTime')??'');
-      if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!/^\d{2}:\d{2}$/.test(time))return setNotice('Pilih tanggal dan jam posting.');
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!/^\d{2}:\d{2}$/.test(time))return briefFail('Pilih tanggal dan jam posting.','postDate');
       scheduledAt=jakartaToUTC(date,time);
-      if(Date.parse(scheduledAt)<Date.now()+30*60000)return setNotice('Pilih jam posting minimal 30 menit dari sekarang, agar video sempat dirender.');
-      if(demo.drafts.some(item=>item.scheduledAt&&Math.abs(Date.parse(item.scheduledAt)-Date.parse(scheduledAt))<60000))return setNotice('Sudah ada video lain di jam itu. Pilih jam lain.');
-      if(planId==='FREE'&&scheduled.some(item=>jakartaWeek(Date.parse(item.scheduledAt!))===jakartaWeek(Date.parse(scheduledAt))))return setNotice('Paket Free menyediakan satu jadwal per minggu.');
+      if(Date.parse(scheduledAt)<Date.now()+30*60000)return briefFail('Pilih jam posting minimal 30 menit dari sekarang, agar video sempat dirender.','postTime');
+      if(demo.drafts.some(item=>item.scheduledAt&&Math.abs(Date.parse(item.scheduledAt)-Date.parse(scheduledAt))<60000))return briefFail('Sudah ada video lain di jam itu. Pilih jam lain.','postTime',{label:'Lihat jadwal',href:'/dashboard/schedule'});
+      if(planId==='FREE'&&scheduled.some(item=>jakartaWeek(Date.parse(item.scheduledAt!))===jakartaWeek(Date.parse(scheduledAt))))return briefFail('Paket Free menyediakan satu jadwal per minggu.','postDate',{label:'Lihat paket',href:'/dashboard/plans'});
     }
     // Free supports one scheduled post per week; don't bypass that plan limit when selecting the automatic slot.
     else if(planId==='FREE'){while(scheduled.some(item=>jakartaWeek(Date.parse(item.scheduledAt!))===jakartaWeek(Date.parse(scheduledAt))))scheduledAt=new Date(Date.parse(scheduledAt)+7*86400000).toISOString();}
@@ -443,11 +451,13 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
       setBriefSeed(undefined);
       setPostWhen('auto');
       setNotice('Brief tersimpan. Asiko mengatur jadwal produksi otomatis.'+copyNote);
+      setBriefFeedback(okFeedback('Brief tersimpan. Produksi otomatis jalan.'));
       if(ops&&tiktokAccountId){
         try{const response=await fetch('/api/production/schedule',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({draftId:next.id})});const result=await response.json();if(!response.ok)throw Error(result.code??'production_schedule_unavailable');nextDemo={...nextDemo,drafts:nextDemo.drafts.map(item=>item.id===next.id?{...item,scheduledAt:result.scheduledAt}:item)};await save(nextDemo);setNotice('Brief tersimpan · produksi masuk antrean · tayang '+wib.format(new Date(result.scheduledAt))+' WIB.'+copyNote);}
-        catch(error){setNotice('Brief dan jadwal tersimpan. Produksi belum masuk antrean: '+(error instanceof Error?error.message:'periksa Flow/TikTok di Pengaturan.'));}
-        router.push('/dashboard/review');
-      }else router.push('/dashboard/content');
+        catch(error){const text='Brief dan jadwal tersimpan. Produksi belum masuk antrean: '+(error instanceof Error?error.message:'periksa Flow/TikTok di Pengaturan.');setNotice(text);setBriefFeedback(errorFeedback(text,undefined,{label:'Periksa Flow/TikTok',href:'/dashboard/settings#tiktok'}));return;}
+        setBriefFeedback(okFeedback('Brief tersimpan · produksi masuk antrean.'));
+        setTimeout(()=>{setShowBriefForm(false);router.push('/dashboard/review');},900);
+      }else setTimeout(()=>{setShowBriefForm(false);router.push('/dashboard/content');},900);
     }
   }
 
@@ -478,6 +488,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
     } catch { return fallback; }
   }
 
+  // (save failure feedback is set below via briefFeedback in createBrief's else)
   // Puts a saved brief in the render queue right away (the server also checks every few seconds).
   async function queueProduction(draftId: string) {
     try {
@@ -495,41 +506,45 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
   async function storeSchedule(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!demo || !draft) return;
-    const fields = new FormData(event.currentTarget);
+    const formEl=event.currentTarget; setDraftFeedback(busyFeedback('Menyimpan jadwal…'));
+    const fail=(text:string,field?:string)=>{setNotice(text);setDraftFeedback(errorFeedback(text,field));focusField(formEl,field);};
+    const fields = new FormData(formEl);
     const date = String(fields.get('date'));
     const time = String(fields.get('time'));
     const instant = new Date(date+'T'+time+':00+07:00');
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(time) || !Number.isFinite(instant.getTime()) || new Date(instant.getTime()+7*3600000).toISOString().slice(0,16) !== date+'T'+time) return setNotice('Pilih tanggal dan jam yang valid.');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(time) || !Number.isFinite(instant.getTime()) || new Date(instant.getTime()+7*3600000).toISOString().slice(0,16) !== date+'T'+time) return fail('Pilih tanggal dan jam yang valid.','date');
     const scheduledAt = jakartaToUTC(date,time);
     const error = validateSchedule(scheduledAt, scheduled.map(item=>item.id),Date.now(),draft.id);
-    if (error) return setNotice(error);
-    if (!cleanCaption(caption)) return setNotice('Isi caption sebelum menyimpan jadwal.');
+    if (error) return fail(error,'time');
+    if (!cleanCaption(caption)) return fail('Isi caption sebelum menyimpan jadwal.');
     const weekStart = new Date(date+'T00:00:00Z');
     weekStart.setUTCDate(weekStart.getUTCDate() - (weekStart.getUTCDay()+6)%7);
     const end = weekStart.getTime() + 7*86400000;
     if (planId === 'FREE' && scheduled.some(item => {
       const localTime = Date.parse(item.scheduledAt!)+7*3600000;
       return localTime >= weekStart.getTime() && localTime < end;
-    })) return setNotice('Paket Free menyediakan satu jadwal per minggu.');
+    })) return fail('Paket Free menyediakan satu jadwal per minggu.','date');
     if (await save({...demo,drafts:demo.drafts.map(item=>item.id===draft.id?{...item,caption:cleanCaption(caption),scheduledAt}:item)})) {
-      setActiveDraft(undefined);
+      setDraftFeedback(okFeedback('Jadwal tersimpan dalam WIB.'));
       setNotice('Jadwal tersimpan dalam WIB.');
-      router.push('/dashboard/schedule');
-    }
+      setTimeout(()=>{setActiveDraft(undefined);router.push('/dashboard/schedule');},900);
+    } else setDraftFeedback(errorFeedback('Jadwal belum tersimpan. Coba lagi.',undefined,{label:'Coba lagi',onClick:()=>formEl.requestSubmit()}));
   }
 
   async function storeProfile(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!demo) return;
-    const fields = new FormData(event.currentTarget);
+    const formEl=event.currentTarget; setProfileFeedback(busyFeedback('Menyimpan profil…'));
+    const fail=(text:string,field?:string)=>{setNotice(text);setProfileFeedback(errorFeedback(text,field));focusField(formEl,field);};
+    const fields = new FormData(formEl);
     const profile = Object.fromEntries(Object.keys(initial.profile).map(field=>[field,String(fields.get(field)??'').trim()])) as Profile;
-    if (!profile.name || !labels[profile.persona]) return setNotice('Isi nama dan pilih persona profil.');
-    if (profile.persona==='UMKM_OFFLINE' && (!profile.category || (!isKuliner(profile.persona,profile.category) && (!profile.address || !profile.hours)))) return setNotice('Profil UMKM membutuhkan kategori, alamat outlet, dan jam buka.');
+    if (!profile.name || !labels[profile.persona]) return fail('Isi nama dan pilih persona profil.',!profile.name?'name':'persona');
+    if (profile.persona==='UMKM_OFFLINE' && (!profile.category || (!isKuliner(profile.persona,profile.category) && (!profile.address || !profile.hours)))) return fail('Profil UMKM membutuhkan kategori, alamat outlet, dan jam buka.',!profile.category?'category':!profile.address?'address':'hours');
     // An older profile has no voice yet: it becomes a woman's. The form always sends one from now on.
     // Voice and character are set in Karakter; the business profile form keeps them as they are.
     // No dialect chosen is relaxed Indonesian: the field is left out rather than stored empty.
     const { dialect, ...rest } = profile;
-    if (await save({...demo,profile:{...rest,...(dialect && dialect in DIALECTS ? { dialect } : {}),voice:demo.profile.voice==='male'?'male':'female',characterName:demo.profile.characterName}})) setNotice('Profil bisnis tersimpan.');
+    if (await save({...demo,profile:{...rest,...(dialect && dialect in DIALECTS ? { dialect } : {}),voice:demo.profile.voice==='male'?'male':'female',characterName:demo.profile.characterName}})) { setNotice('Profil bisnis tersimpan.'); setProfileFeedback(okFeedback('Profil bisnis tersimpan.')); } else setProfileFeedback(errorFeedback('Profil belum tersimpan. Coba lagi.',undefined,{label:'Coba lagi',onClick:()=>formEl.requestSubmit()}));
   }
 
   const hubIds = superAdmin ? [...moreIds, ...adminIds] : moreIds;
@@ -627,7 +642,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
             <div className="hscroll">{upcoming.slice(0,10).map(item=><button type="button" className="vcard" key={item.id} onClick={()=>setCalendarDraft(item)}>
               <VideoThumb draftId={item.id} title={item.brief.title} productId={item.product?.id} status={shortTime.format(new Date(item.scheduledAt!))} tone="accent"/>
               <span className="vcard-title">{item.brief.title}</span><span className="vcard-meta">{item.brief.duration} detik · {item.brief.resolution ?? '720p'}</span>
-              {ops&&(()=>{const label=queueLabel(queueOf.get(item.id),pcState,nextRefill(flowStatus));return label?<span className="vcard-state" data-tone={label.tone}>{label.text}</span>:null;})()}
+              {ops&&(()=>{const label=queueLabel(queueOf.get(item.id),pcState,nextRefill(flowStatus));return label?<span className="vcard-state" data-tone={label.tone}><StatusIcon kind={queueIconOf(queueOf.get(item.id))} size={14}/> {label.text}</span>:null;})()}
             </button>)}</div></>}
           <div className="section-h"><h2>Langkah berikutnya</h2></div>
           <div className="steps">{steps.map((step,index)=><article className="step" key={step.title} data-done={step.done} data-next={index===nextStep}>
@@ -657,6 +672,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
             taken={demo.drafts.flatMap(item=>item.scheduledAt?[item.scheduledAt]:[])} settingsHref={ops&&tiktokAccountId?'/dashboard/settings#produksi':undefined}/>
           <details className="full"><summary>Lanjutan</summary><div className="form-grid"><Field label="Gaya penyampaian" name="tone" defaultValue="Santai, natural, dan meyakinkan" maxLength={100}/><label>Ajakan<select name="cta">{personaCTAs[demo.profile.persona].map(value=><option key={value}>{value}</option>)}</select></label><Field label="Hal yang harus dihindari" name="restrictions" optional defaultValue="Tidak ada batasan khusus." maxLength={300}/><Field label="Catatan" name="cadence" optional defaultValue="Slot berikutnya" maxLength={150}/>{(!privateMode||!tiktokAccountId)&&<DurationPicker/>}</div></details>
           <p className="full compact-help">{ops||!privateMode?'Asiko membuat caption, video, editing, lalu memposting otomatis di jam yang dipilih.':'Asiko menyimpan caption dan jadwalnya. Video dan posting otomatis berjalan setelah admin mengaktifkan produksi untuk akun Anda.'}</p>
+          <SubmitFeedback feedback={briefFeedback}/>
           <div className="btn-row full"><button className="btn btn-primary" type="submit" disabled={busy}><Sparkles size={16}/> {busy?'Menyimpan…':'Mulai produksi'}</button><button className="btn btn-outline" type="button" onClick={()=>{setShowBriefForm(false);setBriefSeed(undefined)}}>Batal</button></div>
         </form>}
         {section==='content'&&<section className="work-card">
@@ -760,7 +776,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
             <Field label="Alamat outlet (UMKM)" name="address" defaultValue={demo.profile.address} optional maxLength={200}/>
             <Field label="Jam buka (UMKM)" name="hours" defaultValue={demo.profile.hours} optional maxLength={100}/>
             <label>Logat di video review kuliner<select name="dialect" defaultValue={demo.profile.dialect ?? ''}><option value="">Indonesia santai</option>{Object.entries(DIALECTS).filter(([id])=>id!=='netral').map(([id,label])=><option key={id} value={id}>{label}</option>)}</select><span className="compact-help">Dipakai untuk UMKM offline · Kuliner: kreator bicara dengan logat ini.</span></label>
-            <p className="full">Zona waktu · Asia/Jakarta</p><button type="submit" className="btn btn-dark">Simpan profil</button>
+            <p className="full">Zona waktu · Asia/Jakarta</p><SubmitFeedback feedback={profileFeedback}/><button type="submit" className="btn btn-dark" disabled={busy}>{busy?'Menyimpan…':'Simpan profil'}</button>
           </form>
         </section>}
         </div>}
@@ -793,8 +809,10 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
             <button type="button" className="btn btn-outline btn-small" disabled={!cleanCaption(caption)}
               onClick={() => void copyDraftText(cleanCaption(caption), 'Caption')}><Copy size={15}/> Salin</button>
             <button type="button" className="btn btn-dark btn-small" onClick={async ()=>{
-              if (!cleanCaption(caption)) return setNotice('Caption tidak boleh kosong.');
-              if (await save({...demo,drafts:demo.drafts.map(item=>item.id===draft.id?{...item,caption:cleanCaption(caption)}:item)})) { setCaption(cleanCaption(caption)); setNotice('Caption tersimpan.'); }
+              if (!cleanCaption(caption)) { setNotice('Caption tidak boleh kosong.'); setDraftFeedback(errorFeedback('Caption tidak boleh kosong.')); return; }
+              setDraftFeedback(busyFeedback('Menyimpan caption…'));
+              if (await save({...demo,drafts:demo.drafts.map(item=>item.id===draft.id?{...item,caption:cleanCaption(caption)}:item)})) { setCaption(cleanCaption(caption)); setNotice('Caption tersimpan.'); setDraftFeedback(okFeedback('Caption tersimpan.')); }
+              else setDraftFeedback(errorFeedback('Caption belum tersimpan. Coba lagi.'));
             }}>Simpan caption</button></div>
         </section>
         <section className="draft-section"><h3>4. Jadwal posting</h3>
@@ -811,6 +829,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           <a className="btn btn-outline btn-small" href="https://labs.google/fx/tools/flow" target="_blank" rel="noopener noreferrer">Buka Google Flow <ArrowUpRight size={15}/></a></div>
         </details>
         {manualCopy && <label className="draft-section">{manualCopy.label}<textarea readOnly value={manualCopy.value} onFocus={event => event.target.select()}/></label>}
+        <SubmitFeedback feedback={draftFeedback}/>
         {notice&&<p className="work-notice" role="status">{notice}</p>}
       </Modal>}
       {calendarDraft&&<Modal title={calendarDraft.brief.title} onClose={()=>{if(calendarVideo?.url)URL.revokeObjectURL(calendarVideo.url);setCalendarVideo(undefined);setCalendarDraft(undefined);}} wide><div className="result">{(()=>{const onTikTok=queueOf.get(calendarDraft.id)?.reason==='tiktok_scheduled';const finished=!onTikTok&&['ready','posting','posted','post_failed'].includes(queueOf.get(calendarDraft.id)?.state??'');const shown=calendarVideo?.id===calendarDraft.id?calendarVideo:undefined;return <div className="calendar-video"><VideoThumb draftId={calendarDraft.id} title={calendarDraft.brief.title} productId={calendarDraft.product?.id} duration={calendarDraft.brief.duration+' dtk'} playable={finished&&!shown?.url} onPlay={finished?()=>void playCalendarVideo(calendarDraft.id):undefined} video={shown?.url}/>
@@ -820,13 +839,14 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           {ops&&(()=>{const queued=queueOf.get(calendarDraft.id);const label=queueLabel(queued,pcState,nextRefill(flowStatus));if(!queued||!label)return null;
             const render=queued.state==='failed',post=queued.state==='post_failed'&&queued.reason!=='qc_failed';
             return <><p className="vcard-state" data-tone={label.tone}>{label.text}</p>{(render||post)&&<p><RetryButton id={calendarDraft.id} title={calendarDraft.brief.title} post={post} strong/></p>}</>;})()}
-        {(()=>{const queued=queueOf.get(calendarDraft.id);const locked=['rendering','ready','posting','posted','post_failed'].includes(queued?.state??'');return <form className="draft-quality" onSubmit={async event=>{event.preventDefault();const form=new FormData(event.currentTarget);const duration=String(form.get('duration'));const resolution=form.get('resolution')==='360p'?'360p':'720p';const next={...calendarDraft,brief:{...calendarDraft.brief,duration,resolution},qualityOverride:true} as Draft;if(demo&&await save({...demo,drafts:demo.drafts.map(item=>item.id===next.id?next:item)})){setCalendarDraft(next);setNotice('Durasi dan resolusi diperbarui. Video dibuat dengan pengaturan ini.');}}}>
+        {(()=>{const queued=queueOf.get(calendarDraft.id);const locked=['rendering','ready','posting','posted','post_failed'].includes(queued?.state??'');return <form className="draft-quality" onSubmit={async event=>{event.preventDefault();const form=new FormData(event.currentTarget);const duration=String(form.get('duration'));const resolution=form.get('resolution')==='360p'?'360p':'720p';const next={...calendarDraft,brief:{...calendarDraft.brief,duration,resolution},qualityOverride:true} as Draft;setQualityFeedback(busyFeedback('Menyimpan kualitas…'));if(demo&&await save({...demo,drafts:demo.drafts.map(item=>item.id===next.id?next:item)})){setCalendarDraft(next);setNotice('Durasi dan resolusi diperbarui. Video dibuat dengan pengaturan ini.');setQualityFeedback(okFeedback('Kualitas tersimpan.'));setTimeout(()=>setCalendarDraft(undefined),900);}else setQualityFeedback(errorFeedback('Kualitas belum tersimpan. Coba lagi.'));}}>
           <strong>Kualitas video</strong>
           <div className="form-grid"><label>Durasi<select name="duration" defaultValue={calendarDraft.brief.duration} disabled={locked}>{flowClipDurations.map(seconds=><option key={seconds} value={seconds}>{durationLabel(seconds,(calendarDraft.brief.resolution??'720p') as '720p')}</option>)}</select></label>
           <label>Resolusi<select name="resolution" defaultValue={calendarDraft.brief.resolution ?? '720p'} disabled={locked}><option value="720p">720p</option><option value="360p">360p (±⅓ kredit)</option></select></label></div>
           <p className="compact-help">{locked?'Video ini sudah dirender atau sedang dirender, jadi durasi dan resolusinya tidak bisa diubah lagi.':`Perkiraan ${flowCreditEstimate(calendarDraft.brief.duration, (calendarDraft.brief.resolution ?? '720p') as '720p')} kredit Flow dengan pengaturan sekarang. Bisa diubah selama belum dirender.`}</p>
           {(()=>{const own=demo?.productionProfiles?.find(item=>item.accountId===calendarDraft.tiktokAccountId);return <p className="compact-help">{calendarDraft.qualityOverride?'Diatur khusus untuk konten ini.':own?`Mengikuti pengaturan profil (${own.duration} detik · ${own.resolution}).`:'Mengikuti pengaturan profil.'}</p>;})()}
-          {!locked&&<div className="btn-row"><button className="btn btn-outline btn-small">Simpan kualitas</button>
+          <SubmitFeedback feedback={qualityFeedback}/>
+          {!locked&&<div className="btn-row"><button className="btn btn-outline btn-small" disabled={busy}>{busy?'Menyimpan…':'Simpan kualitas'}</button>
             {calendarDraft.qualityOverride&&<button type="button" className="text-link" onClick={async()=>{const own=demo?.productionProfiles?.find(item=>item.accountId===calendarDraft.tiktokAccountId);const next={...calendarDraft,brief:{...calendarDraft.brief,...(own?{duration:own.duration,resolution:own.resolution}:{})},qualityOverride:false} as Draft;if(demo&&await save({...demo,drafts:demo.drafts.map(item=>item.id===next.id?next:item)})){setCalendarDraft(next);setNotice('Konten ini kembali mengikuti pengaturan profil.');}}}>Ikuti pengaturan profil</button>}</div>}
         </form>;})()}
         </div></div></Modal>}

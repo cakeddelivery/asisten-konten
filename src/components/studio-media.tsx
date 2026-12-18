@@ -17,7 +17,7 @@ type ProductionJob = { id: string; draftId: string; state: string; error: string
 const flowLink = (url?: string) => { try { const u = new URL(url ?? ''); return u.protocol === 'https:' && ['flow.google.com', 'labs.google'].includes(u.hostname) ? u.href : undefined; } catch { return undefined; } };
 const photoTypes = ['image/jpeg', 'image/png', 'image/webp'];
 const videoTypes = ['video/mp4', 'video/webm'];
-const jobLabels: Record<string,string> = { waiting: 'Menunggu, dicoba lagi otomatis', queued: 'Dalam antrean', claimed: 'Memulai', running: 'Merender di PC', done: 'Video siap', failed: 'Render gagal' };
+const jobLabels: Record<string,string> = { waiting: 'Menunggu, dicoba lagi otomatis', queued: 'Dalam antrean', claimed: 'Memulai', running: 'Sedang dirender', done: 'Video siap', failed: 'Render gagal' };
 const jobTones: Record<string,ThumbTone> = { waiting: 'warn', queued: 'plain', claimed: 'warn', running: 'warn', done: 'ok', failed: 'bad' };
 const wib = new Intl.DateTimeFormat('id-ID', {dateStyle:'medium', timeStyle:'short', timeZone:'Asia/Jakarta'});
 

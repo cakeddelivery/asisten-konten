@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ADAPT, ELEMENT_AT, adaptable, AI_LABEL, ANCHOR_STATE, CALENDAR, anchorAttached, productWords, CHECK_CAPTCHA, CHECK_LOGIN, CHECK_RATE_LIMIT, LOCAL_PARTS, PICK_PRODUCT, READ_SCHEDULE, dateShows, timeShows, PRODUCT_TITLE, PostError, READ_CAPTION, SELECTORS, captionTokens, runPost, shortProductName } from '../connector/tiktok-poster.mjs';
+import { ADAPT, ELEMENT_AT, adaptable, AI_LABEL, CONTENT_CHECK, ANCHOR_STATE, CALENDAR, anchorAttached, productWords, CHECK_CAPTCHA, CHECK_LOGIN, CHECK_RATE_LIMIT, LOCAL_PARTS, PICK_PRODUCT, READ_SCHEDULE, dateShows, timeShows, PRODUCT_TITLE, PostError, READ_CAPTION, SELECTORS, captionTokens, runPost, shortProductName } from '../connector/tiktok-poster.mjs';
 
 type Spec = { xpath?: string; css?: string; text?: string };
 const names = new Map<unknown, string>(Object.entries(SELECTORS).map(([name, specs]) => [specs, name]));
 
 // A TikTok Studio upload page as the posting steps see it: what is on screen, what was typed, what was clicked.
-function studio(options: { aiLabel?: 'off' | 'missing'; absent?: string[]; processedAfter?: number; loginPage?: boolean; mentionBox?: boolean; productRows?: number; titleLength?: number; dropKeysAfter?: number; noPaste?: boolean } = {}) {
+function studio(options: { aiLabel?: 'off' | 'missing'; contentCheck?: 'off' | 'missing' | 'dialog'; absent?: string[]; processedAfter?: number; loginPage?: boolean; mentionBox?: boolean; productRows?: number; titleLength?: number; dropKeysAfter?: number; noPaste?: boolean } = {}) {
   let clock = 0;
   let typed = '';
   let caption = '';
@@ -14,6 +14,7 @@ function studio(options: { aiLabel?: 'off' | 'missing'; absent?: string[]; proce
   let polls = 0;
   let last = '';
   let aiOn = options.aiLabel !== 'off';
+  let checkOn = options.contentCheck !== 'off' && options.contentCheck !== 'dialog';
   const clicks: string[] = [];
   const keys: string[] = [];
   const files: string[] = [];
@@ -28,7 +29,8 @@ function studio(options: { aiLabel?: 'off' | 'missing'; absent?: string[]; proce
       if (name === 'processed' && polls++ < (options.processedAfter ?? 0)) return null;
       if (name === 'mentionBox' && !options.mentionBox) return null;
       if (name === 'aiLabelTurnOn' && aiOn) return null;
-      if (['scheduleAllow', 'showMore', 'posted', 'discardDraft', 'contentChecksCancel', 'joyrideSkip', 'gotIt', 'splitWindowNotNow', 'cookieBanner', 'postNow'].includes(name)) return null;
+      if (name === 'contentChecksTurnOn' && checkOn) return null;
+      if (['scheduleAllow', 'showMore', 'posted', 'discardDraft', 'joyrideSkip', 'gotIt', 'splitWindowNotNow', 'cookieBanner', 'postNow'].includes(name)) return null;
       last = name;
       return rect(name === 'visibility' ? 'Everyone' : '');
     },
@@ -36,12 +38,13 @@ function studio(options: { aiLabel?: 'off' | 'missing'; absent?: string[]; proce
       if (expression === CHECK_LOGIN) return !!options.loginPage;
       if (expression === CHECK_CAPTCHA || expression === CHECK_RATE_LIMIT) return false;
       if (expression === AI_LABEL) { if (options.aiLabel === 'missing') return null; last = 'ai_switch'; return { on: aiOn, x: 600, y: 700, w: 30, h: 16 }; }
+      if (expression === CONTENT_CHECK) { if (options.contentCheck === 'missing') return null; last = 'check_switch'; return { on: checkOn, x: 600, y: 760, w: 30, h: 16 }; }
       if (expression === READ_CAPTION) { caption = typed; return typed; }
       if (expression === PRODUCT_TITLE) { if (!options.titleLength) return null; last = 'product_title'; return { length: options.titleLength, limit: 30, x: 500, y: 400, w: 300, h: 36 }; }
       if (expression.startsWith(PICK_PRODUCT)) { last = 'product_row'; return (options.productRows ?? 1) ? { rows: 1, x: 300, y: 200, w: 16, h: 16 } : { rows: 0 }; }
       return null;
     },
-    async clickAt() { clicks.push(last); if (last === 'aiLabelTurnOn') aiOn = true; },
+    async clickAt() { clicks.push(last); if (last === 'aiLabelTurnOn') aiOn = true; if (last === 'contentChecksTurnOn' || last === 'check_switch') checkOn = true; },
     async press(key: string) { keys.push(key); if (key === 'Backspace' && selected) { typed = ''; selected = false; } if (key === 'Enter') typed += '\n'; },
     async selectAll() { selected = true; },
     // dropKeysAfter: keys typed one by one stop arriving after that many letters (the focus moved away).
@@ -261,7 +264,8 @@ test('"AI-generated content" is always turned on before Post (Turn on in its dia
   await runPost(run.page, { videoPath: '/tmp/v.mp4', caption: CAPTION, privacy: 'public' });
   const at = run.clicks.indexOf('ai_switch');
   assert.ok(at >= 0 && run.clicks.indexOf('aiLabelTurnOn') > at && run.clicks.indexOf('post') > at, run.clicks.join(','));
-  assert.ok(SELECTORS.aiLabelTurnOn.every(spec => spec.xpath?.includes("not(contains(., 'automatic content checks'))")), 'never the content-checks "Turn on"');
+  assert.ok(SELECTORS.aiLabelTurnOn.every(spec => spec.xpath?.includes("not(contains(., 'automatic content checks'))")), 'AI dialog only');
+  assert.ok(SELECTORS.contentChecksTurnOn.every(spec => spec.xpath?.includes('automatic content checks')), 'content-checks dialog has its own Turn on');
 
   const missing = studio({ aiLabel: 'missing' });
   await assert.rejects(runPost(missing.page, { videoPath: '/tmp/v.mp4', caption: CAPTION, privacy: 'public' }),
@@ -270,7 +274,7 @@ test('"AI-generated content" is always turned on before Post (Turn on in its dia
 });
 
 test('the product dialog\'s Next and Add are only the popup\'s own buttons on top, never the form\'s "+ Add" behind it', () => {
-  for (const name of ['next', 'add', 'scheduleAllow', 'aiLabelTurnOn'] as const)
+  for (const name of ['next', 'add', 'scheduleAllow', 'aiLabelTurnOn', 'contentChecksTurnOn'] as const)
     assert.ok((SELECTORS[name] as { top?: boolean }[]).every(spec => spec.top === true), name);
   assert.ok(!(SELECTORS.add as { text?: string }[]).some(spec => spec.text), 'no bare "Add" text: the form has one too');
 });
@@ -376,4 +380,19 @@ test('a caption that still does not arrive stops the post before Post, says how 
   await assert.rejects(runPost(run.page, { videoPath: '/tmp/v.mp4', caption: CAPTION }),
     (error: unknown) => error instanceof PostError && error.code === 'caption_not_set' && error.retry && /caption terbaca \d+ dari \d+ karakter/.test(String((error as PostError & { detail?: string }).detail)));
   assert.ok(!run.clicks.includes('post'));
+});
+
+test('automatic content checks are turned on and verified before Post/Schedule; unverified means nothing is posted', async () => {
+  const off = studio({ contentCheck: 'off' });
+  await runPost(off.page, { videoPath: '/tmp/v.mp4', caption: CAPTION, privacy: 'public' });
+  assert.ok(off.clicks.indexOf('contentChecksTurnOn') >= 0 && off.clicks.indexOf('post') > off.clicks.indexOf('contentChecksTurnOn'), off.clicks.join(','));
+
+  const dialog = studio({ contentCheck: 'dialog' });
+  await runPost(dialog.page, { videoPath: '/tmp/v.mp4', caption: CAPTION, privacy: 'public' });
+  assert.ok(dialog.clicks.includes('contentChecksTurnOn') && dialog.clicks.at(-1) === 'post', dialog.clicks.join(','));
+
+  const missing = studio({ contentCheck: 'missing' });
+  await assert.rejects(runPost(missing.page, { videoPath: '/tmp/v.mp4', caption: CAPTION, privacy: 'public' }),
+    (error: unknown) => error instanceof PostError && error.code === 'content_check_not_set' && error.retry);
+  assert.ok(!missing.clicks.includes('post'), 'never posted unchecked');
 });

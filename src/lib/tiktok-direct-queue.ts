@@ -490,11 +490,23 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
       db.prepare('DELETE FROM direct_job_error WHERE id=?').run(id);
       return true;
     }
-    // TikTok Studio offered no way to schedule it (the page changed, or not for this video): nothing was uploaded,
-    // so it goes back to waiting and is posted from the window at its time, the way it always was.
+    // TikTok Studio could not schedule it this time (a changed/slow page, a
+    // missing Schedule choice, a field that did not stick): nothing was
+    // uploaded, so hand it over again automatically a few times while there
+    // is still lead time. Only after those retries does it fall back to
+    // posting from the window at its time — one hiccup must not permanently
+    // disable TikTok scheduling for this video.
     if (!result.ok && result.code === 'schedule_unavailable') {
+      const step = result.step && /^[a-z0-9_]{1,40}$/.test(result.step) ? `tahap ${result.step}` : null;
+      const attempts = job.attempts ?? 1;
+      if (attempts < BROWSER_POST_ATTEMPTS && job.due > now + SCHEDULE_MIN_LEAD_MS) {
+        const retryAt = Math.min(now + attempts * 5 * 60_000, job.due - SCHEDULE_MIN_LEAD_MS);
+        db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=0, next_check=? WHERE id=?`).run(retryAt, id);
+        db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'schedule_retry', step);
+        return true;
+      }
       db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=1, attempts=MAX(COALESCE(attempts,1)-1,0), next_check=0 WHERE id=?`).run(id);
-      db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'schedule_unavailable', null);
+      db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'schedule_unavailable', step);
       return true;
     }
     if (result.ok) {

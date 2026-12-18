@@ -26,9 +26,9 @@ export const SELECTORS = Object.freeze({
   // editing?" with Discard / Continue), no longer a dialog: left alone, it holds the new upload back.
   discardDraft: [{ xpath: "//div[@role='dialog' or @aria-modal='true']//button[.//div[text()='Discard'] or normalize-space(.)='Discard' or normalize-space(.)='Buang']" },
     { xpath: "//button[(normalize-space(.)='Discard' or normalize-space(.)='Buang') and (following::button[1][normalize-space(.)='Continue' or normalize-space(.)='Lanjutkan'] or ancestor::div[contains(., 'Continue editing') or contains(., 'Lanjutkan mengedit') or contains(., 'wasn')][1])]" }],
-  // "Turn on automatic content checks?": Cancel. Never "Turn on": that changes the account's settings.
-  contentChecksCancel: [{ xpath: "//button[.//div[text()='Cancel'] and ancestor::div[contains(., 'Turn on automatic content checks?')]]" },
-    { xpath: "//button[normalize-space(.)='Batal' and ancestor::div[contains(., 'pemeriksaan konten')]]" }],
+  // "Turn on automatic content checks?": Turn on (owner's order, 2026-12-18) — content checks are mandatory,
+  // exactly like the AI label, and verified active before Post/Schedule is pressed.
+  contentChecksTurnOn: [{ xpath: "//*[@role='dialog' or @aria-modal='true' or contains(@class,'TUXModal') or contains(@class,'Modal') or contains(@class,'modal')][contains(., 'automatic content checks') or contains(., 'pemeriksaan konten') or contains(., 'cek konten')]//button[normalize-space(.)='Turn on' or normalize-space(.)='Aktifkan' or normalize-space(.)='Nyalakan']", top: true }],
   joyrideSkip: [{ xpath: "//button[contains(., 'Skip')]" }, { text: "Lewati" }],
   gotIt: [{ text: "Got it" }, { text: "Mengerti" }],
   splitWindowNotNow: [{ xpath: "//button[./div[text()='Not now']]" }, { text: "Not now" }, { text: "Lain kali" }],
@@ -51,8 +51,8 @@ export const SELECTORS = Object.freeze({
   scheduleAllow: [{ xpath: "//*[@role='dialog' or @aria-modal='true' or contains(@class,'TUXModal') or contains(@class,'Modal') or contains(@class,'modal')][contains(., 'scheduled posting') or contains(., 'dijadwalkan') or contains(., 'penjadwalan')]//button[normalize-space(.)='Allow' or normalize-space(.)='Izinkan']", top: true }],
   // "Show more" in Settings, where the "AI-generated content" switch is.
   showMore: [{ xpath: "//*[(self::div or self::button or self::span) and (normalize-space(.)='Show more' or normalize-space(.)='Tampilkan lebih banyak' or normalize-space(.)='Lihat selengkapnya')]", top: true }],
-  // "Labeling AI-generated content" after the switch: Turn on. Only in that dialog: the content-checks dialog's
-  // "Turn on" changes the account's settings and is never pressed.
+  // "Labeling AI-generated content" after the switch: Turn on, only in that dialog (the content-checks dialog
+  // has its own Turn on above).
   aiLabelTurnOn: [{ xpath: "//*[@role='dialog' or @aria-modal='true' or contains(@class,'TUXModal') or contains(@class,'Modal') or contains(@class,'modal')][contains(., 'AI-generated') or contains(., 'buatan AI') or contains(., 'dibuat AI') or contains(., 'konten AI')][not(contains(., 'automatic content checks'))]//button[normalize-space(.)='Turn on' or normalize-space(.)='Aktifkan' or normalize-space(.)='Nyalakan']", top: true }],
   productChip: [{ css: '[data-e2e="anchor_container"] .anchor-tag' }, { css: '[data-e2e="anchor_container"] [class*="anchor-tag"]' },
     { css: '[data-e2e="anchor_container"] [class*="product-item"]' }, { css: '[data-e2e="anchor_container"] [class*="AnchorTag"]' }],
@@ -66,7 +66,7 @@ export const SELECTORS = Object.freeze({
     { css: 'input[type="file"][accept*="image"]', hidden: true }],
   coverConfirm: [{ xpath: "//div[@role='dialog' or @aria-modal='true' or contains(@class,'TUXModal')]//button[normalize-space(.)='Confirm' or normalize-space(.)='Konfirmasi' or normalize-space(.)='Save' or normalize-space(.)='Simpan' or normalize-space(.)='Done' or normalize-space(.)='Selesai']" }],
   coverCancel: [{ xpath: "//div[@role='dialog' or @aria-modal='true' or contains(@class,'TUXModal')]//button[normalize-space(.)='Cancel' or normalize-space(.)='Batal' or @aria-label='Close' or @aria-label='Tutup']" }],
-  post: [{ xpath: "//button[@data-e2e='post_video_button']" }],
+  post: [{ xpath: "//button[@data-e2e='post_video_button']" }, { text: "Schedule" }, { text: "Jadwalkan" }, { text: "Post" }, { text: "Posting" }],
   postNow: [{ xpath: "//button[.//div[text()='Post now']]" }, { text: "Post now" }, { text: "Posting sekarang" }],
   // "When to post": the Schedule choice, then its date and time fields (TikTok Studio's own scheduler).
   scheduleOption: [
@@ -74,9 +74,13 @@ export const SELECTORS = Object.freeze({
     { xpath: "//label[.//input[@type='radio'] and (normalize-space(.)='Schedule' or normalize-space(.)='Jadwalkan' or normalize-space(.)='Jadwal')]" },
     { xpath: "//*[@role='radio' and (normalize-space(.)='Schedule' or normalize-space(.)='Jadwalkan')]" },
     { xpath: "//div[@data-e2e='schedule_container' or contains(@class,'schedule-switch')]//*[@role='switch']" },
+    { xpath: "//*[contains(., 'When to post') or contains(., 'Kapan posting') or contains(., 'Waktu posting')]//*[self::label or @role='radio' or @role='switch' or @role='button'][contains(normalize-space(.), 'Schedule') or contains(normalize-space(.), 'Jadwalkan') or contains(normalize-space(.), 'Jadwal')]" },
+    { text: "Schedule" }, { text: "Jadwalkan" },
   ],
-  datePicker: [{ xpath: "//div[contains(@class,'date-picker-input')]" }, { xpath: "//input[contains(@class,'date-picker')]" }, { css: '[data-e2e="schedule_date_picker"]' }],
-  timePicker: [{ xpath: "//div[contains(@class,'time-picker-input')]" }, { xpath: "//input[contains(@class,'time-picker')]" }, { css: '[data-e2e="schedule_time_picker"]' }],
+  datePicker: [{ xpath: "//div[contains(@class,'date-picker-input')]" }, { xpath: "//input[contains(@class,'date-picker')]" }, { css: '[data-e2e="schedule_date_picker"]' },
+    { xpath: "//*[contains(@data-e2e,'schedule') and contains(@data-e2e,'date')]//input" }, { xpath: "//input[contains(@placeholder,'date') or contains(@placeholder,'tanggal') or contains(@aria-label,'date') or contains(@aria-label,'tanggal')]" }],
+  timePicker: [{ xpath: "//div[contains(@class,'time-picker-input')]" }, { xpath: "//input[contains(@class,'time-picker')]" }, { css: '[data-e2e="schedule_time_picker"]' },
+    { xpath: "//*[contains(@data-e2e,'schedule') and contains(@data-e2e,'time')]//input" }, { xpath: "//input[contains(@placeholder,'time') or contains(@placeholder,'waktu') or contains(@aria-label,'time') or contains(@aria-label,'waktu')]" }],
   scheduled: [{ text: "Your video has been scheduled", exact: false }, { text: "Video scheduled", exact: false }, { text: "Video dijadwalkan", exact: false },
     { text: "telah dijadwalkan", exact: false }],
   posted: [{ xpath: "//div[contains(text(), 'Your video has been uploaded') or contains(text(), 'Video published')]" },
@@ -698,7 +702,8 @@ export async function setSchedule(page, at) {
     if (await clickIfVisible(page, SELECTORS.scheduleAllow, 4000)) await pause(page, 900, 1600);
     await clickIfVisible(page, SELECTORS.gotIt, 2000);
     // The date: open the calendar, go to the month, pick the day.
-    const date = await page.find(SELECTORS.datePicker, true).catch(() => null);
+    let date = await page.find(SELECTORS.datePicker, true).catch(() => null);
+    for (let i = 0; i < 8 && !date; i++) { await page.sleep(1000); date = await page.find(SELECTORS.datePicker, true).catch(() => null); }
     if (!date) throw unavailable("schedule_date");
     await clickFound(page, date);
     await pause(page, 700, 1200);
@@ -712,7 +717,8 @@ export async function setSchedule(page, at) {
     }
     if (!picked) throw unavailable("schedule_calendar");
     // The time: open the list, pick the hour, then the minute.
-    const time = await page.find(SELECTORS.timePicker, true).catch(() => null);
+    let time = await page.find(SELECTORS.timePicker, true).catch(() => null);
+    for (let i = 0; i < 8 && !time; i++) { await page.sleep(1000); time = await page.find(SELECTORS.timePicker, true).catch(() => null); }
     if (!time) throw unavailable("schedule_time");
     await clickFound(page, time);
     await pause(page, 700, 1200);
@@ -768,6 +774,39 @@ export async function setAiLabel(page) {
     state = await page.evaluate(AI_LABEL).catch(() => null);
   }
   if (!state?.on) throw new PostError("ai_label_not_set", { retry: true, step: "ai_label" });
+}
+
+// Automatic content checks are mandatory too: the "Turn on automatic content checks?" dialog is accepted, the
+// switch in Settings is turned on, and the active state is read back before Post/Schedule. If it cannot be
+// verified, nothing is posted — the job retries safely with a human reason instead of posting unchecked.
+export const CONTENT_CHECK = `(() => {
+  const norm = t => String(t || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+  const shown = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const label = [...document.querySelectorAll('div,span,label,p')].find(e => shown(e) && !e.closest('[role=dialog],[aria-modal=true]')
+    && /^(automatic content checks?|content checks?|copyright check|pemeriksaan konten( otomatis)?|cek konten( otomatis)?|pemeriksaan hak cipta)$/.test(norm(e.innerText)));
+  if (!label) return null;
+  let box = label, sw = null;
+  for (let i = 0; i < 5 && box && !sw; i++, box = box.parentElement) sw = box.querySelector('[role=switch],input[type=checkbox],[class*=switch],[class*=Switch]');
+  if (!sw || !shown(sw)) return null;
+  const input = sw.matches('input') ? sw : sw.querySelector('input[type=checkbox]');
+  const on = sw.getAttribute('aria-checked') === 'true' || (input && input.checked) || /(^|[-_ ])(checked|on|active)([-_ ]|$)/i.test(String(sw.className));
+  sw.scrollIntoView({ block: 'center' });
+  const r = sw.getBoundingClientRect();
+  return { on: !!on, x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height };
+})()`;
+export async function setContentChecks(page, dialogTurnedOn = false) {
+  if (await clickIfVisible(page, SELECTORS.contentChecksTurnOn, 3000)) { dialogTurnedOn = true; await pause(page, 900, 1600); }
+  let state = await page.evaluate(CONTENT_CHECK).catch(() => null);
+  if (!state) { await clickIfVisible(page, SELECTORS.showMore, 5000); await pause(page, 800, 1500); state = await page.evaluate(CONTENT_CHECK).catch(() => null); }
+  for (let i = 0; i < 3 && state && !state.on; i++) {
+    await clickFound(page, state);
+    await pause(page, 900, 1600);
+    if (await clickIfVisible(page, SELECTORS.contentChecksTurnOn, 4000)) await pause(page, 900, 1600);
+    state = await page.evaluate(CONTENT_CHECK).catch(() => null);
+  }
+  // Verified: switch read back ON, or TikTok's own dialog was accepted this run and no OFF switch is visible.
+  if (state?.on || (dialogTurnedOn && !state)) return true;
+  throw new PostError("content_check_not_set", { retry: true, step: "content_check" });
 }
 
 // THE COVER: the product photo (Menu Produk) uploaded as the video's cover in TikTok Studio. It never stops a post:
@@ -826,7 +865,8 @@ export async function runPost(page, { videoPath, caption, coverPath, onCover = (
     await waitFor(page, SELECTORS.processed, { timeoutMs: 180_000, step: "processing", every: 2000 });
     await mark("uploaded");
     await pause(page, 1500, 3500);
-    await clickIfVisible(page, SELECTORS.contentChecksCancel, 4000);
+    const contentDialogOn = await clickIfVisible(page, SELECTORS.contentChecksTurnOn, 4000);
+    if (contentDialogOn) await pause(page, 900, 1600);
     await clickIfVisible(page, SELECTORS.joyrideSkip, 3000);
     await clickIfVisible(page, SELECTORS.gotIt, 3000);
     await pause(page, 500, 1200);
@@ -838,9 +878,16 @@ export async function runPost(page, { videoPath, caption, coverPath, onCover = (
     await setPrivacy(page, privacy);
     await pause(page, 800, 1800);
     if (product?.id || product?.name) { await mark("product"); await attachProduct(page, product); await pause(page, 1000, 2500); }
-    if (scheduleAt) { await mark("schedule"); await setSchedule(page, scheduleAt); await pause(page, 800, 1600); }
     await mark("ai_label");
     await setAiLabel(page);
+    await mark("content_check");
+    await setContentChecks(page, contentDialogOn);
+    if (scheduleAt) { await mark("schedule"); await setSchedule(page, scheduleAt); await pause(page, 800, 1600); }
+    // Final read-back right before Post/Schedule: both must still be active.
+    const aiFinal = await page.evaluate(AI_LABEL).catch(() => null);
+    if (!aiFinal?.on) throw new PostError("ai_label_not_set", { retry: true, step: "ai_label" });
+    const checkFinal = await page.evaluate(CONTENT_CHECK).catch(() => null);
+    if (checkFinal && !checkFinal.on) throw new PostError("content_check_not_set", { retry: true, step: "content_check" });
     await pause(page, 600, 1200);
     await guard(page, "before_post");
     await mark("post");
