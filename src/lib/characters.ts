@@ -34,6 +34,13 @@ export function imageType(bytes: Buffer): 'image/png' | 'image/jpeg' | 'image/we
   if (bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
   if (bytes.length > 12 && bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
 }
+// A truncated upload has the right magic bytes but no ending marker; browsers render it as an empty grey box.
+export function completeImage(bytes: Buffer) {
+  const type = imageType(bytes); if (!type) return undefined;
+  if (type === 'image/jpeg') return bytes.length > 4 && bytes.lastIndexOf(Buffer.from([0xff, 0xd9])) > 2 ? type : undefined;
+  if (type === 'image/png') return bytes.length > 12 && bytes.lastIndexOf('IEND') > 8 ? type : undefined;
+  return bytes.length > 12 && bytes.readUInt32LE(4) + 8 === bytes.length ? type : undefined;
+}
 export const cleanName = (value: string) => value.replace(/[\u0000-\u001f<>"`]/g, '').replace(/\s+/g, ' ').trim().slice(0, 40);
 export { cleanLook } from './ai-prompts';
 import { cleanLook } from './ai-prompts';
@@ -49,11 +56,11 @@ export function activeCharacter(space: string, profile = 'main') {
 }
 export function characterImage(space: string, id: string) {
   const row = table(db => db.prepare('SELECT mime, image FROM asiko_character WHERE space=? AND id=?').get(space, id)) as { mime: string; image: Uint8Array } | undefined;
-  return row ? { mime: row.mime, bytes: unseal(row.image) } : undefined;
+  try { return row ? { mime: row.mime, bytes: unseal(row.image) } : undefined; } catch { return undefined; }
 }
 export function addCharacter(space: string, input: { name: string; gender: Gender; look: string; source: 'upload' | 'gemini' | 'flow'; prompt?: string; image: Buffer; profile?: string }, now = Date.now()) {
   const profile = input.profile ?? 'main';
-  const mime = imageType(input.image);
+  const mime = completeImage(input.image);
   const name = cleanName(input.name), look = cleanLook(input.look);
   if (!mime || input.image.length > (input.source === 'flow' ? maxFlowImageBytes : maxImageBytes)) return { error: 'image' as const };
   if (!name) return { error: 'name' as const };

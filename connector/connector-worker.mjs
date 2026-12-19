@@ -488,7 +488,8 @@ export function createWorker(options = {}) {
         : step ? `tahap ${step}` : undefined;
       await call("/api/connector/jobs", { action: "finish_post", id: job.id,
         ...(job.leaseToken ? { leaseToken: job.leaseToken } : {}), ok: false, code, retry: !!error?.retry,
-        ...(step ? { step } : {}), ...(detail ? { detail } : {}) }).catch(() => {});
+        ...(step ? { step } : {}), ...(detail ? { detail } : {}),
+        ...(error?.aiLabel ? { aiLabel: true } : {}), ...(error?.contentCheck ? { contentCheck: true } : {}) }).catch(() => {});
       state.lastError = "posting: " + code;
       return { outcome: "post_failed", id: job.id, error: code };
     } finally { stopLease(); posting--; }

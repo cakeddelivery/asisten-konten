@@ -272,7 +272,7 @@ test('a product video whose product differs from its photo after the retake is h
   assert.equal(briefForDraft(draftId)?.background, undefined);
   assert.equal((await productPhoto(new Request(origin + '/api/connector/product-photo?kind=background&id=' + jobId, { headers: { ...auth, 'x-asko-lease': lease!.leaseToken } }))).status, 404);
   // The profile's background (Background konten; the first one is active straight away) is Flow's place reference.
-  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 0xff, 0xd9]);
   assert.ok('id' in addMedia('admin', { kind: 'background', profile: 'main', look: 'Ruang tamu minimalis, dinding krem, tanaman hijau', image: jpeg }));
   assert.equal(briefForDraft(draftId)?.background, true, 'the connector is told to fetch the background photo');
   const place = await productPhoto(new Request(origin + '/api/connector/product-photo?kind=background&id=' + jobId, { headers: { ...auth, 'x-asko-lease': lease!.leaseToken } }));

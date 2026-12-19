@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { withDb } from './accounts';
-import { imageType } from './characters';
+import { completeImage } from './characters';
 import { cleanLook } from './ai-prompts';
 import { seal, unseal } from './gemini';
 
@@ -44,11 +44,13 @@ export function activeBackground(space: string, profile: string) {
 }
 export function mediaImage(space: string, id: string) {
   const row = table(db => db.prepare('SELECT mime, image FROM asiko_media WHERE space=? AND id=?').get(space, id)) as { mime: string; image: Uint8Array } | undefined;
-  return row ? { mime: row.mime, bytes: unseal(row.image) } : undefined;
+  if (!row) return undefined;
+  try { const bytes = unseal(row.image); return completeImage(bytes) ? { mime: row.mime, bytes } : { mime: row.mime, bytes, unreadable: true as const }; }
+  catch { return { mime: row.mime, bytes: Buffer.alloc(0), unreadable: true as const }; }
 }
 
 export function addMedia(space: string, input: { kind: 'product' | 'background'; profile: string; target?: string; name?: string; look?: string; image: Buffer }, now = Date.now()) {
-  const mime = imageType(input.image);
+  const mime = completeImage(input.image);
   if (!mime || input.image.length > MAX_MEDIA_BYTES) return { error: 'image' as const };
   const target = input.kind === 'product' ? (input.target ?? '') : '';
   if (input.kind === 'product' && !/^[0-9a-f-]{36}$/i.test(target)) return { error: 'product' as const };

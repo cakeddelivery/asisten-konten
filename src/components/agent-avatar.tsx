@@ -23,7 +23,10 @@ export function useAgentPhotos() {
 export function AgentAvatar({ name, className = 'ai-worker-avatar' }: { name: string; className?: string }) {
   const times = useAgentPhotos();
   const version = times[name];
-  return <span className={className} data-photo={!!version}>
-    {version ? /* eslint-disable-next-line @next/next/no-img-element */ <img src={`/api/agents/photos?name=${encodeURIComponent(name)}&v=${version}`} alt="" loading="lazy"/> : name[0]}
+  const [broken, setBroken] = useState(0);
+  const show = !!version && broken !== version;
+  return <span className={className} data-photo={show} title={show ? name : `${name} — foto belum dibuat`}>
+    {show ? /* eslint-disable-next-line @next/next/no-img-element */ <img src={`/api/agents/photos?name=${encodeURIComponent(name)}&v=${version}`} alt="" loading="lazy"
+      onError={() => { setBroken(version); void refreshAgentPhotos(); }}/> : name[0]}
   </span>;
 }

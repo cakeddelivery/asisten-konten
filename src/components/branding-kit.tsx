@@ -16,7 +16,7 @@ import type { Product } from '@/lib/catalog';
 const free = plans[0], pro = plans.find(plan => plan.id === 'PRO')!, business = plans.find(plan => plan.id === 'BUSINESS')!;
 const site = 'https://asistenkonten.my.id';
 export const brandingItems = [
-  { id: '5f1c2a40-7d3e-4b8a-9c11-2a6e0b9d4f01', name: 'Asiko — asisten konten TikTok', image: 'asiko-dashboard.png',
+  { id: '5f1c2a40-7d3e-4b8a-9c11-2a6e0b9d4f01', name: 'Asiko — asisten konten TikTok', image: 'asiko-phone-beranda.png',
     knowledge: `Asiko mengubah satu brief menjadi video TikTok 10 sampai 30 detik. Pengguna cukup menulis topik, manfaat utama, dan untuk siapa. Asiko menulis caption, membagi video menjadi paling banyak 4 klip, merender lewat Google Flow di PC pengguna dengan Asiko Connector, menyambung dan mengedit klip, lalu memposting ke TikTok sesuai jadwal. Cocok untuk seller, affiliator, bisnis jasa, dan UMKM. Daftar gratis di asistenkonten.my.id dengan akun Google.` },
   { id: '5f1c2a40-7d3e-4b8a-9c11-2a6e0b9d4f02', name: 'Paket Free Asiko', image: 'asiko-price-free.png',
     knowledge: `Paket Free Asiko gratis (${rupiah(free.price)} per bulan): ${free.features.join(', ')}, penyimpanan ${free.storage}. Cukup daftar dengan akun Google, isi nama, WhatsApp, username, dan kata sandi. Tanpa kartu kredit.` },
@@ -29,7 +29,7 @@ export const brandingItems = [
   { id: '5f1c2a40-7d3e-4b8a-9c11-2a6e0b9d4f06', name: 'Dashboard Asiko di HP', image: 'asiko-phone-produksi.png',
     knowledge: 'Dashboard Asiko nyaman dipakai di HP, dengan mode terang dan mode malam. Menu utama ada di bawah jempol: Beranda, Produksi, tombol Buat, Jadwal, dan Lainnya. Pengguna bisa melihat video yang sedang dirender, memutar hasil, dan mengecek jadwal tayang dari mana saja.' },
 ] as const;
-const images = [...brandingItems.map(item => item.image), 'asiko-phone-beranda.png', 'asiko-icon.png'];
+const images = [...new Set([...brandingItems.map(item => item.image), 'asiko-phone-beranda.png', 'asiko-icon.png'])];
 
 // Each branding product gets its mockup as its first product photo, on the server.
 async function storeReferences(items: { productId: string; image: string }[]) {
@@ -89,7 +89,7 @@ function TeamPortraits() {
   const [working, setWorking] = useState<string>();
   const [message, setMessage] = useState('');
   async function make(names: string[]) {
-    setMessage('');
+    setMessage(''); const failures: string[] = [];
     for (const name of names) {
       setWorking(name);
       try {
@@ -100,27 +100,44 @@ function TeamPortraits() {
           // Google refuses the Asiko server's region: Gemini draws the portrait from this browser.
           const member = aiTeam.find(item => item.name === name)!;
           const picture = await teamPortraitInBrowser(member.look).catch(error => { setMessage(geminiErrorMessage(error)); return undefined; });
-          if (!picture) break;
+          if (!picture) { failures.push(name); continue; }
           response = await post({ name, image: picture.base64 });
           data = await response.json().catch(() => ({}));
         }
-        if (!response.ok) { setMessage(data.message ?? `Foto ${name} belum berhasil dibuat.`); break; }
+        if (!response.ok) { failures.push(name); setMessage(data.message ?? `Foto ${name} belum berhasil dibuat.`); continue; }
         await refreshAgentPhotos();
-      } catch { setMessage(`Foto ${name} belum berhasil dibuat.`); break; }
+      } catch { failures.push(name); }
     }
     setWorking(undefined);
+    if (failures.length) setMessage(`Foto ${failures.join(', ')} belum berhasil dibuat. Coba lagi, atau unggah foto sendiri di bawah nama masing-masing.`);
+    else if (names.length) setMessage('Foto tim tersimpan.');
+  }
+  async function upload(name: string, file: File) {
+    setWorking(name); setMessage('');
+    try {
+      const image = await shrinkImage(file);
+      const response = await fetch('/api/agents/photos', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, image: image.replace(/^data:[^,]*,/, '') }) });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw Error(data.message ?? 'upload');
+      await refreshAgentPhotos(); setMessage(`Foto ${name} tersimpan.`);
+    } catch (error) { setMessage(error instanceof Error && error.message !== 'upload' ? error.message : `Foto ${name} belum tersimpan.`); }
+    finally { setWorking(undefined); }
   }
   const missing = aiTeam.filter(member => !times[member.name]).map(member => member.name);
   return <section className="work-card">
     <div className="section-title-row"><div><h2>Foto Tim AI</h2><p className="compact-help">Wajah Indonesia yang realistis untuk keenam agent, dibuat dengan Gemini. Tampil untuk semua pengguna.</p></div>
       {gemini?.connected && <button type="button" className="btn btn-primary" disabled={!!working} onClick={() => make(missing.length ? missing : aiTeam.map(member => member.name))}>
         <Sparkles size={16}/> {working ? `Membuat foto ${working}…` : missing.length ? `Buat ${missing.length} foto` : 'Buat ulang semua'}</button>}</div>
-    {gemini && !gemini.connected && <p className="work-notice">Sambungkan Gemini dulu. <Link className="text-link" href="/dashboard/settings#gemini">Akun &amp; koneksi → AI Gemini <ArrowUpRight size={14}/></Link></p>}
+    {gemini && !gemini.connected && <p className="work-notice">Foto tim belum dibuat. Sambungkan Gemini untuk membuatnya otomatis, atau unggah foto sendiri di bawah nama masing-masing. Sambungkan Gemini dulu. <Link className="text-link" href="/dashboard/settings#gemini">Akun &amp; koneksi → AI Gemini <ArrowUpRight size={14}/></Link></p>}
     {message && <p className="work-notice" role="alert">{message}</p>}
     <ul className="team-portraits">{aiTeam.map(member => <li key={member.name} data-busy={working === member.name}>
       <AgentAvatar name={member.name} className="team-portrait"/>
       <strong>{member.name}</strong><small>{member.role}</small>
       {gemini?.connected && <button type="button" className="btn btn-ghost btn-small" disabled={!!working} onClick={() => make([member.name])}>{times[member.name] ? 'Buat ulang' : 'Buat foto'}</button>}
+      <label className={'btn btn-ghost btn-small' + (working ? ' is-disabled' : '')}>Unggah foto
+        <input type="file" accept="image/jpeg,image/png,image/webp" hidden disabled={!!working}
+          onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) void upload(member.name, file); }}/></label>
+      {!times[member.name] && <small>Foto belum dibuat — yang tampil inisial.</small>}
     </li>)}</ul>
   </section>;
 }

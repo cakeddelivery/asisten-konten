@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Check, ImagePlus, Trash2 } from 'lucide-react';
 import { shrinkImage, uploadMedia } from '@/lib/media-client';
 import { describeSettingInBrowser, geminiErrorMessage } from '@/lib/gemini-browser';
+import { MediaThumb } from './media-thumb';
 
 type Background = { id: string; name: string; look: string; active: boolean; createdAt: number };
 type Listing = { backgrounds: Background[]; max: number; gemini: boolean; browser: boolean };
@@ -15,7 +16,8 @@ export function BackgroundLibrary({ profileName }: { profileName: string }) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [preview, setPreview] = useState('');
-  const load = () => fetch('/api/media?kind=background', { cache: 'no-store' }).then(r => r.ok ? r.json() : undefined).then(value => value && setData(value)).catch(() => undefined);
+  const load = () => fetch('/api/media?kind=background', { cache: 'no-store' }).then(r => r.ok ? r.json() : Promise.reject(Error('load')))
+    .then(value => setData(value)).catch(() => setNotice('Daftar background belum bisa dimuat. Coba muat ulang halaman.'));
   useEffect(() => { void load(); }, []);
   async function add(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -53,8 +55,7 @@ export function BackgroundLibrary({ profileName }: { profileName: string }) {
         {data && <span className="pill pill-plain">{data.backgrounds.length}/{data.max}</span>}</div>
       {!data ? <p className="compact-help" role="status">Memuat…</p> : !data.backgrounds.length ? <p className="compact-help">Belum ada background. Unggah foto tempat usaha, studio, atau suasana yang Anda inginkan.</p>
         : <ul className="bg-grid">{data.backgrounds.map(item => <li key={item.id} data-active={item.active}>
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={'/api/media/' + item.id} alt={item.name || 'Background'} loading="lazy"/>
+          <MediaThumb id={item.id} alt={item.name || 'Background'}/>
           <div className="char-body">
             <strong>{item.name || 'Tanpa nama'} {item.active && <span className="pill pill-ok"><Check size={12}/> Dipakai</span>}</strong>
             <details><summary>Gambaran tempat untuk video</summary>

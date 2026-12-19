@@ -85,7 +85,7 @@ test('posting is not held by resource guard or maintenance; scan/maintenance yie
   assert.match(connector, /shouldStop: \(\) => isPosting\(\) \|\| isRendering\(\)/,
     'maintenance yields between checks');
   assert.match(connector, /ASKO_SCAN_WINDOW_TIMEOUT_MS \|\| 240_000/, 'scan fits its 5-minute cadence');
-  assert.match(connector, /scanProgress\?\.state === 'done'\) noteFlowAccounts/,
+  assert.match(connector, /scanProgress\?\.state === 'done' && !batchAuthUsers\) noteFlowAccounts/,
     'partial scan never marks accounts signed out');
   const maintenance = read('connector/maintenance.mjs');
   assert.match(maintenance, /shouldStop\(\)\) break/, 'maintenance stops between checks for production');
@@ -107,7 +107,7 @@ test('sweep runs on scheduler tick, connector report, and dashboard read; releas
   assert.match(read('src/lib/production-scheduler.ts'), /sweepExpiredBrowserPosts\(now\)/);
   assert.match(read('src/components/pc-status.tsx'), /sudah ' \+ mins \+ ' menit/,
     'posting label says how long and what happens next');
-  assert.equal(read('connector/VERSION').trim(), '2026121905');
-  assert.match(read('connector/brief-version.mjs'), /schedule-date-v27/);
-  assert.match(read('src/lib/connector-brief.ts'), /2026121905/);
+  assert.equal(read('connector/VERSION').trim(), '2026121906');
+  assert.match(read('connector/brief-version.mjs'), /fix-all-19des-v28/);
+  assert.match(read('src/lib/connector-brief.ts'), /2026121906/);
 });

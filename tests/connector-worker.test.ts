@@ -239,7 +239,7 @@ test('the product photo and the active background photo are saved for Flow befor
   assert.equal(stored.status, 200);
   const { addMedia } = await import('../src/lib/media');
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
-  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 0xff, 0xd9]);
   assert.ok('id' in addMedia('admin', { kind: 'product', profile: 'main', target: productId, image: png }));
   assert.ok('id' in addMedia('admin', { kind: 'background', profile: 'main', look: 'Ruang tamu minimalis, dinding krem, tanaman hijau', image: jpeg }));
   const { addCharacter } = await import('../src/lib/characters');

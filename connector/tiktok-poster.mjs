@@ -79,7 +79,9 @@ export const SELECTORS = Object.freeze({
     { xpath: "//*[contains(@data-e2e,'schedule') and (@role='radio' or @role='switch' or @role='button' or self::label)]" },
     { xpath: "//div[@data-e2e='schedule_container' or contains(@class,'schedule-switch')]//*[@role='switch']" },
     { xpath: "//*[contains(., 'When to post') or contains(., 'Kapan posting') or contains(., 'Waktu posting') or contains(., 'Jadwal posting')]//*[self::label or @role='radio' or @role='switch' or @role='button'][contains(normalize-space(.), 'Schedule') or contains(normalize-space(.), 'Jadwalkan') or contains(normalize-space(.), 'Jadwal')]" },
-    { text: "Schedule" }, { text: "Jadwalkan" },
+    // Never a bare text fallback: it can lift to the main Schedule/Post
+    // button (a remembered draft) and pressing it would publish.
+    { xpath: "//label[normalize-space(.)='Schedule' or normalize-space(.)='Jadwalkan']" },
   ],
   datePicker: [{ xpath: "//div[contains(@class,'date-picker-input')]" }, { xpath: "//input[contains(@class,'date-picker')]" }, { css: '[data-e2e="schedule_date_picker"]' },
     { xpath: "//*[contains(@data-e2e,'schedule') and contains(@data-e2e,'date')]" },
@@ -150,6 +152,7 @@ export const FINDER = `((specs, token) => {
         })());
     return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height, text: norm(target.innerText).slice(0, 120),
       checked: target.getAttribute('aria-checked') === 'true' || target.getAttribute('data-state') === 'checked' || inputChecked,
+      kind: inputs[0] ? inputs[0].type : (target.getAttribute('role') || target.tagName.toLowerCase()),
       disabled: target.disabled === true || target.getAttribute('aria-disabled') === 'true' || target.getAttribute('data-disabled') === 'true' };
   }
   return null;
@@ -273,6 +276,9 @@ async function waitFor(page, specs, { timeoutMs, step, every = 1000, retry = tru
   for (;;) {
     const found = await page.find(list, true).catch(() => null);
     if (found) return found;
+    // A popup that arrived mid-wait (TikTok tours/announcements) is
+    // dismissed safely instead of letting the step time out behind it.
+    await sweepPopups(page, 1).catch(() => 0);
     if (clock(page) >= until) {
       checkPostDeadline(page, step);
       const adapted = page.adapt && ADAPT[step] ? await page.adapt(step).catch(() => null) : null;
@@ -390,7 +396,52 @@ async function guard(page, step) {
   if (await page.evaluate(CHECK_CAPTCHA).catch(() => false)) throw new PostError("captcha", { step });
 }
 
-export const READ_CAPTION = `(() => { const e = document.querySelector('[data-e2e="caption_container"] [contenteditable="true"]'); return e ? e.innerText : ''; })()`;
+// A popup TikTok put over the form (new-feature tour, announcement, cookie
+// or "what's new" dialog): the safe dismiss button, if any. Labels are the
+// same allow-list as connector/ui-watch.mjs safePopupLabel — never Post,
+// Schedule, Delete, Discard, Allow, Turn on, Confirm or anything that
+// publishes/pays/accepts. Unknown popups are left alone and the step that
+// they block fails honestly (retry + adapt), never a blind click.
+export const POPUP_SWEEP = `(() => {
+  const norm = t => String(t || '').replace(/\\s+/g, ' ').trim();
+  const shown = e => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) !== 0; };
+  const safe = /^(got it|mengerti|not now|lain kali|skip|lewati|close|tutup|dismiss|ok|oke|no thanks|tidak, terima kasih|maybe later|nanti saja|remind me later|ingatkan nanti)$/i;
+  const dialogs = [...document.querySelectorAll('[role=dialog],[aria-modal=true],[class*=Modal],[class*=modal],[class*=popup],[class*=Popup],[class*=tour],[class*=Tour]')].filter(shown);
+  for (const dialog of dialogs) {
+    const buttons = [...dialog.querySelectorAll('button,[role=button]')].filter(shown);
+    const hit = buttons.find(e => safe.test(norm(e.getAttribute('aria-label') || e.innerText)));
+    if (!hit) continue;
+    hit.scrollIntoView({ block: 'center' });
+    const r = hit.getBoundingClientRect();
+    const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    if (!top || !(hit === top || hit.contains(top))) continue;
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height, text: norm(hit.innerText || hit.getAttribute('aria-label')) };
+  }
+  return null;
+})`;
+export async function sweepPopups(page, max = 4) {
+  let closed = 0;
+  for (let i = 0; i < max; i++) {
+    const found = await page.evaluate(POPUP_SWEEP).catch(() => null);
+    if (!found || !Number.isFinite(found.x)) break;
+    await clickFound(page, found);
+    closed++;
+    await pause(page, 500, 1000);
+  }
+  return closed;
+}
+
+export const READ_CAPTION = `(() => { const list = [...document.querySelectorAll('[data-e2e="caption_container"] [contenteditable="true"]')];
+  const e = list.sort((a, b) => (b.innerText || '').length - (a.innerText || '').length)[0]; return e ? e.innerText : ''; })()`;
+// Focus the caption editor and put the caret at its end; true only when the editor really holds focus. The
+// line-by-line fallback used to insert into whatever had focus after TikTok re-rendered the form mid-upload,
+// so only the first line (36 of 361 chars, Jas Hujan 2026-12-19) ever arrived.
+export const FOCUS_CAPTION = `(() => { const list = [...document.querySelectorAll('[data-e2e="caption_container"] [contenteditable="true"]')];
+  const e = list.sort((a, b) => (b.innerText || '').length - (a.innerText || '').length)[0]; if (!e) return false;
+  e.scrollIntoView({ block: 'center' }); e.focus();
+  const sel = getSelection(); sel.selectAllChildren(e); sel.collapseToEnd();
+  return document.activeElement === e || e.contains(document.activeElement); })()`;
 // Types the caption into the editor and checks that it arrived. A long caption typed key by key can lose letters
 // (TikTok moves the focus while it finishes the upload, seen 2026-12-06 with a 500-letter caption): then the box is
 // cleared and the caption is put in line by line at once, and checked again.
@@ -476,26 +527,36 @@ export async function typeCaption(page, caption) {
     const text = await page.evaluate(READ_CAPTION).catch(() => "");
     return typeof text === "string" ? text : "";
   };
+  const focused = async () => await page.evaluate(FOCUS_CAPTION).catch(() => false) === true;
   await typeByKeys(page, caption);
   if (captionMatches(await arrivedText(), caption)) return;
-  await click(page, SELECTORS.caption, { timeoutMs: 30_000, step: "caption" });
-  await page.sleep(humanDelay(300, 700, page.rand));
-  await page.selectAll();
-  await page.press("Backspace");
-  await page.sleep(humanDelay(300, 600, page.rand));
-  const lines = String(caption ?? "").replace(/\r\n?/g, "\n").split("\n");
-  for (const [index, line] of lines.entries()) {
-    if (index) await page.press("Enter");
-    if (line) { if (page.insertText) await page.insertText(line); else for (const ch of line) await page.typeChar(ch); }
-    await page.sleep(humanDelay(150, 350, page.rand));
+  // Fallback, up to two rounds: clear, then put the caption in line by line, re-focusing before every line and
+  // checking the text actually grew; a line that did not land is retried once after a fresh click+focus.
+  for (let round = 0; round < 2; round++) {
+    await click(page, SELECTORS.caption, { timeoutMs: 30_000, step: "caption" });
+    await page.sleep(humanDelay(300, 700, page.rand));
+    await focused();
+    await page.selectAll();
+    await page.press("Backspace");
+    await page.sleep(humanDelay(300, 600, page.rand));
+    const lines = String(caption ?? "").replace(/\r\n?/g, "\n").split("\n");
+    for (const [index, line] of lines.entries()) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const before = captionCharCount(await arrivedText());
+        if (!await focused()) { await click(page, SELECTORS.caption, { timeoutMs: 15_000, step: "caption" }); await focused(); }
+        if (index && attempt === 0) await page.press("Enter");
+        if (line) { if (page.insertText) await page.insertText(line); else for (const ch of line) await page.typeChar(ch); }
+        await page.sleep(humanDelay(200, 400, page.rand));
+        if (!line || captionCharCount(await arrivedText()) > before) break;
+      }
+    }
+    await page.typeChar(" ");
+    await page.sleep(600);
+    if (await page.find(SELECTORS.mentionBox).catch(() => null)) await page.press("Escape");
+    if (captionMatches(await arrivedText(), caption)) return;
   }
-  // A caption ending in a hashtag leaves TikTok's suggestion list open: a space closes the tag, Escape the list.
-  await page.typeChar(" ");
-  await page.sleep(600);
-  if (await page.find(SELECTORS.mentionBox).catch(() => null)) await page.press("Escape");
-  const gotText = await arrivedText();
-  const got = captionCharCount(gotText);
-  if (!captionMatches(gotText, caption)) throw new PostError("caption_not_set", { retry: true, step: "caption", detail: `caption terbaca ${got} dari ${want} karakter` });
+  const got = captionCharCount(await arrivedText());
+  throw new PostError("caption_not_set", { retry: true, step: "caption", detail: `caption terbaca ${got} dari ${want} karakter` });
 }
 async function typeByKeys(page, caption) {
   await click(page, SELECTORS.caption, { timeoutMs: 30_000, step: "caption" });
@@ -804,8 +865,10 @@ export const SCHEDULE_FIELD = `((kind) => {
   const dateLike = t => /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{1,2}\s+(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)\b|\b(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)[a-z]*\s+\d{1,2}\b|yyyy|mm\/dd|dd\/mm|tanggal|\bdate\b/i.test(t);
   const timeLike = t => /\d{1,2}:\d{2}|hh:mm|\bwaktu\b|\btime\b/i.test(t);
   const want = kind === 'date' ? dateLike : timeLike;
-  const pool = [...document.querySelectorAll('input,[role=combobox],[role=textbox],div[role=button],div[tabindex],button')]
-    .filter(e => shown(e) && !e.closest('[role=dialog],[aria-modal=true]') && want(text(e)) && text(e).length <= 40);
+  const pool = [...document.querySelectorAll('input,[role=combobox],[role=textbox],div[role=button],div[tabindex],button,div,span')]
+    .filter(e => shown(e) && !e.closest('[role=dialog],[aria-modal=true]') && want(text(e)) && text(e).length <= 40
+      && (e.matches('input,[role=combobox],[role=textbox],div[role=button],div[tabindex],button')
+        || /picker|input|select|field/i.test(String(e.className || '')) || getComputedStyle(e).cursor === 'pointer'));
   // Prefer fields in a schedule/when-to-post section, then the smallest.
   pool.sort((a, b) => {
     const sec = e => { let n = e; for (let i = 0; i < 6 && n; i++, n = n.parentElement)
@@ -833,15 +896,17 @@ export const SCHEDULE_FIELDS = `(() => {
   const dateLike = t => /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{1,2}\s+(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)\b|\b(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)[a-z]*\s+\d{1,2}\b|yyyy|mm\/dd|dd\/mm|tanggal|\bdate\b/i.test(t);
   const timeLike = t => /^\d{1,2}:\d{2}\s*(am|pm)?$/i.test(t) || /hh:mm|\bwaktu\b|\btime\b/i.test(t);
   const sections = [...document.querySelectorAll('div,section,fieldset')]
-    .filter(e => shown(e) && /when to post|kapan posting|waktu posting|jadwal posting/i.test(e.innerText || '')
+    .filter(e => shown(e) && /when to post|kapan (mem)?posting|waktu posting|jadwal posting|posting time/i.test(e.innerText || '')
       && /schedule|jadwal/i.test(e.innerText || ''))
     .sort((a, b) => (a.innerText || '').length - (b.innerText || '').length);
   for (const section of sections) {
-    let fields = [...section.querySelectorAll('input,[role=combobox],[role=textbox],div[role=button],div[tabindex],button')]
+    let fields = [...section.querySelectorAll('input,[role=combobox],[role=textbox],div[role=button],div[tabindex],button,div,span')]
       .filter(e => shown(e) && !e.closest('[role=dialog],[aria-modal=true]')
         && !(e.matches('input') && /radio|checkbox|file|hidden/.test(e.type || ''))
         && !e.querySelector('input[type=radio],input[type=checkbox]')
         && text(e).length <= 40
+        && (e.matches('input,[role=combobox],[role=textbox],div[role=button],div[tabindex],button')
+          || /picker|input|select|field/i.test(String(e.className || '')) || dateLike(text(e)) || timeLike(text(e)))
         && !/^(schedule|jadwalkan|jadwal|now|sekarang|post|posting|publish)$/i.test(text(e)));
     // Drop ancestors of another field (the wrapper around the input).
     fields = fields.filter(e => !fields.some(other => other !== e && e.contains(other)));
@@ -895,11 +960,21 @@ export async function setSchedule(page, at) {
     let date = await findField('date');
     for (let i = 0; i < 15 && !date; i++) {
       await page.sleep(1000);
+      // The fields may only render once their section is on screen (lazy form sections on a slow VPS).
+      await page.evaluate(`(() => { const el = [...document.querySelectorAll('div,span,label')].find(e => /^(when to post|kapan (mem)?posting|waktu posting|jadwal posting)$/i.test((e.innerText || '').trim()));
+        if (el) el.scrollIntoView({ block: 'center' }); else scrollBy(0, 600); return !!el; })()`).catch(() => null);
       if (await clickIfVisible(page, SELECTORS.scheduleAllow, 600)) await pause(page, 700, 1200);
       date = await findField('date');
       if (!date && (i === 4 || i === 9)) {
+        // Checked on paper but the date section stayed collapsed (remembered
+        // draft / re-render): toggle Now -> Schedule so Studio renders it.
+        const nowOption = await page.find([{ xpath: "//label[.//input[@type='radio'] and (normalize-space(.)='Now' or normalize-space(.)='Sekarang' or starts-with(normalize-space(.),'Now ') or starts-with(normalize-space(.),'Sekarang '))]" },
+          { xpath: "//*[@role='radio' and (normalize-space(.)='Now' or normalize-space(.)='Sekarang')]" }], true).catch(() => null);
+        if (nowOption && !nowOption.disabled && !nowOption.checked) { await clickFound(page, nowOption); await pause(page, 700, 1200); }
         const again = await page.find(SELECTORS.scheduleOption, true).catch(() => null);
-        if (again && !again.disabled && !again.checked) { await clickFound(page, again); await pause(page, 900, 1600);
+        // A radio never toggles off, so re-clicking a Schedule radio that only LOOKED checked (its container
+        // read as checked while Now was chosen) is safe and is what makes the fields appear.
+        if (again && !again.disabled && (!again.checked || again.kind === 'radio')) { await clickFound(page, again); await pause(page, 900, 1600);
           if (await clickIfVisible(page, SELECTORS.scheduleAllow, 3000)) await pause(page, 900, 1600); }
       }
     }
@@ -1037,7 +1112,7 @@ export const SWITCH_STATE = pattern => `(() => {
   return { on: !!on, x: c.left + c.width / 2, y: c.top + c.height / 2, w: c.width, h: c.height,
     labelX: lr.left + lr.width / 2, labelY: lr.top + lr.height / 2 };
 })()`;
-export const AI_LABEL = SWITCH_STATE(String.raw`/^(ai-generated content|ai generated content|konten (buatan|yang dibuat( oleh)?) ai|konten ai|label (konten )?ai)(\b.*)?$/`);
+export const AI_LABEL = SWITCH_STATE(String.raw`/^(ai-generated content|ai generated content|konten (buatan|yang (dibuat|dihasilkan)( oleh)?) ai|konten yang dihasilkan ai|konten ai|label (konten )?ai)(\b.*)?$/`);
 export const CONTENT_CHECK = SWITCH_STATE(String.raw`/^(automatic content checks?|content checks?|copyright checks?|run a copyright check|pemeriksaan konten( otomatis)?|cek konten( otomatis)?|pemeriksaan hak cipta|cek hak cipta)(\b.*)?$/`);
 
 // Turns one Settings switch on and reads it back: click the switch, accept its "Turn on" dialog, re-read.
@@ -1105,12 +1180,14 @@ async function closeCover(page, step) {
  */
 export async function runPost(page, { videoPath, caption, coverPath, onCover = () => {}, privacy = "public", product, scheduleAt, onStep = () => {}, deadlineMs = POST_DEADLINE_MS }) {
   let step = "open";
+  let aiVerified = false, checkVerified = false;
   if (!page.deadlineAt) page.deadlineAt = clock(page) + deadlineMs;
   const mark = async name => { step = name; checkPostDeadline(page, name); await onStep(name); };
   try {
     await waitFor(page, SELECTORS.root, { timeoutMs: 45_000, step: "open" });
     await pause(page, 1500, 3000);
     await guard(page, "open");
+    await sweepPopups(page).catch(() => 0);
     await clickIfVisible(page, SELECTORS.cookieBanner, 2000);
     await clickIfVisible(page, SELECTORS.splitWindowNotNow, 2000);
     // An unsaved earlier upload: Discard on the banner, then Discard again on the "Discard this video?" question.
@@ -1129,6 +1206,7 @@ export async function runPost(page, { videoPath, caption, coverPath, onCover = (
     await clickIfVisible(page, SELECTORS.gotIt, 3000);
     await pause(page, 500, 1200);
     if (coverPath) { await mark("cover"); await onCover(await setCover(page, coverPath)); await pause(page, 500, 1200); }
+    await sweepPopups(page).catch(() => 0);
     await mark("caption");
     await typeCaption(page, caption);
     await pause(page, 800, 1800);
@@ -1137,17 +1215,31 @@ export async function runPost(page, { videoPath, caption, coverPath, onCover = (
     await pause(page, 800, 1800);
     if (product?.id || product?.name) { await mark("product"); await attachProduct(page, product); await pause(page, 1000, 2500); }
     await mark("ai_label");
-    await setAiLabel(page);
+    await setAiLabel(page); aiVerified = true;
     await mark("content_check");
-    await setContentChecks(page, contentDialogOn);
+    await setContentChecks(page, contentDialogOn); checkVerified = true;
+    await sweepPopups(page).catch(() => 0);
     if (scheduleAt) { await mark("schedule"); await setSchedule(page, scheduleAt); await pause(page, 800, 1600); }
+    await sweepPopups(page).catch(() => 0);
     // Final read-back right before Post/Schedule: both must still be active.
     let aiFinal = await page.evaluate(AI_LABEL).catch(() => null);
     if (!aiFinal?.on) { await setAiLabel(page); aiFinal = await page.evaluate(AI_LABEL).catch(() => null); }
     if (!aiFinal?.on) throw new PostError("ai_label_not_set", { retry: true, step: "ai_label" });
+    aiVerified = true;
     let checkFinal = await page.evaluate(CONTENT_CHECK).catch(() => null);
     if (checkFinal && !checkFinal.on) { await setContentChecks(page, contentDialogOn); checkFinal = await page.evaluate(CONTENT_CHECK).catch(() => null); }
     if (checkFinal && !checkFinal.on) throw new PostError("content_check_not_set", { retry: true, step: "content_check" });
+    if (checkFinal?.on) checkVerified = true;
+    // Final caption read-back: a re-render during product/label/schedule
+    // steps must never let a shortened caption through (36/361 case).
+    const finalCaption = await page.evaluate(READ_CAPTION).catch(() => "");
+    if (!captionMatches(typeof finalCaption === "string" ? finalCaption : "", caption)) {
+      await typeCaption(page, caption);
+      const recheck = await page.evaluate(READ_CAPTION).catch(() => "");
+      if (!captionMatches(typeof recheck === "string" ? recheck : "", caption))
+        throw new PostError("caption_not_set", { retry: true, step: "caption",
+          detail: `caption terbaca ${captionCharCount(recheck)} dari ${captionCharCount(caption)} karakter` });
+    }
     await pause(page, 600, 1200);
     await guard(page, "before_post");
     await mark("post");
@@ -1163,8 +1255,12 @@ export async function runPost(page, { videoPath, caption, coverPath, onCover = (
     if (scheduleAt && !/schedul|jadwal/i.test(button.text ?? "")) throw new PostError("schedule_unavailable", { step: "schedule_button" });
     await clickFound(page, button);
   } catch (error) {
-    if (error instanceof PostError) throw error;
-    throw new PostError("browser_step_failed", { retry: true, step });
+    // Proof travels with the failure too: both switches were verified ON
+    // before e.g. schedule_date failed, and the dashboard must show that.
+    if (error instanceof PostError) { error.aiLabel = aiVerified; error.contentCheck = checkVerified; throw error; }
+    const wrapped = new PostError("browser_step_failed", { retry: true, step });
+    wrapped.aiLabel = aiVerified; wrapped.contentCheck = checkVerified;
+    throw wrapped;
   }
   // From here TikTok may have published the video: nothing is tried again by itself.
   try {
