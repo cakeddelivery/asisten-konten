@@ -359,7 +359,7 @@ test('a way learned earlier is tried before Gemini is asked again', async () => 
 test('every step that can adapt names what it looks for and how its label is checked', () => {
   for (const [step, rule] of Object.entries(ADAPT)) {
     assert.ok(rule.want.length > 10, step);
-    assert.ok(['button', 'editable', 'input', 'select', 'choice'].includes(rule.kind), step);
+    assert.ok(['button', 'editable', 'input', 'select', 'choice', 'field'].includes(rule.kind), step);
     if (rule.kind === 'button') assert.ok(rule.labels.length, step);
   }
   // The Post button is matched exactly: "Discard", "Save draft" or "Post now?" never pass.
