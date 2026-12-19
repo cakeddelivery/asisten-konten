@@ -21,14 +21,20 @@ import { claimBrowserPost, extendBrowserPostLease, finishBrowserPost, finishBrow
 import { browserPostPlan } from '@/lib/production-scheduler';
 import { coverPhoto } from '@/lib/product-look';
 import { sanitizeMachineName, sanitizeTikTokPublishUrl } from '@/lib/connector-resources';
-import { higherPriorityMachine, machineReadyForPost, machineReadyForRender, type ConnectorMachineReport } from '@/lib/connector-machine-priority';
+import { higherPriorityMachine, machineReadyForPost, machineReadyForRender, priorityWaitDecision, type ConnectorMachineReport } from '@/lib/connector-machine-priority';
 
 // PC-first machine priority: a lower-priority claimant waits while a
 // higher-priority machine reports fresh and ready for this kind of work.
 // Slot-affinity claims skip this: the bound active account decides.
-function priorityWait(claimant: string | undefined, ready: (r: ConnectorMachineReport) => boolean) {
+const priorityWaits = (globalThis as typeof globalThis & { __asikoPriorityWaits?: Map<string, number> })
+  .__asikoPriorityWaits ??= new Map<string, number>();
+function priorityWait(claimant: string | undefined, kind: string, ready: (r: ConnectorMachineReport) => boolean) {
   try {
-    return higherPriorityMachine(claimant, readConnectorMachineStatuses(), ready)
+    const higher = higherPriorityMachine(claimant, readConnectorMachineStatuses(), ready);
+    // Bounded wait: after PRIORITY_WAIT_MAX_MS the fallback machine
+    // claims anyway (atomic claim, no double work) instead of a ready-
+    // on-paper PC starving the VPS forever.
+    return priorityWaitDecision(priorityWaits, `${kind}:${claimant ?? 'unknown'}`, higher)
       ? Response.json({ code: 'no_job', waiting: 'higher_priority_machine_available' }, { headers: privateHeaders })
       : undefined;
   } catch { return undefined; }
@@ -357,7 +363,7 @@ export async function POST(request: Request) {
           return Response.json({ code: 'no_job', ...(waitingCode ? { waiting: waitingCode } : {}), ...excludedField() }, { headers: privateHeaders });
         }
       } else {
-        const priority = priorityWait(a.machine, machineReadyForRender);
+        const priority = priorityWait(a.machine, 'render', machineReadyForRender);
         if (priority) return priority;
         // Legacy pool, same pre-claim validation: a brief-less job is
         // skipped (later jobs still claim) and named, never handed out to
@@ -394,7 +400,7 @@ export async function POST(request: Request) {
       if (accountSlotsEnabled() && a.capabilities?.accountSlots !== 1) {
         return Response.json({ code: 'no_job', ...excludedField() }, { headers: privateHeaders });
       }
-      const priority = priorityWait(a.machine, machineReadyForRender);
+      const priority = priorityWait(a.machine, 'render', machineReadyForRender);
       if (priority) return priority;
       const picture = claimCharacterJob();
       return Response.json(picture ? { ...picture, ...excludedField() }
@@ -441,7 +447,7 @@ export async function POST(request: Request) {
       const usernames = a.usernames.filter(validUsername).filter(username =>
         !profileIds.some(profileId => revoked.has(
           revokedAccountTombstone('tiktok', profileId, browserAccountId(username)))));
-      const priority = priorityWait(a.machine, report => machineReadyForPost(report, usernames));
+      const priority = priorityWait(a.machine, 'post', report => machineReadyForPost(report, usernames));
       if (priority) return priority;
       const post = claimBrowserPost(usernames.map(browserAccountId), Date.now(), { verify: a.capabilities?.verifyPost === 1 });
       if (!post) return Response.json({ code: 'no_job', ...(excluded ? { excludedAccounts: excluded } : {}) }, { headers: privateHeaders });
@@ -470,7 +476,7 @@ export async function POST(request: Request) {
       if (accountSlotsEnabled() && a.capabilities?.accountSlots !== 1) {
         return Response.json({ code: 'no_job', ...excludedField() }, { headers: privateHeaders });
       }
-      const priority = priorityWait(a.machine, machineReadyForRender);
+      const priority = priorityWait(a.machine, 'render', machineReadyForRender);
       if (priority) return priority;
       const scene = claimStoryboardScene(a.machine);
       return Response.json(scene ? { ...scene, ...excludedField() }

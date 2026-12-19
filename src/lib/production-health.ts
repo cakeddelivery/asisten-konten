@@ -9,7 +9,7 @@
 
 import { failCode, failName } from './fail-code';
 
-export type HealthQueueItem = { draftId: string; scheduledAt: string; state: string; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; accountRef?: string; autoRetry?: { kind: string; attempt: number; budget: number; nextAt?: number | null; owner?: boolean } };
+export type HealthQueueItem = { draftId: string; scheduledAt: string; state: string; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; accountRef?: string; autoRetry?: { kind: string; attempt: number; budget: number; nextAt?: number | null; owner?: boolean; waiting?: string; sinceAt?: number | null } };
 export type HealthInput = {
   now: number;
   queue: HealthQueueItem[];
@@ -66,7 +66,7 @@ const list = (titles: (string | undefined)[]) => {
   return names.slice(0, 3).join(', ') + (names.length > 3 ? ` dan ${names.length - 3} lainnya` : '');
 };
 const PENDING = new Set(['queued', 'rendering']);
-type Scoped = { profileId?: string; profileName?: string; account?: string; accountRef?: string; autoRetry?: { kind: string; attempt: number; budget: number; nextAt?: number | null; owner?: boolean } };
+type Scoped = { profileId?: string; profileName?: string; account?: string; accountRef?: string; autoRetry?: { kind: string; attempt: number; budget: number; nextAt?: number | null; owner?: boolean; waiting?: string; sinceAt?: number | null } };
 const scopeOf = (item: Scoped) => ({ scope: 'profile' as const, profileId: item.profileId, profileName: item.profileName, account: item.account, accountRef: item.accountRef });
 const profileLabel = (item: Scoped) => item.profileName ? `Profil ${item.profileName}${item.account ? ` (${item.account})` : ''}` : item.account ? `Akun ${item.account}` : 'Profil ini';
 const groupByProfile = <T extends Scoped>(items: T[]) => {
@@ -167,9 +167,17 @@ export function productionBlockers(input: HealthInput): Blocker[] {
   const stuckPosting = queue.filter(item => item.state === 'posting' && now - Date.parse(item.scheduledAt) > 90 * 60_000);
   for (const items of groupByProfile(stuckPosting)) add({ key: 'posting-stuck:' + (items[0].profileId ?? items[0].profileName ?? 'profile'), level: 'urgent', ...scopeOf(items[0]),
     title: scopedTitle(items, 'posting macet'), body: `${list(items.map(item => item.title))} sudah lebih dari 90 menit dalam proses posting ke ${items[0].account ?? profileLabel(items[0])}. Periksa jendela Chrome connector atau TikTok Studio.`, href: '/dashboard?pc=1', action: 'Lihat video' });
-  const readyLate = queue.filter(item => item.state === 'ready' && now - Date.parse(item.scheduledAt) > 45 * 60_000);
-  for (const items of groupByProfile(readyLate)) add({ key: 'ready-late:' + (items[0].profileId ?? items[0].profileName ?? 'profile'), level: 'urgent', ...scopeOf(items[0]),
-    title: scopedTitle(items, 'video siap tapi belum diposting'), body: `${list(items.map(item => item.title))} sudah jadi, tapi lewat jadwal tanpa diposting ke ${items[0].account ?? profileLabel(items[0])}${items[0].reason ? ' (' + items[0].reason + ')' : ''}. Periksa akun TikTok dan pekerja posting profil ini.`, href: '/dashboard?pc=1', action: 'Lihat video' });
+  const readyLate = queue.filter(item => item.state === 'ready' && item.reason !== 'tiktok_scheduled' && now - Date.parse(item.scheduledAt) > 45 * 60_000);
+  for (const items of groupByProfile(readyLate)) {
+    const retry = items[0].autoRetry;
+    const waiting = retry?.waiting === 'backoff' && retry.nextAt
+      ? ` Dicoba lagi otomatis berikutnya ${new Date(retry.nextAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', hour12: false })} WIB (percobaan ${retry.attempt} dari ${retry.budget}).`
+      : retry?.waiting === 'connector'
+        ? ` Menunggu connector mengambil postingnya (percobaan ${retry.attempt} dari ${retry.budget}); retry berjalan otomatis tanpa klik pemilik.`
+        : retry ? ` Dicoba lagi otomatis (percobaan ${retry.attempt} dari ${retry.budget}).` : '';
+    add({ key: 'ready-late:' + (items[0].profileId ?? items[0].profileName ?? 'profile'), level: 'urgent', ...scopeOf(items[0]),
+    title: scopedTitle(items, 'video siap tapi belum diposting'), body: `${list(items.map(item => item.title))} sudah jadi, tapi lewat jadwal tanpa diposting ke ${items[0].account ?? profileLabel(items[0])}.${waiting}`, href: '/dashboard?pc=1', action: 'Lihat video' });
+  }
   const slow = queue.filter(item => item.state === 'rendering' && now - Date.parse(item.scheduledAt) > HOUR);
   for (const items of groupByProfile(slow)) add({ key: 'render-late:' + (items[0].profileId ?? items[0].profileName ?? 'profile'), level: 'warn', ...scopeOf(items[0]),
     title: scopedTitle(items, 'render melewati jadwal'), body: `${list(items.map(item => item.title))} masih dirender lebih dari 1 jam setelah jadwalnya. Video akan dipindah ke jam posting berikutnya.`, href: '/dashboard/review', action: 'Lihat CCTV' });

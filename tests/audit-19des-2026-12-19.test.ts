@@ -27,7 +27,7 @@ test('schedule fields fall back to value-shaped finder (schedule_date)', () => {
 });
 
 test('connector release bumped for audit fixes', () => {
-  assert.equal(read('connector/VERSION').trim(), '2026121902');
-  assert.match(read('connector/brief-version.mjs'), /auto-retry-posting-v24/);
-  assert.match(read('src/lib/connector-brief.ts'), /2026121902/);
+  assert.equal(read('connector/VERSION').trim(), '2026121903');
+  assert.match(read('connector/brief-version.mjs'), /retry-claim-v25/);
+  assert.match(read('src/lib/connector-brief.ts'), /2026121903/);
 });

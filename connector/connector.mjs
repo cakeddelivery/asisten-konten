@@ -1209,12 +1209,22 @@ async function runMaintenance() {
   if (!held) triggers.clear();
   const only = maintenanceOnlyWhileHeld({ held,
     reasons: resourceGuard.current().reasons, lastHeldUpdateAt });
-  maintenanceBusy = true;
   // A window check or account scan already under way finishes first, so it never moves the Flow tab mid-check.
   // The disk+update subset touches no Flow tab: it must not queue behind a
   // long account scan, or the fix for a held machine arrives late.
+  // maintenanceBusy is set only once the checks really run: while merely
+  // WAITING for a long account scan it used to block postAccounts, and
+  // with a scan every 5 minutes on a slow VPS posting starved behind
+  // maintenance that had not even started (2026-12-19 Sepatu retry
+  // never claimed). Posting/rendering may claim during the wait; if one
+  // started meanwhile, maintenance yields and retries next interval.
   const tabFreeSubset = only && only.every(id => id === "disk" || id === "update");
   if (cycle && !tabFreeSubset) await cycle.catch(() => {});
+  if (!tabFreeSubset && (isRendering() || isPosting() || isControlling())) {
+    if (!held) triggers.add(trigger);
+    return;
+  }
+  maintenanceBusy = true;
   try {
     await maintenance.run(trigger, only ? { only } : {});
     // Cooldown starts only once the update check really ran.
