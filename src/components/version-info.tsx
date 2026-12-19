@@ -1,8 +1,40 @@
 'use client';
+import { useState } from 'react';
 import {
-  machineVersionRows, webVersionText,
-  type ConnectorBundleInfo, type MachineVersionInput, type WebVersionInfo,
+  machineVersionRows, webVersionText, windowsUpdateCommand,
+  type ConnectorBundleInfo, type MachineVersionInput, type MachineVersionRow, type WebVersionInfo,
 } from '@/lib/version-info';
+
+/**
+ * "Salin perintah update connector PC" (2026-12-19): a PC Windows
+ * connector has no self-update lane, so its row carries the PowerShell
+ * command to paste on that PC. The command contains no secret — it reads
+ * the connector key from worker.json already on the PC — and the success
+ * hint names exactly what must change in this same panel.
+ */
+function PcUpdateCommand({ row }: { row: MachineVersionRow }) {
+  const [state, setState] = useState<'idle' | 'copied' | 'error'>('idle');
+  const command = windowsUpdateCommand();
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(command);
+      setState('copied');
+    } catch {
+      setState('error');
+    }
+  }
+  return <div className="version-info-update">
+    <button type="button" className="btn btn-outline btn-small" onClick={() => void copy()}>
+      {state === 'copied' ? 'Perintah tersalin' : 'Salin perintah update connector PC'}
+    </button>
+    {state === 'error' && <p className="version-info-reason">Clipboard ditolak browser: blok perintah di bawah ini lalu salin manual (Ctrl+C).</p>}
+    <code className="version-info-command">{command}</code>
+    <ol className="version-info-steps">
+      <li>Di PC itu, buka <b>PowerShell</b>, tempel perintahnya, lalu Enter. Perintah ini tidak berisi kunci: kunci dibaca dari <code>worker.json</code> di PC itu sendiri, dan folder data (profil Chrome) tidak disentuh.</li>
+      <li>Hint berhasil: PowerShell menulis <b>Selesai: connector rilis {row.latestRelease ?? 'terbaru'} menyala</b>, lalu di panel ini baris Desktop berubah badge <b>Versi terbaru</b>{row.latestRelease ? <> rilis {row.latestRelease}</> : null}. Bila connector sedang merender/memposting, perintah berhenti sendiri — jalankan lagi sesudah selesai.</li>
+    </ol>
+  </div>;
+}
 
 /**
  * "Versi & pembaruan": always visible (never folded into a details), so
@@ -39,6 +71,7 @@ export function VersionInfoPanel({ webVersion, connectorBundle, machines, highli
             {' · '}{row.reportedText}
           </p>
           <p className="version-info-reason">{row.reason}</p>
+          {row.needsPcUpdate && <PcUpdateCommand row={row}/>}
         </div>)}
   </section>;
 }
