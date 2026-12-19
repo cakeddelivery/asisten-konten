@@ -9,7 +9,7 @@
 // Pure CDP (no dependencies): Node >= 22 ships fetch and WebSocket.
 
 import { FLOW_BALANCE_FRESH_MS } from "./flow-scan-schedule.mjs";
-import { UI_FINGERPRINT } from "./ui-watch.mjs";
+import { SAFE_POPUP_SWEEP, UI_FINGERPRINT } from "./ui-watch.mjs";
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -206,6 +206,18 @@ export async function uiFingerprints(port) {
     read(pick(url => /^https:\/\/(?:www\.)?tiktok\.com\/(?:tiktokstudio|upload)/.test(url))),
   ]);
   return { flow: Array.isArray(flow) ? flow : null, tiktok: Array.isArray(tiktok) ? tiktok : null };
+}
+// Close allow-listed announcement popups on the Flow/TikTok tabs while the
+// machine is idle, so a popup never sits blocking the next render/post.
+export async function sweepSafePopups(port) {
+  const tabs = await listTabs(port).catch(() => []);
+  const targets = tabs.filter(tab => /^https:\/\/(flow\.google\.com|(?:www\.)?tiktok\.com\/(?:tiktokstudio|upload))/.test(tab.url ?? ''));
+  const closed = [];
+  for (const tab of targets) {
+    const label = await onTab(tab, cdp => cdp.eval(SAFE_POPUP_SWEEP)).catch(() => null);
+    if (label) closed.push(String(label).slice(0, 40));
+  }
+  return closed;
 }
 export async function closeOverlays(port) {
   let closed = false;

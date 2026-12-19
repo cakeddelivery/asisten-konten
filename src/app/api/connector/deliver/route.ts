@@ -43,6 +43,11 @@ export async function POST(request: Request) {
       return reply({ code: 'invalid_clips' }, 422);
     }
     const bytes = await Promise.all(clips.map(clip => clip.arrayBuffer()));
+    // Not an MP4 at all (no ftyp box): final refusal, never a 3-day
+    // pending retry of clips assemble can never accept.
+    if (!bytes.every(buffer => buffer.byteLength > 12
+      && Buffer.from(buffer.slice(4, 8)).toString('ascii') === 'ftyp'))
+      return reply({ code: 'invalid_clips' }, 422);
     // Record what Flow charged before anything else: the credits are spent the moment the video rendered, so the
     // charge must be kept even if the delivery below is refused. Billing is extra information, so a malformed or
     // oversized one is ignored rather than failing a delivery whose video is already paid for.
@@ -63,6 +68,9 @@ export async function POST(request: Request) {
   } catch (error) {
     if (error instanceof DeliveryError) return reply({ code: error.message }, error.status);
     const missingBinary = (error as NodeJS.ErrnoException).code === 'ENOENT';
-    return reply({ code: missingBinary ? 'ffmpeg_unavailable' : 'delivery_failed' }, missingBinary ? 503 : 422);
+    // Assemble/cover/subtitle trouble is transient from the connector's
+    // side: 503 keeps the paid clips pending for an automatic retry
+    // instead of discarding them and parking the job on the owner.
+    return reply({ code: missingBinary ? 'ffmpeg_unavailable' : 'assemble_failed' }, 503);
   }
 }

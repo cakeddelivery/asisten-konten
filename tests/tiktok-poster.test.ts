@@ -278,20 +278,22 @@ test('the product dialog\'s Next and Add are only the popup\'s own buttons on to
   assert.ok(!(SELECTORS.add as { text?: string }[]).some(spec => spec.text), 'no bare "Add" text: the form has one too');
 });
 
-test('a cover dialog that cannot be found or confirmed never stops the post', async () => {
+test('a cover that cannot be set retries pre-Post, never posts with the wrong cover', async () => {
   const run = studio({ absent: ['editCover'] });
   const results: string[] = [];
-  await runPost(run.page, { videoPath: '/tmp/v.mp4', coverPath: '/tmp/c.jpg', onCover: (result: string) => { results.push(result); }, caption: CAPTION, privacy: 'public' });
+  await assert.rejects(runPost(run.page, { videoPath: '/tmp/v.mp4', coverPath: '/tmp/c.jpg', onCover: (result: string) => { results.push(result); }, caption: CAPTION, privacy: 'public' }),
+    (error: unknown) => error instanceof PostError && error.code === 'cover_not_set' && error.retry);
   assert.deepEqual(results, ['edit_cover']);
-  assert.equal(run.clicks.at(-1), 'post');
+  assert.ok(!run.clicks.includes('post'), 'locked cover failed: nothing posted');
 
   // The dialog opens but Confirm never appears: it is closed with Cancel, and the post still goes out.
   const stuck = studio({ absent: ['coverConfirm'] });
   const seen: string[] = [];
-  await runPost(stuck.page, { videoPath: '/tmp/v.mp4', coverPath: '/tmp/c.jpg', onCover: (result: string) => { seen.push(result); }, caption: CAPTION, privacy: 'public' });
+  await assert.rejects(runPost(stuck.page, { videoPath: '/tmp/v.mp4', coverPath: '/tmp/c.jpg', onCover: (result: string) => { seen.push(result); }, caption: CAPTION, privacy: 'public' }),
+    (error: unknown) => error instanceof PostError && error.code === 'cover_not_set' && error.retry);
   assert.deepEqual(seen, ['cover_confirm']);
   assert.ok(stuck.clicks.includes('coverCancel'));
-  assert.equal(stuck.clicks.at(-1), 'post');
+  assert.ok(!stuck.clicks.includes('post'));
 });
 
 

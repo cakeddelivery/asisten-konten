@@ -2,7 +2,7 @@ import { failCode } from './fail-code';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { ensureScheduledConnectorJob, jobCreditsCharged, listConnectorJobs } from './connector-jobs';
+import { ensureScheduledConnectorJob, jobCreditsCharged, listConnectorJobsForDrafts, regenerateHeldConnectorJob } from './connector-jobs';
 import { reschedulePost, sweepExpiredBrowserPosts, unpostedDraftIds } from './tiktok-direct-queue';
 import { nextRecommendedSlot } from './domain';
 import type { z } from 'zod';
@@ -93,11 +93,20 @@ export function autoRetryableFailures(jobs: JobLite[]): string[] {
     const sorted = [...own].sort((a, b) => b.createdAt - a.createdAt);
     const latest = sorted[0];
     if (!latest || latest.state !== 'failed') continue;
-    if (attestedZeroCharge(latest)) { out.push(draftId); continue; }
-    if (!AUTO_RETRY_CODES.has(failCode(latest.error))) continue;
     if (jobCreditsCharged(latest) > 0) continue;
+    // Attested-zero is not an infinite pass: a policy refusal charged 0
+    // would otherwise loop every backoff forever. It shares the same
+    // bounded budget, and before-spend failures (no account, UI changed)
+    // do not eat the transient budget.
+    const retryable = attestedZeroCharge(latest) || AUTO_RETRY_CODES.has(failCode(latest.error));
+    if (!retryable) continue;
     let consecutive = 0;
-    while (consecutive < sorted.length && sorted[consecutive].state === 'failed') consecutive++;
+    for (const job of sorted) {
+      if (job.state !== 'failed') break;
+      if (spentNothing(job.error) && !attestedZeroCharge(job)) continue;
+      if (attestedZeroCharge(job) || AUTO_RETRY_CODES.has(failCode(job.error))) consecutive++;
+      else break;
+    }
     if (consecutive < AUTO_RETRY_ATTEMPTS) out.push(draftId);
   }
   return out;
@@ -167,7 +176,7 @@ export function autoEnqueueScheduledDrafts(now = Date.now()) {
   const data = readWorkspace();
   if (!data) { schedulerState.error = 'workspace_unreadable'; return { created: 0 }; }
   schedulerState.error = null;
-  const jobs = listConnectorJobs(500);
+  const jobs = listConnectorJobsForDrafts(data.drafts.map(draft => draft.id));
   const queued = new Set(jobs.filter(job => job.state !== 'failed').map(job => job.draftId));
   // A video whose render failed AFTER Flow charged credits is not tried again by itself: every retry would cost the
   // same credits again. It waits for "Coba lagi" in the dashboard. Failures before anything was spent (no account
@@ -209,6 +218,24 @@ export function autoEnqueueScheduledDrafts(now = Date.now()) {
       : undefined;
     if (!profile) continue;
     if (!draft.scheduledAt) continue;
+    // Final-video QC proved a mismatch/glitch and held the post: the
+    // system regenerates it by itself with the QC reason as repair note,
+    // bounded to 2 automatic regenerations, instead of waiting for the
+    // owner. An UNVERIFIED hold (QC unavailable) never burns a re-render.
+    const heldDetail = heldQcDetail(draft.id);
+    if (heldDetail && !/belum terverifikasi/i.test(heldDetail)
+      && jobs.filter(job => job.draftId === draft.id && job.repairNote).length < 2
+      && storyboardGateForDraft(draft.id).ok) {
+      let due = Date.parse(draft.scheduledAt);
+      if (due <= now) {
+        const next = nextRecommendedSlot(now, profile.recommendedTimes, taken);
+        if (!rescheduleDraft(draft.id, next)) continue;
+        taken.push(next); draft.scheduledAt = next; due = Date.parse(next);
+      }
+      if (regenerateHeldConnectorJob(draft.id, Number(profile.duration), profile.resolution, due, now)) {
+        created++; queued.add(draft.id); continue;
+      }
+    }
     if (queued.has(draft.id)) continue;
     // Storyboard gate: scene stills + thumbnail are drawn in Flow (0 image
     // credits) and QC'd against the real product photo BEFORE any video
@@ -235,6 +262,18 @@ export type QueueState = 'queued' | 'rendering' | 'ready' | 'posting' | 'posted'
 // module does not import the queue (which imports this one).
 // Drafts whose finished video is held by its visual check (Review kuliner): they stay on the list until the owner
 // approves them, however long ago their time was.
+/** QC reason of a draft's held finished video, if any. */
+export function heldQcDetail(draftId: string): string | null {
+  const path = process.env.ASKO_DB_PATH;
+  if (!path || !isAbsolute(path)) return null;
+  const db = new DatabaseSync(path);
+  try {
+    const row = db.prepare(`SELECT e.log_id FROM direct_job j JOIN direct_job_error e ON e.id=j.id
+      WHERE j.draft_id=? AND j.state='review' AND e.code='qc_failed' AND j.media IS NOT NULL
+      ORDER BY j.due DESC LIMIT 1`).get(draftId) as { log_id: string | null } | undefined;
+    return row?.log_id ?? null;
+  } catch { return null; } finally { db.close(); }
+}
 export function heldDraftIds() {
   const path = process.env.ASKO_DB_PATH;
   if (!path || !isAbsolute(path)) return new Set<string>();
@@ -331,7 +370,7 @@ export function productionQueue(now = Date.now(), profile?: string): QueueItem[]
   try { sweepExpiredBrowserPosts(now); } catch { /* scheduler tick retries */ }
   const data = readWorkspace();
   if (!data) return [];
-  const jobs = listConnectorJobs(500);
+  const jobs = listConnectorJobsForDrafts(data.drafts.map(draft => draft.id));
   const profiles = data.productionProfiles ?? [];
   const connected = tiktokAccountIds();
   const held = heldDraftIds();

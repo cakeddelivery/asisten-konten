@@ -33,7 +33,10 @@ export function uiChange(prev, next) {
   const before = new Set(prev), after = new Set(next);
   const added = next.filter(part => !before.has(part));
   const removed = prev.filter(part => !after.has(part));
-  if (added.length + removed.length < 3) return null;
+  // A new dialog is never noise: one announcement popup adds only the
+  // dialog + its button, and must still be noticed/swept the same minute.
+  const dialogAppeared = added.some(part => part.startsWith('dialog:'));
+  if (added.length + removed.length < 3 && !dialogAppeared) return null;
   return { added: added.slice(0, 12), removed: removed.slice(0, 12) };
 }
 // Popup buttons Asiko may press by itself, in TikTok or Flow. Anything that
@@ -45,3 +48,20 @@ export function safePopupLabel(label) {
   const text = String(label ?? '').replace(/\s+/g, ' ').trim();
   return SAFE_POPUP.test(text) && !NEVER_POPUP.test(text);
 }
+// Idle popup sweep: click at most one allow-listed dismiss button inside a
+// visible dialog. Never Post/Schedule/Delete/Pay/Allow/Confirm/Save, never
+// a backdrop, never Escape on an unknown dialog.
+export const SAFE_POPUP_SWEEP = `(() => {
+  const safe = /^(got it|mengerti|not now|lain kali|skip|lewati|close|tutup|dismiss|ok|oke|no thanks|tidak, terima kasih|maybe later|nanti saja|remind me later|ingatkan nanti)$/i;
+  const never = /post|posting|schedule|jadwalkan|delete|hapus|discard|buang|pay|bayar|subscribe|berlangganan|allow|izinkan|turn on|aktifkan|confirm|konfirmasi|save|simpan|add|tambah|next|berikutnya|continue|lanjutkan|agree|setuju|accept|terima(?! kasih)/i;
+  const shown = e => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  for (const dialog of document.querySelectorAll('[role=dialog],[aria-modal=true]')) {
+    if (!shown(dialog)) continue;
+    for (const e of dialog.querySelectorAll('button,[role=button]')) {
+      const label = String(e.getAttribute('aria-label') || e.innerText || '').replace(/\s+/g, ' ').trim();
+      if (shown(e) && safe.test(label) && !never.test(label)) { e.click(); return label; }
+    }
+  }
+  return null;
+})()`;

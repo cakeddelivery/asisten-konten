@@ -944,6 +944,16 @@ export function listConnectorJobs(limit = 50) {
   return (dbWork(db => db.prepare(select + ' ORDER BY j.created_at DESC LIMIT ?').all(limit)) as Row[]).map(toJob);
 }
 
+/** Every job of the given drafts, however old: a global LIMIT would let a
+ * paid failed render fall out of the scheduler's view and be paid again. */
+export function listConnectorJobsForDrafts(draftIds: string[]) {
+  sweepOnRead();
+  const ids = [...new Set(draftIds)].slice(0, 500);
+  if (!ids.length) return [];
+  const marks = ids.map(() => '?').join(',');
+  return (dbWork(db => db.prepare(select + ` WHERE j.draft_id IN (${marks}) ORDER BY j.created_at DESC`).all(...ids)) as Row[]).map(toJob);
+}
+
 export type JobSlotConstraint = {
   slotId: string; accountRef: string; businessProfileId: string;
   machine?: string; profileRef?: string;

@@ -16,7 +16,8 @@ import { ADMIN_SPACE, browserMode, geminiConnected, geminiText, seal, unseal } f
 import { coverPhoto, productLook } from './product-look';
 import { activeBackground } from './media';
 import {
-  parseStoryboardVerdict, storyboardGate, storyboardQcPrompt, storyboardScenePlans,
+  classifyStoryboardVerdict, isUnverifiedQcReason, parseStoryboardVerdict, storyboardGate,
+  storyboardQcPrompt, storyboardScenePlans, STORYBOARD_QC_MAX_REGENERATIONS,
   type SceneKey, type StoryboardMode,
 } from './storyboard-scenes';
 import { workspaceSchema } from './workspace-data';
@@ -29,7 +30,7 @@ export type StoryboardScene = {
   owner: 'pending' | 'approved' | 'regenerate';
   source: 'flow' | 'server-fallback' | null;
   machine: string | null; release: number | null; briefVersion: string | null;
-  error: string | null; attempts: number; updatedAt: number; hasImage: boolean;
+  error: string | null; attempts: number; qcAttempts: number; updatedAt: number; hasImage: boolean;
 };
 
 function table<T>(work: (db: DatabaseSync) => T) {
@@ -48,6 +49,11 @@ function table<T>(work: (db: DatabaseSync) => T) {
     const cols = db.prepare('PRAGMA table_info(asiko_storyboard_scene)').all() as { name: string }[];
     if (!cols.some(col => col.name === 'attempts'))
       db.exec('ALTER TABLE asiko_storyboard_scene ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0');
+    // QC regenerations have their own budget (see storyboard-scenes): old
+    // rows exhausted under the shared attempts counter start at 0 here, so
+    // a scene stuck "perlu keputusan pemilik" revives automatically.
+    if (!cols.some(col => col.name === 'qc_attempts'))
+      db.exec('ALTER TABLE asiko_storyboard_scene ADD COLUMN qc_attempts INTEGER NOT NULL DEFAULT 0');
     return work(db);
   });
 }
@@ -65,11 +71,12 @@ const toScene = (row: Row): StoryboardScene => ({
   machine: row.machine ? String(row.machine) : null,
   release: row.release === null || row.release === undefined ? null : Number(row.release),
   briefVersion: row.brief_version ? String(row.brief_version) : null,
-  error: row.error ? String(row.error) : null, attempts: Number(row.attempts ?? 0), updatedAt: Number(row.updated_at),
+  error: row.error ? String(row.error) : null, attempts: Number(row.attempts ?? 0),
+  qcAttempts: Number(row.qc_attempts ?? 0), updatedAt: Number(row.updated_at),
   hasImage: !!row.has_image,
 });
 const COLUMNS = `id, draft_id, profile_id, scene_key, part, sort, visual, line, hook, variant, state, qc,
-  qc_reason, owner, source, machine, release, brief_version, error, attempts, updated_at, (image IS NOT NULL) AS has_image`;
+  qc_reason, owner, source, machine, release, brief_version, error, attempts, qc_attempts, updated_at, (image IS NOT NULL) AS has_image`;
 
 // The stored workspace draft + its production profile, read directly (the
 // scheduler and claim route need this without importing the deliver module).
@@ -88,8 +95,14 @@ function readDraftContext(draftId: string) {
     const draft = data.drafts.find(item => item.id === draftId);
     if (!draft) return undefined;
     const profileId = draft.profileId ?? 'main';
-    const production = (data.productionProfiles ?? []).find(item =>
-      item.businessProfileId === profileId || item.accountId === draft.tiktokAccountId);
+    // The enabled profile for this draft's account decides the mode; a
+    // stale/disabled duplicate earlier in the list must not turn an auto
+    // draft into an owner-waiting one.
+    const profiles = data.productionProfiles ?? [];
+    const production = profiles.find(item => item.enabled && draft.tiktokAccountId
+        && item.accountId === draft.tiktokAccountId)
+      ?? profiles.find(item => item.enabled && item.businessProfileId === profileId)
+      ?? profiles.find(item => item.businessProfileId === profileId || item.accountId === draft.tiktokAccountId);
     const business = (data.profiles ?? []).find(item => item.id === profileId);
     return { draft, profileId, production, voice: business?.voice === 'male' ? 'male' as const : 'female' as const,
       category: draft.product?.category || business?.category };
@@ -195,35 +208,70 @@ export function storyboardGateForDraft(draftId: string) {
   const mode = storyboardModeForDraft(draftId);
   if (mode === 'off') return { ok: true as const };
   ensureStoryboard(draftId);
-  // Auto mode is system-QC'd end to end: scenes already sitting in QC
-  // fix/unverified (e.g. from before this rule) are requeued by the system
-  // here, bounded by attempts, instead of waiting for the owner.
-  if (mode === 'auto') autoRetryBlockingStoryboardScenes(draftId);
+  // The system is the QC loop in every mode except off (owner mode only
+  // adds the final approval after QC passes): scenes sitting in QC fix —
+  // including old rows stuck "perlu keputusan pemilik" under the shared
+  // attempts counter — are redrawn automatically with the QC reason in
+  // the prompt, and unverified stills are QC'd again, instead of waiting
+  // for the owner.
+  autoRetryBlockingStoryboardScenes(draftId);
   return storyboardGate(storyboardScenes(draftId), mode);
 }
 
-/** System QC loop (mode auto): a ready scene that QC rejected or could not
- * verify is regenerated automatically with the QC reason in the prompt,
- * bounded by STORYBOARD_MAX_ATTEMPTS failures. Only when the budget is
- * exhausted (product keeps differing / glitch repeats) does the scene stay
- * QC-fix and escalate to the owner. Fallback composites never pass. */
+/** System QC loop: a ready scene QC proved wrong (product differs from the
+ * photo / glitch) is regenerated automatically with the QC reason in the
+ * prompt, bounded by STORYBOARD_QC_MAX_REGENERATIONS regenerations — a
+ * budget separate from Flow drawing failures, so Flow trouble or an old
+ * exhausted row never eats it. Only when that budget is exhausted does the
+ * scene stay QC-fix and escalate to the owner; a differing product is
+ * never approved by the system. An unverified still (Gemini unavailable /
+ * verdict unclear) is not proof of anything: the SAME still is QC'd again
+ * automatically (throttled), never redrawn and never escalated as a
+ * product mismatch. Fallback composites are redrawn in Flow too. */
 export function autoRetryBlockingStoryboardScenes(draftId: string, now = Date.now()) {
   let count = 0;
   for (const scene of storyboardScenes(draftId)) {
-    if (scene.state !== 'ready' || scene.owner === 'approved') continue;
-    if (scene.qc !== 'fix' && scene.qc !== 'unverified') continue;
-    if (scene.source === 'server-fallback') continue; // Flow budget already exhausted
-    if (scene.attempts >= STORYBOARD_MAX_ATTEMPTS) continue; // already escalated
-    const attempts = scene.attempts + 1;
-    if (attempts >= STORYBOARD_MAX_ATTEMPTS) {
-      table(db => db.prepare('UPDATE asiko_storyboard_scene SET attempts=?, updated_at=? WHERE id=?')
-        .run(attempts, now, scene.id));
+    if (scene.owner === 'approved') continue;
+    // Dead states recover by themselves: a failed scene (fallback/photo
+    // trouble) requeues after a cooldown, and a ready still whose QC never
+    // ran (process died between store and QC) is QC'd again.
+    if (scene.state === 'failed') {
+      if (now - scene.updatedAt < 30 * 60_000) continue;
+      if (regenerateStoryboardScene(scene.id, now, true,
+        scene.qcReason ?? 'gambar scene sebelumnya gagal dibuat; buat ulang persis foto produk')) count++;
       continue;
     }
-    const reason = scene.qcReason ?? (scene.qc === 'unverified' ? 'QC belum terverifikasi' : 'produk beda dengan foto');
-    if (regenerateStoryboardScene(scene.id, now, false, reason)) {
-      table(db => db.prepare('UPDATE asiko_storyboard_scene SET attempts=?, error=? WHERE id=?')
-        .run(attempts, `qc:${scene.qc}`, scene.id));
+    if (scene.state !== 'ready') continue;
+    if (scene.qc === 'pending') {
+      if (now - scene.updatedAt < 2 * 60_000) continue;
+      table(db => db.prepare('UPDATE asiko_storyboard_scene SET updated_at=? WHERE id=?').run(now, scene.id));
+      void runStoryboardQc(scene.id).catch(() => undefined);
+      count++;
+      continue;
+    }
+    if (scene.qc !== 'fix' && scene.qc !== 'unverified') continue;
+    // Legacy rows: "fix" whose only reason is that QC could not verify.
+    if (scene.qc === 'fix' && scene.source !== 'server-fallback' && isUnverifiedQcReason(scene.qcReason)) {
+      table(db => db.prepare(`UPDATE asiko_storyboard_scene SET qc='unverified', updated_at=? WHERE id=?`)
+        .run(now, scene.id));
+      scene.qc = 'unverified';
+    }
+    if (scene.qc === 'unverified') {
+      // Re-QC the same still, throttled so gate polls cannot spin Gemini;
+      // touching updated_at first claims this round.
+      if (now - scene.updatedAt < 2 * 60_000) continue;
+      table(db => db.prepare('UPDATE asiko_storyboard_scene SET updated_at=? WHERE id=?').run(now, scene.id));
+      void runStoryboardQc(scene.id).catch(() => undefined);
+      count++;
+      continue;
+    }
+    if (scene.qcAttempts >= STORYBOARD_QC_MAX_REGENERATIONS) continue; // retry habis: eskalasi pemilik
+    const reason = scene.qcReason ?? 'produk beda dengan foto';
+    // A fallback composite gets a fresh Flow drawing budget per QC cycle;
+    // a Flow still keeps its drawing attempts (only QC budget is spent).
+    if (regenerateStoryboardScene(scene.id, now, scene.source === 'server-fallback', reason)) {
+      table(db => db.prepare('UPDATE asiko_storyboard_scene SET qc_attempts=?, error=? WHERE id=?')
+        .run(scene.qcAttempts + 1, `qc:fix`, scene.id));
       count++;
     }
   }
@@ -333,7 +381,14 @@ export const STORYBOARD_MAX_ATTEMPTS = 3;
 // lock the render gate until the owner intervened (2026-12-18 Sepatu/Gamis).
 export const STORYBOARD_INFRA_CODES = new Set(['no_profile', 'flow_balance_wait',
   'flow_not_ready', 'insufficient_credits', 'resource_held', 'chrome_not_started',
-  'chrome_unreachable', 'flow_unreachable', 'not_ready_to_render']);
+  'chrome_unreachable', 'flow_unreachable', 'not_ready_to_render',
+  // Platform/machine trouble says nothing about this scene either: usage
+  // limit, Flow UI changed, host/timeout/queue, disk, generic storyboard
+  // failure. These requeue with a delay instead of burning the drawing
+  // budget toward a terminal fallback.
+  'flow_usage_limit', 'flow_ui_changed', 'flow_page_changed', 'flow_host_unavailable',
+  'flow_render_timeout', 'flow_queue_failed', 'disk_free_low', 'storyboard_failed',
+  'chrome_not_found', 'cdp_unreachable', 'rate_limited', 'busy']);
 export async function failStoryboardScene(id: string, code: string, leaseToken: string | null | undefined) {
   const scene = table(db => db.prepare(`SELECT ${COLUMNS} FROM asiko_storyboard_scene
     WHERE id=? AND state='claimed' AND lease_token=? AND claim_expires>?`).get(id, leaseToken ?? '', Date.now()) as Row | undefined);
@@ -383,8 +438,8 @@ export async function runStoryboardQc(id: string, ask?: (request: {
     table(db => db.prepare(`UPDATE asiko_storyboard_scene SET qc='unverified',
       qc_reason='QC storyboard belum terverifikasi (Gemini tidak tersedia)', updated_at=? WHERE id=?`)
       .run(Date.now(), id));
-    if (storyboardModeForDraft(String(scene.draft_id)) === 'auto')
-      autoRetryBlockingStoryboardScenes(String(scene.draft_id));
+    // Unverified is not a redraw reason: the gate re-QCs this same still
+    // automatically once Gemini is back (throttled in the QC loop).
     return { qc: 'unverified' as const };
   }
   try {
@@ -394,17 +449,17 @@ export async function runStoryboardQc(id: string, ask?: (request: {
         key: String(scene.scene_key) as SceneKey, hook: scene.hook ? String(scene.hook) : undefined }),
       images: [{ mimeType: photo.mime, data: photo.bytes }, { mimeType: image.mime, data: image.bytes }],
     });
-    const verdict = parseStoryboardVerdict(answer);
+    const verdict = classifyStoryboardVerdict(parseStoryboardVerdict(answer));
     table(db => db.prepare(`UPDATE asiko_storyboard_scene SET qc=?, qc_reason=?, updated_at=? WHERE id=?`)
-      .run(verdict.ok ? 'pass' : 'fix', verdict.ok ? null : verdict.problems.join(', ').slice(0, 300), Date.now(), id));
-    if (!verdict.ok && storyboardModeForDraft(String(scene.draft_id)) === 'auto')
+      .run(verdict.qc, verdict.qc === 'pass' ? null : verdict.problems.join(', ').slice(0, 300), Date.now(), id));
+    // Proven mismatch/glitch: redraw automatically with the reason in the
+    // prompt (owner mode included — approval comes after QC passes).
+    if (verdict.qc === 'fix' && storyboardModeForDraft(String(scene.draft_id)) !== 'off')
       autoRetryBlockingStoryboardScenes(String(scene.draft_id));
-    return { qc: verdict.ok ? 'pass' as const : 'fix' as const, problems: verdict.problems };
+    return { qc: verdict.qc, problems: verdict.problems };
   } catch {
     table(db => db.prepare(`UPDATE asiko_storyboard_scene SET qc='unverified',
       qc_reason='QC storyboard belum terverifikasi (Gemini gagal)', updated_at=? WHERE id=?`).run(Date.now(), id));
-    if (storyboardModeForDraft(String(scene.draft_id)) === 'auto')
-      autoRetryBlockingStoryboardScenes(String(scene.draft_id));
     return { qc: 'unverified' as const };
   }
 }
@@ -412,8 +467,13 @@ export async function runStoryboardQc(id: string, ask?: (request: {
 // --- Owner actions ---
 
 export function approveStoryboardScene(id: string, now = Date.now()) {
+  // A scene QC proved differs from the photo cannot be approved while the
+  // automatic regeneration budget remains — it is redrawn, not waved
+  // through. Only an exhausted scene (escalated) may be owner-approved
+  // after seeing it; pass/unverified scenes keep the owner override.
   return table(db => Number(db.prepare(`UPDATE asiko_storyboard_scene SET owner='approved', updated_at=?
-    WHERE id=? AND state='ready'`).run(now, id).changes) > 0);
+    WHERE id=? AND state='ready'
+      AND NOT (qc='fix' AND COALESCE(qc_attempts,0) < ?)`).run(now, id, STORYBOARD_QC_MAX_REGENERATIONS).changes) > 0);
 }
 
 /** Owner asks for a new take of one scene: variant bumps (new background /
@@ -442,8 +502,9 @@ export function regenerateStoryboardScene(id: string, now = Date.now(), resetAtt
   return table(db => Number(db.prepare(`UPDATE asiko_storyboard_scene SET variant=?, prompt=?, hook=?,
       visual=?, state='queued', qc='pending', qc_reason=NULL, owner='pending', source=NULL,
       error=NULL, image=NULL, mime=NULL, lease_token=NULL, claim_expires=NULL,
-      attempts=CASE WHEN ? THEN 0 ELSE attempts END, updated_at=?
-    WHERE id=?`).run(variant, prompt, plan.hook ?? null, plan.visual, resetAttempts ? 1 : 0, now, id).changes) > 0);
+      attempts=CASE WHEN ? THEN 0 ELSE attempts END,
+      qc_attempts=CASE WHEN ? THEN 0 ELSE qc_attempts END, updated_at=?
+    WHERE id=?`).run(variant, prompt, plan.hook ?? null, plan.visual, resetAttempts ? 1 : 0, resetAttempts ? 1 : 0, now, id).changes) > 0);
 }
 
 /** Owner approves the whole storyboard at once (the direct action on the
@@ -451,7 +512,10 @@ export function regenerateStoryboardScene(id: string, now = Date.now(), resetAtt
  * queue can render immediately. Scenes not drawn yet cannot be approved. */
 export function approveStoryboardDraft(draftId: string, now = Date.now()) {
   const scenes = storyboardScenes(draftId);
-  if (!scenes.length || scenes.some(scene => scene.state !== 'ready')) return false;
+  // Approve-all never waves a QC rejection through: every scene must have
+  // passed QC (or already be owner-approved scene by scene).
+  if (!scenes.length || scenes.some(scene => scene.state !== 'ready'
+    || (scene.qc !== 'pass' && scene.owner !== 'approved'))) return false;
   return table(db => Number(db.prepare(`UPDATE asiko_storyboard_scene SET owner='approved', updated_at=?
     WHERE draft_id=? AND state='ready'`).run(now, draftId).changes) > 0);
 }

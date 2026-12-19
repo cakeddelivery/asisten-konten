@@ -32,7 +32,7 @@ test('waiting reason has a direct action and approval kicks the queue', () => {
 
 test('storyboard buttons: Regenerate label only, one row with Setujui', () => {
   const board = read('src/components/storyboard.tsx');
-  assert.match(board, />Regenerate<\/button>/);
+  assert.match(board, />Regenerate<\/SubmitButton>/);
   assert.doesNotMatch(board, />Regenerate scene<\/button>/);
   assert.match(board, /Setujui storyboard &amp; render/);
   assert.match(board, /Render sekarang/);

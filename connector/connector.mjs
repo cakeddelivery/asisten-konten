@@ -20,7 +20,7 @@ import { createGeminiRelay } from "./gemini-relay.mjs";
 import { createProductGrab } from "./product-grab.mjs";
 // Several Google accounts live in ONE Chrome window (the user signs in to each of them once); this module moves
 // the window from account to account, so a few windows can serve many accounts.
-import { authUserOf, closeDuplicateFlowTabs, closeGateTabs, closeOverlays, discoverAccounts, flowTabs, lastOpen, mergeScannedAccounts, openFirstProject, readActiveAccount, signInPending, switchAccount, uiFingerprints } from "./flow-accounts.mjs";
+import { authUserOf, closeDuplicateFlowTabs, closeGateTabs, closeOverlays, discoverAccounts, flowTabs, lastOpen, mergeScannedAccounts, openFirstProject, readActiveAccount, signInPending, switchAccount, sweepSafePopups, uiFingerprints } from "./flow-accounts.mjs";
 import { UI_WATCH_EVERY_MS, uiChange, uiFingerprintHash } from "./ui-watch.mjs";
 import { clearStaleSingletonLocks, connectorHome, chromePath, stopChrome } from "./platform.mjs";
 import { createResourceGuard, readResources, resourceGuardConfig } from "./resource-guard.mjs";
@@ -476,7 +476,11 @@ async function inspect(profile, { forceScan = false, generation = scanGeneration
 // Profiles are inspected one at a time: each check opens Flow's account panel, and overlapping checks on one
 // tab would read each other's panel. A check can take several seconds (waiting for the panel), so requests
 // never wait for it: they return the last known values and the check runs in the background.
-const REFRESH_MS = Number(process.env.ASKO_CONNECTOR_REFRESH_MS || 15000);
+// Garbage env must not become NaN (which would disable the cadence), and
+// the account-panel click is the expensive part on a 4 GB VPS: never
+// faster than 30 s, default a minute. Balance scans keep their own
+// 5-minute batch cadence and click the profile for a realtime read.
+const REFRESH_MS = Math.min(300_000, Math.max(30_000, Number(process.env.ASKO_CONNECTOR_REFRESH_MS) || 60_000));
 let cycle = null, lastCycle = 0;
 function refresh(forceScan = false) {
   // Never open the account panel while a render is in progress (it shares the Flow tab with the pilot), nor while
@@ -1515,11 +1519,13 @@ const server=http.createServer(async(req,res)=>{const url=new URL(req.url,"http:
 // and its own popup sweep + adapt handle changes mid-flight.
 let uiWatchRunning = false;
 async function uiWatchTick() {
-  if (uiWatchRunning || isRendering() || isPosting() || isControlling() || maintenanceBusy) return;
+  if (uiWatchRunning || isRendering() || isPosting() || isControlling() || maintenanceBusy || cycle || loadHeld()) return;
   uiWatchRunning = true;
   try {
     for (const profile of profiles) {
       if (typeof profile.cdpPort !== "number" || profile.status === "DISCONNECTED") continue;
+      const swept = await sweepSafePopups(profile.cdpPort).catch(() => []);
+      if (swept.length) console.log(`[ui-watch] popup aman ditutup di jendela ${profile.id}: ${swept.join(", ")}`);
       const prints = await uiFingerprints(profile.cdpPort).catch(() => null);
       if (!prints) continue;
       profile.uiWatch = profile.uiWatch ?? {};

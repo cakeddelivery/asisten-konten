@@ -17,7 +17,7 @@ import { foodPlan } from '@/lib/food-plan';
 import { claimCharacterJob, failCharacterJob, finishCharacterJob, heartbeatCharacterJob } from '@/lib/character-jobs';
 import { claimStoryboardScene, failStoryboardScene, finishStoryboardScene, heartbeatStoryboardScene, storyboardGateForDraft } from '@/lib/storyboard-store';
 import { browserAccountId, recordBrowserAccounts, validUsername } from '@/lib/browser-tiktok';
-import { claimBrowserPost, extendBrowserPostLease, finishBrowserPost, finishBrowserVerify, sweepExpiredBrowserPosts } from '@/lib/tiktok-direct-queue';
+import { browserPostCover, claimBrowserPost, extendBrowserPostLease, finishBrowserPost, finishBrowserVerify, sweepExpiredBrowserPosts } from '@/lib/tiktok-direct-queue';
 import { browserPostPlan } from '@/lib/production-scheduler';
 import { coverPhoto } from '@/lib/product-look';
 import { sanitizeMachineName, sanitizeTikTokPublishUrl } from '@/lib/connector-resources';
@@ -31,6 +31,11 @@ const priorityWaits = (globalThis as typeof globalThis & { __asikoPriorityWaits?
 function priorityWait(claimant: string | undefined, kind: string, ready: (r: ConnectorMachineReport) => boolean) {
   try {
     const higher = higherPriorityMachine(claimant, readConnectorMachineStatuses(), ready);
+    if (higher) {
+      const now = Date.now();
+      for (const [key, until] of priorityWaits)
+        if (key.endsWith(':' + (claimant ?? 'unknown')) && until > now) return undefined;
+    }
     // Bounded wait: after PRIORITY_WAIT_MAX_MS the fallback machine
     // claims anyway (atomic claim, no double work) instead of a ready-
     // on-paper PC starving the VPS forever.
@@ -400,7 +405,7 @@ export async function POST(request: Request) {
       if (accountSlotsEnabled() && a.capabilities?.accountSlots !== 1) {
         return Response.json({ code: 'no_job', ...excludedField() }, { headers: privateHeaders });
       }
-      const priority = priorityWait(a.machine, 'render', machineReadyForRender);
+      const priority = priorityWait(a.machine, 'character', machineReadyForRender);
       if (priority) return priority;
       const picture = claimCharacterJob();
       return Response.json(picture ? { ...picture, ...excludedField() }
@@ -456,7 +461,8 @@ export async function POST(request: Request) {
         return Response.json({ ...post, username: post.account.slice('browser:'.length), ...(excluded ? { excludedAccounts: excluded } : {}) }, { headers: privateHeaders });
       const plan = await browserPostPlan(post.draftId);
       // `cover`: the product has a photo in Menu Produk, fetched from /api/connector/post-cover for the video's cover.
-      const cover = !!plan.coverProductId && !!coverPhoto(plan.coverProductId);
+      const cover = !!browserPostCover(post.id, post.leaseToken)
+        || (!!plan.coverProductId && !!coverPhoto(plan.coverProductId));
       return Response.json({ ...post, username: post.account.slice('browser:'.length), privacy: plan.privacy, product: plan.product, title: plan.title, cover, ...(excluded ? { excludedAccounts: excluded } : {}) }, { headers: privateHeaders });
     }
     if (a.action === 'finish_post') {
@@ -477,7 +483,9 @@ export async function POST(request: Request) {
       if (accountSlotsEnabled() && a.capabilities?.accountSlots !== 1) {
         return Response.json({ code: 'no_job', ...excludedField() }, { headers: privateHeaders });
       }
-      const priority = priorityWait(a.machine, 'render', machineReadyForRender);
+      // Own wait clock per claim kind: storyboard ticks must not reset
+      // the render priority wait and starve the fallback machine.
+      const priority = priorityWait(a.machine, 'storyboard', machineReadyForRender);
       if (priority) return priority;
       const scene = claimStoryboardScene(a.machine);
       return Response.json(scene ? { ...scene, ...excludedField() }

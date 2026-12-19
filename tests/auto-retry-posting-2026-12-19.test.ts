@@ -111,7 +111,7 @@ test('caption needle identifies the video in TikTok Studio lists', () => {
   const needle = captionNeedle('Mukena Safwah Rayon Premium adem banget buat tarawih #mukena #fyp\nBaris kedua');
   assert.ok(needle.length >= 12 && !needle.includes('#'));
   assert.ok(presenceInText('... Mukena Safwah Rayon Premium adem banget buat tarawih ...', needle));
-  assert.ok(presenceInText('Mukena Safwah Rayon Premium adem banget…', needle), 'truncated caption still matches');
+  assert.equal(presenceInText('Mukena Safwah Rayon Premium adem banget…', needle), false, '6 kata template tidak cukup bukti video ini');
   assert.equal(presenceInText('Sepatu flat wanita elegan', needle), false);
   assert.equal(presenceInText('apa pun', 'pendek'), false, 'too-short needle never proves presence');
 });
@@ -126,7 +126,7 @@ test('dashboard no longer asks the owner to execute auto-retry videos', () => {
   const health = read('src/lib/production-health.ts');
   assert.match(health, /dicoba lagi otomatis/);
   assert.doesNotMatch(health, /tombol “Coba posting lagi” ada di Beranda/);
-  assert.equal(read('connector/VERSION').trim(), '2026121908');
-  assert.match(read('connector/brief-version.mjs'), /locked-brief-19des-v29/);
-  assert.match(read('src/lib/connector-brief.ts'), /2026121908/);
+  assert.equal(read('connector/VERSION').trim(), '2026121909');
+  assert.match(read('connector/brief-version.mjs'), /qc-regen-19des-v30/);
+  assert.match(read('src/lib/connector-brief.ts'), /2026121909/);
 });
