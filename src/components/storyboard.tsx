@@ -16,9 +16,11 @@ type StoryboardData = {
   gate?: { ok: boolean; code?: string; detail?: string }; scenes?: Scene[];
 };
 
-const qcLabel = (scene: Scene) => scene.state !== 'ready'
+export const sceneQcLabel = (scene: Pick<Scene, 'state' | 'qc' | 'qcReason' | 'owner' | 'attempts' | 'error'>, gateOk = false) => scene.state !== 'ready'
   ? `Menunggu gambar Flow${scene.attempts ? ` · percobaan otomatis ${scene.attempts + 1} dari 3` : ''}${scene.error ? ` · gagal sebelumnya: ${scene.error.replace(/^flow:/, '')}` : ''}…`
   : scene.qc === 'pass' ? 'QC lulus'
+  : scene.owner === 'approved' ? `Disetujui pemilik — render boleh jalan${scene.qcReason ? ` (catatan QC sebelumnya: ${scene.qcReason})` : ''}`
+  : gateOk ? `Tidak mengunci render video ini${scene.qcReason ? ` (catatan QC lama: ${scene.qcReason})` : ''}`
   : scene.qc === 'fix' ? `Perlu perbaiki: ${scene.qcReason ?? 'produk beda dengan foto'}`
   : `Belum terverifikasi: ${scene.qcReason ?? 'QC belum jalan'}`;
 /**
@@ -122,7 +124,7 @@ export function Storyboard({ draftId, version, fallback, onDone }: { draftId: st
       ? 'Gambar tiap scene + thumbnail dibuat di Flow dari foto produk asli dan di-QC sebelum kredit video Flow dipakai. Render terkunci sampai storyboard lulus dan kamu setujui.'
       : 'QC storyboard oleh sistem: scene lulus langsung render, scene gagal/belum terverifikasi digambar ulang otomatis. Tinjau hanya opsional; kamu hanya diminta keputusan bila percobaan otomatis habis.'}</p>
     {state.applies && state.gate && <p role="status" className={state.gate.ok ? 'compact-help' : 'compact-help storyboard-locked'}>
-      {state.gate.ok ? 'Storyboard lulus — render video boleh jalan.' : `Render video terkunci: ${state.gate.detail ?? state.gate.code}`}
+      {state.gate.ok ? ((state.scenes ?? []).some(scene => scene.qc !== 'pass') ? 'Storyboard tidak mengunci render video ini — scene yang catatan QC-nya belum lulus sudah disetujui pemilik atau storyboard tidak lagi menjadi gerbang video yang sudah jadi.' : 'Storyboard lulus — render video boleh jalan.') : `Render video terkunci: ${state.gate.detail ?? state.gate.code}`}
     </p>}
     {state.applies && <span className="storyboard-actions">
       {state.gate && !state.gate.ok && <>
@@ -148,7 +150,7 @@ export function Storyboard({ draftId, version, fallback, onDone }: { draftId: st
         <figcaption>
           <b>{scene.part}</b>
           {scene.hook && <span>Hook: “{scene.hook}”</span>}
-          <span>{qcLabel(scene)}</span>
+          <span>{sceneQcLabel(scene, !!state.gate?.ok)}</span>
           <small>{sourceLabel(scene)}{scene.owner === 'approved' ? ' · disetujui pemilik' : ''}</small>
           <span className="storyboard-actions">
             {(state.mode === 'owner' || (scene.state === 'ready' && scene.qc !== 'pass' && (scene.attempts ?? 0) >= 3)) &&

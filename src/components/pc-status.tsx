@@ -239,11 +239,10 @@ export function profileFlowReady(profile: NonNullable<FlowStatus['profiles']>[nu
   // dead/signed-out window is not ready (2026-12-18 chip said "Flow belum
   // siap" while CCTV said "siap merender" for the same window).
   if (['DISCONNECTED', 'NEEDS_LOGIN', 'NO_ACCOUNT_BUTTON'].includes(profile.status)) return false;
-  const active = profile.accounts?.find(item => item.account === profile.account);
-  const credits = active ? active.credits : profile.credits;
-  const readAt = active?.creditsReadAt ? Date.parse(active.creditsReadAt) : NaN;
-  return typeof credits === 'number' && credits > 0 && Number.isFinite(readAt) && Math.abs(now - readAt) <= 20 * 60_000 &&
-    (!active?.scanState || active.scanState === 'ready');
+  const pool = profile.accounts?.length ? profile.accounts : [{ credits: profile.credits, creditsReadAt: undefined }];
+  return pool.some(item => typeof item.credits === 'number' && item.credits > 0 && !!item.creditsReadAt &&
+    Math.abs(now - Date.parse(item.creditsReadAt)) <= 20 * 60_000 &&
+    (!item.scanState || item.scanState === 'ready') && !item.problem && !item.gate && !item.resting);
 }
 
 export function pcStateOf(status: FlowStatus | undefined): PcState {
@@ -474,7 +473,7 @@ export function queueLabel(item: QueueItem | undefined, pc: PcState, refill = ''
   // Handed to TikTok's own scheduler (lib/tiktok-direct-queue): it is in TikTok Studio, not in Asiko any more.
   if (item.state === 'posted' && item.reason === 'tiktok_scheduled') return { tone: 'ok', text: 'Dijadwalkan lewat TikTok · jamnya sudah lewat, cek di akun TikTok' };
   if (item.state === 'ready' && item.reason === 'tiktok_scheduled') return { tone: 'ok', text: 'Terjadwal di TikTok ' + wibTime(item.scheduledAt) + proofText(item) + ' · lihat di TikTok Studio › Postingan › Terjadwal' };
-  if (item.state === 'ready' && item.reason === 'schedule_retry') return { tone: 'busy', text: 'Video siap · penjadwalan TikTok dicoba lagi otomatis' + (item.detail ? ' (' + item.detail + ')' : '') + ' · tayang tetap ' + wibTime(item.scheduledAt) };
+  if (item.state === 'ready' && item.reason === 'schedule_retry') return { tone: 'busy', text: 'Video siap · penjadwalan TikTok dicoba lagi otomatis' + (item.detail ? ' (' + item.detail + ')' : '') + autoRetryWaitingText(item) + ' · tayang tetap ' + wibTime(item.scheduledAt) + ' · label AI + pengecekan konten diverifikasi saat upload' };
   if (item.state === 'ready' && item.reason === 'schedule_unavailable') return { tone: 'warn', text: 'Video siap · penjadwalan TikTok belum berhasil sesudah dicoba otomatis' + (item.detail ? ' (' + item.detail + ')' : '') + '; tetap diposting tepat pada jamnya' };
   if (item.state === 'ready' && item.reason === 'qc_regenerated') return { tone: 'busy', text: 'QC sistem membuat ulang video · posting otomatis dilanjutkan' };
   if (item.state === 'posted') return { tone: 'ok', text: 'Sudah diposting' + proofText(item) };
@@ -490,7 +489,7 @@ export function queueLabel(item: QueueItem | undefined, pc: PcState, refill = ''
     return { tone: 'warn', text: 'Belum tayang: ' + postName(item.reason) + (item.detail ? ' · ' + item.detail : '') + ' · dicoba lagi otomatis (percobaan ' + item.autoRetry.attempt + ' dari ' + item.autoRetry.budget + ')' + autoRetryWaitingText(item) };
   if (item.state === 'post_failed') return { tone: 'bad', text: 'Posting berhenti: ' + postName(item.reason) + (item.detail ? ' · ' + item.detail : '') + ' · perlu keputusanmu' };
   if (item.state === 'ready' && item.reason) return { tone: 'warn', text: 'Posting diulang sebentar lagi: ' + postName(item.reason) + (item.detail ? ' · ' + item.detail : '') };
-  if (item.state === 'ready') return { tone: 'ok', text: 'Video siap' };
+  if (item.state === 'ready') return { tone: 'ok', text: 'Video siap · antre posting otomatis' + autoRetryWaitingText(item) + ' · label AI + pengecekan konten diverifikasi saat upload' };
   if (item.state === 'rendering') return { tone: 'busy', text: 'Sedang dirender' };
   // Rendering may start RENDER_AHEAD_MS before the post (a week); a post further away simply waits its turn.
   const renderFrom = Date.parse(item.scheduledAt) - RENDER_AHEAD_MS;

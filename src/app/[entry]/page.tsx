@@ -19,14 +19,14 @@ const signInErrors: Record<string,string> = {
 };
 const titles: Record<string,string> = {login:'Masuk ke Asiko',register:'Daftar Asiko',reset:'Lupa kata sandi',checkout:'Pilih paket Asiko',admin:'Panel admin Asiko'};
 
-export default async function Entry({params,searchParams}: {params:Promise<{entry:string}>;searchParams:Promise<{plan?:string;next?:string;error?:string;keluar?:string}>}) {
+export default async function Entry({params,searchParams}: {params:Promise<{entry:string}>;searchParams:Promise<{plan?:string;next?:string;error?:string;keluar?:string;ref?:string}>}) {
   const {entry} = await params;
-  const {plan, next, error, keluar} = await searchParams;
+  const {plan, next, error, keluar, ref} = await searchParams;
   if (!Object.hasOwn(titles,entry)) notFound();
   const mode = accessMode();
   const google = mode === 'private' && googleConfigured();
   const target = safeNext(next);
-  const googleHref = '/api/auth/google?next=' + encodeURIComponent(target);
+  const googleHref = '/api/auth/google?next=' + encodeURIComponent(target) + (entry === 'register' && ref && /^ASKO[A-F0-9]{8}$/i.test(ref) ? '&ref=' + encodeURIComponent(ref.toUpperCase()) : '');
   if (entry === 'admin') redirect('/dashboard/users');
   const selected = plans.find(item=>item.id===plan && item.price > 0);
 

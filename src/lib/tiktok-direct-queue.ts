@@ -76,6 +76,23 @@ export function ensureDirectJobTables(db:DatabaseSync){
         ('schedule_retry','schedule_unavailable'))`)
       .run(Date.now()+25*60_000);}catch{/* fresh DB */}
   }
+  // One-time revive v28 (2026-12-19, tes 12.37): Mukena still failed
+  // schedule_date under v27 and Jas Hujan's caption arrived 36/361, while
+  // Sepatu sat overdue behind them. The connector now re-clicks a Schedule
+  // radio that only looked checked, scrolls its section into view, sees
+  // plain-div date/time fields, and re-focuses the caption editor per
+  // line. Give those videos a fresh budget at once: future slots keep
+  // their native-schedule chance, overdue ones post as soon as claimed.
+  if(!columns.has('schedule_revive_v28')){
+    try{db.exec('ALTER TABLE direct_job ADD COLUMN schedule_revive_v28 INTEGER DEFAULT 0');}catch{/* raced */}
+    try{db.prepare(`UPDATE direct_job SET no_tiktok_schedule=0, schedule_attempts=0, attempts=0, next_check=0
+      WHERE state='scheduled' AND due>?
+      AND id IN (SELECT id FROM direct_job_error WHERE code IN
+        ('schedule_retry','schedule_unavailable','caption_not_set','ai_label_not_set','content_check_not_set'))`)
+      .run(Date.now()+25*60_000);}catch{/* fresh DB */}
+    try{db.prepare(`UPDATE direct_job SET attempts=0, next_check=0
+      WHERE state='scheduled' AND due<=? AND media IS NOT NULL`).run(Date.now());}catch{/* fresh DB */}
+  }
   if(!columns.has('schedule_attempts')){
     try{db.prepare(`UPDATE direct_job SET no_tiktok_schedule=0, schedule_attempts=0, next_check=0
       WHERE state='scheduled' AND COALESCE(no_tiktok_schedule,0)=1 AND due>?
@@ -662,7 +679,7 @@ export function browserPostDraftId(id: string, leaseToken?: string | null, now =
 // job is taken atomically (posting -> review under the token, token
 // cleared) before the outcome below is written, so no second finish can
 // also land.
-export function finishBrowserPost(id: string, result: { ok: true; url?: string; scheduled?: boolean; aiLabel?: boolean; contentCheck?: boolean } | { ok: false; code: string; retry?: boolean; step?: string; detail?: string }, now = Date.now(), leaseToken?: string | null) {
+export function finishBrowserPost(id: string, result: { ok: true; url?: string; scheduled?: boolean; aiLabel?: boolean; contentCheck?: boolean } | { ok: false; code: string; retry?: boolean; step?: string; detail?: string; aiLabel?: boolean; contentCheck?: boolean }, now = Date.now(), leaseToken?: string | null) {
   if (typeof leaseToken !== 'string' || !leaseToken) return false;
   return dbWorkTx(db => {
     const claimed = db.prepare(`SELECT account,open_id,draft_id,business_profile_id FROM direct_job
@@ -687,6 +704,12 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
         AND lease_token IS NOT NULL AND lease_token=? AND next_check>?
       RETURNING attempts, due, schedule_attempts`).get(id, leaseToken, now) as { attempts: number | null; due: number; schedule_attempts: number | null } | undefined;
     if (!job) return false;
+    // Proof is kept on failure too (switches verified ON before a later
+    // step failed); the dashboard shows it instead of claiming nothing.
+    if (!result.ok && (result.aiLabel || result.contentCheck))
+      db.prepare(`UPDATE direct_job SET ai_label_at=CASE WHEN ? THEN ? ELSE ai_label_at END,
+        content_check_at=CASE WHEN ? THEN ? ELSE content_check_at END WHERE id=?`)
+        .run(result.aiLabel ? 1 : 0, now, result.contentCheck ? 1 : 0, now, id);
     // Scheduled in TikTok Studio: TikTok publishes it at that time. Asiko drops its copy of the video.
     if (result.ok && result.scheduled) {
       db.prepare(`UPDATE direct_job SET state='TIKTOK_SCHEDULED', handed_at=?, due=?, publish_id='tiktok-schedule', media=NULL,
@@ -743,7 +766,10 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
     // processing) keeps its native-schedule chance while lead time and
     // hand-over budget remain; only then is it posted at its time instead.
     if (effectiveRetry && job.due > now + SCHEDULE_CLAIM_LEAD_MS) {
-      const attempts = (job.schedule_attempts ?? 0) + 1;
+      // Only a failure AT the schedule step burns the native-schedule
+      // budget; caption/product/label failures retry without disabling it.
+      const atSchedule = (result.step ?? '').startsWith('schedule');
+      const attempts = atSchedule ? (job.schedule_attempts ?? 0) + 1 : (job.schedule_attempts ?? 0);
       if (attempts < SCHEDULE_HANDOVER_ATTEMPTS) {
         const retryAt = Math.min(now + scheduleRetryDelayMs(attempts), job.due - SCHEDULE_CLAIM_LEAD_MS);
         db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=0, schedule_attempts=?, attempts=0, next_check=? WHERE id=?`)

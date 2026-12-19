@@ -29,6 +29,7 @@ import { GeminiSettings } from './gemini-settings';
 import { TrendWords } from './trend-words';
 import { captionInBrowser, geminiErrorMessage } from '@/lib/gemini-browser';
 import { AccountMenu } from './account-menu';
+import { AffiliatePanel } from './affiliate-panel';
 import { TikTokShopSettings } from './tiktok-shop-settings';
 import { ConnectorStart, FixButton, PcStatus, autoRetryWaitingText, RescheduleButton, RetryButton, StatusIcon, capabilitySummary, fixable, flowAccountsOf, nextRefill, pcStateOf, proofText, queueIconOf, queueLabel, renderProvenanceText, type FlowStatus, type QueueItem } from './pc-status';
 import { SubmitButton, SubmitFeedback, busyFeedback, errorFeedback, focusField, okFeedback, type SubmitFeedbackState } from './submit-feedback';
@@ -271,13 +272,23 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
   useEffect(() => {
     const controller = new AbortController();
     if (privateMode) {
-      fetch('/dashboard/workspace-data', {cache:'no-store',signal:controller.signal}).then(async response => {
-        if (!response.ok) throw Error('Workspace unavailable');
-        const snapshot = await response.json();
-        version.current = snapshot.version;
-        base.current = workspaceSchema.parse(snapshot.data);
-        setDemo(base.current);
-      }).catch(() => { if (!controller.signal.aborted) setLoadError(true); });
+      // A momentary 502 while the web service restarts (deploy) must not
+      // strand the dashboard on an error screen: retry a few times first.
+      const loadRemote = async (attempt = 0): Promise<void> => {
+        try {
+          const response = await fetch('/dashboard/workspace-data', {cache:'no-store',signal:controller.signal});
+          if (!response.ok) throw Error('Workspace unavailable');
+          const snapshot = await response.json();
+          version.current = snapshot.version;
+          base.current = workspaceSchema.parse(snapshot.data);
+          setDemo(base.current);
+        } catch {
+          if (controller.signal.aborted) return;
+          if (attempt < 4) { await new Promise(resolve => setTimeout(resolve, 1500 * (attempt + 1))); return loadRemote(attempt + 1); }
+          setLoadError(true);
+        }
+      };
+      void loadRemote();
       return () => controller.abort();
     }
     function load() {
@@ -304,7 +315,11 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
   useEffect(() => {
     if (!ops) return;
     let cancelled = false;
-    const load = async () => { try { const response = await fetch('/api/flow/status', {cache:'no-store'}); const value = await response.json(); if (!cancelled) setFlowStatus(value); } catch { if (!cancelled) setFlowStatus({code:'flow_host_unavailable'}); } };
+    let failures = 0;
+    const load = async () => { try { const response = await fetch('/api/flow/status', {cache:'no-store'});
+      if (!response.ok) throw Error('status ' + response.status);
+      const value = await response.json(); failures = 0; if (!cancelled) setFlowStatus(value);
+    } catch { failures++; if (!cancelled && failures >= 3) setFlowStatus({code:'flow_host_unavailable'}); } };
     const fast = fastPoll > Date.now();
     void load(); const timer = setInterval(load, fast ? 3000 : 15000);
     const slow = fast ? setTimeout(() => setFastPoll(0), fastPoll - Date.now()) : undefined;
@@ -714,10 +729,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           <DraftGrid items={demo.drafts.filter(item=>filter==='all'||(filter==='ready'?!item.scheduledAt:!!item.scheduledAt&&Date.parse(item.scheduledAt)>Date.now()-3_600_000))} queue={queueOf} open={openDraft} empty="Belum ada konten untuk status ini."/>
         </section>}
         {section==='schedule'&&<><Agenda items={agendaItems} queue={queueOf} open={setCalendarDraft}/><ContentCalendar items={scheduled} queue={queueOf} month={calendarMonth} setMonth={setCalendarMonth} open={setCalendarDraft}/></>}
-        {section==='affiliate'&&<section className="work-card"><h2>Program affiliate Asiko</h2><p>Ajak seller, affiliator, atau pemilik usaha lain memakai Asiko. Komisi satu tingkat dari pembayaran pertama referral yang memenuhi syarat.</p>
-          <div className="aff-tiles"><div className="aff-tile"><b>1 tingkat</b><span>Komisi dari pembayaran pertama</span></div><div className="aff-tile"><b>7 hari</b><span>Masa tahan komisi</span></div><div className="aff-tile"><b>Rp100.000</b><span>Minimal pencairan</span></div></div>
-          {demo.affiliate?<div className="aff-code"><div><span className="compact-help">Kode latihan</span><br/><strong>{demo.affiliate}</strong></div><button type="button" className="btn btn-outline btn-small" onClick={()=>void copyDraftText(demo.affiliate!,'Kode affiliate')}><Copy size={15}/> Salin kode</button></div>:<p><button type="button" className="btn btn-primary" onClick={()=>save({...demo,affiliate:'ASIKO'+crypto.randomUUID().slice(0,8).toUpperCase()})}>Buat kode demo</button></p>}
-          <p className="compact-help">Referral, komisi, dan pencairan nyata memerlukan akun produksi.</p></section>}
+        {section==='affiliate'&&(privateMode?<AffiliatePanel copy={copyDraftText}/>:<section className="work-card"><h2>Program affiliate Asiko</h2><p className="compact-help">Program affiliate berjalan di akun produksi. Masuk ke akun Asiko Anda untuk membuat kode dan tautan referral.</p></section>)}
         {section==='character'&&<CharacterPage profileName={demo.profile.name} ops={ops} plan={planId} voice={demo.profile.voice ?? 'female'} characterName={demo.profile.characterName ?? ''} characterMode={demo.profile.characterMode} characterLock={demo.profile.characterLock ?? ''} production={ops}
           save={value=>save({...demo,profile:{...demo.profile,voice:value.voice,characterName:value.characterName,characterMode:value.characterMode,characterLock:value.characterLock}})}/>}
         {section==='layar'&&superAdmin&&privateMode&&<RemoteScreen embedded initialMachine={screen?.machine} guide={screen?.guide}/>}
@@ -987,7 +999,7 @@ function Agenda({items,queue,open}:{items:Draft[];queue?:Map<string,QueueItem>;o
     {items.length>0&&<ul className="rows">{items.slice(0,12).map(item=>{const label=draftStatusLabel(item,queue?.get(item.id));return <li key={item.id}><button type="button" className="row row-btn" onClick={()=>open(item)}>
       <VideoThumb size="sm" draftId={item.id} title={item.brief.title} productId={item.product?.id}/>
       <span className="row-body"><span className="row-title">{item.brief.title}</span>
-        <span className="row-meta">{item.brief.duration} detik · {item.brief.resolution ?? '720p'}</span>
+        <span className="row-meta">{item.brief.duration} detik · {item.brief.resolution ?? '720p'}{queue?.get(item.id)?.proof?.aiLabelAt || queue?.get(item.id)?.proof?.contentCheckAt ? proofText(queue.get(item.id)) : ' · label AI + pengecekan konten wajib diverifikasi saat upload'}{autoRetryWaitingText(queue?.get(item.id))}</span>
         <span className="schedule-badges">
           {label.overdue&&label.status!=='Jadwal lewat'&&<span className="schedule-badge" data-tone="bad">Lewat jadwal</span>}
           <span className="schedule-badge" data-tone={label.tone}>{label.status}</span>

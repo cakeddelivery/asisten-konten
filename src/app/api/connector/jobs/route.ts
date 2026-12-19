@@ -465,7 +465,7 @@ export async function POST(request: Request) {
         return Response.json({ ok }, { status: ok ? 200 : 409, headers: privateHeaders });
       }
       const ok = finishBrowserPost(a.id, a.ok ? { ok: true, url: sanitizeTikTokPublishUrl(a.url), scheduled: a.scheduled === true, aiLabel: a.aiLabel === true, contentCheck: a.contentCheck === true }
-        : { ok: false, code: a.code ?? 'browser_post_failed', retry: a.retry, step: a.step, detail: a.detail },
+        : { ok: false, code: a.code ?? 'browser_post_failed', retry: a.retry, step: a.step, detail: a.detail, aiLabel: a.aiLabel === true, contentCheck: a.contentCheck === true },
         Date.now(), a.leaseToken ?? null);
       return Response.json({ ok }, { status: ok ? 200 : 409, headers: privateHeaders });
     }

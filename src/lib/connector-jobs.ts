@@ -1394,12 +1394,13 @@ export function flowReadyOf(report: Report, now = Date.now()): boolean {
     // render; only a dead/signed-out window is not.
     if (['DISCONNECTED', 'NEEDS_LOGIN', 'NO_ACCOUNT_BUTTON'].includes(String(profile.status ?? ''))) return false;
     const accounts = Array.isArray(profile.accounts) ? profile.accounts as Record<string, unknown>[] : [];
-    const active = accounts.find(a => a.account === profile.account);
-    const credits = active ? active.credits : profile.credits;
-    const readAt = active && typeof active.creditsReadAt === 'string' ? Date.parse(active.creditsReadAt) : NaN;
-    return typeof credits === 'number' && Number.isFinite(credits) && credits > 0 &&
-      Number.isFinite(readAt) && Math.abs(now - readAt) <= 20 * 60_000 &&
-      (!active || active.scanState === undefined || active.scanState === 'ready');
+    // Ready when ANY account in the window can render (fresh balance > 0):
+    // the active account being the unreadable one must not paint the whole
+    // machine "Flow belum siap" while the pool has ready accounts.
+    const pool = accounts.length ? accounts : [{ credits: profile.credits, creditsReadAt: profile.creditsReadAt }];
+    return pool.some(a => typeof a.credits === 'number' && Number.isFinite(a.credits) && (a.credits as number) > 0 &&
+      typeof a.creditsReadAt === 'string' && Math.abs(now - Date.parse(a.creditsReadAt)) <= 20 * 60_000 &&
+      (a.scanState === undefined || a.scanState === 'ready') && !a.problem && !a.gate && !a.resting);
   });
 }
 // Every machine's last report, fresh or stale, for per-machine status views: a dead connector must stay visible

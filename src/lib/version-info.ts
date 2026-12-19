@@ -126,7 +126,9 @@ export function machineVersionRow(
       case 'diverged':
         reason = 'versi connector berbeda dari server pada rilis yang sama; perlu pemasangan ulang.'; break;
       case 'off':
-        reason = 'pembaruan otomatis tidak aktif di mesin ini; pasang ulang connector untuk naik versi.'; break;
+        reason = isDesktop(item.machine)
+          ? `PC Windows tidak auto-update: salin perintah update connector PC di bawah ini untuk naik${target}, tempel di PowerShell PC itu. Produksi tidak bergantung PC ini (VPS fallback).`
+          : 'pembaruan otomatis tidak aktif di mesin ini; pasang ulang connector untuk naik versi.'; break;
       case 'current':
         // Lane says current but the release lags the bundle: the lane last
         // checked before this deploy. Say so instead of claiming latest.
@@ -239,7 +241,7 @@ $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Enviro
 $link.TargetPath = $ps; $link.Arguments = $launch; $link.WorkingDirectory = $app; $link.Save()
 & $ps -NoProfile -ExecutionPolicy Bypass -File $start
 $ok = $false
-for ($i = 0; $i -lt 30 -and -not $ok; $i++) { try { $h = Invoke-RestMethod 'http://127.0.0.1:8787/health' -TimeoutSec 2; $ok = $true } catch { Start-Sleep -Seconds 1 } }
-if (-not $ok) { throw 'Connector belum menjawab sesudah update. Versi lama tersimpan di folder app.prev; lihat connector.err.log di folder data AsKO.' }
+for ($i = 0; $i -lt 30 -and -not $ok; $i++) { try { $h = Invoke-RestMethod 'http://127.0.0.1:8787/health' -TimeoutSec 2; $ok = ($h.release -eq $new) } catch { Start-Sleep -Seconds 1 } }
+if (-not $ok) { throw "Connector belum menjawab rilis $new sesudah update (yang menjawab: $($h.release)). Versi lama tersimpan di folder app.prev; lihat connector.err.log di folder data AsKO.' }
 Write-Host "Selesai: connector rilis $($h.release) menyala. Cek panel Versi & pembaruan di dashboard: Desktop harus badge Versi terbaru." -ForegroundColor Green`;
 }

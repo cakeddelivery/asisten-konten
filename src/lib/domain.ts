@@ -73,6 +73,7 @@ export function eligibleCommission(input: {isFirstPayment: boolean; plan: string
 
 /** Human, specific save-failure text from the workspace PUT status/code. */
 export function saveErrorMessage(status: number, code?: string, detail?: string): string {
+  if (status === 502 || status === 503 || status === 504) return 'Server sedang diperbarui sesaat, briefing belum tersimpan. Tunggu ±30 detik lalu coba lagi sekali.';
   if (code === 'quota') return 'Kuota video paket sudah penuh, briefing belum tersimpan. Hapus konten lama atau naik paket, lalu coba lagi.';
   if (code === 'invalid_workspace') return 'Briefing belum tersimpan karena ada data yang tidak valid' + (detail ? ` (${detail})` : '') + '. Periksa isian yang ditandai, lalu coba lagi — tidak ada draft ganda yang dibuat.';
   if (status === 413 || code === 'too_large') return 'Briefing belum tersimpan karena data ruang kerja terlalu besar. Hapus draft lama yang tidak dipakai, lalu coba lagi.';

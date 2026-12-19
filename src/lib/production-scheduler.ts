@@ -388,6 +388,8 @@ export function productionQueue(now = Date.now(), profile?: string): QueueItem[]
           return { ...base, state: 'post_failed', reason, ...(post.detail ? { detail: post.detail } : {}),
             autoRetry: autoRetryView('verify', post.verifyAttempts ?? 0, 6, post, now, owner) } as QueueItem;
         }
+        if (post.state === 'scheduled' && !post.error) return { ...base, state: 'ready', reason: null,
+          autoRetry: autoRetryView('post', post.attempts ?? 0, 3, post, now) } as QueueItem;
         if (post.error) return { ...base, state: 'ready', reason: post.error, ...(post.detail ? { detail: post.detail } : {}),
           autoRetry: post.error === 'schedule_retry' || post.error === 'schedule_unavailable'
             ? autoRetryView('schedule', post.scheduleAttempts ?? 0, 8, post, now)

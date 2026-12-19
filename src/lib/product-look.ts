@@ -30,7 +30,7 @@ export async function ensureProductLook(productId: string | undefined, space = A
   if (Date.now() - (failedAt.get(key) ?? 0) < 10 * 60_000) return '';
   const work = pending.get(key) ?? (async () => {
     const image = mediaImage(space, cover.id);
-    if (!image) return '';
+    if (!image || 'unreadable' in image) return '';
     const answer = await geminiText(space, { prompt: PRODUCT_LOOK_PROMPT, images: [{ mimeType: image.mime, data: image.bytes }], temperature: 0.2 });
     const look = cleanLook(answer.text).slice(0, 400);
     if (look.length < 20) throw new Error('empty');
@@ -50,7 +50,7 @@ export function productLook(productId: string | undefined, space = ADMIN_SPACE) 
 // The product's cover photo (its first photo in Menu Produk), used as the TikTok cover of its videos.
 export function coverPhoto(productId: string | undefined, space = ADMIN_SPACE) {
   if (!productId) return undefined;
-  try { const cover = productCover(space, productId); return cover ? mediaImage(space, cover.id) : undefined; } catch { return undefined; }
+  try { const cover = productCover(space, productId); const image = cover ? mediaImage(space, cover.id) : undefined; return image && !('unreadable' in image) ? image : undefined; } catch { return undefined; }
 }
 export function hasProductPhoto(productId: string | undefined, space = ADMIN_SPACE) {
   if (!productId) return false;

@@ -2,6 +2,7 @@
 import { useEffect, useState, type ChangeEvent } from 'react';
 import { ImagePlus, Trash2 } from 'lucide-react';
 import { shrinkImage, uploadMedia } from '@/lib/media-client';
+import { MediaThumb } from './media-thumb';
 
 type Photo = { id: string; name: string };
 
@@ -43,8 +44,7 @@ export function ProductPhotos({ productId, productName }: { productId: string; p
     {error && <p className="work-notice" role="alert">{error}</p>}
     {photos === undefined ? <p className="compact-help">Memuat foto…</p> : !count ? <p className="compact-help">Belum ada foto.</p>
       : <ul className="photo-grid">{photos.map((photo, index) => <li key={photo.id}>
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={'/api/media/' + photo.id} alt={photo.name || 'Foto produk'} loading="lazy"/>
+        <MediaThumb id={photo.id} alt={photo.name || 'Foto produk'}/>
         {index === 0 && <span className="pill pill-accent">Sampul</span>}
         <button type="button" aria-label="Hapus foto" onClick={() => remove(photo)}><Trash2 size={14}/></button>
       </li>)}</ul>}

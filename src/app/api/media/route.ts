@@ -27,7 +27,9 @@ export async function POST(request: Request) {
   const text = (key: string, max: number) => typeof body?.[key] === 'string' ? (body[key] as string).trim().slice(0, max) : '';
   const kind = body?.kind === 'background' ? 'background' : 'product';
   const space = spaceOf(account), profile = openProfileOf(account);
-  const image = Buffer.from(text('image', Math.ceil(3_000_000 * 1.4)).replace(/^data:[^,]*,/, ''), 'base64');
+  const rawImage = typeof body?.image === 'string' ? body.image : '';
+  if (rawImage.length > Math.ceil(3_000_000 * 1.4) + 64) return reply({ code: 'image', message: errors.image }, 422);
+  const image = Buffer.from(rawImage.replace(/^data:[^,]*,/, ''), 'base64');
   let look = text('look', 500);
   // Gemini reads the place from a background photo (a free key is enough: this is a text model).
   if (kind === 'background' && look.length < 20 && geminiConnected(space) && !browserMode(space) && image.length) {

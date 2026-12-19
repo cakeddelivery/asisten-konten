@@ -1,7 +1,7 @@
 import { accountRequest, geminiFailure, reply } from '@/lib/account-request';
 import { agentPhoto, agentPhotoTimes, storeAgentPhoto } from '@/lib/agent-photos';
 import { aiTeam, isTeamName, teamPortraitPrompt } from '@/lib/ai-team';
-import { imageType } from '@/lib/characters';
+import { completeImage } from '@/lib/characters';
 import { ADMIN_SPACE, browserMode, geminiImage } from '@/lib/gemini';
 
 // GET: which team portraits exist (?name= returns that picture), for every signed-in account.
@@ -26,14 +26,14 @@ export async function POST(request: Request) {
   // A portrait made in the admin's own browser (browser mode) is only stored here.
   if (typeof body?.image === 'string') {
     const bytes = Buffer.from(body.image.replace(/^data:[^,]*,/, ''), 'base64');
-    const mime = imageType(bytes);
+    const mime = completeImage(bytes);
     if (!mime || bytes.length > 3_000_000) return reply({ code: 'image', message: 'Gambar tidak bisa dipakai. Coba lagi.' }, 422);
     return reply({ name: member.name, updatedAt: storeAgentPhoto(member.name, mime, bytes) });
   }
   if (browserMode(ADMIN_SPACE)) return reply({ code: 'browser' }, 409);
   try {
     const picture = await geminiImage(ADMIN_SPACE, { prompt: teamPortraitPrompt(member.look), aspectRatio: '1:1' });
-    const mime = imageType(picture.data);
+    const mime = completeImage(picture.data);
     if (!mime) return reply({ code: 'image', message: 'Gemini mengirim gambar yang tidak bisa dipakai. Coba lagi.' }, 502);
     return reply({ name: member.name, updatedAt: storeAgentPhoto(member.name, mime, picture.data) });
   } catch (error) { return geminiFailure(error); }

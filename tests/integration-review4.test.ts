@@ -94,8 +94,7 @@ const workspaceWith = (over: Record<string, unknown> = {}) => ({
 
 test('character lease: claim issues a token, old owner after reclaim is refused', t => {
   freshDb(t);
-  const png = Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, 7)]);
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
   queueCharacterJob('admin', { profile: 'main', name: 'Sari', gender: 'female',
     description: 'perempuan berhijab hitam tersenyum ramah' });
   const t0 = Date.now();

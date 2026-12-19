@@ -641,8 +641,11 @@ export async function discoverAccounts(port, { limit = 30, balance, onProgress, 
     misses = 0;
     // The account of the page just opened, read from its panel, must agree with the number in its address.
     const seenKey = String(state.account ?? '').toLowerCase();
-    if (seen.has(seenKey)) break;
-    seen.add(seenKey);
+    // An account whose email could not be read (age-restricted, no credit
+    // link) is a miss for THIS number, not proof the scan is done: the
+    // empty key used to end the whole scan on the second such account.
+    if (seenKey && seen.has(seenKey)) break;
+    if (seenKey) seen.add(seenKey);
     // Flow's home page no longer shows the balance; a project page still does. So an account whose balance the
     // home page hid is read again inside its first project (no project is created for this).
     let projectState = null;

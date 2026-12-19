@@ -166,7 +166,7 @@ export function characterPhotoForDraft(draftId: string) {
 export function backgroundPhotoForDraft(draftId: string) {
   try {
     const place = placeFor({ id: (readWorkspace(draftId)?.profile as { id?: string } | undefined)?.id });
-    return place ? mediaImage(ADMIN_SPACE, place.id) : undefined;
+    const image = place ? mediaImage(ADMIN_SPACE, place.id) : undefined; return image && !('unreadable' in image) ? image : undefined;
   } catch { return undefined; }
 }
 
@@ -296,7 +296,7 @@ export function speechForDraft(draftId: string, clipCount: number) {
 // The owner's real photos for a culinary review: the product's first photo is the close-up, its second the outlet
 // (banner); without a second one the profile's active content background is used as the outlet.
 function foodInserts(draft: NonNullable<ReturnType<typeof readDraft>>): FoodInserts {
-  const image = (id?: string) => { try { return id ? mediaImage(ADMIN_SPACE, id)?.bytes : undefined; } catch { return undefined; } };
+  const image = (id?: string) => { try { const found = id ? mediaImage(ADMIN_SPACE, id) : undefined; return found && !('unreadable' in found) ? found.bytes : undefined; } catch { return undefined; } };
   const photos = (() => { try { return draft.product ? productPhotos(ADMIN_SPACE, draft.product.id) : []; } catch { return []; } })();
   const background = (() => { try { return activeBackground(ADMIN_SPACE, draft.profileId ?? 'main'); } catch { return undefined; } })();
   return { product: image(photos[0]?.id), outlet: image(photos[1]?.id ?? background?.id) };
