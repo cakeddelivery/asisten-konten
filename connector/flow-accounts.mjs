@@ -583,6 +583,17 @@ export function mergeScannedAccounts(previous, scanned) {
     if (!merged.creditsReadAt) delete merged.creditsReadAt;
     if (account?.gate ?? kept.gate) merged.gate = account?.gate ?? kept.gate;
     if (account?.problem ?? kept.problem) merged.problem = account?.problem ?? kept.problem;
+    // A scan that just proved this account signed in with a readable
+    // balance is newer evidence than an old switch failure: clear the
+    // problem/rest it left, or every non-active account stays locked out
+    // until its rest expires and the next job re-triggers the chain
+    // (2026-12-18: 9 accounts with 50 credits, none renderable). The age
+    // gate is the exception: only the owner in the window clears that.
+    const provenReady = Number.isFinite(account?.credits) &&
+      merged.gate !== 'AGE_RESTRICTED' && account?.problem !== 'account_age_restricted';
+    if (provenReady) {
+      delete merged.problem; delete merged.problemAt; delete merged.restingUntil;
+    }
     return merged;
   });
 }

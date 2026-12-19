@@ -49,7 +49,7 @@ export const SELECTORS = Object.freeze({
   add: [{ xpath: "//*[@role='dialog' or @aria-modal='true' or contains(@class,'TUXModal') or contains(@class,'Modal') or contains(@class,'modal')]//button[normalize-space(.)='Add' or normalize-space(.)='Tambahkan' or normalize-space(.)='Tambah']", top: true },
     { xpath: "//button[contains(@class, 'TUXButton--primary') and .//div[text()='Add']]", top: true }],
   // "Allow your video to be saved for scheduled posting?" after choosing Schedule: Allow.
-  scheduleAllow: [{ xpath: "//*[@role='dialog' or @aria-modal='true' or contains(@class,'TUXModal') or contains(@class,'Modal') or contains(@class,'modal')][contains(., 'scheduled posting') or contains(., 'dijadwalkan') or contains(., 'penjadwalan')]//button[normalize-space(.)='Allow' or normalize-space(.)='Izinkan']", top: true }],
+  scheduleAllow: [{ xpath: "//*[@role='dialog' or @aria-modal='true' or contains(@class,'TUXModal') or contains(@class,'Modal') or contains(@class,'modal')][contains(., 'scheduled posting') or contains(., 'dijadwalkan') or contains(., 'penjadwalan') or contains(., 'terjadwal') or contains(., 'scheduled post')]//button[normalize-space(.)='Allow' or normalize-space(.)='Izinkan']", top: true }],
   // "Show more" in Settings, where the "AI-generated content" switch is.
   showMore: [{ xpath: "//*[(self::div or self::button or self::span) and (normalize-space(.)='Show more' or normalize-space(.)='Tampilkan lebih banyak' or normalize-space(.)='Lihat selengkapnya')]", top: true }],
   // "Labeling AI-generated content" after the switch: Turn on, only in that dialog (the content-checks dialog
@@ -684,7 +684,10 @@ export const CALENDAR = `((y, m, d) => {
 // What the date and time fields show now.
 export const READ_SCHEDULE = `(() => {
   const text = e => e ? String(e.value || e.innerText || e.textContent || '').trim() : '';
-  const pick = list => { for (const x of list) { const r = document.evaluate(x, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue; if (r) return r; } return null; };
+  const visible = e => { if (!e) return false; const r = e.getBoundingClientRect(); const st = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none'; };
+  const pick = list => { for (const x of list) { const nodes = document.evaluate(x, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+    for (let i = 0; i < nodes.snapshotLength; i++) { const r = nodes.snapshotItem(i); if (visible(r)) return r; } } return null; };
   const date = pick(["//div[contains(@class,'date-picker-input')]", "//input[contains(@class,'date-picker')]", "//*[@data-e2e='schedule_date_picker']",
     "//*[contains(@data-e2e,'schedule') and contains(@data-e2e,'date')]", "//*[contains(@class,'DatePicker')]//input",
     "//input[contains(@placeholder,'YYYY') or contains(@placeholder,'MM/DD') or contains(@placeholder,'DD/MM') or contains(@placeholder,'date') or contains(@placeholder,'tanggal')]"]);
@@ -699,7 +702,10 @@ const MONTHS = [['jan'], ['feb'], ['mar'], ['apr'], ['may', 'mei'], ['jun'], ['j
 export function dateShows(text, { y, m, d }) {
   const value = String(text ?? '').toLowerCase();
   const numbers = (value.match(/\d+/g) ?? []).map(Number);
-  if (!numbers.includes(y) || !numbers.includes(d)) return false;
+  if (!numbers.includes(d)) return false;
+  // "19 Des" without a year is unambiguous inside TikTok's 10-day window.
+  if (!numbers.includes(y)) return MONTHS[m - 1].some(name => value.includes(name)) ||
+    numbers.length === 2 && numbers.includes(m);
   if (MONTHS[m - 1].some(name => value.includes(name))) return true;
   const rest = numbers.filter(n => n !== y);
   return rest.length === 2 && rest.includes(m) && rest.includes(d) || rest.length === 1 && m === d && rest[0] === d;
@@ -766,13 +772,29 @@ export async function setSchedule(page, at) {
     if (!time) throw unavailable("schedule_time");
     await clickFound(page, time);
     await pause(page, 700, 1200);
-    const hour = await page.find([{ xpath: `//span[contains(@class,'timepicker-left') and number(normalize-space(.))=${want.h}]` },
-      { xpath: `//*[contains(@class,'hour')]//*[not(*) and number(normalize-space(.))=${want.h}]` },
-      { xpath: `//*[@role='option' or @role='listbox']//*[not(*) and (normalize-space(.)='${want.h}' or normalize-space(.)='${String(want.h).padStart(2, '0')}')]` },
-      { xpath: `//li[not(*) and (normalize-space(.)='${want.h}' or normalize-space(.)='${String(want.h).padStart(2, '0')}')]` },
-      { xpath: `//*[contains(@class,'time-picker') or contains(@class,'timepicker') or contains(@class,'TimePicker')]//*[not(*) and (normalize-space(.)='${want.h}' or normalize-space(.)='${String(want.h).padStart(2, '0')}')]` }], true).catch(() => null);
-    if (!hour) throw unavailable("schedule_hour");
-    await clickFound(page, hour);
+    const findHour = h => page.find([{ xpath: `//span[contains(@class,'timepicker-left') and number(normalize-space(.))=${h}]` },
+      { xpath: `//*[contains(@class,'hour')]//*[not(*) and number(normalize-space(.))=${h}]` },
+      { xpath: `//*[@role='option' or @role='listbox']//*[not(*) and (normalize-space(.)='${h}' or normalize-space(.)='${String(h).padStart(2, '0')}')]` },
+      { xpath: `//li[not(*) and (normalize-space(.)='${h}' or normalize-space(.)='${String(h).padStart(2, '0')}')]` },
+      { xpath: `//*[contains(@class,'time-picker') or contains(@class,'timepicker') or contains(@class,'TimePicker')]//*[not(*) and (normalize-space(.)='${h}' or normalize-space(.)='${String(h).padStart(2, '0')}')]` }], true).catch(() => null);
+    let hour = await findHour(want.h);
+    if (!hour && (want.h > 12 || want.h === 0)) {
+      // 12-hour Studio: 20.00 is "8" + PM, 00.00 is "12" + AM. The picker
+      // was assumed 24-hour, so evening slots could never be found.
+      hour = await findHour(want.h % 12 || 12);
+      if (hour) {
+        await clickFound(page, hour); await pause(page, 500, 900);
+        await clickIfVisible(page, [{ xpath: `//*[not(*) and normalize-space(.)='${want.h >= 12 ? 'PM' : 'AM'}']` }], 3000);
+        hour = null; // clicked above, meridiem included
+      }
+    }
+    if (hour) await clickFound(page, hour);
+    else {
+      // Either the 12-hour path already clicked, or nothing was found:
+      // only the field read-back can tell, and the final check re-verifies.
+      const shownNow = await page.evaluate(READ_SCHEDULE).catch(() => null);
+      if (!shownNow || !timeShows(shownNow.time, want)) throw unavailable("schedule_hour");
+    }
     await pause(page, 500, 900);
     const minute = await page.find([{ xpath: `//span[contains(@class,'timepicker-right') and number(normalize-space(.))=${want.min}]` },
       { xpath: `//*[contains(@class,'minute')]//*[not(*) and number(normalize-space(.))=${want.min}]` },

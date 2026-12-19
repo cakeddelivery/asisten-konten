@@ -136,20 +136,20 @@ test('store: scenes queue, Flow finish + QC state, approve unlocks, regenerate r
   for (let attempt = 1; attempt <= 3; attempt++) {
     const reclaimed = store.claimStoryboardScene('VM-TEST');
     assert.equal(reclaimed?.id, detail.id);
-    const failed = await store.failStoryboardScene(detail.id, 'flow_not_ready', reclaimed!.leaseToken);
+    const failed = await store.failStoryboardScene(detail.id, 'flow_render_failed', reclaimed!.leaseToken);
     const scene = store.storyboardScenes(draftId).find(s => s.key === 'detail')!;
     if (attempt < 3) {
       assert.ok('retry' in failed && failed.retry, `attempt ${attempt} requeues in Flow`);
       assert.equal(scene.state, 'queued');
       assert.equal(scene.attempts, attempt);
-      assert.match(scene.error ?? '', /flow:flow_not_ready/);
+      assert.match(scene.error ?? '', /flow:flow_render_failed/);
     } else {
       assert.ok('fallback' in failed && failed.fallback);
       assert.equal(scene.state, 'ready');
       assert.equal(scene.source, 'server-fallback');
       assert.equal(scene.qc, 'fix', 'same-photo fallback never claims QC pass for this shot');
       assert.match(scene.qcReason ?? '', /bukan shot Detail produk/);
-      assert.match(scene.error ?? '', /flow:flow_not_ready/);
+      assert.match(scene.error ?? '', /flow:flow_render_failed/);
     }
   }
 });

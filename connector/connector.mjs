@@ -221,7 +221,7 @@ const isResting = candidate => restingUntilOf(candidate.profile, candidate) > Da
 // An account that can be tried right now: its window runs and is signed in, it is not resting after a
 // flow_not_ready/usage-limit, and its Flow page is not an age/consent gate (its credits are unusable until
 // its owner verifies the account in the Flow window).
-const accountReady = candidate => windowReady(candidate.profile) && !isResting(candidate) && candidate.gate !== "AGE_RESTRICTED";
+const accountReady = candidate => windowReady(candidate.profile) && !isResting(candidate) && !candidate.problem && candidate.gate !== "AGE_RESTRICTED";
 const allCandidates = () => profiles.flatMap(p => accountsOf(p).filter(a => a.account && !accountExcluded(a.account)).map(a => ({ profile: p, ...a })));
 // Legacy pool candidates (no slot constraint on the job): richest first. An account whose balance has not
 // been read yet (just scanned, or never shown) is still tried, after the ones known to afford the job:
@@ -277,6 +277,9 @@ function pick(credits) { const best = candidates(credits)[0]; return best ? { ..
 // likewise match its own machine/profileRef binding.
 async function takeAccount(credits, job) {
   updateExcludedAccounts(job);
+  // Elapsed rests/problems clear before judging readiness, so an account
+  // whose rest just ended is tried again instead of waiting for a scan.
+  recoverProblems();
   const deps = {
     excludedAccounts,
     use: candidate => useAccount(candidate.profile, candidate),

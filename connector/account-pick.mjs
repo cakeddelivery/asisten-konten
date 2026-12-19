@@ -175,11 +175,22 @@ export async function attemptAccount(candidate, credits, { use, readLive, rememb
 
 export async function chooseAccount(candidates, credits, deps) {
   const excluded = excludedSetOf(deps?.excludedAccounts ?? deps?.excludedAccountRefs);
+  // Bounded attempts: when the WINDOW is broken (project cannot open, tab
+  // gone, /u/N mapping stale) every account fails the same way, and trying
+  // all nine rested all nine — the pool locked itself out for 30 minutes
+  // while the panel showed 9 accounts with credit (2026-12-18). Three
+  // unusable/wrong-account tries prove a window fault; the rest of the
+  // pool stays untouched for the next job/scan.
+  let unusable = 0;
   for (const candidate of candidates) {
     // A revoked account is never even tried, however rich its balance is.
     if (candidateExcluded(candidate, excluded)) continue;
     const attempt = await attemptAccount(candidate, credits, deps);
     if (attempt.status === "chosen") return attempt.candidate;
+    if (attempt.status === "unusable" || attempt.status === "wrong_account") {
+      if (++unusable >= 3) return undefined;
+      continue;
+    }
     if (attempt.status === "unreadable") {
       // The balance could not be read now. The renderer reads Flow's balance itself before spending anything and
       // refuses a job it cannot pay for, so the remembered figure is good enough to try. (Legacy pool only: the
@@ -369,7 +380,11 @@ export function recordAccountProblem(account, rawCode, now = Date.now(),
   const code = KNOWN_PROBLEM_CODES.has(rawCode) ? rawCode : "account_switch_failed";
   // A UI project-open failure is not a balance/account fault: rest briefly
   // so the next job/scan retries soon instead of losing the account 30 min.
-  if (restMs === undefined) restMs = code === "project_open_failed" ? 2 * 60_000 : PROBLEM_REST_MS;
+  // Window-level faults (project/tab/switch/mapping) are not this
+  // account's fault: a short rest, never 30 minutes per account.
+  const WINDOW_CODES = new Set(["project_open_failed", "account_switch_failed",
+    "account_mismatch", "account_not_in_window", "account_not_detected", "unavailable"]);
+  if (restMs === undefined) restMs = WINDOW_CODES.has(code) ? 2 * 60_000 : PROBLEM_REST_MS;
   account.problem = code;
   account.problemAt = now;
   if (AGE_PROBLEMS.has(code)) delete account.restingUntil;

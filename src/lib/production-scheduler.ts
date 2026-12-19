@@ -254,7 +254,11 @@ function postStates(draftIds: string[]) {
     const proof = cols.has('ai_label_at') ? ', j.ai_label_at, j.content_check_at, j.handed_at' : ', NULL AS ai_label_at, NULL AS content_check_at, NULL AS handed_at';
     const rows = db.prepare(`SELECT j.draft_id, j.state, j.due, e.code, e.log_id${proof} FROM direct_job j LEFT JOIN direct_job_error e ON e.id=j.id
       WHERE j.draft_id IN (${draftIds.map(() => '?').join(',')}) ORDER BY j.due`).all(...draftIds) as { draft_id: string; state: string; due: number; code: string | null; log_id: string | null; ai_label_at: number | null; content_check_at: number | null; handed_at: number | null }[];
-    for (const row of rows) states.set(row.draft_id, { state: row.state, error: row.code, detail: row.code === 'qc_failed' || row.code === 'caption_not_set' ? row.log_id : null, due: Number(row.due),
+    for (const row of rows) states.set(row.draft_id, { state: row.state, error: row.code, detail: row.code === 'qc_failed' || row.code === 'caption_not_set' ? row.log_id
+        // The failing schedule step must be visible, or every fix guesses
+        // (2026-12-18: 8 identical hand-over failures, step never shown).
+        : ['schedule_retry','schedule_unavailable','ai_label_not_set','content_check_not_set'].includes(row.code ?? '') &&
+          /^tahap [a-z0-9_]{1,40}$/.test(row.log_id ?? '') ? row.log_id : null, due: Number(row.due),
       aiLabelAt: row.ai_label_at ?? null, contentCheckAt: row.content_check_at ?? null, handedAt: row.handed_at ?? null });
   } catch { /* no video posted yet */ } finally { db.close(); }
   return states;
