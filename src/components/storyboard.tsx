@@ -9,20 +9,22 @@ type Scene = {
   id: string; key: string; part: string; visual: string; line: string; hook?: string | null;
   state: string; qc: string; qcReason?: string | null; owner: string;
   source?: string | null; machine?: string | null; release?: number | null; briefVersion?: string | null;
-  error?: string | null; attempts?: number; image?: string;
+  error?: string | null; attempts?: number; qcAttempts?: number; image?: string;
 };
 type StoryboardData = {
   duration: number; rows: StoryboardRow[]; applies?: boolean; mode?: string;
   gate?: { ok: boolean; code?: string; detail?: string }; scenes?: Scene[];
 };
 
-export const sceneQcLabel = (scene: Pick<Scene, 'state' | 'qc' | 'qcReason' | 'owner' | 'attempts' | 'error'>, gateOk = false) => scene.state !== 'ready'
+export const sceneQcLabel = (scene: Pick<Scene, 'state' | 'qc' | 'qcReason' | 'owner' | 'attempts' | 'qcAttempts' | 'error'>, gateOk = false) => scene.state !== 'ready'
   ? `Menunggu gambar Flow${scene.attempts ? ` · percobaan otomatis ${scene.attempts + 1} dari 3` : ''}${scene.error ? ` · gagal sebelumnya: ${scene.error.replace(/^flow:/, '')}` : ''}…`
   : scene.qc === 'pass' ? 'QC lulus'
   : scene.owner === 'approved' ? `Disetujui pemilik — render boleh jalan${scene.qcReason ? ` (catatan QC sebelumnya: ${scene.qcReason})` : ''}`
   : gateOk ? `Tidak mengunci render video ini${scene.qcReason ? ` (catatan QC lama: ${scene.qcReason})` : ''}`
-  : scene.qc === 'fix' ? `Perlu perbaiki: ${scene.qcReason ?? 'produk beda dengan foto'}`
-  : `Belum terverifikasi: ${scene.qcReason ?? 'QC belum jalan'}`;
+  : scene.qc === 'fix' ? (scene.qcAttempts ?? 0) >= 3
+    ? `Perlu keputusan pemilik sesudah 3× regenerate otomatis: ${scene.qcReason ?? 'produk beda dengan foto'}`
+    : `Gagal QC: ${scene.qcReason ?? 'produk beda dengan foto'} — digambar ulang otomatis dengan alasan ini, tanpa menunggu pemilik`
+  : `Belum terverifikasi: ${scene.qcReason ?? 'QC belum jalan'} — QC sistem mencoba lagi otomatis`;
 /**
  * "Setujui storyboard & render" only unlocks the render when every scene is
  * ready and QC-passed and the gate is merely waiting for the owner
@@ -37,13 +39,14 @@ export function storyboardApproveState(
   mode?: string,
 ): { visible: boolean; disabled: boolean; reason: string } {
   if (!gate || gate.ok) return { visible: false, disabled: true, reason: '' };
-  const visible = mode === 'owner'
-    || gate.code === 'storyboard_qc_fix' || gate.code === 'storyboard_qc_unverified';
+  const visible = mode === 'owner' || gate.code === 'storyboard_qc_fix';
   if (gate.code === 'storyboard_owner_pending')
     return { visible: true, disabled: false, reason: '' };
   const detail = gate.detail ?? 'Storyboard belum lulus.';
-  const reason = gate.code === 'storyboard_qc_fix' || gate.code === 'storyboard_qc_unverified'
+  const reason = gate.code === 'storyboard_qc_fix'
     ? `Belum bisa disetujui & render — render terkunci QC: ${detail} Pakai Regenerate agar scene digambar ulang, atau setujui scene-nya satu per satu di bawah bila produknya memang sudah benar.`
+    : gate.code === 'storyboard_qc_unverified' || gate.code === 'storyboard_qc_regenerate'
+    ? `Belum bisa disetujui & render — sistem masih bekerja: ${detail}`
     : `Belum bisa disetujui & render: ${detail} Tombol aktif sesudah semua scene selesai digambar dan lulus QC.`;
   return { visible, disabled: true, reason };
 }
@@ -121,8 +124,8 @@ export function Storyboard({ draftId, version, fallback, onDone }: { draftId: st
   return <div className="draft-preview storyboard">
     <h3>Storyboard · {state.duration} detik</h3>
     <p className="compact-help">{state.mode === 'owner'
-      ? 'Gambar tiap scene + thumbnail dibuat di Flow dari foto produk asli dan di-QC sebelum kredit video Flow dipakai. Render terkunci sampai storyboard lulus dan kamu setujui.'
-      : 'QC storyboard oleh sistem: scene lulus langsung render, scene gagal/belum terverifikasi digambar ulang otomatis. Tinjau hanya opsional; kamu hanya diminta keputusan bila percobaan otomatis habis.'}</p>
+      ? 'Gambar tiap scene + thumbnail dibuat di Flow dari foto produk asli dan di-QC sebelum kredit video Flow dipakai. Scene gagal QC digambar ulang otomatis dengan alasan QC; render terkunci sampai storyboard lulus dan kamu setujui.'
+      : 'QC storyboard oleh sistem: scene lulus langsung render, scene gagal QC digambar ulang otomatis dengan alasan QC, yang belum terverifikasi di-QC lagi otomatis. Tinjau hanya opsional; kamu hanya diminta keputusan bila regenerate otomatis habis.'}</p>
     {state.applies && state.gate && <p role="status" className={state.gate.ok ? 'compact-help' : 'compact-help storyboard-locked'}>
       {state.gate.ok ? ((state.scenes ?? []).some(scene => scene.qc !== 'pass') ? 'Storyboard tidak mengunci render video ini — scene yang catatan QC-nya belum lulus sudah disetujui pemilik atau storyboard tidak lagi menjadi gerbang video yang sudah jadi.' : 'Storyboard lulus — render video boleh jalan.') : `Render video terkunci: ${state.gate.detail ?? state.gate.code}`}
     </p>}
@@ -153,7 +156,7 @@ export function Storyboard({ draftId, version, fallback, onDone }: { draftId: st
           <span>{sceneQcLabel(scene, !!state.gate?.ok)}</span>
           <small>{sourceLabel(scene)}{scene.owner === 'approved' ? ' · disetujui pemilik' : ''}</small>
           <span className="storyboard-actions">
-            {(state.mode === 'owner' || (scene.state === 'ready' && scene.qc !== 'pass' && (scene.attempts ?? 0) >= 3)) &&
+            {((state.mode === 'owner' && scene.qc !== 'fix') || (scene.state === 'ready' && scene.qc === 'fix' && (scene.qcAttempts ?? 0) >= 3)) &&
             <SubmitButton className="btn btn-primary btn-small" busy={busy === scene.id + ':approve'} busyLabel="Menyetujui…" disabled={!!busy || scene.state !== 'ready' || scene.owner === 'approved'}
               onClick={() => void act('approve', scene.id)}>Setujui</SubmitButton>}
             <SubmitButton className="btn btn-small btn-outline" busy={busy === scene.id + ':regenerate'} busyLabel="Mengirim…" disabled={!!busy}

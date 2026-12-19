@@ -446,20 +446,24 @@ async function deliverClaimedJob(jobId: string, job: NonNullable<ReturnType<type
     });
     duration = Math.ceil((plan.duration ?? duration) + (plan.thumbnailSeconds ?? 0.1));
     const speech = subtitlesForDraft(job.draftId) ? speechForDraft(job.draftId, clips.length) : undefined;
+    if (subtitlesForDraft(job.draftId) && !speech)
+      throw new DeliveryError('subtitle_failed', 503);
     if (speech) {
       try {
         video = await burnSubtitles(video, clips.map((clip, index) => ({
           ...clip, duration: plan.scenes[index].finalDuration ?? clip.duration, speech: speech[index],
         })), { initialOffset: plan.thumbnailSeconds ?? 0.1 });
-      } catch {}
+      } catch { throw new DeliveryError('subtitle_failed', 503); }
     }
   } else {
     video = await plain();
     // Subtitles default aktif (brief terkunci), mati hanya bila eksplisit
-    // dimatikan di profil. If anything goes wrong the video is posted without them.
+    // dimatikan di profil. A burn failure retries the delivery with the
+    // paid clips kept pending — never a silent subtitle-less post.
     const speech = subtitlesForDraft(job.draftId) ? speechForDraft(job.draftId, clips.length) : undefined;
     if (speech) {
-      try { video = await burnSubtitles(video, clips.map((clip, index) => ({ ...clip, speech: speech[index] }))); } catch {}
+      try { video = await burnSubtitles(video, clips.map((clip, index) => ({ ...clip, speech: speech[index] }))); }
+      catch { throw new DeliveryError('subtitle_failed', 503); }
     }
   }
   // Ready long after its time: posted at the profile's next posting time instead of right now.

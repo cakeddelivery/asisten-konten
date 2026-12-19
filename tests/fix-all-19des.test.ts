@@ -74,7 +74,7 @@ test('gambar terpotong ditolak; blob rusak terbaca sebagai unreadable, bukan 500
 
 test('storyboard: label scene konsisten dengan gate/persetujuan pemilik', () => {
   const base = { state: 'ready', qc: 'fix', qcReason: 'storyboard_failed sesudah 3 percobaan', owner: 'none' };
-  assert.match(sceneQcLabel(base, false), /^Perlu perbaiki/);
+  assert.match(sceneQcLabel(base, false), /digambar ulang otomatis/, 'gagal QC digambar ulang sistem, bukan menunggu pemilik');
   assert.match(sceneQcLabel({ ...base, owner: 'approved' }, true), /^Disetujui pemilik — render boleh jalan/);
   assert.match(sceneQcLabel(base, true), /^Tidak mengunci render/);
   assert.equal(sceneQcLabel({ ...base, qc: 'pass' }, true), 'QC lulus');
@@ -106,8 +106,8 @@ test('caption: fallback fokus ulang per baris sampai utuh (kasus 36/361)', async
 test('revive v28 + aset branding ada + rilis connector naik', t => {
   env(t);
   seedWorkspaceRow(['11111111-1111-4111-8111-111111111111']);
-  assert.equal(read('connector/VERSION').trim(), '2026121908');
-  assert.match(read('connector/brief-version.mjs'), /locked-brief-19des-v29/);
+  assert.equal(read('connector/VERSION').trim(), '2026121909');
+  assert.match(read('connector/brief-version.mjs'), /qc-regen-19des-v30/);
   assert.match(read('src/lib/tiktok-direct-queue.ts'), /schedule_revive_v28/);
   const kit = read('src/components/branding-kit.tsx');
   for (const match of kit.matchAll(/image: '([^']+)'/g))
@@ -119,7 +119,7 @@ test('ui watch: fingerprint change detection and safe popup labels', async () =>
   const watch = await import('../connector/ui-watch.mjs') as any;
   assert.equal(watch.UI_WATCH_EVERY_MS, 60_000);
   const before = ['button:post', 'button:schedule', 'e2e:upload'];
-  assert.equal(watch.uiChange(before, [...before, 'dialog:']), null, 'one dialog is noise');
+  assert.ok(watch.uiChange(before, [...before, 'dialog:']), 'dialog baru terdeteksi menit itu juga');
   const change = watch.uiChange(before, ['button:publish', 'button:plan', 'e2e:studio-upload']);
   assert.ok(change && change.added.length === 3 && change.removed.length === 3);
   assert.notEqual(watch.uiFingerprintHash(before), watch.uiFingerprintHash(['button:publish']));

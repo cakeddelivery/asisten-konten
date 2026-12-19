@@ -142,6 +142,10 @@ export function priorityWaitDecision(
   if (!higherMachine) { waits.delete(key); return false; }
   const since = waits.get(key);
   if (since === undefined) { waits.set(key, now); return true; }
-  if (now - since >= maxMs) { waits.delete(key); return false; }
+  // Released window (stored as a future timestamp): the wait already
+  // expired once, so claims of every kind proceed for one more window
+  // instead of each kind restarting its own 3-minute starvation clock.
+  if (since > now) return false;
+  if (now - since >= maxMs) { waits.set(key, now + maxMs); return false; }
   return true;
 }

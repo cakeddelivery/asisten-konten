@@ -13,6 +13,29 @@ export type SceneKey = 'hook' | 'model' | 'tryon' | 'detail' | 'cta' | 'thumbnai
 export type SceneQc = 'pending' | 'pass' | 'fix' | 'unverified';
 export type SceneOwner = 'pending' | 'approved' | 'regenerate';
 
+// Automatic QC regenerations per scene before the owner is asked. This is a
+// SEPARATE budget from Flow drawing failures: a scene whose Flow draws kept
+// failing (or an old row exhausted under the shared counter) must still get
+// its QC regenerations with the QC reason in the prompt, and only a product
+// that keeps differing / a glitch that keeps repeating escalates.
+export const STORYBOARD_QC_MAX_REGENERATIONS = 3;
+
+// A verdict that could not verify the still is NOT proof the product
+// differs: it must never burn the QC regeneration budget or escalate as
+// "produk beda foto". The same still is simply QC'd again automatically.
+const UNVERIFIED_REASON = /tidak terverifikasi|belum terverifikasi|tidak memberi verdict|verdict tidak jelas|tidak jelas|tidak bisa diverifikasi|too small to verify|cannot verify|unverif/i;
+export function isUnverifiedQcReason(reason: string | null | undefined): boolean {
+  return !!reason && UNVERIFIED_REASON.test(reason);
+}
+export function classifyStoryboardVerdict(verdict: { ok: boolean; problems: string[] }):
+  { qc: 'pass' | 'fix' | 'unverified'; problems: string[] } {
+  if (verdict.ok) return { qc: 'pass', problems: [] };
+  const proven = verdict.problems.filter(problem => !isUnverifiedQcReason(problem));
+  return proven.length
+    ? { qc: 'fix', problems: proven }
+    : { qc: 'unverified', problems: verdict.problems.length ? verdict.problems : ['QC tidak memberi verdict jelas'] };
+}
+
 // Brief terkunci: hook -> try-on -> close-up bukti (key lama 'model') ->
 // detail -> CTA, plus thumbnail krem arch dari frame hasil video.
 export const SCENE_ORDER: SceneKey[] = ['hook', 'tryon', 'model', 'detail', 'cta', 'thumbnail'];
@@ -148,6 +171,7 @@ export function parseStoryboardVerdict(text: string): { ok: boolean; problems: s
 
 export type SceneGateState = {
   key: SceneKey; state: string; qc: SceneQc; owner: SceneOwner;
+  qcAttempts?: number; qcReason?: string | null;
 };
 
 /**
@@ -169,10 +193,15 @@ export function storyboardGate(scenes: SceneGateState[], mode: StoryboardMode):
       return { ok: false, code: 'storyboard_regenerate', detail: `Scene ${SCENE_PARTS[scene.key]} menunggu regenerate.` };
     if (scene.state !== 'ready')
       return { ok: false, code: 'storyboard_pending', detail: `Scene ${SCENE_PARTS[scene.key]} sedang digambar dan di-QC sistem otomatis.` };
-    if (scene.qc === 'fix' && scene.owner !== 'approved')
-      return { ok: false, code: 'storyboard_qc_fix', detail: `Scene ${SCENE_PARTS[scene.key]} gagal QC sistem berulang — perlu keputusan pemilik (produk beda foto/glitch).` };
+    if (scene.qc === 'fix' && scene.owner !== 'approved') {
+      // Still inside the automatic budget: the system redraws it with the
+      // QC reason in the prompt — the owner is not the QC loop.
+      if ((scene.qcAttempts ?? 0) < STORYBOARD_QC_MAX_REGENERATIONS)
+        return { ok: false, code: 'storyboard_qc_regenerate', detail: `Scene ${SCENE_PARTS[scene.key]} gagal QC (${scene.qcReason ?? 'produk beda dengan foto'}) — digambar ulang otomatis dengan alasan QC itu, tanpa menunggu pemilik.` };
+      return { ok: false, code: 'storyboard_qc_fix', detail: `Scene ${SCENE_PARTS[scene.key]} gagal QC sistem berulang sesudah ${STORYBOARD_QC_MAX_REGENERATIONS}× regenerate otomatis — perlu keputusan pemilik (produk beda foto/glitch terbukti berulang).` };
+    }
     if (scene.qc !== 'pass' && scene.owner !== 'approved')
-      return { ok: false, code: 'storyboard_qc_unverified', detail: `Scene ${SCENE_PARTS[scene.key]} belum terverifikasi QC sistem berulang — perlu keputusan pemilik.` };
+      return { ok: false, code: 'storyboard_qc_unverified', detail: `Scene ${SCENE_PARTS[scene.key]} belum terverifikasi QC — QC sistem mencoba lagi otomatis pada gambar yang sama, tanpa menunggu pemilik dan tanpa memakai kredit video.` };
     if (mode === 'owner' && scene.owner !== 'approved')
       return { ok: false, code: 'storyboard_owner_pending', detail: `Scene ${SCENE_PARTS[scene.key]} menunggu persetujuan pemilik.` };
   }

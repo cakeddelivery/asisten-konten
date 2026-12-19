@@ -1144,8 +1144,10 @@ export async function setAiLabel(page) {
 export async function setContentChecks(page, dialogTurnedOn = false) {
   if (await clickIfVisible(page, SELECTORS.contentChecksTurnOn, 3000)) { dialogTurnedOn = true; await pause(page, 900, 1600); }
   const state = await turnSwitchOn(page, CONTENT_CHECK, SELECTORS.contentChecksTurnOn);
-  // Verified: switch read back ON, or TikTok's own dialog was accepted this run and no OFF switch is visible.
-  if (state?.on || (dialogTurnedOn && !state)) return true;
+  // Verified means READ BACK ON. An accepted dialog with no visible
+  // switch is not proof the check is active (Cak: pengecekan wajib
+  // dicentang dan terverifikasi sebelum Schedule/Post).
+  if (state?.on) return true;
   throw new PostError("content_check_not_set", { retry: true, step: "content_check" });
 }
 
@@ -1189,6 +1191,7 @@ async function closeCover(page, step) {
 export async function runPost(page, { videoPath, caption, coverPath, onCover = () => {}, privacy = "public", product, scheduleAt, onStep = () => {}, deadlineMs = POST_DEADLINE_MS }) {
   let step = "open";
   let aiVerified = false, checkVerified = false;
+  let postPressed = false;
   if (!page.deadlineAt) page.deadlineAt = clock(page) + deadlineMs;
   const mark = async name => { step = name; checkPostDeadline(page, name); await onStep(name); };
   try {
@@ -1213,7 +1216,15 @@ export async function runPost(page, { videoPath, caption, coverPath, onCover = (
     await clickIfVisible(page, SELECTORS.joyrideSkip, 3000);
     await clickIfVisible(page, SELECTORS.gotIt, 3000);
     await pause(page, 500, 1200);
-    if (coverPath) { await mark("cover"); await onCover(await setCover(page, coverPath)); await pause(page, 500, 1200); }
+    if (coverPath) {
+      await mark("cover");
+      const coverResult = await setCover(page, coverPath);
+      await onCover(coverResult);
+      // The locked cover is part of the brief: a failed cover retries
+      // pre-Post instead of silently posting with TikTok's own frame.
+      if (coverResult !== "set") throw new PostError("cover_not_set", { retry: true, step: "cover" });
+      await pause(page, 500, 1200);
+    }
     await sweepPopups(page).catch(() => 0);
     await mark("caption");
     await typeCaption(page, caption);
@@ -1235,9 +1246,9 @@ export async function runPost(page, { videoPath, caption, coverPath, onCover = (
     if (!aiFinal?.on) throw new PostError("ai_label_not_set", { retry: true, step: "ai_label" });
     aiVerified = true;
     let checkFinal = await page.evaluate(CONTENT_CHECK).catch(() => null);
-    if (checkFinal && !checkFinal.on) { await setContentChecks(page, contentDialogOn); checkFinal = await page.evaluate(CONTENT_CHECK).catch(() => null); }
-    if (checkFinal && !checkFinal.on) throw new PostError("content_check_not_set", { retry: true, step: "content_check" });
-    if (checkFinal?.on) checkVerified = true;
+    if (!checkFinal?.on) { await setContentChecks(page, contentDialogOn); checkFinal = await page.evaluate(CONTENT_CHECK).catch(() => null); }
+    if (!checkFinal?.on) throw new PostError("content_check_not_set", { retry: true, step: "content_check" });
+    checkVerified = true;
     // Final caption read-back: a re-render during product/label/schedule
     // steps must never let a shortened caption through (36/361 case).
     const finalCaption = await page.evaluate(READ_CAPTION).catch(() => "");
@@ -1261,8 +1272,16 @@ export async function runPost(page, { videoPath, caption, coverPath, onCover = (
       button = await waitFor(page, SELECTORS.post, { timeoutMs: 5000, step: "post" });
     }
     if (scheduleAt && !/schedul|jadwal/i.test(button.text ?? "")) throw new PostError("schedule_unavailable", { step: "schedule_button" });
+    postPressed = true;
     await clickFound(page, button);
   } catch (error) {
+    // Anything failing at/after the Post/Schedule click may already have
+    // published: never auto-retry it blind, verify in Studio first.
+    if (postPressed) {
+      const uncertain = new PostError("publication_uncertain", { step: "post" });
+      uncertain.aiLabel = aiVerified; uncertain.contentCheck = checkVerified;
+      throw uncertain;
+    }
     // Proof travels with the failure too: both switches were verified ON
     // before e.g. schedule_date failed, and the dashboard must show that.
     if (error instanceof PostError) { error.aiLabel = aiVerified; error.contentCheck = checkVerified; throw error; }
@@ -1292,10 +1311,10 @@ export async function runPost(page, { videoPath, caption, coverPath, onCover = (
     }
     // Proof for the dashboard: both switches were read back ON right before Post/Schedule.
     if (scheduleAt && !sawScheduled) throw new PostError("publication_uncertain", { step: "schedule_confirm" });
-    if (scheduleAt) return { scheduled: true, aiLabel: true, contentCheck: true };
+    if (scheduleAt) return { scheduled: true, aiLabel: aiVerified, contentCheck: checkVerified };
     await page.sleep(3000);
     const url = await page.evaluate(`(() => { const a = document.querySelector('a[href*="/video/"]'); return a ? a.href : null; })()`).catch(() => null);
-    return { aiLabel: true, contentCheck: true, url: typeof url === "string" && /^https:\/\/www\.tiktok\.com\/@[\w.]+\/video\/\d+/.test(url) ? url : undefined };
+    return { aiLabel: aiVerified, contentCheck: checkVerified, url: typeof url === "string" && /^https:\/\/www\.tiktok\.com\/@[\w.]+\/video\/\d+/.test(url) ? url : undefined };
   } catch (error) {
     if (error instanceof PostError) throw error;
     throw new PostError("publication_uncertain", { step: "confirm" });
@@ -1369,15 +1388,16 @@ export async function postToTikTok({ port, videoPath, caption, privacy, product,
 export const CONTENT_URL = "https://www.tiktok.com/tiktokstudio/content";
 export function captionNeedle(caption) {
   const first = String(caption ?? "").split(/\n/)[0].replace(/#\S+/g, " ").replace(/\s+/g, " ").trim();
-  return first.slice(0, 48);
+  return first.slice(0, 80);
 }
 export function presenceInText(text, needle) {
   const norm = value => String(value ?? "").toLowerCase().replace(/\s+/g, " ").trim();
   const hay = norm(text), pin = norm(needle);
   if (!pin || pin.length < 12) return false;
   if (hay.includes(pin)) return true;
-  // Studio truncates long captions: the first 6 words still identify it.
-  const words = pin.split(" ").slice(0, 6).join(" ");
+  // Studio truncates long captions: the first 10 words still identify it
+  // (6 template words of the same product proved too weak: false found).
+  const words = pin.split(" ").slice(0, 10).join(" ");
   return words.length >= 12 && hay.includes(words);
 }
 export async function checkTikTokPresence({ port, caption, log = () => {} }) {
@@ -1411,7 +1431,8 @@ export async function checkTikTokPresence({ port, caption, log = () => {} }) {
     const clicked = await clickIfVisible(page, [
       { text: "Scheduled" }, { text: "Terjadwal" }, { text: "Dijadwalkan" },
       { xpath: "//*[contains(@data-e2e,'scheduled') or contains(@href,'scheduled')]" }], 4000);
-    if (clicked) {
+    if (!clicked) return { outcome: "unknown" }; // scheduled list unproven: absent would risk a double post
+    {
       const scheduledText = await readList();
       if (scheduledText !== null && presenceInText(scheduledText, needle)) {
         log("TikTok: video uncertain ditemukan di daftar terjadwal, tidak diposting ulang");

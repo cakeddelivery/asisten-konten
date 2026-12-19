@@ -60,7 +60,7 @@ test('a rendered job reaches deliver, and a refusal from the server fails the jo
   const jobId = createConnectorJob('88888888-8888-4888-8888-888888888888', 8, '720p', ['sesi-a']).id;
   const outcome = await worker.tick();
   assert.equal(outcome.outcome, 'error');
-  assert.equal(outcome.error, 'delivery_failed');
+  assert.equal(outcome.error, 'invalid_clips');
   assert.equal(getConnectorJob(jobId)?.state, 'failed', 'a refused job is not left claimed');
   assert.equal(worker.state.handled, 0);
 });

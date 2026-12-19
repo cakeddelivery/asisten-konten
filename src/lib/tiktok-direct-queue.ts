@@ -443,7 +443,7 @@ export const PRE_POST_AUTO_RETRY_CODES = new Set([
   'product_link_unavailable','product_not_found','product_not_attached','ui_changed_product_next',
   'tiktok_login_required','captcha','caption_not_set','post_button_disabled','browser_step_failed','post_timeout',
   'chrome_unreachable','cdp_unreachable','tiktok_window_missing','video_unavailable',
-  'ai_label_not_set','content_check_not_set']);
+  'ai_label_not_set','content_check_not_set','cover_not_set']);
 export const UNCERTAIN_POST_CODES = new Set([
   'browser_post_interrupted','publication_uncertain','captcha_after_post','rate_limited','post_status_unknown']);
 export const VERIFY_ATTEMPTS = 6;
@@ -813,8 +813,12 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
     // Pre-Post failures retry by themselves even when an older connector
     // labelled them retry:false (product steps did): Post was never
     // pressed, so a retry cannot double-post.
-    const effectiveRetry = !!result.retry || PRE_POST_AUTO_RETRY_CODES.has(result.code)
-      || result.code.startsWith('ui_changed_');
+    // ui_changed at the Post/confirm step and a browser failure there may
+    // already have published: those verify in Studio, never retry blind.
+    const postStep = result.step === 'post' || result.step === 'confirm'
+      || result.code === 'ui_changed_post' || result.code === 'ui_changed_confirm';
+    const effectiveRetry = !postStep && (!!result.retry || PRE_POST_AUTO_RETRY_CODES.has(result.code)
+      || result.code.startsWith('ui_changed_'));
     // A hand-over that fails before the Schedule step (label AI, product,
     // processing) keeps its native-schedule chance while lead time and
     // hand-over budget remain; only then is it posted at its time instead.

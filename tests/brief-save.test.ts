@@ -58,7 +58,7 @@ test('Tinjau opens preview popup; approval only inside it', () => {
   assert.doesNotMatch(pc, /Setujui storyboard & render/);
   const board = readFileSync(new URL('../src/components/storyboard.tsx', import.meta.url), 'utf8');
   assert.match(board, /Setujui storyboard &amp; render/);
-  assert.match(board, />Regenerate<\/button>/);
+  assert.match(board, />Regenerate<\/SubmitButton>/);
 });
 
 test('Flow accounts auto-scan every 5 minutes per machine with guards', () => {

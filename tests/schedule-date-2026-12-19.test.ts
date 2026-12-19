@@ -157,9 +157,9 @@ test('revive v27: schedule_date-burned videos get a fresh hand-over budget at on
 });
 
 test('release bumped; month-name dates recognised by the field finders', () => {
-  assert.equal(read('connector/VERSION').trim(), '2026121908');
-  assert.match(read('connector/brief-version.mjs'), /locked-brief-19des-v29/);
-  assert.match(read('src/lib/connector-brief.ts'), /2026121908/);
+  assert.equal(read('connector/VERSION').trim(), '2026121909');
+  assert.match(read('connector/brief-version.mjs'), /qc-regen-19des-v30/);
+  assert.match(read('src/lib/connector-brief.ts'), /2026121909/);
   const poster = read('connector/tiktok-poster.mjs');
   assert.match(poster, /SCHEDULE_FIELDS/, 'section-position field finder');
   assert.match(poster, /adapt\("schedule_date"\)/, 'adapt fallback for the date field');

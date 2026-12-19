@@ -531,24 +531,35 @@ export function createWorker(options = {}) {
     };
     const failedOf = result => result.shots.filter(shot => shot?.ok === false && Number.isInteger(shot.index))
       .map(shot => ({ index: shot.index, problems: Array.isArray(shot.problems) ? shot.problems.map(String).slice(0, 3) : [] }));
-    const first = await check(clips.map((clip, index) => ({ index, bytes: clip.bytes }))).catch(() => undefined);
+    const checkTwice = async items => await check(items).catch(() => undefined)
+      ?? await check(items).catch(() => undefined);
+    const first = await checkTwice(clips.map((clip, index) => ({ index, bytes: clip.bytes })));
     if (!first) return { qc: { checked: false, failed: [], retaken: [] } };
     let failed = failedOf(first);
     const retaken = [];
     let billing;
-    if (failed.length && failed.length <= 4 && config.retake) {
-      try {
-        const again = await config.retake(job, rendered.renderedOn ?? profile, failed);
-        billing = again?.billing;
-        const fresh = (again?.clips ?? []).filter(clip => Number.isInteger(clip.index) && clips[clip.index] && clip.bytes?.length);
-        for (const clip of fresh) { clips[clip.index] = { ...clips[clip.index], bytes: clip.bytes }; retaken.push(clip.index); }
-        if (fresh.length) {
-          const second = await check(fresh.map(clip => ({ index: clip.index, bytes: clip.bytes }))).catch(() => undefined);
+    // Every failed shot is retaken once, in batches of four: five failed
+    // shots must not skip the retake and park on the owner.
+    if (failed.length && config.retake) {
+      const stillFailed = [];
+      for (let start = 0; start < failed.length; start += 4) {
+        const batch = failed.slice(start, start + 4);
+        try {
+          const again = await config.retake(job, rendered.renderedOn ?? profile, batch);
+          billing = again?.billing ?? billing;
+          const fresh = (again?.clips ?? []).filter(clip => Number.isInteger(clip.index) && clips[clip.index] && clip.bytes?.length);
+          for (const clip of fresh) { clips[clip.index] = { ...clips[clip.index], bytes: clip.bytes }; retaken.push(clip.index); }
+          if (!fresh.length) { stillFailed.push(...batch); continue; }
+          const second = await checkTwice(fresh.map(clip => ({ index: clip.index, bytes: clip.bytes })));
           const passed = new Set(second ? second.shots.filter(shot => shot?.ok !== false).map(shot => shot.index) : []);
           const failedAgain = new Map(second ? failedOf(second).map(shot => [shot.index, shot]) : []);
-          failed = failed.filter(shot => !passed.has(shot.index)).map(shot => failedAgain.get(shot.index) ?? shot);
+          stillFailed.push(...batch.filter(shot => !passed.has(shot.index)).map(shot => failedAgain.get(shot.index) ?? shot));
+        } catch (error) {
+          state.lastError = "retake: " + String(error?.message ?? "failed").slice(0, 60);
+          stillFailed.push(...batch);
         }
-      } catch (error) { state.lastError = "retake: " + String(error?.message ?? "failed").slice(0, 60); }
+      }
+      failed = stillFailed;
     }
     return { qc: { checked: true, failed, retaken }, billing };
   }
