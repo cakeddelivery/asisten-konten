@@ -118,6 +118,27 @@ export function ensureDirectJobTables(db:DatabaseSync){
     try{db.prepare(`UPDATE direct_job SET verify_attempts=0, next_check=0
       WHERE state='review' AND media IS NOT NULL AND COALESCE(verify_attempts,0)>=6`).run();}catch{/* fresh DB */}
   }
+  // One-time revive v31 (2026-12-19 21.30): schedule_date failed at
+  // 21.14 and then sat silent -- the hand-over backoff had grown to
+  // 40-60 minutes, so nothing visibly moved. The finder is widened
+  // again (empty/cursor-pointer fields, attribute-labelled fields) and
+  // the backoff is capped at 5 minutes below; give stuck PRE-Post
+  // schedule failures a fresh budget claimable at once. Uncertain
+  // outcomes are never revived (anti-double-post unchanged).
+  if(!columns.has('schedule_revive_v31')){
+    try{db.exec('ALTER TABLE direct_job ADD COLUMN schedule_revive_v31 INTEGER DEFAULT 0');}catch{/* raced */}
+    try{db.prepare(`UPDATE direct_job SET no_tiktok_schedule=0, schedule_attempts=0, attempts=0, next_check=0
+      WHERE state='scheduled' AND due>?
+      AND id IN (SELECT id FROM direct_job_error WHERE code IN
+        ('schedule_retry','schedule_unavailable','ai_label_not_set','content_check_not_set')
+        OR code LIKE 'ui_changed_schedule%')`)
+      .run(Date.now()+25*60_000);}catch{/* fresh DB */}
+    try{db.prepare(`UPDATE direct_job SET state='scheduled', attempts=0, next_check=0, due=CASE WHEN due<? THEN ? ELSE due END
+      WHERE state='review' AND media IS NOT NULL
+      AND id IN (SELECT id FROM direct_job_error WHERE code IN
+        ('schedule_retry','schedule_unavailable','ai_label_not_set','content_check_not_set')
+        OR code LIKE 'ui_changed_schedule%')`).run(Date.now(), Date.now());}catch{/* fresh DB */}
+  }
   if(!columns.has('schedule_attempts')){
     try{db.prepare(`UPDATE direct_job SET no_tiktok_schedule=0, schedule_attempts=0, next_check=0
       WHERE state='scheduled' AND COALESCE(no_tiktok_schedule,0)=1 AND due>?
@@ -429,8 +450,11 @@ export const BROWSER_POST_ATTEMPTS = 3;
 // three selector hiccups on a slow VPS must not permanently disable native
 // scheduling for a video whose time is still days away (2026-12-18).
 export const SCHEDULE_HANDOVER_ATTEMPTS = 8;
+// Capped at 5 minutes: a PRE-Post schedule_date failure must visibly
+// move again within minutes, not sit silent for 40-60 minutes while
+// its slot approaches (21.14 failure, still nothing at 21.30).
 export const scheduleRetryDelayMs = (attempt: number) =>
-  Math.min(60, 5 * 2 ** Math.max(0, attempt - 1)) * 60_000;
+  Math.min(5, 2 + Math.max(0, attempt - 1)) * 60_000;
 // AUTO-RETRY (2026-12-19): a finished video must never wait for the owner
 // to press "Coba posting lagi"/"Jadwalkan ulang". Failures that certainly
 // happened BEFORE Post/Schedule was pressed retry by themselves with
@@ -580,6 +604,20 @@ export function claimBrowserPost(accounts: string[], now = Date.now(), options?:
           .run(job.id, held, null);
       }
     }
+    // A future hand-over parked by an old long backoff (schedule_date
+    // failed, next try up to an hour away) becomes claimable now: the
+    // failure was PRE-Post, the slot is still schedulable, and the
+    // hand-over budget still bounds total tries.
+    if (wantedAll.length) {
+      const marksClamp = wantedAll.map(() => '?').join(',');
+      db.prepare(`UPDATE direct_job SET next_check=?
+        WHERE state='scheduled' AND media IS NOT NULL AND account IN (${marksClamp})
+        AND COALESCE(no_tiktok_schedule,0)=0 AND due>? AND COALESCE(next_check,0)>?
+        AND COALESCE(schedule_attempts,0)<?
+        AND id IN (SELECT id FROM direct_job_error WHERE code IN ('schedule_retry','schedule_unavailable')
+          OR code LIKE 'ui_changed_schedule%')`)
+        .run(now, ...wantedAll, now + SCHEDULE_CLAIM_LEAD_MS, now + 5 * 60_000, SCHEDULE_HANDOVER_ATTEMPTS);
+    }
     if (!wanted.length) return undefined;
     const ready = wanted.filter(account => {
       // Every upload counts, a post or a hand-over to TikTok's scheduler: both are an upload in TikTok Studio.
@@ -610,6 +648,14 @@ export function claimBrowserPost(accounts: string[], now = Date.now(), options?:
     // A video whose time has come first (a missed Sepatu posts as soon as
     // its backoff ends, never waits for a reschedule click).
     let job = claimScheduled('due<=?', [now]);
+    // Then, earliest first, the videos TikTok can schedule ahead.
+    // Hand-over before verify: an uncertain review job must not starve
+    // a schedule_date retry whose lead time is ticking (21.14 -> 21.30
+    // silent); verify still runs whenever no hand-over is claimable,
+    // and overdue posts above still come first.
+    if (!job && tiktokSchedulingOn())
+      job = claimScheduled('COALESCE(no_tiktok_schedule,0)=0 AND due>=? AND due<=?',
+        [now + SCHEDULE_CLAIM_LEAD_MS, now + SCHEDULE_MAX_LEAD_MS]);
     if (!job && options?.verify) {
       // Uncertain outcome: check TikTok before any repost. Only a
       // connector that declares verify capability is handed this; an old
@@ -635,10 +681,6 @@ export function claimBrowserPost(accounts: string[], now = Date.now(), options?:
         }
       }
     }
-    // Then, earliest first, the videos TikTok can schedule ahead.
-    if (!job && tiktokSchedulingOn())
-      job = claimScheduled('COALESCE(no_tiktok_schedule,0)=0 AND due>=? AND due<=?',
-        [now + SCHEDULE_CLAIM_LEAD_MS, now + SCHEDULE_MAX_LEAD_MS]);
     if (!job) return undefined;
     // A transient-unreadable deferral reason is cleared once the job is
     // really claimed; it must not linger as a stale error while posting.

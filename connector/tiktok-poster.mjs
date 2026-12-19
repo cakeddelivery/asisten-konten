@@ -324,8 +324,9 @@ export const ELEMENT_AT = `((x, y, rule) => {
   else if (rule.kind === 'input') e = hit.closest('input,textarea') || hit.querySelector('input:not([type=hidden]),textarea');
   else if (rule.kind === 'select') e = hit.closest('[role=combobox],select,[class*=select],[class*=Select]');
   else if (rule.kind === 'choice') e = hit.closest('label,[role=radio],[role=switch],[role=tab],button,[role=button]');
-  else if (rule.kind === 'field') e = hit.closest('input,[role=combobox],[role=textbox],div[tabindex],button,[class*=picker],[class*=Picker]')
-    || hit.querySelector('input:not([type=hidden]):not([type=radio]):not([type=checkbox])');
+  else if (rule.kind === 'field') e = hit.closest('input,select,a,label,[role=combobox],[role=textbox],[role=button],[tabindex],button,[class*=picker],[class*=Picker]')
+    || hit.querySelector('input:not([type=hidden]):not([type=radio]):not([type=checkbox])')
+    || (getComputedStyle(hit).cursor === 'pointer' ? hit : null);
   else e = hit.closest('button,[role=button]');
   if (!e) return null;
   if (rule.dialog && !inDialog(e)) return null;
@@ -341,6 +342,7 @@ export const ELEMENT_AT = `((x, y, rule) => {
   let spec = null;
   if (e2e && quote(e2e)) spec = { xpath: '//*[@data-e2e=' + quote(e2e) + ']' };
   else if ((rule.kind === 'input' || rule.kind === 'field') && e.placeholder && quote(e.placeholder)) spec = { xpath: '//input[@placeholder=' + quote(e.placeholder) + ']' };
+  else if (e.getAttribute('aria-label') && quote(e.getAttribute('aria-label'))) spec = { xpath: '//*[@aria-label=' + quote(e.getAttribute('aria-label')) + ']' };
   else if (text && text.length <= 40 && quote(text) && rule.kind !== 'editable' && rule.kind !== 'field') {
     const tag = e.tagName.toLowerCase() === 'button' ? 'button' : e.getAttribute('role') ? '*[@role=' + quote(e.getAttribute('role')) + ']' : e.tagName.toLowerCase();
     spec = { xpath: (rule.dialog ? "//*[@role='dialog' or @aria-modal='true' or contains(@class,'Modal') or contains(@class,'modal')]" : '') + '//' + tag + '[normalize-space(.)=' + quote(text) + ']', top: true };
@@ -348,6 +350,9 @@ export const ELEMENT_AT = `((x, y, rule) => {
   e.scrollIntoView({ block: 'center', inline: 'center' });
   const c = e.getBoundingClientRect();
   return { x: c.left + c.width / 2, y: c.top + c.height / 2, w: c.width, h: c.height, text: text.slice(0, 120), spec,
+    kind: e.tagName.toLowerCase() === 'button' ? 'button' : e.getAttribute('role') || e.tagName.toLowerCase(),
+    checked: e.checked === true || e.getAttribute('aria-checked') === 'true' || e.getAttribute('aria-selected') === 'true'
+      || !!e.querySelector?.('input[type=radio]:checked,input[type=checkbox]:checked'),
     disabled: e.disabled === true || e.getAttribute('aria-disabled') === 'true' || e.getAttribute('data-disabled') === 'true' };
 })`;
 // Gives `page` its `adapt(step)`: screenshot → locate (Gemini, on the server) → ELEMENT_AT check. `locate` answers
@@ -800,7 +805,7 @@ export const CALENDAR = `((y, m, d) => {
   if (!month) return { error: 'unreadable_month', text };
   const diff = (y - year) * 12 + (m - month);
   if (diff) {
-    const arrows = [...document.querySelectorAll('[class*="arrow"],[aria-label*="prev" i],[aria-label*="next" i],[aria-label*="sebelum" i],[aria-label*="berikut" i]')].filter(shown);
+    const arrows = [...document.querySelectorAll('[class*="arrow"],[aria-label*="prev" i],[aria-label*="next" i],[aria-label*="sebelum" i],[aria-label*="berikut" i],[class*="calendar"] button,[class*="calendar"] svg')].filter(shown);
     if (arrows.length < 2) return { error: 'no_arrows' };
     return { move: diff > 0 ? 1 : -1, ...at(diff > 0 ? arrows[arrows.length - 1] : arrows[0]) };
   }
@@ -827,10 +832,10 @@ export const READ_SCHEDULE = `(() => {
   const inner = e => e && e.querySelector ? (e.querySelector('input') ? e.querySelector('input').value : '') : '';
   let dateText = text(date) || inner(date), timeText = text(time) || inner(time);
   if (!dateText || !timeText) {
-    const pool = [...document.querySelectorAll('input,div[role=button],div[tabindex]')].filter(visible);
+    const pool = [...document.querySelectorAll('input,div[role=button],div[tabindex],span,div')].filter(visible);
     for (const e of pool) { const t = text(e); if (t.length > 40) continue;
       if (!dateText && /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{1,2}\s+(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)[a-z]*|\b(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)[a-z]*\s+\d{1,2}\b/i.test(t)) dateText = t;
-      if (!timeText && /^\d{1,2}:\d{2}\s*(am|pm)?$/i.test(t)) timeText = t; }
+      if (!timeText && /^\d{1,2}[:.]\d{2}\s*(am|pm)?$/i.test(t)) timeText = t; }
   }
   return { date: dateText, time: timeText };
 })()`;
@@ -864,9 +869,9 @@ export function timeShows(text, { h, min }) {
 export const SCHEDULE_FIELD = `((kind) => {
   const shown = e => { if (!e || !e.isConnected) return false; const r = e.getBoundingClientRect(); const st = getComputedStyle(e);
     return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity) !== 0; };
-  const text = e => String(e.value || e.getAttribute('placeholder') || e.getAttribute('aria-label') || e.innerText || '').trim();
-  const dateLike = t => /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{1,2}\s+(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)[a-z]*|\b(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)[a-z]*\s+\d{1,2}\b|yyyy|mm\/dd|dd\/mm|tanggal|\bdate\b/i.test(t);
-  const timeLike = t => /\d{1,2}:\d{2}|hh:mm|\bwaktu\b|\btime\b/i.test(t);
+  const text = e => String(e.value || e.getAttribute('placeholder') || e.getAttribute('aria-label') || e.getAttribute('name') || e.id || e.getAttribute('data-e2e') || e.innerText || '').trim();
+  const dateLike = t => /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{1,2}\s+(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)[a-z]*|\b(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)[a-z]*\s+\d{1,2}\b|yyyy|mm\/dd|dd\/mm|tanggal|\bdate\b|^\d{1,2}[-/.]\d{1,2}$|select|pilih/i.test(t);
+  const timeLike = t => /\d{1,2}[:.]\d{2}|hh:mm|\bwaktu\b|\btime\b|jam/i.test(t);
   const want = kind === 'date' ? dateLike : timeLike;
   const pool = [...document.querySelectorAll('input,[role=combobox],[role=textbox],div[role=button],div[tabindex],button,div,span')]
     .filter(e => shown(e) && !e.closest('[role=dialog],[aria-modal=true]') && want(text(e)) && text(e).length <= 40
@@ -895,11 +900,12 @@ export const SCHEDULE_FIELD = `((kind) => {
 export const SCHEDULE_FIELDS = `(() => {
   const shown = e => { if (!e || !e.isConnected) return false; const r = e.getBoundingClientRect(); const st = getComputedStyle(e);
     return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity) !== 0; };
-  const text = e => String(e.value || e.getAttribute('placeholder') || e.getAttribute('aria-label') || e.innerText || '').trim();
-  const dateLike = t => /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{1,2}\s+(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)[a-z]*|\b(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)[a-z]*\s+\d{1,2}\b|yyyy|mm\/dd|dd\/mm|tanggal|\bdate\b/i.test(t);
+  const text = e => String(e.value || e.getAttribute('placeholder') || e.getAttribute('aria-label') || e.getAttribute('name') || e.id || e.getAttribute('data-e2e') || e.innerText || '').trim();
+  const dateLike = t => /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{1,2}\s+(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)[a-z]*|\b(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)[a-z]*\s+\d{1,2}\b|yyyy|mm\/dd|dd\/mm|tanggal|\bdate\b|^\d{1,2}[-/.]\d{1,2}$|select|pilih/i.test(t);
   const timeLike = t => /^\d{1,2}[:.]\d{2}\s*(am|pm)?$/i.test(t) || /hh:mm|\bwaktu\b|\btime\b/i.test(t);
   const sections = [...document.querySelectorAll('div,section,fieldset')]
-    .filter(e => shown(e) && /when to post|kapan (mem)?posting|waktu posting|jadwal posting|posting time/i.test(e.innerText || '')
+    .filter(e => shown(e) && (/when to post|kapan (mem)?posting|waktu posting|jadwal posting|posting time/i.test(e.innerText || '')
+      || (/schedule|jadwal/i.test(e.innerText || '') && (e.innerText || '').length <= 600))
       && /schedule|jadwal/i.test(e.innerText || ''))
     .sort((a, b) => (a.innerText || '').length - (b.innerText || '').length);
   for (const section of sections) {
@@ -909,7 +915,8 @@ export const SCHEDULE_FIELDS = `(() => {
         && !e.querySelector('input[type=radio],input[type=checkbox]')
         && text(e).length <= 40
         && (e.matches('input,[role=combobox],[role=textbox],div[role=button],div[tabindex],button')
-          || /picker|input|select|field/i.test(String(e.className || '')) || dateLike(text(e)) || timeLike(text(e)))
+          || /picker|input|select|field|date|time/i.test(String(e.className || '')) || dateLike(text(e)) || timeLike(text(e))
+          || getComputedStyle(e).cursor === 'pointer')
         && !/^(schedule|jadwalkan|jadwal|now|sekarang|post|posting|publish)$/i.test(text(e)));
     // Drop ancestors of another field (the wrapper around the input).
     fields = fields.filter(e => !fields.some(other => other !== e && e.contains(other)));
@@ -955,9 +962,9 @@ export async function setSchedule(page, at) {
     const findField = async kind => {
       const specs = kind === 'date' ? SELECTORS.datePicker : SELECTORS.timePicker;
       return await page.find(specs, true).catch(() => null)
+        ?? (page.learned?.[`schedule_${kind}`] ? await page.find(page.learned[`schedule_${kind}`], true).catch(() => null) : null)
         ?? await page.evaluate(`${SCHEDULE_FIELD}('${kind}')`).catch(() => null)
-        ?? (await page.evaluate(SCHEDULE_FIELDS).catch(() => null))?.[kind]
-        ?? (page.learned?.[`schedule_${kind}`] ? await page.find(page.learned[`schedule_${kind}`], true).catch(() => null) : null);
+        ?? (await page.evaluate(SCHEDULE_FIELDS).catch(() => null))?.[kind];
     };
     // The date: open the calendar, go to the month, pick the day. On a slow
     // VPS the fields can take well over 8s to appear, the first click
@@ -970,7 +977,7 @@ export async function setSchedule(page, at) {
       await page.sleep(1000);
       // The fields may only render once their section is on screen (lazy form sections on a slow VPS).
       await page.evaluate(`(() => { const el = [...document.querySelectorAll('div,span,label')].find(e => /^(when to post|kapan (mem)?posting|waktu posting|jadwal posting)$/i.test((e.innerText || '').trim()));
-        if (el) el.scrollIntoView({ block: 'center' }); else scrollBy(0, 600); return !!el; })()`).catch(() => null);
+        if (el) el.scrollIntoView({ block: 'center' }); return !!el; })()`).catch(() => null);
       if (await clickIfVisible(page, SELECTORS.scheduleAllow, 600)) await pause(page, 700, 1200);
       date = await findField('date');
       if (!date && (i === 4 || i === 9)) {

@@ -3,8 +3,8 @@
 // makes auto-update take the bundle, the brief version is what a render
 // is attributed to. A machine/render without this exact brief version is
 // reported as not-yet-updated or unknown, never as using the new brief.
-export const CONNECTOR_BRIEF_VERSION = 'qc-regen-19des-v30';
-export const CONNECTOR_BRIEF_RELEASE = 2026121909;
+export const CONNECTOR_BRIEF_VERSION = 'schedule-retry-19des-v31';
+export const CONNECTOR_BRIEF_RELEASE = 2026121910;
 
 export type BriefState = 'active' | 'outdated' | 'unknown';
 

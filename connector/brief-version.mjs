@@ -7,5 +7,5 @@
 // exhausted). Bump this
 // together with VERSION whenever that brief changes, so a render can be
 // attributed to the exact brief that produced it.
-export const CONNECTOR_BRIEF_VERSION = "qc-regen-19des-v30";
-export const CONNECTOR_BRIEF_RELEASE = 2026121909;
+export const CONNECTOR_BRIEF_VERSION = "schedule-retry-19des-v31";
+export const CONNECTOR_BRIEF_RELEASE = 2026121910;
