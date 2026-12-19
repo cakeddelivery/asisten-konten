@@ -3,7 +3,7 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { ensureScheduledConnectorJob, jobCreditsCharged, listConnectorJobs } from './connector-jobs';
-import { reschedulePost, unpostedDraftIds } from './tiktok-direct-queue';
+import { reschedulePost, sweepExpiredBrowserPosts, unpostedDraftIds } from './tiktok-direct-queue';
 import { nextRecommendedSlot } from './domain';
 import type { z } from 'zod';
 import { workspaceSchema, type productionProfile } from './workspace-data';
@@ -246,7 +246,8 @@ export function heldDraftIds() {
 }
 function postStates(draftIds: string[]) {
   const states = new Map<string, { state: string; error: string | null; detail: string | null; due: number; aiLabelAt?: number | null; contentCheckAt?: number | null; handedAt?: number | null;
-    attempts?: number | null; scheduleAttempts?: number | null; verifyAttempts?: number | null; nextCheck?: number | null }>();
+    attempts?: number | null; scheduleAttempts?: number | null; verifyAttempts?: number | null; nextCheck?: number | null;
+    leaseStartedAt?: number | null }>();
   const path = process.env.ASKO_DB_PATH;
   if (!draftIds.length || !path || !isAbsolute(path)) return states;
   const db = new DatabaseSync(path);
@@ -256,14 +257,15 @@ function postStates(draftIds: string[]) {
     const retryCols = cols.has('verify_attempts')
       ? ', j.attempts, j.schedule_attempts, j.verify_attempts, j.next_check'
       : ', NULL AS attempts, NULL AS schedule_attempts, NULL AS verify_attempts, NULL AS next_check';
+    const leaseCol = cols.has('lease_started_at') ? ', j.lease_started_at' : ', NULL AS lease_started_at';
     // A superseded post (QC regenerate: media cleared, error
     // qc_regenerated, attempts 0) can never post again and must never
     // drive the dashboard: with the same due as its replacement it won
     // the map below by row order and Sepatu sat at "percobaan 0 dari 3"
     // for half an hour while the real post's state stayed hidden
     // (2026-12-19). Only rows that can still post count.
-    const rows = db.prepare(`SELECT j.draft_id, j.state, j.due, e.code, e.log_id${proof}${retryCols} FROM direct_job j LEFT JOIN direct_job_error e ON e.id=j.id
-      WHERE j.draft_id IN (${draftIds.map(() => '?').join(',')}) AND j.state<>'superseded' ORDER BY j.due`).all(...draftIds) as { draft_id: string; state: string; due: number; code: string | null; log_id: string | null; ai_label_at: number | null; content_check_at: number | null; handed_at: number | null; attempts: number | null; schedule_attempts: number | null; verify_attempts: number | null; next_check: number | null }[];
+    const rows = db.prepare(`SELECT j.draft_id, j.state, j.due, e.code, e.log_id${proof}${retryCols}${leaseCol} FROM direct_job j LEFT JOIN direct_job_error e ON e.id=j.id
+      WHERE j.draft_id IN (${draftIds.map(() => '?').join(',')}) AND j.state<>'superseded' ORDER BY j.due`).all(...draftIds) as { draft_id: string; state: string; due: number; code: string | null; log_id: string | null; ai_label_at: number | null; content_check_at: number | null; handed_at: number | null; attempts: number | null; schedule_attempts: number | null; verify_attempts: number | null; next_check: number | null; lease_started_at: number | null }[];
     for (const row of rows) states.set(row.draft_id, { state: row.state, error: row.code, detail: row.code === 'qc_failed' || row.code === 'caption_not_set' ? row.log_id
         // The failing schedule step must be visible, or every fix guesses
         // (2026-12-18: 8 identical hand-over failures, step never shown).
@@ -271,7 +273,8 @@ function postStates(draftIds: string[]) {
           /^tahap [a-z0-9_]{1,40}$/.test(row.log_id ?? '') ? row.log_id : null, due: Number(row.due),
       aiLabelAt: row.ai_label_at ?? null, contentCheckAt: row.content_check_at ?? null, handedAt: row.handed_at ?? null,
       attempts: row.attempts ?? null, scheduleAttempts: row.schedule_attempts ?? null,
-      verifyAttempts: row.verify_attempts ?? null, nextCheck: row.next_check ?? null });
+      verifyAttempts: row.verify_attempts ?? null, nextCheck: row.next_check ?? null,
+      leaseStartedAt: row.lease_started_at ?? null });
   } catch { /* no video posted yet */ } finally { db.close(); }
   return states;
 }
@@ -291,7 +294,11 @@ export type QueueItem = { draftId: string; scheduledAt: string; state: QueueStat
     // backoff (next try at nextAt), due (posts at its airtime nextAt),
     // connector (due and backoff both passed; waiting for a connector
     // to claim it since sinceAt).
-    waiting?: 'backoff' | 'due' | 'connector'; sinceAt?: number | null } };
+    waiting?: 'backoff' | 'due' | 'connector'; sinceAt?: number | null };
+  // Honest posting state: when the claim started and when its lease ends
+  // (after which TikTok is verified before any repost), so a long
+  // "Sedang diposting" always says how long and what happens next.
+  postingSince?: number | null; postingLeaseUntil?: number | null };
 // The next `count` free posting times of a profile after `now` (times already taken by other videos are skipped).
 export function suggestSlots(now: number, times: string[], taken: string[], count = 3) {
   const out: string[] = [];
@@ -319,6 +326,9 @@ export function autoRetryView(kind: AutoRetryView['kind'], attempt: number, budg
     sinceAt: Math.max(post.due, nextCheck), ...(owner ? { owner } : {}) };
 }
 export function productionQueue(now = Date.now(), profile?: string): QueueItem[] {
+  // Dashboard reads also expire orphaned post leases, so "Sedang
+  // diposting" can never outlive its lease cap on screen (2026-12-19).
+  try { sweepExpiredBrowserPosts(now); } catch { /* scheduler tick retries */ }
   const data = readWorkspace();
   if (!data) return [];
   const jobs = listConnectorJobs(500);
@@ -369,7 +379,9 @@ export function productionQueue(now = Date.now(), profile?: string): QueueItem[]
         if (post.state === 'TIKTOK_SCHEDULED') return { ...base, scheduledAt: new Date(post.due).toISOString(), ...(post.due > now ? { state: 'ready', reason: 'tiktok_scheduled' } : { state: 'posted', reason: 'tiktok_scheduled' }) } as QueueItem;
         if (post.state === 'verifying') return { ...base, state: 'posting', reason: 'verifying_tiktok',
           autoRetry: autoRetryView('verify', post.verifyAttempts ?? 1, 6, post, now) } as QueueItem;
-        if (post.state === 'posting' || post.state === 'sending' || post.state === 'processing') return { ...base, state: 'posting', reason: null } as QueueItem;
+        if (post.state === 'posting' || post.state === 'sending' || post.state === 'processing')
+          return { ...base, state: 'posting', reason: null,
+            postingSince: post.leaseStartedAt ?? null, postingLeaseUntil: post.nextCheck ?? null } as QueueItem;
         if (post.state === 'review' || post.state === 'FAILED') {
           const reason = post.error ?? 'publication_uncertain';
           const owner = reason === 'qc_failed' || (post.verifyAttempts ?? 0) >= 6;

@@ -343,7 +343,11 @@ function signedOutList() {
   ]);
 }
 let scanGeneration = 0;
-const SCAN_WINDOW_TIMEOUT_MS = Number(process.env.ASKO_SCAN_WINDOW_TIMEOUT_MS || 600_000);
+// A scan must finish well inside its 5-minute cadence: at 10 minutes a
+// slow VPS was scanning almost continuously (load -> resource hold ->
+// balances still unreadable -> next scan), and production starved
+// behind it (2026-12-19). Partial results merge over the previous list.
+const SCAN_WINDOW_TIMEOUT_MS = Number(process.env.ASKO_SCAN_WINDOW_TIMEOUT_MS || 240_000);
 function setScanProgress(profile, patch) {
   const prev = profile.scanProgress ?? {};
   profile.scanProgress = { state: 'scanning', startedAt: prev.startedAt ?? new Date().toISOString(), done: 0, total: null,
@@ -401,7 +405,11 @@ async function inspect(profile, { forceScan = false, generation = scanGeneration
       if (profile.scanProgress?.state === 'scanning')
         setScanProgress(profile, { state: generation !== scanGeneration ? 'cancelled' : timedOut ? 'timeout' : 'done',
           reason: generation !== scanGeneration ? 'scan_cancelled' : timedOut ? 'scan_timeout' : null, done: scanned.length });
-      noteFlowAccounts(profile);
+      // Only a COMPLETE scan may mark accounts signed out: a partial/
+      // cancelled/timed-out scan never reached the later accounts, and
+      // counting them missed twice reported 6 Flow accounts "keluar"
+      // that were still signed in (2026-12-19 10.51 WIB).
+      if (profile.scanProgress?.state === 'done') noteFlowAccounts(profile);
       if (!profile.accounts.length) { profile.status = "NO_ACCOUNT_BUTTON"; profile.scanState = "scan_failed"; profile.scanReason = "no_account_button"; profile.scannedAt = new Date().toISOString(); return; }
       profile.account = profile.accounts[0].account;
     }
@@ -1186,7 +1194,10 @@ const maintenanceChecks = [
   } },
   { id: "update", label: "Versi connector", run: () => runUpdateCheck() },
 ];
-const maintenance = createMaintenance({ checks: maintenanceChecks, file: join(root, "maintenance.json"), log: line => console.log(line) });
+const maintenance = createMaintenance({ checks: maintenanceChecks, file: join(root, "maintenance.json"), log: line => console.log(line),
+  // A post/render that starts mid-run wins: remaining probes wait for
+  // the next maintenance slot instead of holding the window.
+  shouldStop: () => isPosting() || isRendering() });
 // After a self-update: was the new version really started?
 try {
   const done = JSON.parse(readFileSync(join(root, "update.json"), "utf8"));
@@ -1344,7 +1355,16 @@ const worker = createWorker({ machine: machineName,
       status: a.profile.status };
   }); },
   pendingDir: join(root, "pending-deliveries"), drawCharacter, drawStoryboard, canClaim, pickProfile: (credits, job) => takeAccount(credits, job), retake: (job, profile, shots) => renderer.retake(job, profile, shots), limit: Number(process.env.ASKO_WORKER_LIMIT || 0), report: () => statusPayload(),
-  postAccounts: () => isControlling() || maintenanceBusy || restartAfterUpdate || resourceHeld() ? [] : tiktokWindows().map(p => p.tiktok.username), postVideo, verifyPost,
+  // Posting is NEVER held by the resource guard or a maintenance run:
+  // a due video is light work in an already-open window, while render/
+  // storyboard/scan (the load) stay held. Holding postAccounts on a
+  // loaded VPS is what left Sepatu/Mukena/Jas Hujan unclaimed for an
+  // hour with no post going out (2026-12-19); maintenance yields
+  // between its checks once a post starts (shouldStop below), and the
+  // Flow scan already yields at the next account boundary. Only the
+  // owner in the window (Layar, max 3 min after last input) and a
+  // pending self-update restart still defer a claim.
+  postAccounts: () => isControlling() || restartAfterUpdate ? [] : tiktokWindows().map(p => p.tiktok.username), postVideo, verifyPost,
   // The server's authoritative revoked-account list may ride on any claim or
   // report answer, not only on a job: the worker forwards those payloads here.
   onServerPayload: payload => updateExcludedAccounts(payload),
