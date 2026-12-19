@@ -6,6 +6,7 @@ import { autopilotState } from '@/lib/autopilot';
 import { serverBlockers } from '@/lib/production-health-server';
 import { connectorFiles, connectorRelease, connectorVersion } from '@/lib/connector-bundle';
 import { CONNECTOR_BRIEF_VERSION } from '@/lib/connector-brief';
+import { webVersionInfo } from '@/lib/web-version-server';
 import { join } from 'node:path';
 
 function serverConnectorBundle() {
@@ -40,17 +41,17 @@ export async function GET(request: Request) {
     const response = await fetch(base + '/status', {cache:'no-store', signal:AbortSignal.timeout(5000)});
     const data = await response.json();
     const health = safeHealth({ live: data, queue, profile });
-    return Response.json({...data, production, queue, scheduler, autopilot, health, posting, connectorBundle: serverConnectorBundle()}, {status:response.status, headers:privateHeaders});
+    return Response.json({...data, production, queue, scheduler, autopilot, health, posting, connectorBundle: serverConnectorBundle(), webVersion: webVersionInfo()}, {status:response.status, headers:privateHeaders});
   } catch { /* No connector on this machine: use what the connector last reported (it may run on the owner's PC). */ }
   let reported: ReturnType<typeof readConnectorStatus>;
   try { reported = readConnectorStatus(); } catch { reported = undefined; }
   // What stops production right now (PC off before a due video, no Flow credit, a stopped post...).
   const health = safeHealth({ queue, profile });
   if (reported?.fresh) {
-    return Response.json({...reported.status, production, queue, scheduler, autopilot, health, posting, connectorBundle: serverConnectorBundle(), reportedAt: reported.reportedAt, via: 'report'}, {headers:privateHeaders});
+    return Response.json({...reported.status, production, queue, scheduler, autopilot, health, posting, connectorBundle: serverConnectorBundle(), webVersion: webVersionInfo(), reportedAt: reported.reportedAt, via: 'report'}, {headers:privateHeaders});
   }
   // The body still carries the queue, so the dashboard can say which videos are waiting for the PC.
-  return Response.json({sessions:[], code:'flow_host_unavailable', lastReportAt: reported?.reportedAt ?? null, production, queue, scheduler, autopilot, health, posting, connectorBundle: serverConnectorBundle(), machines: (reported?.status as { machines?: unknown[] } | undefined)?.machines ?? []}, {status:503, headers:privateHeaders});
+  return Response.json({sessions:[], code:'flow_host_unavailable', lastReportAt: reported?.reportedAt ?? null, production, queue, scheduler, autopilot, health, posting, connectorBundle: serverConnectorBundle(), webVersion: webVersionInfo(), machines: (reported?.status as { machines?: unknown[] } | undefined)?.machines ?? []}, {status:503, headers:privateHeaders});
 }
 
 function safeHealth(options: Parameters<typeof serverBlockers>[1]) {

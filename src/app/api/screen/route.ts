@@ -1,6 +1,7 @@
 import { accessMode, authorizedHeaders, denied, privateHeaders } from '@/lib/private-access';
 import { readConnectorStatus } from '@/lib/connector-jobs';
 import { parseInput, queueInput, readFrame, validMachine } from '@/lib/remote-screen';
+import { webVersionInfo } from '@/lib/web-version-server';
 
 // The dashboard's side of "Layar connector" (see remote-screen.ts). Owner only.
 // GET            the connector machines that reported recently.
@@ -17,7 +18,8 @@ export async function GET(request: Request) {
   const machine = url.searchParams.get('machine');
   if (machine === null) {
     const status = readConnectorStatus()?.status as { machines?: { machine: string; busy: boolean }[] } | undefined;
-    return Response.json({ machines: status?.machines ?? [] }, { headers: privateHeaders });
+    const webVersion = webVersionInfo();
+    return Response.json({ machines: status?.machines ?? [], webVersion, connectorBundle: { release: webVersion.connectorRelease, hash: webVersion.bundleHash, briefVersion: webVersion.briefVersion } }, { headers: privateHeaders });
   }
   if (!validMachine(machine)) return Response.json({ code: 'invalid_machine' }, { status: 400, headers: privateHeaders });
   const after = Number(url.searchParams.get('after') ?? 0);
