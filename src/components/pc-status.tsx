@@ -10,6 +10,7 @@ import { CONNECTOR_BRIEF_RELEASE, briefStateOf, briefStateText } from '@/lib/con
 import { Modal } from './ui';
 import { Storyboard } from './storyboard';
 import { SubmitButton } from './submit-feedback';
+import { FullscreenVideo } from './video-thumb';
 
 export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued'; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; suggest?: string[];
   render?: { renderedAt?: number | null; machine?: string | null; release?: number | null; hash?: string | null; briefVersion?: string | null }; proof?: { aiLabelAt?: number | null; contentCheckAt?: number | null; handedAt?: number | null } };
@@ -66,7 +67,7 @@ export type MachineResources = {
 export type ScanProgress = { state: 'scanning' | 'done' | 'timeout' | 'cancelled' | 'failed'; startedAt?: string; updatedAt?: string;
   done?: number; total?: number | null; currentAuthUser?: number | null; currentAccount?: string | null; reason?: string | null;
   results?: { authUser?: number; account?: string | null; state?: string; reason?: string | null }[] };
-export type FlowAccount = { authUser?: number; account?: string; credits?: number | null; creditsReadAt?: string | null; problem?: string; gate?: string; refresh?: string | null; refreshKind?: string | null; refreshAt?: string | null; scanState?: string | null; scanReason?: string | null; scannedAt?: string | null };
+export type FlowAccount = { authUser?: number; account?: string; credits?: number | null; creditsReadAt?: string | null; problem?: string; gate?: string; resting?: boolean; restingUntil?: number; refresh?: string | null; refreshKind?: string | null; refreshAt?: string | null; scanState?: string | null; scanReason?: string | null; scannedAt?: string | null };
 export type PcState = 'wait' | 'off' | 'warn' | 'busy' | 'ok' | 'queue';
 
 export { failName };
@@ -196,6 +197,8 @@ export function flowAccountsOf(status: FlowStatus | undefined): FlowAccountView[
       active: item.account === profile.account,
       note: [profile.fresh === false ? 'laporan mesin basi' : '',
         item.gate === 'AGE_RESTRICTED' ? problemNames.account_age_restricted
+        : item.resting || (item.restingUntil && item.restingUntil > Date.now())
+          ? 'istirahat sampai ' + new Date(item.restingUntil ?? Date.now()).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', hour12: false }) + ' WIB' + (item.problem ? ' (' + (problemNames[item.problem] ?? item.problem) + ')' : '')
         : item.problem ? (problemNames[item.problem] ?? item.problem)
         : item.scanState && item.scanState !== 'ready' ? (scanReasonNames[item.scanReason ?? ''] ?? 'kredit belum terbaca')
         : item.creditsReadAt && Date.now() - Date.parse(item.creditsReadAt) > 10 * 60_000 ? 'saldo belum segar; pindai otomatis tiap 5 menit' : '']
@@ -282,6 +285,14 @@ export function capabilitySummary(status: FlowStatus | undefined, now = Date.now
       Math.abs(now - readAt) <= 20 * 60_000 && (!item.scanState || item.scanState === 'ready');
   };
   const withCredit = accounts.filter(item => freshBalance(item) && (item.credits ?? 0) > 0).length;
+  // "Punya kredit" is not "siap render": an account resting after a switch
+  // failure, carrying a problem, or age-gated cannot take a job, however
+  // fresh its balance is (2026-12-18: 9 accounts with credit, none
+  // renderable, panel green). Count ready with the render predicate.
+  const blocked = (item: FlowAccount) => !!item.problem || item.gate === 'AGE_RESTRICTED' ||
+    item.resting === true || (typeof item.restingUntil === 'number' && item.restingUntil > now);
+  const readyCredit = accounts.filter(item => freshBalance(item) && (item.credits ?? 0) > 0 && !blocked(item)).length;
+  const restingCredit = withCredit - readyCredit;
   const unread = accounts.filter(item => !freshBalance(item)).length;
   const queue = status.queue ?? [];
   const scheduledNative = queue.filter(item => item.reason === 'tiktok_scheduled').length;
@@ -292,8 +303,8 @@ export function capabilitySummary(status: FlowStatus | undefined, now = Date.now
       text: fresh.length ? `${fresh.length} mesin melapor segar` : 'tidak ada mesin melapor segar' },
     { key: 'flow', label: 'Google Flow', tone: readyProfiles.length ? 'ok' : 'bad',
       text: readyProfiles.length ? 'siap merender' : 'belum siap (proyek/saldo akun aktif belum terbaca)' },
-    { key: 'credit', label: 'Kredit Flow', tone: withCredit && !unread ? 'ok' : withCredit ? 'warn' : 'bad',
-      text: accounts.length ? `${withCredit} akun punya kredit${unread ? ` · ${unread} belum terbaca` : ''}` : 'belum ada akun terbaca' },
+    { key: 'credit', label: 'Kredit Flow', tone: readyCredit && !unread && !restingCredit ? 'ok' : readyCredit ? 'warn' : 'bad',
+      text: accounts.length ? `${readyCredit} akun siap render${restingCredit ? ` · ${restingCredit} punya kredit tapi istirahat/bermasalah` : ''}${unread ? ` · ${unread} belum terbaca` : ''}` : 'belum ada akun terbaca' },
     { key: 'schedule', label: 'Jadwal TikTok', tone: scheduleProblem ? 'warn' : 'ok',
       text: scheduleProblem ? `${scheduleProblem} video belum terjadwal di TikTok, dicoba lagi otomatis` : scheduledNative ? `${scheduledNative} video terjadwal di TikTok` : 'belum ada yang perlu dijadwalkan' },
     ...(urgent ? [{ key: 'health', label: 'Produksi', tone: 'bad' as const, text: `${urgent} hal perlu tindakan (lihat peringatan di atas)` }] : []),
@@ -784,7 +795,7 @@ export function StoryboardActionButton({ draftId, reason, title }: { draftId: st
   return <>
     <button type="button" className="btn btn-primary btn-small" onClick={() => setOpen(true)}>Tinjau</button>
     {open && <Modal title={title} wide onClose={() => setOpen(false)}>
-      {video && <video src={video} controls playsInline style={{ width: '100%', maxHeight: '50vh', borderRadius: 12 }} />}
+      {video && <FullscreenVideo src={video} style={{ width: '100%', maxHeight: '50vh', borderRadius: 12 }} />}
       <Storyboard draftId={draftId} onDone={() => setOpen(false)} fallback={<p className="compact-help">Storyboard belum tersedia untuk draft ini.</p>} />
     </Modal>}
   </>;

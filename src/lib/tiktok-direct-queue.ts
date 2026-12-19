@@ -40,6 +40,28 @@ export function ensureDirectJobTables(db:DatabaseSync){
         ('content_check_not_set','ai_label_not_set','schedule_retry','schedule_unavailable'))`)
       .run(Date.now()+15*60_000);}catch{/* a fresh DB has no such jobs */}
   }
+  // One-time revive v22 (2026-12-18 night): 3 videos sat unscheduled and
+  // no Diana post went out that evening. Hand-overs that burned their
+  // budget under the account-lockout/switch faults get a fresh budget;
+  // overdue videos parked in review by a PRE-Post failure (label AI,
+  // content check, product, upload — Post was never pressed, so nothing
+  // can double) go back to scheduled due now and post at once. Uncertain
+  // outcomes (publication_uncertain, captcha_after_post, interrupted,
+  // revoked) are never revived.
+  if(!columns.has('schedule_revive_v22')){
+    try{db.exec('ALTER TABLE direct_job ADD COLUMN schedule_revive_v22 INTEGER DEFAULT 0');}catch{/* raced */}
+    try{db.prepare(`UPDATE direct_job SET no_tiktok_schedule=0, schedule_attempts=0, attempts=0, next_check=0
+      WHERE state='scheduled' AND due>?
+      AND (COALESCE(no_tiktok_schedule,0)=1 OR id IN (SELECT id FROM direct_job_error WHERE code IN
+        ('content_check_not_set','ai_label_not_set','schedule_retry','schedule_unavailable',
+         'product_not_found','product_not_attached','product_link_unavailable')))`).run(Date.now()+15*60_000);}catch{/* fresh DB */}
+    try{db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=1, attempts=0, due=?, next_check=0
+      WHERE state='review' AND due<=? AND media IS NOT NULL
+      AND id IN (SELECT id FROM direct_job_error WHERE code IN
+        ('content_check_not_set','ai_label_not_set','schedule_unavailable','product_not_found',
+         'product_not_attached','ui_changed_upload','browser_step_failed','post_button_disabled'))`)
+      .run(Date.now(), Date.now());}catch{/* fresh DB */}
+  }
   if(!columns.has('schedule_attempts')){
     try{db.prepare(`UPDATE direct_job SET no_tiktok_schedule=0, schedule_attempts=0, next_check=0
       WHERE state='scheduled' AND COALESCE(no_tiktok_schedule,0)=1 AND due>?
@@ -398,7 +420,11 @@ export function claimBrowserPost(accounts: string[], now = Date.now()) {
       // A finished video is uploaded to TikTok's scheduler immediately,
       // back-to-back with the previous hand-over: no artificial gap waits
       // for the airtime. Daily cap + one-at-a-time lease still apply.
-      return !busy && recent.n < browserPostDailyMax();
+      // The daily cap paces early hand-overs; it must never strand a video
+      // whose time has already come (2026-12-18 evening: due, unscheduled,
+      // never claimed, no reason shown).
+      const overdue = db.prepare(`SELECT 1 FROM direct_job WHERE account=? AND state='scheduled' AND due<=? AND COALESCE(next_check,0)<=?`).get(account, now, now);
+      return !busy && (recent.n < browserPostDailyMax() || !!overdue);
     });
     if (!ready.length) return undefined;
     const marks = ready.map(() => '?').join(',');
@@ -408,14 +434,17 @@ export function claimBrowserPost(accounts: string[], now = Date.now()) {
     const job = db.prepare(`UPDATE direct_job SET state='posting', next_check=?, lease_token=?, attempts=COALESCE(attempts,0)+1 WHERE id=(SELECT id FROM direct_job
       WHERE state='scheduled' AND account IN (${marks}) AND COALESCE(next_check,0)<=? AND (due<=? OR (?=1 AND COALESCE(no_tiktok_schedule,0)=0 AND due>=? AND due<=?))
       ORDER BY (due<=?) DESC, due LIMIT 1) RETURNING id,account,due,duration,draft_id,media,attempts`)
-      .get(now + BROWSER_POST_LEASE_MS, leaseToken, ...ready, now, now, early, now + SCHEDULE_MIN_LEAD_MS, now + SCHEDULE_MAX_LEAD_MS, now) as BrowserJob | undefined;
+      .get(now + BROWSER_POST_LEASE_MS, leaseToken, ...ready, now, now, early, now + SCHEDULE_MIN_LEAD_MS + 10 * 60_000, now + SCHEDULE_MAX_LEAD_MS, now) as BrowserJob | undefined;
     if (!job) return undefined;
     // A transient-unreadable deferral reason is cleared once the job is
     // really claimed; it must not linger as a stale error while posting.
     db.prepare(`DELETE FROM direct_job_error WHERE id=? AND code='workspace_unreadable'`).run(job.id);
     const payload = JSON.parse(unseal(job.media).toString('utf8')) as { caption: string; video: string };
     // `scheduleAt`: the connector schedules the post in TikTok Studio for this time instead of posting it now.
-    const scheduleAt = job.due > now ? tiktokScheduleTime(job.due) : undefined;
+    // Only hand over when the upload can still finish with TikTok's 15-minute
+  // minimum intact; closer than that, post at the due time instead of
+  // burning a hand-over attempt on a time TikTok will refuse.
+  const scheduleAt = job.due > now + SCHEDULE_MIN_LEAD_MS + 5 * 60_000 ? tiktokScheduleTime(job.due) : undefined;
     // leaseToken exists only in this claim answer: finish_post must present
     // it before the lease (next_check) runs out.
     return { id: job.id, account: job.account, due: job.due, duration: job.duration, draftId: job.draft_id, caption: payload.caption, attempt: job.attempts, leaseToken,
@@ -532,7 +561,7 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
       const attempts = (job.schedule_attempts ?? 0) + 1;
       if (attempts < SCHEDULE_HANDOVER_ATTEMPTS && job.due > now + SCHEDULE_MIN_LEAD_MS) {
         const retryAt = Math.min(now + scheduleRetryDelayMs(attempts), job.due - SCHEDULE_MIN_LEAD_MS);
-        db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=0, schedule_attempts=?, attempts=0, next_check=? WHERE id=?`).run(attempts, Math.max(retryAt, now), id);
+        db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=0, schedule_attempts=?, attempts=0, next_check=? WHERE id=?`).run(attempts, Math.max(retryAt, now + 2 * 60_000), id);
         db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'schedule_retry', step);
         return true;
       }
@@ -568,7 +597,7 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
       if (attempts < SCHEDULE_HANDOVER_ATTEMPTS) {
         const retryAt = Math.min(now + scheduleRetryDelayMs(attempts), job.due - SCHEDULE_MIN_LEAD_MS);
         db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=0, schedule_attempts=?, attempts=0, next_check=? WHERE id=?`)
-          .run(attempts, Math.max(retryAt, now), id);
+          .run(attempts, Math.max(retryAt, now + 2 * 60_000), id);
         return true;
       }
       db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=1, schedule_attempts=?, attempts=0, next_check=0 WHERE id=?`).run(attempts, id);
@@ -578,8 +607,16 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
       db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=1, attempts=0, next_check=0 WHERE id=?`).run(id);
       return true;
     }
-    // Tried again in 20 minutes; a video handed over early keeps its own time (it is scheduled again, or posted then).
-    if (result.retry && (job.attempts ?? 1) < BROWSER_POST_ATTEMPTS) db.prepare(`UPDATE direct_job SET state='scheduled', due=?, next_check=? WHERE id=?`).run(Math.max(job.due, now + 20 * 60_000), now + 20 * 60_000, id);
+    // A pre-Post failure never shifts the airtime and never parks in
+    // review: nothing was published, so retrying is safe. Due stays put,
+    // next try in 5 minutes (15 after the attempt budget, forever, with
+    // the error row naming the step) — a 20.00 slot must not drift to
+    // 20.40 then die in review (2026-12-18).
+    if (result.retry) {
+      const exhausted = (job.attempts ?? 1) >= BROWSER_POST_ATTEMPTS;
+      db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=1, attempts=?, next_check=? WHERE id=?`)
+        .run(exhausted ? 0 : job.attempts ?? 1, now + (exhausted ? 15 : 5) * 60_000, id);
+    }
     else db.prepare(`UPDATE direct_job SET state='review' WHERE id=?`).run(id);
     return true;
   });

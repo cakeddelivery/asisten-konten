@@ -1,7 +1,27 @@
 'use client';
-import { createContext, useContext, useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
 import { Play } from 'lucide-react';
 import { Monogram } from './brand';
+
+// Klik video = langsung layar penuh (permintaan pemilik 2026-12-18):
+// video 9:16 ditonton penuh, bukan terjebak di kartu/popup kecil.
+// requestFullscreen harus dari gestur klik itu sendiri; iOS Safari memakai
+// webkitEnterFullscreen. Gagal fullscreen tidak menghentikan putar.
+export function FullscreenVideo({ src, autoPlay, className, style, ariaLabel }: {
+  src: string; autoPlay?: boolean; className?: string; style?: CSSProperties; ariaLabel?: string;
+}) {
+  const ref = useRef<HTMLVideoElement>(null);
+  function onClick(event: MouseEvent<HTMLVideoElement>) {
+    const video = ref.current ?? event.currentTarget;
+    if (document.fullscreenElement === video) return;
+    void video.play().catch(() => undefined);
+    const anyVideo = video as HTMLVideoElement & { webkitEnterFullscreen?: () => void };
+    if (video.requestFullscreen) void video.requestFullscreen().catch(() => undefined);
+    else anyVideo.webkitEnterFullscreen?.();
+  }
+  return <video ref={ref} src={src} controls playsInline autoPlay={autoPlay} preload="metadata"
+    className={className} style={style} aria-label={ariaLabel} onClick={onClick}/>;
+}
 
 // Photos the user stored for their products, by product id: the product photo from Pustaka visual first,
 // otherwise the first reference photo from Produk. Both live in this browser's IndexedDB.
@@ -84,7 +104,7 @@ export function VideoThumb({ draftId, title, productId, status, tone = 'plain', 
   const image = src ?? (remote && !failed ? remote : undefined) ?? (productId ? photos[productId] : undefined);
   const classes = ['thumb', size ? 'thumb-' + size : '', className ?? ''].join(' ');
   const inner = <>
-    {video ? <video src={video} controls playsInline autoPlay preload="metadata"/> : <>
+    {video ? <FullscreenVideo src={video} autoPlay/> : <>
       <span className="thumb-fallback" style={{ ['--g' as string]: gradients[hash(title) % gradients.length] }} aria-hidden="true">
         <Monogram mono="#fff"/>
         <span className="thumb-initial">{title.trim().charAt(0).toUpperCase() || 'A'}</span>

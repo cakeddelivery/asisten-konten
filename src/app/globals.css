@@ -1092,8 +1092,24 @@ button.status-chip{cursor:pointer;color:inherit;font-family:inherit}
 .screen-safe ul{margin:0;padding-left:18px;display:grid;gap:3px}
 .pc-pop-screens{display:grid;gap:6px}.pc-pop-screens .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px}
 .screen-head h1 small{font-size:14px;font-weight:500;color:var(--muted)}
-.screen-view[data-zoom=true]{overflow:auto;max-height:80vh}
-.screen-view[data-zoom=true] img{width:auto;max-width:none}
+/* No free zoom: the frame always fits the page width (2026-12-18 owner:
+   the Perbesar toggle made the screen overflow and scroll sideways on a
+   phone). Pinch on the frame scrolls the page, never scales the frame. */
+.screen-view{touch-action:pan-y;overscroll-behavior:contain}
+.screen-view img{max-width:100%;-webkit-user-drag:none}
+.screen-safe summary{display:flex;align-items:center;gap:6px;cursor:pointer;list-style:none}
+.screen-safe summary::-webkit-details-marker{display:none}
+@media (max-width:760px){
+  /* Room for the fixed bottom nav so tools/type row are never covered. */
+  .screen-page{padding-bottom:calc(var(--bottom-h,64px) + env(safe-area-inset-bottom) + 18px)}
+  .screen-head{gap:8px}
+  .screen-head select{flex:1 1 100%;min-width:0;max-width:100%}
+  .screen-tools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .screen-tools .btn{justify-content:center;white-space:normal;text-align:center}
+  .screen-type{display:grid;grid-template-columns:minmax(0,1fr) auto}
+  .screen-type input:not([type]){grid-column:1/-1}
+  .screen-safe{font-size:12.5px}
+}
 /* Status popup: long names (a product title on a button, a machine name, an e-mail) wrap or shorten inside the
    popup instead of widening it past the screen; on a phone the popup scrolls above the bottom bar. */
 .pc-pop{grid-template-columns:minmax(0,1fr)}

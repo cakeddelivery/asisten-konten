@@ -113,7 +113,6 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
   const [enterAfter, setEnterAfter] = useState(true);
   const [secret, setSecret] = useState(false);
   const [held, setHeld] = useState(false);
-  const [zoom, setZoom] = useState(false);
   const seq = useRef(0);
   const buffer = useRef('');
   const flushTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -295,15 +294,15 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
           <li>Setelah kembali ke Flow, tekan <b>Pindai akun Flow</b>, lalu <b>Selesai</b>.</li>
         </ol>
       </section>}
-      <section className="screen-safe" aria-label="Keamanan login">
-        <p><ShieldCheck size={16}/> <b>Keamanan login Anda</b></p>
+      <details className="screen-safe">
+        <summary><ShieldCheck size={16}/> <b>Keamanan login Anda</b></summary>
         <ul>
           <li>Login terjadi di jendela Chrome connector milik Anda sendiri (PC atau VPS Anda), bukan di komputer orang lain.</li>
           <li>Ketikan dan gambar layar dikirim lewat koneksi terenkripsi (HTTPS) dan langsung diteruskan; Asiko <b>tidak menyimpan</b> kata sandi, kode verifikasi, maupun gambar layar.</li>
           <li>Yang dicatat Asiko hanya nama akun (username TikTok / email Flow) supaya tahu akun mana yang siap. Kata sandi dan sesi login tetap di Chrome connector.</li>
           <li>Hanya admin akun Asiko ini yang bisa membuka layar ini. Saran: aktifkan verifikasi 2 langkah di TikTok dan Google.</li>
         </ul>
-      </section>
+      </details>
 
       <div className="screen-tools">
         <button type="button" className="btn btn-primary btn-small" disabled={!!busy} onClick={() => void send({ type: 'open_chrome' })}>Buka Chrome/Flow</button>
@@ -320,7 +319,6 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
         <button type="button" className="btn btn-outline btn-small" disabled={!!busy} onClick={() => void send({ type: 'reload' })} aria-label="Muat ulang tab"><RefreshCw size={15}/></button>
         <button type="button" className="btn btn-outline btn-small" disabled={!!busy} onClick={() => void send({ type: 'scroll', x: 0.5, y: 0.5, dy: -500 })} aria-label="Gulir ke atas">↑</button>
         <button type="button" className="btn btn-outline btn-small" disabled={!!busy} onClick={() => void send({ type: 'scroll', x: 0.5, y: 0.5, dy: 500 })} aria-label="Gulir ke bawah">↓</button>
-        <button type="button" className="btn btn-outline btn-small" aria-pressed={zoom} onClick={() => setZoom(value => !value)}>{zoom ? 'Pas layar' : 'Perbesar'}</button>
         {(held || frame?.controlling) && <button type="button" className="btn btn-dark btn-small" onClick={() => void send({ type: 'release' })}>Selesai</button>}
       </div>
 
@@ -332,7 +330,7 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
         </span>)}
       </div>}
 
-      <div className="screen-view" data-zoom={zoom} tabIndex={0} onKeyDown={onKey} onPaste={event => { const text = event.clipboardData.getData('text').slice(0, 200); if (text) { event.preventDefault(); flush(); void send({ type: 'text', text }); } }}
+      <div className="screen-view" tabIndex={0} onKeyDown={onKey} onPaste={event => { const text = event.clipboardData.getData('text').slice(0, 200); if (text) { event.preventDefault(); flush(); void send({ type: 'text', text }); } }}
         aria-label="Layar Chrome connector. Klik untuk mengendalikan, lalu ketik langsung.">
         {frame?.image
           // eslint-disable-next-line @next/next/no-img-element

@@ -234,10 +234,11 @@ export function claimStoryboardScene(machine?: string, now = Date.now()) {
     const row = db.prepare(`UPDATE asiko_storyboard_scene
       SET state='claimed', machine=?, claim_expires=?, lease_token=?, updated_at=?
       WHERE id=(SELECT id FROM asiko_storyboard_scene
-        WHERE state='queued' OR (state='claimed' AND claim_expires<?)
+        WHERE (state='queued' AND (claim_expires IS NULL OR claim_expires<?))
+        OR (state='claimed' AND claim_expires<?)
         ORDER BY attempts, created_at LIMIT 1)
       RETURNING id, draft_id, scene_key, prompt, hook, lease_token`).get(
-      machine ?? null, now + 10 * 60_000, randomUUID(), now, now) as Row | undefined;
+      machine ?? null, now + 10 * 60_000, randomUUID(), now, now, now) as Row | undefined;
     return row ? { id: String(row.id), draftId: String(row.draft_id), key: String(row.scene_key),
       prompt: String(row.prompt), hook: row.hook ? String(row.hook) : undefined,
       leaseToken: String(row.lease_token) } : undefined;
@@ -322,10 +323,26 @@ export async function fallbackStoryboardScene(id: string, code: string) {
 }
 
 export const STORYBOARD_MAX_ATTEMPTS = 3;
+// Infrastructure failures (no Flow account ready, balance unreadable,
+// machine held) say nothing about this scene: they must not consume the
+// drawing budget or trigger the fallback composite. Three no_profile
+// fails during an account lockout used to exhaust a scene in minutes and
+// lock the render gate until the owner intervened (2026-12-18 Sepatu/Gamis).
+export const STORYBOARD_INFRA_CODES = new Set(['no_profile', 'flow_balance_wait',
+  'flow_not_ready', 'insufficient_credits', 'resource_held', 'chrome_not_started',
+  'chrome_unreachable', 'flow_unreachable', 'not_ready_to_render']);
 export async function failStoryboardScene(id: string, code: string, leaseToken: string | null | undefined) {
   const scene = table(db => db.prepare(`SELECT ${COLUMNS} FROM asiko_storyboard_scene
     WHERE id=? AND state='claimed' AND lease_token=? AND claim_expires>?`).get(id, leaseToken ?? '', Date.now()) as Row | undefined);
   if (!scene) return { error: 'lease_lost' as const };
+  if (STORYBOARD_INFRA_CODES.has(code)) {
+    // Requeue with a 2-minute not-before (claim_expires doubles as the
+    // gate), attempts untouched: the scene draws when an account recovers.
+    table(db => db.prepare(`UPDATE asiko_storyboard_scene SET state='queued', error=?,
+      lease_token=NULL, claim_expires=?, updated_at=? WHERE id=?`)
+      .run(`infra:${code.slice(0, 40)}`, Date.now() + 2 * 60_000, Date.now(), id));
+    return { id, retry: true as const, attempts: Number(scene.attempts ?? 0), infra: true as const };
+  }
   const attempts = Number(scene.attempts ?? 0) + 1;
   table(db => db.prepare('UPDATE asiko_storyboard_scene SET attempts=? WHERE id=?').run(attempts, id));
   // Retry in Flow first (new variant = new background/pose/composition),

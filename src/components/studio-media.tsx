@@ -3,7 +3,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { VirtualOffice } from './virtual-office';
 import type { OfficeStatus } from '@/lib/virtual-office';
 import { renderLocalVideo } from '@/lib/local-video';
-import { VideoThumb, type ThumbTone } from './video-thumb';
+import { FullscreenVideo, VideoThumb, type ThumbTone } from './video-thumb';
 import { RetryButton, capabilitySummary, failName, nextRefill, pcStateOf, queueLabel, type FlowStatus as PcFlowStatus, type QueueItem } from './pc-status';
 import { failDetail } from '@/lib/fail-code';
 
@@ -48,7 +48,7 @@ function Preview({ asset }: { asset: Asset }) {
   if (preview?.file !== asset.file) return null;
   return <>
     {asset.kind === 'video'
-      ? <video controls preload="metadata" src={preview.url} aria-label={asset.file.name} style={{maxWidth:'100%', maxHeight:420}}/>
+      ? <FullscreenVideo src={preview.url} ariaLabel={asset.file.name} style={{maxWidth:'100%', maxHeight:420}}/>
       // eslint-disable-next-line @next/next/no-img-element
       : <img src={preview.url} alt={asset.file.name} style={{maxWidth:'100%', maxHeight:180}}/>}
     <p><a className="text-link" href={preview.url} download={asset.file.name}>Unduh {asset.kind === 'video' ? 'video' : 'foto asli'}</a></p>
