@@ -419,7 +419,14 @@ function tiktokStatus(slot: AccountSlot, accounts: readonly TikTokAccountStatus[
         note: 'Mesin connector sedang mengerjakan pekerjaan lain; posting berikutnya menunggu giliran.' };
     }
   }
-  return { ...slot, handle, ...live, status: 'siap' };
+  // Siap must read consistently everywhere: a browser account names its
+  // fresh holder machine above; an OAuth account needs no connector
+  // machine, and its note says so instead of leaving the UI to guess
+  // "mesin belum diketahui / hubungkan lagi" (audit UI 2026-12-19, ASIKO).
+  return { ...slot, handle, ...live, status: 'siap',
+    note: browser
+      ? 'Akun TikTok terhubung dan jendela connector-nya melapor segar; siap posting.'
+      : 'Akun TikTok terhubung dengan izin posting terverifikasi; mesin connector tidak diperlukan untuk akun ini.' };
 }
 
 export function combinedSlotStatus(input: {
