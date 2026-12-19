@@ -368,7 +368,7 @@ export function machineFreshnessText(item: { fresh?: boolean; reportedAt?: numbe
 export function machineVersionText(item: { version?: string; release?: number; briefVersion?: string; machine?: string }) {
   const state = briefStateOf({ briefVersion: item.briefVersion, release: item.release });
   const hint = state === 'outdated'
-    ? (/^(VM-|vps)/i.test(item.machine ?? '') ? ' · diperbarui otomatis' : ' · PC Windows: unduh pemasang connector untuk memperbarui')
+    ? (/^(VM-|vps)/i.test(item.machine ?? '') ? ' · diperbarui otomatis' : ' · PC Windows: salin perintah update connector PC di panel Versi & pembaruan di bawah')
     : '';
   return `versi ${item.release ?? 'tidak tercatat'} · ${briefStateText(state)}${hint}`;
 }

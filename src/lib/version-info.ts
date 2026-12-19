@@ -49,6 +49,10 @@ export type MachineVersionRow = {
   reportedText: string;
   /** Why it has not risen yet (or that it already has). Never empty. */
   reason: string;
+  /** PC Windows: no self-update lane, rises via the copied PowerShell command. */
+  isDesktop: boolean;
+  /** Show the "Salin perintah update connector PC" button for this row. */
+  needsPcUpdate: boolean;
 };
 
 const isVps = (machine: string) => /^(VM-|vps)/i.test(machine) || /vps/i.test(machine);
@@ -98,7 +102,7 @@ export function machineVersionRow(
     state = 'unknown';
     reason = 'connector belum melapor versinya (connector lama atau belum pernah melapor); '
       + (isDesktop(item.machine)
-        ? 'perbarui lewat pemasang connector di PC Windows.'
+        ? 'salin perintah update connector PC di bawah ini, tempel di PowerShell PC itu.'
         : 'tunggu laporan berikutnya, jangan restart berulang.');
   } else if (latest !== null && release >= latest) {
     state = stale ? 'stale' : 'latest';
@@ -128,12 +132,12 @@ export function machineVersionRow(
         // checked before this deploy. Say so instead of claiming latest.
         reason = `cek pembaruan terakhir bilang versi terbaru, tetapi server kini menawarkan rilis ${latest}; `
           + (isDesktop(item.machine)
-            ? 'PC Windows naik lewat pemasang connector (manual).'
+            ? 'PC Windows naik manual: salin perintah update connector PC di bawah ini, tempel di PowerShell PC itu.'
             : 'VPS mengambilnya pada cek pembaruan berikutnya (tiap ±5 menit).');
         break;
       default:
         reason = isDesktop(item.machine)
-          ? `PC Windows tidak auto-update: unduh pemasang connector untuk naik${target}. Produksi tidak bergantung PC ini (VPS fallback).`
+          ? `PC Windows tidak auto-update: salin perintah update connector PC di bawah ini untuk naik${target}, tempel di PowerShell PC itu. Produksi tidak bergantung PC ini (VPS fallback).`
           : `pembaruan otomatis VPS menunggu perawatan/scan selesai${target} (jangan restart berulang).`;
     }
     if (stale) reason += ' Laporan mesin ini basi, jadi keadaan sekarang belum terbukti.';
@@ -153,6 +157,8 @@ export function machineVersionRow(
     badge,
     reportedText: reportedAtText(item.reportedAt, now),
     reason,
+    isDesktop: isDesktop(item.machine),
+    needsPcUpdate: isDesktop(item.machine) && state !== 'latest',
   };
 }
 
@@ -174,4 +180,66 @@ export function webVersionText(web: WebVersionInfo | undefined): string {
   const release = web.connectorRelease ? `connector terbaru di server rilis ${web.connectorRelease}` : 'rilis connector server tidak tercatat';
   const brief = web.briefVersion ? `brief ${web.briefVersion}` : 'brief tidak tercatat';
   return `Web Asiko: ${commit} · ${release} · ${brief}${web.bundleHash ? ` · hash bundle ${web.bundleHash}` : ''}.`;
+}
+
+/**
+ * PowerShell update command for a PC Windows connector (2026-12-19: Cak
+ * asked where the copy-command button went). The command itself carries
+ * NO secret: it reads the server address and connector key from
+ * worker.json already on that PC, downloads the newest bundle from the
+ * Asiko server with that key, refuses while busy or when the bundle is
+ * older than the installed release (anti-downgrade), keeps the old app
+ * as app.prev, leaves the data folder (Chrome profiles, worker.json)
+ * untouched, points the Startup shortcut + asiko-connector: link at the
+ * new app, restarts, and only claims success after /health answers with
+ * the new release. Paste the whole block into PowerShell on that PC.
+ */
+export function windowsUpdateCommand(): string {
+  return String.raw`$ErrorActionPreference = 'Stop'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$data = Join-Path $env:LOCALAPPDATA 'AsKO\connector'
+$app = Join-Path $env:LOCALAPPDATA 'AsKO\app'
+$w = (Get-Content -Raw -LiteralPath (Join-Path $data 'worker.json')) -replace "^$([char]0xFEFF)", '' | ConvertFrom-Json
+if (-not $w.server) { throw 'worker.json di PC ini tidak berisi alamat server Asiko. Pasang ulang connector dari dashboard.' }
+$secret = if ($w.askoPassword) { $w.askoPassword } elseif ($w.token -like 'asikoc_*') { $w.token } else { '' }
+if (-not $secret) { throw 'Kunci connector tidak ditemukan di worker.json PC ini. Pasang ulang connector dari dashboard.' }
+$auth = if ($secret -like 'asikoc_*') { 'Bearer ' + $secret } else { 'Basic ' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('owner:' + $secret)) }
+$busy = $false
+try { $busy = [bool](Invoke-RestMethod 'http://127.0.0.1:8787/worker' -TimeoutSec 3).busy } catch {}
+if ($busy) { throw 'Connector sedang merender/memposting. Tunggu sampai selesai, lalu jalankan perintah ini lagi.' }
+$tmp = Join-Path $env:TEMP 'asiko-connector-update.tgz'
+Invoke-WebRequest -UseBasicParsing -Uri ($w.server.TrimEnd('/') + '/api/connector/bundle') -Headers @{ Authorization = $auth } -OutFile $tmp
+$next = $app + '.next'; $prev = $app + '.prev'
+if (Test-Path $next) { Remove-Item -Recurse -Force $next }
+New-Item -ItemType Directory -Force $next | Out-Null
+& (Join-Path $env:WINDIR 'System32\tar.exe') -xzf $tmp -C $next
+if ($LASTEXITCODE -ne 0) { throw 'Paket connector tidak bisa dibuka (tar).' }
+Remove-Item $tmp -ErrorAction SilentlyContinue
+if (-not (Test-Path (Join-Path $next 'connector.mjs'))) { throw 'Paket connector tidak lengkap.' }
+$new = [int](Get-Content -Raw -LiteralPath (Join-Path $next 'VERSION')).Trim()
+$cur = 0
+try { $cur = [int](Invoke-RestMethod 'http://127.0.0.1:8787/health' -TimeoutSec 3).release } catch {}
+if ($cur -eq 0 -and (Test-Path (Join-Path $app 'VERSION'))) { $cur = [int](Get-Content -Raw -LiteralPath (Join-Path $app 'VERSION')).Trim() }
+if ($new -lt $cur) { throw "Paket server rilis $new lebih lama dari terpasang $cur; update dibatalkan (anti-downgrade)." }
+Write-Host "Memperbarui connector PC: rilis $cur -> $new ..."
+Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*connector.mjs*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+Start-Sleep -Seconds 2
+if (Test-Path $prev) { Remove-Item -Recurse -Force $prev }
+if (Test-Path $app) { Move-Item $app $prev }
+try { Move-Item $next $app } catch { if (Test-Path $prev) { Move-Item $prev $app }; throw }
+$ps = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$start = Join-Path $app 'tools\start-connector.ps1'
+$launch = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $start + '"'
+$key = 'HKCU:\Software\Classes\asiko-connector'
+New-Item -Path ($key + '\shell\open\command') -Force | Out-Null
+Set-ItemProperty -Path $key -Name '(default)' -Value 'URL:Asiko Connector'
+Set-ItemProperty -Path $key -Name 'URL Protocol' -Value ''
+Set-ItemProperty -Path ($key + '\shell\open\command') -Name '(default)' -Value ('"' + $ps + '" ' + $launch)
+$link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Startup')) 'AsKO Connector.lnk'))
+$link.TargetPath = $ps; $link.Arguments = $launch; $link.WorkingDirectory = $app; $link.Save()
+& $ps -NoProfile -ExecutionPolicy Bypass -File $start
+$ok = $false
+for ($i = 0; $i -lt 30 -and -not $ok; $i++) { try { $h = Invoke-RestMethod 'http://127.0.0.1:8787/health' -TimeoutSec 2; $ok = $true } catch { Start-Sleep -Seconds 1 } }
+if (-not $ok) { throw 'Connector belum menjawab sesudah update. Versi lama tersimpan di folder app.prev; lihat connector.err.log di folder data AsKO.' }
+Write-Host "Selesai: connector rilis $($h.release) menyala. Cek panel Versi & pembaruan di dashboard: Desktop harus badge Versi terbaru." -ForegroundColor Green`;
 }

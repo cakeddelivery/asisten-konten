@@ -1547,3 +1547,6 @@ button.status-chip{cursor:pointer;color:inherit;font-family:inherit}
 .version-info-head b[data-state="behind"],.version-info-head b[data-state="stale"]{color:var(--warn)}
 .version-info-head b[data-state="unknown"]{color:var(--bad)}
 .version-info-reason{color:var(--text)}
+.version-info-update{display:grid;gap:8px;padding-top:6px;justify-items:start}
+.version-info-command{display:block;width:100%;box-sizing:border-box;max-height:180px;overflow:auto;padding:8px;border-radius:10px;background:var(--surface-2);font-size:11.5px;white-space:pre-wrap;overflow-wrap:anywhere;user-select:all}
+.version-info-steps{margin:0;padding-left:18px;display:grid;gap:4px;color:var(--muted)}
