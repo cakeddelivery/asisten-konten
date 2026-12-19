@@ -6,11 +6,12 @@ import { renderLocalVideo } from '@/lib/local-video';
 import { FullscreenVideo, VideoThumb, type ThumbTone } from './video-thumb';
 import { RetryButton, capabilitySummary, failName, nextRefill, pcStateOf, queueLabel, type FlowStatus as PcFlowStatus, type QueueItem } from './pc-status';
 import { failDetail } from '@/lib/fail-code';
+import { flowCreditSummary, type FlowCreditProfileLike } from '@/lib/flow-credit-summary';
 
 type Asset = { id: string; kind: 'product' | 'background' | 'video'; target: string; file: File; approved?: boolean };
 type Draft = { id: string; brief: {title: string; goal: string; cta: string; duration?:string; resolution?:'360p'|'720p'}; caption: string; scheduledAt?: string; product?: {id: string} };
 type Product = { id: string; name: string };
-type FlowStatus = { queue?: QueueItem[]; posting?: { ready: boolean; text: string }; profiles: {id:string;status:string;accounts?:{credits:number|null;account:string}[]}[]; worker: {running:boolean;configured:boolean;renderer:boolean;busy:boolean;lastError:string|null}; code?:string };
+type FlowStatus = { queue?: QueueItem[]; posting?: { ready: boolean; text: string }; profiles: ({id:string;status:string} & FlowCreditProfileLike)[]; worker: {running:boolean;configured:boolean;renderer:boolean;busy:boolean;lastError:string|null}; code?:string };
 type ProductionJob = { id: string; draftId: string; state: string; error: string | null; creditsEstimated?: number | null; creditsCharged?: number | null;
   billing?: { account?: string; projectUrl?: string; charged?: number | null; estimated?: number } | null };
 // Only Flow's own pages are linked from a render's record.
@@ -167,11 +168,17 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
   const flowReady = pcState === 'ok' || pcState === 'busy';
   const capabilities = capabilitySummary(flowStatus as PcFlowStatus | undefined);
   const scheduled = drafts.filter(draft => draft.scheduledAt);
-  // Accounts on fresh machines only; stale machines must not inflate counts.
-  const accounts = flowStatus?.profiles?.filter(profile => (profile as { fresh?: boolean }).fresh !== false).flatMap(profile => profile.accounts ?? []) ?? [];
-  const withCredit = accounts.filter(account => typeof account.credits === 'number' && account.credits > 0).length;
-  const unread = accounts.filter(account => typeof account.credits !== 'number').length;
-  const accountLine = !accounts.length ? 'Belum ada akun Flow terdeteksi' : `${accounts.length} akun Flow · ${withCredit} punya kredit` + (unread ? ` · ${unread} kreditnya belum terbaca` : '');
+  // The shared credit predicate (lib/flow-credit-summary), same numbers as
+  // the capability pills above and as Beranda/Settings: deduped per
+  // account, fresh machines only, only a freshly read balance counts.
+  // This line used to count every window row with any remembered balance,
+  // contradicting the pills on the same page (audit 2026-12-19).
+  const credit = flowCreditSummary(flowStatus?.profiles);
+  const accountLine = !credit.total ? 'Belum ada akun Flow terdeteksi'
+    : `${credit.total} akun Flow · ${credit.readyCredit} siap render`
+      + (credit.blockedCredit ? ` · ${credit.blockedCredit} punya kredit tapi istirahat/bermasalah` : '')
+      + (credit.zeroCredit ? ` · ${credit.zeroCredit} saldo habis` : '')
+      + (credit.unread ? ` · ${credit.unread} kreditnya belum terbaca` : '');
 
   if (review && privateMode) return <>
     <section className="work-card">

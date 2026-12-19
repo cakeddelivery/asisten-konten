@@ -35,6 +35,11 @@ export type ConnectorMachineReport = {
       resting?: unknown; restingUntil?: unknown }[];
     tiktok?: { accountId?: unknown; username?: unknown } | null;
   }[];
+  // The connector's canonical browser-TikTok list: [{profileId, username}]
+  // per Chrome window signed in to TikTok. This is what recordBrowserAccounts
+  // stores and what makes the account read "Terhubung" elsewhere, so slot
+  // status must look here too, not only at profiles[].tiktok.
+  tiktok?: { profileId?: unknown; username?: unknown }[];
   worker?: { renderer?: unknown; busy?: unknown; posting?: unknown; running?: unknown; controlling?: unknown };
   resources?: unknown;
 };
@@ -270,10 +275,74 @@ function flowStatus(slot: AccountSlot, live: LiveFlow[], anyFresh: boolean, now:
   return { ...read, status: 'siap' };
 }
 
+/**
+ * Every connector window (machine + profile) a report names as signed in
+ * to this TikTok username, from BOTH places a report can name it: the
+ * top-level tiktok list (the canonical browser-account list the server
+ * stores, which is what reads "Terhubung" elsewhere) and a Flow profile's
+ * embedded tiktok field. The same window named in both is ONE holder;
+ * two windows are ambiguous. Slot status and resolveBind count holders
+ * through this one helper so they cannot disagree: status used to look
+ * only at profiles[].tiktok, so an account reported only in the top-level
+ * list read "belum terdeteksi / perlu dihubungkan ulang" in its slot
+ * while every other surface said Terhubung (audit 2026-12-19, Diana).
+ */
+export function tiktokHolderWindows(
+  reports: readonly ConnectorMachineReport[], username: string,
+): { report: ConnectorMachineReport; profileRef?: string }[] {
+  const wanted = username.replace(/^@/, '').toLowerCase();
+  if (!wanted) return [];
+  const seen = new Set<string>();
+  const holders: { report: ConnectorMachineReport; profileRef?: string }[] = [];
+  const add = (report: ConnectorMachineReport, profileRef: unknown) => {
+    const ref = typeof profileRef === 'string' && profileRef ? profileRef : undefined;
+    const key = `${report.machine}\u0000${ref ?? ''}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    holders.push({ report, profileRef: ref });
+  };
+  for (const report of reports) {
+    for (const entry of report.tiktok ?? []) {
+      if (typeof entry?.username === 'string' &&
+        entry.username.replace(/^@/, '').toLowerCase() === wanted) {
+        add(report, entry.profileId);
+      }
+    }
+    for (const profile of report.profiles ?? []) {
+      if (typeof profile.tiktok?.username === 'string' &&
+        profile.tiktok.username.replace(/^@/, '').toLowerCase() === wanted) {
+        add(report, profile.id);
+      }
+    }
+  }
+  return holders;
+}
+
 function tiktokStatus(slot: AccountSlot, accounts: readonly TikTokAccountStatus[], anyFresh: boolean,
   reports: readonly ConnectorMachineReport[] = [], now = Date.now()): SlotStatusView {
   if (!slot.accountRef) return { ...slot, status: 'perlu_login', note: 'Slot belum terhubung ke akun TikTok.' };
-  const match = accounts.find(item => item.openId === slot.accountRef);
+  // The same TikTok account can be known under two ids: an OAuth open_id
+  // and browser:<username> (signed in to a connector Chrome window).
+  // Binding/profile code already treats equal usernames as the same
+  // account (lib/profiles sameTikTokAccount); slot status matched only
+  // the exact id, so a slot bound to the expired/absent id read "perlu
+  // dihubungkan ulang" while the same @username read Terhubung via the
+  // other id. Status now follows the same identity. This never rebinds
+  // or rewrites slot.accountRef and never links a different username:
+  // only an exact username match (from the server-detected handle, the
+  // browser: id itself, or the exact-id account's own username) counts.
+  const exact = accounts.find(item => item.openId === slot.accountRef);
+  const slotUsername = (slot.handle?.replace(/^@/, '') ??
+    (slot.accountRef.startsWith('browser:')
+      ? slot.accountRef.slice('browser:'.length)
+      : exact?.username ?? '')).toLowerCase();
+  const sameUsername = slotUsername
+    ? accounts.filter(item => item.username?.replace(/^@/, '').toLowerCase() === slotUsername)
+    : [];
+  const usable = (item: TikTokAccountStatus | undefined) =>
+    item?.status === 'connected' && item.canPublish === true;
+  const match = usable(exact) ? exact
+    : sameUsername.find(usable) ?? exact ?? sameUsername[0];
   if (!match) return { ...slot, status: anyFresh ? 'kedaluwarsa' : 'terputus', note: 'Akun TikTok tidak terdeteksi.' };
   const handle = slot.handle ?? (match.username ? `@${match.username.replace(/^@/, '')}` : undefined);
   // The machine whose Chrome window holds this TikTok account, when exactly
@@ -282,21 +351,14 @@ function tiktokStatus(slot: AccountSlot, accounts: readonly TikTokAccountStatus[
   const username = (match.username ?? handle?.replace(/^@/, '') ??
     (slot.accountRef.startsWith('browser:') ? slot.accountRef.slice('browser:'.length) : ''))
     .toLowerCase();
-  const holderReports = username ? reports.filter(report =>
-    (report.profiles ?? []).some(profile =>
-      typeof profile.tiktok?.username === 'string' &&
-      profile.tiktok.username.toLowerCase() === username)) : [];
-  const freshHolders = holderReports.filter(report => report.fresh &&
-    Math.abs(now - report.reportedAt) <= SLOT_BALANCE_FRESH_MS);
-  const holders = freshHolders;
+  const allHolders = tiktokHolderWindows(reports, username);
+  const holderReports = [...new Set(allHolders.map(holder => holder.report))];
   // Holders are counted per WINDOW (profile), exactly as resolveBind
   // counts them: two windows on one machine holding the same username
   // are ambiguous, so status must not read siap where bind refuses.
-  const holderWindows = holders.flatMap(report =>
-    (report.profiles ?? []).filter(profile =>
-      typeof profile.tiktok?.username === 'string' &&
-      profile.tiktok.username.toLowerCase() === username)
-      .map(profile => ({ report, profileRef: profile.id as string | undefined })));
+  const holderWindows = allHolders.filter(holder => holder.report.fresh &&
+    Math.abs(now - holder.report.reportedAt) <= SLOT_BALANCE_FRESH_MS);
+  const holders = [...new Set(holderWindows.map(holder => holder.report))];
   const live = holderWindows.length === 1
     ? { liveMachine: holderWindows[0].report.machine,
         liveProfileRef: holderWindows[0].profileRef }
@@ -318,13 +380,21 @@ function tiktokStatus(slot: AccountSlot, accounts: readonly TikTokAccountStatus[
   // this username in its window, on a machine that is not held, busy,
   // controlling, or reporting stale resources. An API account's explicit
   // publish scope above is its proof and needs no window.
-  const browser = match.browser === true || slot.accountRef.startsWith('browser:');
+  // Judged by the account that actually proved usable above: when the
+  // same username is connected via OAuth, no connector window is needed
+  // even if the slot was bound under its browser: id, and vice versa.
+  const browser = match.browser === true || match.openId.startsWith('browser:');
   if (browser) {
     if (holders.length === 0) {
-      return { ...slot, handle, status: holderReports.length ? 'terputus' : 'kedaluwarsa',
+      // The account itself is connected (that is what "Terhubung" elsewhere
+      // reports, from a sighting up to a day old); only the fresh-window
+      // proof is missing. Calling that "perlu dihubungkan ulang"
+      // (kedaluwarsa) contradicted the connected status and sent the
+      // owner to re-login a session that is not expired.
+      return { ...slot, handle, status: 'terputus',
         note: holderReports.length
-          ? 'Jendela TikTok akun ini berhenti melapor segar, jadi kesiapan postingnya belum terbukti. Nyalakan connector mesinnya.'
-          : 'Akun TikTok ini belum terdeteksi di jendela connector yang melapor segar, jadi kesiapan postingnya belum terbukti.' };
+          ? 'Akun TikTok terhubung, tetapi jendela connector-nya berhenti melapor segar, jadi kesiapan postingnya belum terbukti. Nyalakan connector mesinnya.'
+          : 'Akun TikTok terhubung, tetapi belum terdeteksi di jendela connector yang melapor segar, jadi kesiapan postingnya belum terbukti. Periksa connector mesinnya.' };
     }
     if (holderWindows.length > 1) {
       return { ...slot, handle, status: 'kedaluwarsa',
@@ -584,19 +654,14 @@ export function resolveBind(
   const username = (tiktokMatch.username ??
     (tiktokMatch.openId.startsWith('browser:')
       ? tiktokMatch.openId.slice('browser:'.length) : '')).toLowerCase();
-  const holderReports = username ? reports.filter(report =>
-    (report.profiles ?? []).some(profile =>
-      typeof profile.tiktok?.username === 'string' &&
-      profile.tiktok.username.toLowerCase() === username &&
-      typeof profile.id === 'string')) : [];
-  const freshHolders = holderReports.filter(report => report.fresh &&
-    Math.abs(now - report.reportedAt) <= SLOT_BALANCE_FRESH_MS);
-  const holders = freshHolders.flatMap(report =>
-    (report.profiles ?? []).flatMap(profile =>
-      typeof profile.tiktok?.username === 'string' &&
-      profile.tiktok.username.toLowerCase() === username &&
-      typeof profile.id === 'string'
-        ? [{ machine: report.machine, profileRef: profile.id, report }] : []));
+  // Same holder detection as slot status (top-level tiktok list plus
+  // profiles[].tiktok, deduped per window): bind must not refuse an
+  // account status calls siap, or vice versa.
+  const holders = tiktokHolderWindows(reports, username)
+    .filter(holder => holder.report.fresh &&
+      Math.abs(now - holder.report.reportedAt) <= SLOT_BALANCE_FRESH_MS)
+    .map(holder => ({ machine: holder.report.machine,
+      profileRef: holder.profileRef, report: holder.report }));
   // A browser-window account binds only from exactly one fresh holder
   // window that could post now (not held/busy/controlling/stale): a
   // day-old "connected" sighting is not a bindable account. An API

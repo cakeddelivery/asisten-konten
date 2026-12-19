@@ -87,6 +87,16 @@ export function screenInputAllowed(
     item.machine === machine && screenMachineEligible(item));
 }
 
+/**
+ * Whether the "Anda sedang memakai jendela ini" banner shows. After the user
+ * presses Selesai and the window is handed back (`released`), the banner is
+ * gone immediately — the last frame may still carry controlling:true until
+ * the connector's next frame, and that stale flag must not keep the banner
+ * (or the Selesai button) alive. Any new input clears `released` first.
+ */
+export const screenControlling = (held: boolean, frameControlling: boolean | undefined, released: boolean): boolean =>
+  !released && (held || !!frameControlling);
+
 const SPECIAL: Record<string, string> = { Enter: 'Enter', Backspace: 'Backspace', Tab: 'Tab', Escape: 'Escape', Delete: 'Delete',
   ArrowUp: 'ArrowUp', ArrowDown: 'ArrowDown', ArrowLeft: 'ArrowLeft', ArrowRight: 'ArrowRight' };
 const host = (url: string) => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } };
@@ -113,6 +123,9 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
   const [enterAfter, setEnterAfter] = useState(true);
   const [secret, setSecret] = useState(false);
   const [held, setHeld] = useState(false);
+  // Selesai pressed and the window handed back: suppresses the controlling
+  // banner until the user takes the window again (see screenControlling).
+  const [released, setReleased] = useState(false);
   const seq = useRef(0);
   const buffer = useRef('');
   const flushTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -178,7 +191,7 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
           if (!response.ok) { setMessage(response.status === 401 ? 'Sesi login habis: muat ulang halaman.' : 'Server tidak menjawab.'); await new Promise(resolve => setTimeout(resolve, 3000)); continue; }
           const value = await response.json() as { frame?: Frame; live: boolean; connectorSeen: boolean };
           setLive(value.live); setSeen(value.connectorSeen);
-          if (value.frame) { seq.current = value.frame.seq; setFrame(value.frame); if (!value.frame.controlling) setHeld(false); }
+          if (value.frame) { seq.current = value.frame.seq; setFrame(value.frame); if (!value.frame.controlling) { setHeld(false); setReleased(false); } }
         } catch { if (stop) return; await new Promise(resolve => setTimeout(resolve, 2000)); }
       }
     }
@@ -196,10 +209,12 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
     // or post is using, so they wait like every other action; only
     // release (handing the window back) is always allowed.
     if (busy && input.type !== 'release') { setMessage(`Sedang ${busy === 'post' ? 'memposting' : 'merender'}: tunggu sampai selesai untuk mengklik.`); return; }
-    if (input.type !== 'release') setHeld(true);
+    if (input.type !== 'release') { setHeld(true); setReleased(false); }
     const response = await fetch('/api/screen', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ machine, input }) }).catch(() => undefined);
     if (!response?.ok) setMessage('Perintah tidak terkirim. Coba lagi.');
-    else if (input.type === 'release') { setHeld(false); setMessage('Jendela dikembalikan ke connector.'); }
+    // Handed back: banner and Selesai button disappear now, not whenever the
+    // next frame happens to report controlling:false.
+    else if (input.type === 'release') { setHeld(false); setReleased(true); setMessage('Jendela dikembalikan ke connector. Render dan posting bisa jalan lagi.'); }
   }, [machine, machines, busy]);
 
   function flush() {
@@ -234,12 +249,13 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
     setTyped('');
   }
 
+  const controlling = screenControlling(held, frame?.controlling, released);
   const current = frame?.tabs.find(tab => tab.id === frame.tabId);
   const age = frame ? Math.round((Date.now() - frame.at) / 1000) : 0;
   const state = !machine ? '' : !seen ? 'Connector belum terhubung ke fitur layar. Perbarui connector di mesin ini (jalankan lagi perintah pasang).'
     : !frame ? 'Menghubungi connector… (sampai 30 detik)' : !live ? `Gambar terakhir ${age} detik lalu. Connector mungkin sibuk atau mati.`
     : busy ? `Sedang ${busy === 'post' ? 'memposting ke TikTok' : 'merender video'}: Anda bisa melihat, tapi belum bisa mengklik.`
-    : held || frame.controlling ? 'Anda sedang memakai jendela ini. Render dan posting baru ditahan sampai Anda menekan Selesai (atau 3 menit tanpa aktivitas).'
+    : controlling ? 'Anda sedang memakai jendela ini. Render dan posting baru ditahan sampai Anda menekan Selesai (atau 3 menit tanpa aktivitas).'
     : 'Langsung. Klik gambar untuk mengendalikan jendela.';
 
   return <div className={'screen-page' + (embedded ? ' screen-embedded' : '')}>
@@ -258,6 +274,7 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
             return;
           }
           userPicked.current = true;
+          setHeld(false); setReleased(false); setMessage('');
           setMachine(event.target.value); setMachineWarning('');
         }} aria-label="Mesin connector">
           {!machine && <option value="">Pilih mesin…</option>}
@@ -273,9 +290,9 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
           ? ' — laporan terakhir tidak segar, gambar di bawah bisa jadi bukan keadaan sekarang.' : ''}</p>}
     {machines && !machines.length && <p className="work-notice">Belum ada connector yang melapor ke Asiko. Nyalakan connector di VPS atau PC dulu.</p>}
     {machine && <>
-      <p className="screen-state" data-tone={busy ? 'busy' : !live ? 'bad' : held || frame?.controlling ? 'hold' : 'ok'}>
+      <p className="screen-state" data-tone={busy ? 'busy' : !live ? 'bad' : controlling ? 'hold' : 'ok'}>
         {busy || !live ? <Eye size={16}/> : <MousePointerClick size={16}/>} {state}</p>
-      {(frame?.note || message) && <p className="compact-help">{frame?.note ?? message}</p>}
+      {(message || frame?.note) && <p className="compact-help">{message || frame?.note}</p>}
 
       {guide === 'tiktok' && <section className="work-card screen-guide">
         <h2>Login TikTok di sini</h2>
@@ -319,7 +336,7 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
         <button type="button" className="btn btn-outline btn-small" disabled={!!busy} onClick={() => void send({ type: 'reload' })} aria-label="Muat ulang tab"><RefreshCw size={15}/></button>
         <button type="button" className="btn btn-outline btn-small" disabled={!!busy} onClick={() => void send({ type: 'scroll', x: 0.5, y: 0.5, dy: -500 })} aria-label="Gulir ke atas">↑</button>
         <button type="button" className="btn btn-outline btn-small" disabled={!!busy} onClick={() => void send({ type: 'scroll', x: 0.5, y: 0.5, dy: 500 })} aria-label="Gulir ke bawah">↓</button>
-        {(held || frame?.controlling) && <button type="button" className="btn btn-dark btn-small" onClick={() => void send({ type: 'release' })}>Selesai</button>}
+        {controlling && <button type="button" className="btn btn-dark btn-small" onClick={() => void send({ type: 'release' })}>Selesai</button>}
       </div>
 
       {!!frame?.tabs.length && <div className="screen-tabs" role="tablist" aria-label="Tab Chrome">
@@ -348,7 +365,7 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
         {(['Backspace', 'Tab', 'Escape'] as const).map(key => <button key={key} type="button" className="btn btn-outline btn-small" disabled={!!busy} onClick={() => void send({ type: 'key', key })}>{key === 'Escape' ? 'Esc' : key}</button>)}
       </div>
 
-      {!guide && <details className="work-card screen-help" open={!frame?.controlling && !held}>
+      {!guide && <details className="work-card screen-help" open={!controlling}>
         <summary>Cara menambah akun Flow di mesin ini</summary>
         <ol>
           <li>Pastikan tidak sedang merender (tulisan di atas tidak menyebut “merender”).</li>

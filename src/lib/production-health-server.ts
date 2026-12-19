@@ -8,8 +8,9 @@ import { plans } from './plans';
 import { browserAccount, browserAccountId } from './browser-tiktok';
 import { serverMaintenanceReport } from './server-maintenance';
 import type { MaintenanceReport } from './production-health';
+import { flowCreditSummary, type FlowCreditProfileLike } from './flow-credit-summary';
 
-type Profile = { credits?: number | null; account?: string | null; fresh?: boolean; accounts?: { credits?: number | null; creditsReadAt?: string | null; scanState?: string | null }[] };
+type Profile = FlowCreditProfileLike;
 type Signed = { kind?: unknown; account?: unknown; machine?: unknown; since?: unknown };
 type Status = { profiles?: Profile[]; worker?: { lastError?: string | null }; signedOut?: Signed[]; maintenance?: unknown };
 const SIGNED_OUT_FORGET_MS = 3 * 24 * 3600_000;
@@ -46,19 +47,15 @@ export function maintenanceOf(status: Status | undefined): MaintenanceReport[] {
     return { machine: typeof value.machine === 'string' ? value.machine : undefined, at: typeof value.at === 'string' ? value.at : null, items: items(value.items), events: items(value.events) };
   });
 }
-// Every Google Flow account in a connector status, with its balance (null when not read).
+// Every Google Flow account in a connector status, with its balance (null
+// when not read fresh): one entry per account, through the same shared
+// predicate the Beranda/CCTV/Settings panels count with
+// (lib/flow-credit-summary). This used to count duplicates per window and
+// a legacy profile balance with no read time as known credit, while the
+// panels judged the same status differently (audit 2026-12-19).
 export function creditsOf(status: Status | undefined, now = Date.now()) {
   if (!status?.profiles) return undefined;
-  // Only a balance read fresh (<=20 min) on a fresh machine counts as known
-  // credit; a stale "30 kredit" must not hide that render cannot use it
-  // (audit 2026-12-18: 10 akun punya kredit vs render gagal kredit).
-  return status.profiles.filter(profile => profile.fresh !== false).flatMap(profile => profile.accounts?.length
-    ? profile.accounts.map(item => {
-        const readAt = item.creditsReadAt ? Date.parse(item.creditsReadAt) : NaN;
-        const fresh = Number.isFinite(readAt) && Math.abs(now - readAt) <= 20 * 60_000 && (!item.scanState || item.scanState === 'ready');
-        return fresh && typeof item.credits === 'number' ? item.credits : null;
-      })
-    : profile.account ? [typeof profile.credits === 'number' ? profile.credits : null] : []);
+  return flowCreditSummary(status.profiles, now).accounts.map(item => item.credits);
 }
 
 // The production health of the owner's workspace, from the server's own records. `live`: a connector status read

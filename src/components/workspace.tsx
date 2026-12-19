@@ -5,7 +5,7 @@ import { briefFromProduct } from '@/lib/brief-autofill';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowUpRight, BadgePercent, BarChart3, CalendarDays, ChevronLeft, ChevronRight, Clapperboard, Copy, FileText, House, Images, LayoutGrid, LogOut, Megaphone, Monitor, Network, Package, Plus, Settings, Sparkles, UserRound, UsersRound, Wallet, type LucideIcon } from 'lucide-react';
+import { ArrowUpRight, BadgePercent, BarChart3, CalendarDays, ChevronLeft, ChevronRight, Clapperboard, Copy, FileText, House, Images, LayoutGrid, LogOut, Megaphone, MessageCircle, Monitor, Network, Package, Plus, Settings, Sparkles, UserRound, UsersRound, Wallet, type LucideIcon } from 'lucide-react';
 import { id } from '@/locales/id';
 import { DIALECTS, isKuliner } from '@/lib/food';
 import { foodPlan } from '@/lib/food-plan';
@@ -16,6 +16,7 @@ import { ThumbProvider, VideoThumb } from './video-thumb';
 import { Pricing } from './pricing';
 import { Catalog } from './catalog';
 import { FlowPool, TikTokProductionProfile } from './flow-pool';
+import { flowCreditSummary } from '@/lib/flow-credit-summary';
 import { AccountSlots } from './account-slots';
 import { DurationPicker } from './duration-picker';
 import { Storyboard } from './storyboard';
@@ -102,6 +103,13 @@ const sectionHints: Record<string, string> = {
 const shortTime = new Intl.DateTimeFormat('id-ID', {weekday:'short', hour:'2-digit', minute:'2-digit', timeZone:'Asia/Jakarta'});
 const wib = new Intl.DateTimeFormat('id-ID', {dateStyle:'medium', timeStyle:'short', timeZone:'Asia/Jakarta'});
 const key = 'asko-workspace-demo-v1';
+// Feedback/masukan: no in-app form exists, so the button opens the user's mail
+// app. The address can be pointed at the real support mailbox at build time
+// via NEXT_PUBLIC_ASIKO_FEEDBACK_EMAIL without a code change.
+export const FEEDBACK_MAILTO = 'mailto:'
+  + (process.env.NEXT_PUBLIC_ASIKO_FEEDBACK_EMAIL || 'support@asistenkonten.my.id')
+  + '?subject=' + encodeURIComponent('Masukan untuk Asiko')
+  + '&body=' + encodeURIComponent('Halo admin Asiko,\n\nMasukan / kendala saya:\n\n\nHalaman tempat kendala terjadi:\n');
 
 const tiktokLabels = {
   // Posting goes through the TikTok account signed in to the connector's Chrome window; the developer app is optional.
@@ -559,6 +567,19 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
   const pcOffline = flowStatus?.code === 'flow_host_unavailable';
   const pcState = pcStateOf(flowStatus);
   const queueOf = new Map((flowStatus?.queue ?? []).map(item => [item.draftId, item]));
+  // Agenda posting: upcoming slots plus the most recent overdue slots that are
+  // still unresolved (not posted, not handed to TikTok's scheduler), so a
+  // missed slot stays visible with its overdue badge instead of dropping off
+  // the Jadwal page an hour after its time.
+  const agendaItems = [
+    ...scheduled.filter(item => {
+      const at = Date.parse(item.scheduledAt!);
+      const queueItem = queueOf.get(item.id);
+      return at <= Date.now() - 3_600_000 && at > Date.now() - 7 * 86_400_000
+        && queueItem?.state !== 'posted' && queueItem?.reason !== 'tiktok_scheduled';
+    }).sort((a, b) => Date.parse(a.scheduledAt!) - Date.parse(b.scheduledAt!)).slice(-5),
+    ...upcoming,
+  ];
   const draftTitles = Object.fromEntries((demo?.drafts ?? []).map(item => [item.id, item.brief.title]));
   const startConnector = () => setFastPoll(Date.now() + 90_000);
   const planName = currentPlan.name;
@@ -585,6 +606,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
         })}
       </div>)}</nav>
       <div className="side-foot">
+        <a href={FEEDBACK_MAILTO} className="side-link"><MessageCircle size={18}/><span>Kirim masukan</span></a>
         <Link href="/" className="side-link"><ArrowUpRight size={18}/><span>Beranda situs</span></Link>
         {privateMode && <form method="post" action="/api/auth/logout"><button type="submit" className="side-link"><LogOut size={18}/><span>Keluar</span></button></form>}
       </div>
@@ -684,7 +706,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           <div className="section-title-row"><div className="seg" role="group" aria-label="Filter status">{([['all','Semua'],['ready','Siap ditinjau'],['scheduled','Terjadwal']] as const).map(([value,label])=><button type="button" key={value} aria-pressed={filter===value} onClick={()=>setFilter(value)}>{label}</button>)}</div></div>
           <DraftGrid items={demo.drafts.filter(item=>filter==='all'||(filter==='ready'?!item.scheduledAt:!!item.scheduledAt&&Date.parse(item.scheduledAt)>Date.now()-3_600_000))} queue={queueOf} open={openDraft} empty="Belum ada konten untuk status ini."/>
         </section>}
-        {section==='schedule'&&<><Agenda items={upcoming} open={setCalendarDraft}/><ContentCalendar items={scheduled} month={calendarMonth} setMonth={setCalendarMonth} open={setCalendarDraft}/></>}
+        {section==='schedule'&&<><Agenda items={agendaItems} queue={queueOf} open={setCalendarDraft}/><ContentCalendar items={scheduled} queue={queueOf} month={calendarMonth} setMonth={setCalendarMonth} open={setCalendarDraft}/></>}
         {section==='affiliate'&&<section className="work-card"><h2>Program affiliate Asiko</h2><p>Ajak seller, affiliator, atau pemilik usaha lain memakai Asiko. Komisi satu tingkat dari pembayaran pertama referral yang memenuhi syarat.</p>
           <div className="aff-tiles"><div className="aff-tile"><b>1 tingkat</b><span>Komisi dari pembayaran pertama</span></div><div className="aff-tile"><b>7 hari</b><span>Masa tahan komisi</span></div><div className="aff-tile"><b>Rp100.000</b><span>Minimal pencairan</span></div></div>
           {demo.affiliate?<div className="aff-code"><div><span className="compact-help">Kode latihan</span><br/><strong>{demo.affiliate}</strong></div><button type="button" className="btn btn-outline btn-small" onClick={()=>void copyDraftText(demo.affiliate!,'Kode affiliate')}><Copy size={15}/> Salin kode</button></div>:<p><button type="button" className="btn btn-primary" onClick={()=>save({...demo,affiliate:'ASIKO'+crypto.randomUUID().slice(0,8).toUpperCase()})}>Buat kode demo</button></p>}
@@ -697,7 +719,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
         {section==='branding'&&superAdmin&&<BrandingKit persona={demo.profile.persona} products={demo.products ?? []} save={async (items: Product[])=>save({...demo,products:[...(demo.products??[]).filter(item=>!items.some((next: Product)=>next.id===item.id)),...items]})}/>}
         {section==='more'&&<>
           <div className="hub">{hubIds.map((key,index)=>{const item=navItems[key];const Icon=item.icon;return <Link key={key} href={item.href} className="hub-link" style={{['--i' as string]:index}}><span className="stat-icon"><Icon size={20}/></span><div><strong>{item.label}</strong><small>{item.hint}</small></div><ChevronRight size={18}/></Link>})}</div>
-          <div className="hub-actions"><Link href="/" className="btn btn-outline"><ArrowUpRight size={18}/> Beranda situs</Link>{privateMode&&<form method="post" action="/api/auth/logout"><button type="submit" className="btn btn-outline"><LogOut size={18}/> Keluar</button></form>}</div>
+          <div className="hub-actions"><a href={FEEDBACK_MAILTO} className="btn btn-outline"><MessageCircle size={18}/> Kirim masukan / laporkan kendala</a><Link href="/" className="btn btn-outline"><ArrowUpRight size={18}/> Beranda situs</Link>{privateMode&&<form method="post" action="/api/auth/logout"><button type="submit" className="btn btn-outline"><LogOut size={18}/> Keluar</button></form>}</div>
         </>}
         {section==='billing'&&<><section className="work-card"><h2>Paket saat ini · {superAdmin?'Super admin (Business)':planName}</h2><p>{demo.drafts.length} dari {currentPlan.videos} video terpakai{viewer?.planUntil?' · berlaku sampai '+new Date(viewer.planUntil).toLocaleDateString('id-ID',{dateStyle:'long'}):''}{viewer?.planSource==='gift'?' · diberikan gratis oleh admin':''}.</p>{!superAdmin&&<p className="compact-help">Upgrade lewat transfer bank atau QRIS. Admin mengirim detail pembayaran dan invoice ke WhatsApp dan email akun Anda.</p>}</section>{!superAdmin&&<Pricing compact/>}</>}
       {section==='settings'&&<div className="settings-stack">
@@ -763,7 +785,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
         </>}
         {settingsTab==='flow'&&<>
           {!ops && privateMode && <section className="work-card"><h2>Google Flow</h2><p className="compact-help">Render video lewat Google Flow diatur oleh admin Asiko untuk akun Anda.</p></section>}
-          {(ops || !privateMode) && <><FlowPool accounts={demo.flowAccounts ?? []} live={ops && privateMode ? flowAccountsOf(flowStatus) : undefined} busy={busy} connectHref={flowConnectHref}
+          {(ops || !privateMode) && <><FlowPool accounts={demo.flowAccounts ?? []} live={ops && privateMode ? flowAccountsOf(flowStatus) : undefined} creditSummary={ops && privateMode ? flowCreditSummary(flowStatus?.profiles) : undefined} busy={busy} connectHref={flowConnectHref}
             save={flowAccounts=>save({...demo,flowAccounts})}/>
           {ops && privateMode && <section className="work-card"><div className="integration-row">
             <div className="integration-label"><strong>PC &amp; connector</strong>
@@ -899,16 +921,44 @@ function videoPrompt({ brief, product }: Draft) {
 
 // A past draft is never still "Terjadwal": its label follows the real queue
 // state (posted / failed / missed), and only a future native TikTok schedule
-// may say "Terjadwal di TikTok" (audit 2026-12-18).
-export function draftStatusLabel(item: { scheduledAt?: string }, queueItem?: QueueItem, now = Date.now()): { status: string; tone: 'accent' | 'warn' | 'ok' | 'bad' | 'plain' } {
-  if (!item.scheduledAt) return { status: 'Siap ditinjau', tone: 'warn' };
-  if (queueItem?.state === 'posted') return { status: 'Sudah tayang', tone: 'ok' };
-  if (queueItem?.state === 'ready' && queueItem.reason === 'tiktok_scheduled') return { status: 'Terjadwal di TikTok', tone: 'ok' };
-  if (queueItem?.state === 'post_failed' || queueItem?.state === 'failed') return { status: 'Perlu dicek', tone: 'bad' };
-  if (queueItem?.state === 'rendering') return { status: 'Sedang dirender', tone: 'accent' };
-  if (queueItem?.state === 'posting') return { status: 'Sedang diposting', tone: 'accent' };
-  if (Date.parse(item.scheduledAt) < now - 3_600_000) return { status: 'Jadwal lewat', tone: 'warn' };
-  return { status: 'Menunggu tayang', tone: 'accent' };
+// may say "Terjadwal di TikTok" (audit 2026-12-18). `overdue` is separate
+// from the status so the Jadwal page can badge a missed slot ("Lewat
+// jadwal") next to what is actually happening with it: handed to TikTok,
+// queued for a retry, failed, or still rendering. A slot already handed to
+// TikTok's scheduler (or posted) is not overdue in Asiko any more.
+export function draftStatusLabel(item: { scheduledAt?: string }, queueItem?: QueueItem, now = Date.now()):
+  { status: string; short: string; tone: 'accent' | 'warn' | 'ok' | 'bad' | 'plain'; overdue: boolean } {
+  if (!item.scheduledAt) return { status: 'Siap ditinjau', short: 'Ditinjau', tone: 'warn', overdue: false };
+  const past = Date.parse(item.scheduledAt) < now;
+  const handedToTikTok = queueItem?.reason === 'tiktok_scheduled'
+    && (queueItem.state === 'ready' || queueItem.state === 'posted');
+  const overdue = past && queueItem?.state !== 'posted' && !handedToTikTok;
+  const label = (status: string, short: string, tone: 'accent' | 'warn' | 'ok' | 'bad' | 'plain') =>
+    ({ status, short, tone, overdue });
+  if (queueItem?.state === 'posted') return label('Sudah tayang', 'Tayang', 'ok');
+  if (handedToTikTok) return label('Terjadwal di TikTok', 'Di TikTok', 'ok');
+  if (queueItem?.state === 'ready' && queueItem.reason === 'schedule_retry')
+    return label('Antre retry jadwal TikTok', 'Antre retry', 'warn');
+  if (queueItem?.state === 'ready' && queueItem.reason === 'schedule_unavailable')
+    return label('Video siap · antre posting di jamnya', 'Antre posting', 'warn');
+  if (queueItem?.state === 'ready' && queueItem.reason === 'qc_regenerated')
+    return label('QC membuat ulang video', 'Dibuat ulang', 'warn');
+  if (queueItem?.state === 'ready' && queueItem.reason)
+    return label('Antre posting ulang', 'Antre retry', 'warn');
+  if (queueItem?.state === 'ready') return label('Video siap · antre posting', 'Antre posting', 'accent');
+  if (queueItem?.state === 'post_failed' && queueItem.reason === 'qc_failed')
+    return label('Ditahan QC visual', 'Ditahan QC', 'bad');
+  if (queueItem?.state === 'post_failed') return label('Gagal posting', 'Gagal posting', 'bad');
+  if (queueItem?.state === 'failed')
+    return label(queueItem.retry ? 'Gagal dibuat · bisa dicoba lagi' : 'Gagal dibuat', 'Gagal', 'bad');
+  if (queueItem?.state === 'rendering') return label('Sedang dirender', 'Dirender', 'accent');
+  if (queueItem?.state === 'posting') return label('Sedang diposting', 'Diposting', 'accent');
+  if (queueItem?.state === 'queued' && (queueItem.reason ?? '').startsWith('storyboard_'))
+    return label('Menunggu storyboard/QC', 'Storyboard/QC', 'warn');
+  if (queueItem?.state === 'queued') return label('Antre render', 'Antre render', 'accent');
+  if (queueItem?.state === 'not_queued') return label('Belum masuk antrean', 'Belum antre', 'warn');
+  if (Date.parse(item.scheduledAt) < now - 3_600_000) return label('Jadwal lewat', 'Lewat jadwal', 'warn');
+  return label('Menunggu tayang', 'Menunggu', 'accent');
 }
 function DraftGrid({items,queue,open,empty}: {items:Draft[];queue?:Map<string,QueueItem>;open:(item:Draft)=>void;empty:string}) {
   if (!items.length) return <Empty icon={Clapperboard} title={empty} description="Konten yang Anda buat di ruang kerja akan muncul di sini." action={<Link href="/dashboard/brief" className="btn btn-primary"><Plus size={18}/> Buat briefing</Link>}/>;
@@ -918,21 +968,29 @@ function DraftGrid({items,queue,open,empty}: {items:Draft[];queue?:Map<string,Qu
     <span className="vcard-meta">{item.scheduledAt?wib.format(new Date(item.scheduledAt))+' WIB':item.brief.duration+' detik · storyboard siap'}</span>
   </button>;})}</div>;
 }
-function Agenda({items,open}:{items:Draft[];open:(draft:Draft)=>void}) {
+function Agenda({items,queue,open}:{items:Draft[];queue?:Map<string,QueueItem>;open:(draft:Draft)=>void}) {
   const day = new Intl.DateTimeFormat('id-ID',{weekday:'short',day:'numeric',month:'short',timeZone:'Asia/Jakarta'});
   const time = new Intl.DateTimeFormat('id-ID',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Jakarta'});
-  return <section className="work-card"><div className="section-title-row"><div><h2>Agenda posting</h2><p>{items.length?`${items.length} video menunggu tayang.`:'Belum ada video yang menunggu tayang.'}</p></div></div>
-    {items.length>0&&<ul className="rows">{items.slice(0,12).map(item=><li key={item.id}><button type="button" className="row row-btn" onClick={()=>open(item)}>
+  const overdueCount = items.filter(item => draftStatusLabel(item, queue?.get(item.id)).overdue).length;
+  return <section className="work-card"><div className="section-title-row"><div><h2>Agenda posting</h2><p>{items.length
+    ? `${items.length} video di agenda${overdueCount ? ` · ${overdueCount} lewat jadwal dan belum beres` : ' menunggu tayang'}.`
+    : 'Belum ada video yang menunggu tayang.'}</p></div></div>
+    {items.length>0&&<ul className="rows">{items.slice(0,12).map(item=>{const label=draftStatusLabel(item,queue?.get(item.id));return <li key={item.id}><button type="button" className="row row-btn" onClick={()=>open(item)}>
       <VideoThumb size="sm" draftId={item.id} title={item.brief.title} productId={item.product?.id}/>
-      <span className="row-body"><span className="row-title">{item.brief.title}</span><span className="row-meta">{item.brief.duration} detik · {item.brief.resolution ?? '720p'}</span></span>
+      <span className="row-body"><span className="row-title">{item.brief.title}</span>
+        <span className="row-meta">{item.brief.duration} detik · {item.brief.resolution ?? '720p'}</span>
+        <span className="schedule-badges">
+          {label.overdue&&label.status!=='Jadwal lewat'&&<span className="schedule-badge" data-tone="bad">Lewat jadwal</span>}
+          <span className="schedule-badge" data-tone={label.tone}>{label.status}</span>
+        </span></span>
       <span className="row-when"><b>{time.format(new Date(item.scheduledAt!))}</b><small>{day.format(new Date(item.scheduledAt!))}</small></span>
-    </button></li>)}</ul>}{items.length>12&&<p className="compact-help">+{items.length-12} video lain ada di kalender di bawah.</p>}
+    </button></li>;})}</ul>}{items.length>12&&<p className="compact-help">+{items.length-12} video lain ada di kalender di bawah.</p>}
   </section>;
 }
-function ContentCalendar({items,month,setMonth,open}:{items:Draft[];month:Date;setMonth:(date:Date)=>void;open:(draft:Draft)=>void}) {
+function ContentCalendar({items,queue,month,setMonth,open}:{items:Draft[];queue?:Map<string,QueueItem>;month:Date;setMonth:(date:Date)=>void;open:(draft:Draft)=>void}) {
   const year=month.getFullYear(), mon=month.getMonth(); const first=new Date(year,mon,1); const start=(first.getDay()+6)%7; const days=new Date(year,mon+1,0).getDate();
   const byDay=new Map<number,Draft[]>();items.forEach(item=>{const date=new Date(item.scheduledAt!);if(date.getFullYear()===year&&date.getMonth()===mon){const day=date.getDate();byDay.set(day,[...(byDay.get(day)??[]),item])}});
-  return <section className="work-card content-calendar"><div className="calendar-head"><div><h2>Kalender konten</h2><p>Klik konten untuk melihat caption dan waktu posting.</p></div><div><button className="btn btn-outline" type="button" aria-label="Bulan sebelumnya" onClick={()=>setMonth(new Date(year,mon-1,1))}>‹</button><b>{month.toLocaleDateString('id-ID',{month:'long',year:'numeric'})}</b><button className="btn btn-outline" type="button" aria-label="Bulan berikutnya" onClick={()=>setMonth(new Date(year,mon+1,1))}>›</button></div></div><div className="calendar-grid">{['Sen','Sel','Rab','Kam','Jum','Sab','Min'].map(day=><b key={day}>{day}</b>)}{Array.from({length:start+days},(_,index)=>{const day=index-start+1;const dayItems=day>0?(byDay.get(day)??[]):[];const today=new Date();const isToday=day>0&&today.getFullYear()===year&&today.getMonth()===mon&&today.getDate()===day;return <div className={'calendar-day '+(day<1?'is-empty':'')+(isToday?' is-today':'')} key={index}>{day>0&&<><strong>{day}</strong>{dayItems.slice(0,5).map(item=><button key={item.id} type="button" className="calendar-item" onClick={()=>open(item)} title={item.brief.title}><VideoThumb draftId={item.id} title={item.brief.title} productId={item.product?.id}/><span>{item.brief.title}</span></button>)}{dayItems.length>5&&<small>+{dayItems.length-5} lainnya</small>}</>}</div>})}</div></section>;
+  return <section className="work-card content-calendar"><div className="calendar-head"><div><h2>Kalender konten</h2><p>Klik konten untuk melihat caption dan waktu posting.</p></div><div><button className="btn btn-outline" type="button" aria-label="Bulan sebelumnya" onClick={()=>setMonth(new Date(year,mon-1,1))}>‹</button><b>{month.toLocaleDateString('id-ID',{month:'long',year:'numeric'})}</b><button className="btn btn-outline" type="button" aria-label="Bulan berikutnya" onClick={()=>setMonth(new Date(year,mon+1,1))}>›</button></div></div><div className="calendar-grid">{['Sen','Sel','Rab','Kam','Jum','Sab','Min'].map(day=><b key={day}>{day}</b>)}{Array.from({length:start+days},(_,index)=>{const day=index-start+1;const dayItems=day>0?(byDay.get(day)??[]):[];const today=new Date();const isToday=day>0&&today.getFullYear()===year&&today.getMonth()===mon&&today.getDate()===day;return <div className={'calendar-day '+(day<1?'is-empty':'')+(isToday?' is-today':'')} key={index}>{day>0&&<><strong>{day}</strong>{dayItems.slice(0,5).map(item=>{const label=draftStatusLabel(item,queue?.get(item.id));return <button key={item.id} type="button" className="calendar-item" onClick={()=>open(item)} title={`${item.brief.title} · ${label.overdue&&label.status!=='Jadwal lewat'?'Lewat jadwal · ':''}${label.status}`}><VideoThumb draftId={item.id} title={item.brief.title} productId={item.product?.id}/><span className="calendar-item-title">{item.brief.title}</span><span className="calendar-badge" data-tone={label.overdue?'bad':label.tone}>{label.overdue&&label.status!=='Jadwal lewat'?'Lewat · '+label.short:label.short}</span></button>;})}{dayItems.length>5&&<small>+{dayItems.length-5} lainnya</small>}</>}</div>})}</div></section>;
 }
 // THE PRODUCT OF A BRIEF: the products already in Asiko (Menu Produk, including those taken from TikTok Shop). Picking one
 // fills the topic, the benefit and who it is for from the product's own description (each can still be changed); its

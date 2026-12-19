@@ -2,13 +2,20 @@ import { useState, type FormEvent } from 'react';
 import type { WorkspaceData } from '@/lib/workspace-data';
 import { HelpDetails } from './ui';
 import { cleanTimes, defaultFlowDuration, durationLabel, flowClipDurations, type FlowDuration, flowCreditEstimate, flowMaxClips, recommendedTimes, type FlowResolution } from '@/lib/domain';
+import type { FlowCreditSummary } from '@/lib/flow-credit-summary';
 
 type Accounts = NonNullable<WorkspaceData['flowAccounts']>;
 const numbers = new Intl.NumberFormat('id-ID');
 
-export function FlowPool({ accounts, live, busy, connectHref, save, productionProfiles, tiktokAccountId, saveProductionProfile }: {
+export function FlowPool({ accounts, live, creditSummary, busy, connectHref, save, productionProfiles, tiktokAccountId, saveProductionProfile }: {
   // The accounts the connector found by itself in its Flow windows (private dashboard); replaces the manual pool.
   live?: { window: string; account: string; credits: number | null; active: boolean; note: string; reset: string }[];
+  // Header counts come from the shared credit predicate
+  // (lib/flow-credit-summary), never from summing the rows below: those
+  // include stale-machine rows and login-placeholder windows, which used
+  // to inflate the account count and the "kredit terbaca" total against
+  // Beranda/CCTV (audit 2026-12-19).
+  creditSummary?: FlowCreditSummary;
   productionProfiles?: NonNullable<WorkspaceData['productionProfiles']>;
   tiktokAccountId?: string;
   saveProductionProfile?: (value: NonNullable<WorkspaceData['productionProfiles']>[number])=>Promise<boolean>;
@@ -63,8 +70,13 @@ export function FlowPool({ accounts, live, busy, connectHref, save, productionPr
   }
 
   return <section id="flow-pool" className="work-card" aria-labelledby="flow-pool-heading">
-    <div className="flow-pool-primary"><div><h2 id="flow-pool-heading">Google Flow</h2><p>{live
-      ? `${live.length} akun terdeteksi otomatis · ${numbers.format(live.reduce((sum, item) => sum + (item.credits ?? 0), 0))} kredit terbaca` + (live.some(item => item.credits === null) ? ` · ${live.filter(item => item.credits === null).length} akun kreditnya belum terbaca` : '')
+    <div className="flow-pool-primary"><div><h2 id="flow-pool-heading">Google Flow</h2><p>{live && creditSummary
+      ? `${creditSummary.total} akun terdeteksi otomatis · ${numbers.format(creditSummary.freshCreditsTotal)} kredit terbaca segar · ${creditSummary.readyCredit} siap render`
+        + (creditSummary.blockedCredit ? ` · ${creditSummary.blockedCredit} punya kredit tapi istirahat/bermasalah` : '')
+        + (creditSummary.zeroCredit ? ` · ${creditSummary.zeroCredit} saldo habis` : '')
+        + (creditSummary.unread ? ` · ${creditSummary.unread} akun kreditnya belum terbaca` : '')
+      : live
+      ? 'Akun terdeteksi otomatis dari connector'
       : `${numbers.format(total)} kredit tercatat · ${accounts.length} akun`}</p></div>
       {live ? <a className="btn btn-dark" href="/dashboard/layar?for=flow">Tambah akun Flow</a>
         : connectHref

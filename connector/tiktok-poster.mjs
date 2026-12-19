@@ -597,6 +597,35 @@ export function shortProductName(name, limit) {
   return (cut || clean.slice(0, limit)).replace(/[\s,.;:\-–|(\[]+$/, "");
 }
 
+
+// The Next button of the open "Add product links" dialog, whatever tag TikTok
+// renders it as, plus whether a product radio is ticked. Screenshot
+// 2026-12-19: product ticked, Next enabled, upload stuck there — the
+// button-only selectors missed it. `click:true` presses it in the DOM as a
+// last resort when a coordinate click does not move the dialog on.
+export const PRODUCT_NEXT = `((click) => {
+  const shown = e => { if (!e || !e.isConnected) return false; const r = e.getBoundingClientRect(); const st = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity) !== 0; };
+  const norm = t => String(t || '').replace(/\s+/g, ' ').trim();
+  const dialogs = [...document.querySelectorAll('[role=dialog],[aria-modal=true],[class*=Modal],[class*=modal]')].filter(shown);
+  const dialog = dialogs.find(d => /add product links|tambahkan tautan produk|showcase products|produk etalase/i.test(d.innerText || '')
+    || d.querySelector('input[placeholder*="earch" i],input[placeholder*="ari" i]')) || dialogs[dialogs.length - 1];
+  if (!dialog) return null;
+  const checked = [...dialog.querySelectorAll('input[type=radio],[role=radio]')]
+    .filter(e => e.checked || e.getAttribute('aria-checked') === 'true' || e.getAttribute('data-state') === 'checked').length;
+  const btn = [...dialog.querySelectorAll('button,[role=button],div,span')]
+    .filter(e => shown(e) && /^(next|berikutnya|selanjutnya)$/i.test(norm(e.innerText)))
+    .sort((a, b) => norm(a.innerText).length - norm(b.innerText).length)[0];
+  if (!btn) return { checked, missing: true };
+  const target = btn.closest('button,[role=button]') || btn;
+  const disabled = target.disabled === true || target.getAttribute('aria-disabled') === 'true'
+    || target.getAttribute('data-disabled') === 'true' || /disabled/i.test(String(target.className));
+  target.scrollIntoView({ block: 'center', inline: 'center' });
+  const r = target.getBoundingClientRect();
+  if (click && !disabled) target.click();
+  return { checked, disabled, x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height };
+})`;
+
 export async function attachProduct(page, product) {
   // "Add link" only exists for accounts that may tag products (TikTok Shop affiliate / seller).
   const add = await waitFor(page, SELECTORS.addLink, { timeoutMs: 12_000, step: "add_link" })
@@ -623,12 +652,21 @@ export async function attachProduct(page, product) {
   // Next of the product list, once it can be pressed (it stays grey until the product's circle is ticked); then the
   // "Product name" step must appear. Pressed again (and the circle ticked again) if the list is still there.
   for (let i = 0; ; i++) {
-    let next = await waitFor(page, SELECTORS.next, { timeoutMs: 10_000, step: "product_next", retry: false });
-    for (let k = 0; k < 6 && next.disabled; k++) { await page.sleep(800); next = await waitFor(page, SELECTORS.next, { timeoutMs: 5000, step: "product_next", retry: false }); }
+    let next = await page.evaluate(`${PRODUCT_NEXT}(false)`).catch(() => null);
+    if (!next?.x) next = await waitFor(page, SELECTORS.next, { timeoutMs: 10_000, step: "product_next", retry: false });
+    for (let k = 0; k < 6 && next.disabled; k++) { await page.sleep(800);
+      next = await page.evaluate(`${PRODUCT_NEXT}(false)`).catch(() => null) ?? next; }
+    // No radio ticked: the pick click missed, tick it again before Next.
+    if (next.checked === 0 && i < 2) { await clickFound(page, picked); await pause(page, 600, 1200); continue; }
     if (next.disabled) { if (i >= 2) throw new PostError("ui_changed_product_next", { step: "product_next", retry: false }); await clickFound(page, picked); await pause(page, 600, 1200); continue; }
     await clickFound(page, next);
     await pause(page, 1200, 2000);
-    if (await page.evaluate(PRODUCT_TITLE).catch(() => null) || await page.find(SELECTORS.add).catch(() => null) || i >= 2) break;
+    if (await page.evaluate(PRODUCT_TITLE).catch(() => null) || await page.find(SELECTORS.add).catch(() => null)) break;
+    // Still on the product list: the coordinate click did not land (overlay
+    // or footer scroll). Press Next in the DOM once, then verify again.
+    if (i === 1) { await page.evaluate(`${PRODUCT_NEXT}(true)`).catch(() => null); await pause(page, 1200, 2000);
+      if (await page.evaluate(PRODUCT_TITLE).catch(() => null) || await page.find(SELECTORS.add).catch(() => null)) break; }
+    if (i >= 2) throw new PostError("ui_changed_product_next", { step: "product_next", retry: false });
   }
   // TikTok fills the name shown on the video with the product's full title; one over its limit is shortened first.
   const title = await page.evaluate(PRODUCT_TITLE).catch(() => null);
@@ -695,7 +733,14 @@ export const READ_SCHEDULE = `(() => {
     "//*[contains(@data-e2e,'schedule') and contains(@data-e2e,'time')]", "//*[contains(@class,'TimePicker')]//input",
     "//input[contains(@placeholder,'HH:MM') or contains(@placeholder,'hh:mm') or contains(@placeholder,'time') or contains(@placeholder,'waktu')]"]);
   const inner = e => e && e.querySelector ? (e.querySelector('input') ? e.querySelector('input').value : '') : '';
-  return { date: text(date) || inner(date), time: text(time) || inner(time) };
+  let dateText = text(date) || inner(date), timeText = text(time) || inner(time);
+  if (!dateText || !timeText) {
+    const pool = [...document.querySelectorAll('input,div[role=button],div[tabindex]')].filter(visible);
+    for (const e of pool) { const t = text(e); if (t.length > 40) continue;
+      if (!dateText && /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}/.test(t)) dateText = t;
+      if (!timeText && /^\d{1,2}:\d{2}\s*(am|pm)?$/i.test(t)) timeText = t; }
+  }
+  return { date: dateText, time: timeText };
 })()`;
 const MONTHS = [['jan'], ['feb'], ['mar'], ['apr'], ['may', 'mei'], ['jun'], ['jul'], ['aug', 'agu', 'ags'], ['sep'], ['oct', 'okt'], ['nov'], ['dec', 'des']];
 // Does the date field show day d of month m in year y? ("2026-12-07", "07/12/2026", "Dec 7, 2026", "7 Des 2026")
@@ -718,6 +763,32 @@ export function timeShows(text, { h, min }) {
   if (match[3]) hour = hour % 12 + (/pm/i.test(match[3]) ? 12 : 0);
   return hour === h && Number(match[2]) === min;
 }
+
+
+// A schedule date/time field by what it shows, for Studio layouts where the
+// picker classes changed (schedule_date failures, 2026-12-19): a visible
+// input/div near the Schedule choice whose value/placeholder/aria-label
+// looks like a date (kind 'date') or a time (kind 'time').
+export const SCHEDULE_FIELD = `((kind) => {
+  const shown = e => { if (!e || !e.isConnected) return false; const r = e.getBoundingClientRect(); const st = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity) !== 0; };
+  const text = e => String(e.value || e.getAttribute('placeholder') || e.getAttribute('aria-label') || e.innerText || '').trim();
+  const dateLike = t => /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|yyyy|mm\/dd|dd\/mm|tanggal|\bdate\b/i.test(t);
+  const timeLike = t => /\d{1,2}:\d{2}|hh:mm|\bwaktu\b|\btime\b/i.test(t);
+  const want = kind === 'date' ? dateLike : timeLike;
+  const pool = [...document.querySelectorAll('input,div[role=button],div[tabindex],button')]
+    .filter(e => shown(e) && !e.closest('[role=dialog],[aria-modal=true]') && want(text(e)) && text(e).length <= 40);
+  // Prefer fields in a schedule/when-to-post section, then the smallest.
+  pool.sort((a, b) => {
+    const sec = e => { let n = e; for (let i = 0; i < 6 && n; i++, n = n.parentElement)
+      if (/when to post|kapan posting|schedule|jadwal/i.test(n.innerText || '')) return 0; return 1; };
+    return sec(a) - sec(b) || text(a).length - text(b).length;
+  });
+  const e = pool[0]; if (!e) return null;
+  e.scrollIntoView({ block: 'center', inline: 'center' });
+  const r = e.getBoundingClientRect();
+  return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height, text: text(e).slice(0, 40) };
+})`;
 
 // Sets "When to post" to Schedule at `at` (ms, a multiple of 5 minutes). Every step happens before anything is
 // published; whatever goes wrong here throws schedule_unavailable, and the video is posted at its time instead.
@@ -754,6 +825,7 @@ export async function setSchedule(page, at) {
           if (await clickIfVisible(page, SELECTORS.scheduleAllow, 3000)) await pause(page, 900, 1600); }
       }
     }
+    if (!date) date = await page.evaluate(`${SCHEDULE_FIELD}('date')`).catch(() => null);
     if (!date) throw unavailable("schedule_date");
     await clickFound(page, date);
     await pause(page, 700, 1200);
@@ -769,6 +841,7 @@ export async function setSchedule(page, at) {
     // The time: open the list, pick the hour, then the minute.
     let time = await page.find(SELECTORS.timePicker, true).catch(() => null);
     for (let i = 0; i < 15 && !time; i++) { await page.sleep(1000); time = await page.find(SELECTORS.timePicker, true).catch(() => null); }
+    if (!time) time = await page.evaluate(`${SCHEDULE_FIELD}('time')`).catch(() => null);
     if (!time) throw unavailable("schedule_time");
     await clickFound(page, time);
     await pause(page, 700, 1200);

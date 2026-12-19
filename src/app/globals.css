@@ -322,6 +322,15 @@ button.thumb:hover .thumb-play{transform:scale(1.08)}
 .calendar-day>strong{font-size:12px}
 .calendar-item{display:flex;align-items:center;gap:6px;width:100%;margin-top:5px;padding:4px;border:0;border-radius:8px;background:var(--surface);font-size:11px;font-weight:600;text-align:left;min-width:0;box-shadow:var(--shadow)}
 .calendar-item>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.calendar-item-title{flex:1;min-width:0}
+/* Per-item schedule status (Jadwal): overdue vs TikTok-scheduled vs retry/failed. */
+.schedule-badges{display:flex;flex-wrap:wrap;gap:5px;margin-top:2px}
+.schedule-badge{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font:700 11px/1.35 var(--font-ui);background:var(--surface-2);color:var(--text);white-space:nowrap}
+.schedule-badge[data-tone="ok"],.calendar-badge[data-tone="ok"]{background:var(--ok-soft);color:var(--ok)}
+.schedule-badge[data-tone="warn"],.calendar-badge[data-tone="warn"]{background:var(--warn-soft);color:var(--warn)}
+.schedule-badge[data-tone="bad"],.calendar-badge[data-tone="bad"]{background:var(--bad-soft);color:var(--bad)}
+.schedule-badge[data-tone="accent"],.calendar-badge[data-tone="accent"]{background:var(--accent-soft);color:var(--accent-text)}
+.calendar-badge{flex:none;padding:1px 6px;border-radius:999px;font:700 9.5px/1.35 var(--font-ui);background:var(--surface-2);color:var(--text)}
 .calendar-item .thumb{width:20px;border-radius:5px;flex:none}
 .calendar-item .thumb::after,.calendar-item .thumb-initial,.calendar-item .monogram{display:none}
 .calendar-day small{display:block;color:var(--muted);font-size:10px;margin-top:4px}
@@ -717,8 +726,9 @@ button.thumb:hover .thumb-play{transform:scale(1.08)}
   .reference-grid{grid-template-columns:repeat(4,minmax(0,1fr))}
   .calendar-grid{gap:3px}
   .calendar-day{min-height:64px;padding:4px;border-radius:8px}
-  .calendar-item{padding:2px;justify-content:center}
-  .calendar-item>span{display:none}
+  .calendar-item{padding:2px;justify-content:center;flex-direction:column;gap:2px}
+  .calendar-item>span:not(.calendar-badge){display:none}
+  .calendar-badge{max-width:100%;font-size:8.5px;padding:0 4px}
   .calendar-item .thumb{width:100%;max-width:24px}
   .hub{grid-template-columns:1fr}
   .modal{padding:18px;border-radius:18px}
