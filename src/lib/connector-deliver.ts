@@ -1,7 +1,8 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { assembleVideo } from './assemble-video';
+import { assembleVideo, extractVideoFrame } from './assemble-video';
+import { renderLockedCover } from './cover-art';
 import {
   beginConnectorDelivery, connectorLeaseTokenMatches, endConnectorDelivery,
   getConnectorJob, recordBilling, recordSlotUse, reviveInterruptedJob, verifyConnectorLease,
@@ -124,7 +125,7 @@ export function prepareDraftForProduction(draftId:string,accountId:string) {
     const data=workspaceSchema.parse(JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)),decipher.final()]).toString('utf8')));
     const draft=data.drafts.find(item=>item.id===draftId);if(!draft)throw new DeliveryError('draft_not_found',404);
     const profiles=[...(data.productionProfiles??[])];let profile=profiles.find(item=>item.accountId===accountId);
-    if(!profile){profile={accountId,videosPerDay:1,duration:(draft.brief.duration as FlowDuration),resolution:draft.brief.resolution??'720p',recommendedTimes:['19:00'],enabled:true};profiles.push(profile);}
+    if(!profile){profile={accountId,videosPerDay:1,duration:(draft.brief.duration as FlowDuration),resolution:draft.brief.resolution??'360p',recommendedTimes:['19:00'],enabled:true};profiles.push(profile);}
     if(!draft.scheduledAt)draft.scheduledAt=nextRecommendedSlot(Date.now(),profile.recommendedTimes,data.drafts.flatMap(item=>item.scheduledAt?[item.scheduledAt]:[]));
     const payloadData=workspaceSchema.parse({...data,productionProfiles:profiles});
     const iv=randomBytes(12);const cipher=createCipheriv('aes-256-gcm',Buffer.from(process.env.ASKO_STORAGE_KEY!,'hex'),iv);const encrypted=Buffer.concat([cipher.update(JSON.stringify(payloadData),'utf8'),cipher.final()]);const payload=Buffer.concat([iv,cipher.getAuthTag(),encrypted]);
@@ -280,17 +281,23 @@ export function subtitlesForDraft(draftId: string) {
     draftAccountRef: draft.tiktokAccountId,
     globalAccountRef: activeTikTokAccountId(),
   });
+  // Brief terkunci: subtitle default AKTIF; hanya pilihan eksplisit mati
+  // (subtitles:false tersimpan) yang mematikannya.
   return !!target.ok && !!target.accountRef &&
-    !!value.productionProfiles.find(item => item.accountId === target.accountRef)?.subtitles;
+    value.productionProfiles.find(item => item.accountId === target.accountRef)?.subtitles !== false;
   } catch { return false; }
 }
 // Each clip's spoken lines and their planned moments: the same plan the connector filmed (same brief and length).
-export function speechForDraft(draftId: string, clipCount: number) {
+export function planForDraft(draftId: string) {
   const brief = briefForDraft(draftId);
   const duration = durationForDraft(draftId);
   if (!brief || !duration) return undefined;
-  const plan = buildScenes({ ...brief, voice: brief.voice === 'male' ? 'male' : 'female', cta: brief.cta ?? '' }, { duration, resolution: resolutionForDraft(draftId) === '360p' ? '360p' : '720p' });
-  return plan.speech?.length === clipCount ? plan.speech : undefined;
+  return buildScenes({ ...brief, voice: brief.voice === 'male' ? 'male' : 'female', cta: brief.cta ?? '' },
+    { duration, resolution: resolutionForDraft(draftId) === '720p' ? '720p' : '360p' });
+}
+export function speechForDraft(draftId: string, clipCount: number) {
+  const plan = planForDraft(draftId);
+  return plan?.speech?.length === clipCount ? plan.speech : undefined;
 }
 
 // The owner's real photos for a culinary review: the product's first photo is the close-up, its second the outlet
@@ -320,7 +327,7 @@ export async function qualityCheckJob(jobId: string, clips: { index: number; byt
   const draft = readDraft(job.draftId);
   if (!draft) throw new DeliveryError('draft_not_found', 404);
   const brief = briefForDraft(job.draftId);
-  const food = foodPlan(brief, resolutionForDraft(job.draftId) === '360p' ? '360p' : '720p');
+  const food = foodPlan(brief, resolutionForDraft(job.draftId) === '720p' ? '720p' : '360p');
   const write: QcAsk | undefined = ask ?? (geminiConnected(ADMIN_SPACE) && !browserMode(ADMIN_SPACE)
     ? async request => (await geminiText(ADMIN_SPACE, { ...request, json: true, temperature: 0 })).text : undefined);
   // An ordinary video of a product with a photo: the product in the video must be the product in the photo.
@@ -410,11 +417,17 @@ async function deliverClaimedJob(jobId: string, job: NonNullable<ReturnType<type
   });
   if (!target.ok) throw new DeliveryError(target.code, 409);
 
-  const plain = () => assembleVideo(clips.map(clip => new Blob([new Uint8Array(clip.bytes)], { type: 'video/mp4' })),
-    editStyle(draft.brief.persona, draft.brief.tone).fade);
+  const clipBlobs = clips.map(clip => new Blob([new Uint8Array(clip.bytes)], { type: 'video/mp4' }));
+  const plain = () => assembleVideo(clipBlobs, editStyle(draft.brief.persona, draft.brief.tone).fade);
+  // Brief terkunci: 5 scene digenerate 4 detik dipotong ke finalnya,
+  // thumbnail krem arch dari frame hasil video (scene try-on) dimasukkan
+  // 0,1 detik di awal dan disimpan sebagai cover TikTok yang sama.
+  const plan = planForDraft(job.draftId);
+  const locked = !!plan?.lockedBrief && clips.length === plan.scenes.length;
+  let lockedCover: Buffer | undefined;
   // Review kuliner: the nine shots get the review's own edit (hook text, subtitles, banner, dissolves, backsound).
   // A connector that rendered the usual clips (not updated yet) or an edit that fails still gives a plain video.
-  const food = foodPlan(briefForDraft(job.draftId), resolutionForDraft(job.draftId) === '360p' ? '360p' : '720p');
+  const food = foodPlan(briefForDraft(job.draftId), resolutionForDraft(job.draftId) === '720p' ? '720p' : '360p');
   let video: Buffer | Uint8Array;
   let duration = clips.reduce((sum, clip) => sum + clip.duration, 0);
   if (food && clips.length === food.clips) {
@@ -423,9 +436,27 @@ async function deliverClaimedJob(jobId: string, job: NonNullable<ReturnType<type
       video = edited.video;
       duration = Math.ceil(edited.duration);
     } catch { video = await plain(); }
+  } else if (locked && plan) {
+    const frame = await extractVideoFrame(clipBlobs[1] ?? clipBlobs[0], 0.5);
+    const cover = await renderLockedCover(frame, { title: draft.product?.name ?? draft.brief.title });
+    lockedCover = cover.bytes;
+    video = await assembleVideo(clipBlobs, 0, {
+      trimSeconds: plan.scenes.map(scene => scene.finalDuration ?? scene.duration),
+      cover, thumbnailSeconds: plan.thumbnailSeconds ?? 0.1,
+    });
+    duration = Math.ceil((plan.duration ?? duration) + (plan.thumbnailSeconds ?? 0.1));
+    const speech = subtitlesForDraft(job.draftId) ? speechForDraft(job.draftId, clips.length) : undefined;
+    if (speech) {
+      try {
+        video = await burnSubtitles(video, clips.map((clip, index) => ({
+          ...clip, duration: plan.scenes[index].finalDuration ?? clip.duration, speech: speech[index],
+        })), { initialOffset: plan.thumbnailSeconds ?? 0.1 });
+      } catch {}
+    }
   } else {
     video = await plain();
-    // Subtitles, when the profile asks for them. If anything goes wrong the video is posted without them.
+    // Subtitles default aktif (brief terkunci), mati hanya bila eksplisit
+    // dimatikan di profil. If anything goes wrong the video is posted without them.
     const speech = subtitlesForDraft(job.draftId) ? speechForDraft(job.draftId, clips.length) : undefined;
     if (speech) {
       try { video = await burnSubtitles(video, clips.map((clip, index) => ({ ...clip, speech: speech[index] }))); } catch {}
@@ -492,7 +523,7 @@ async function deliverClaimedJob(jobId: string, job: NonNullable<ReturnType<type
   const finalize = (directAccount: string) => finalizeDelivery({
     jobId, draftId: job.draftId, guard, globalAccountRef,
     expectedAccountRef: accountRef, directAccount, caption, due, duration,
-    video: Buffer.from(video), held,
+    video: Buffer.from(video), held, cover: lockedCover,
     flowAccountRefs: [finalAccountRef, billing?.account],
   });
   // An account signed in to a connector's Chrome window: the connector posts it there through TikTok Studio at `due`.
@@ -527,7 +558,7 @@ function finalizeDelivery(input: {
   guard: { leaseToken: string | null } | undefined;
   globalAccountRef?: string;
   expectedAccountRef?: string; directAccount: string;
-  caption: string; due: number; duration: number; video: Buffer;
+  caption: string; due: number; duration: number; video: Buffer; cover?: Buffer;
   held?: string; flowAccountRefs: (string | null | undefined)[];
 }) {
   const path = process.env.ASKO_DB_PATH;
@@ -627,7 +658,7 @@ function finalizeDelivery(input: {
       if (!completed) throw new DeliveryError('lease_lost', 409);
       const inserted = insertDirectJobRow(db, input.jobId, input.directAccount,
         input.caption, input.due, input.duration, input.video, input.draftId,
-        input.expectedAccountRef, input.held, draft.profileId ?? 'main');
+        input.expectedAccountRef, input.held, draft.profileId ?? 'main', input.cover);
       if (!inserted) {
         // A direct row already exists for this job. Only a row that will
         // actually post (scheduled/in flight/published, same account) is

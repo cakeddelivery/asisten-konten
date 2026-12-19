@@ -6,7 +6,7 @@ export type FoodShot = { id: string; scene: number; seconds: number; line: strin
 export type FoodEdit = { shots: FoodShot[]; hookText: string[]; banner: string };
 
 type BriefLike = Parameters<typeof buildFoodReview>[0];
-export function foodPlan(brief: BriefLike | undefined, resolution: '360p' | '720p' = '720p') {
+export function foodPlan(brief: BriefLike | undefined, resolution: '360p' | '720p' = '360p') {
   if (!brief || !isFoodReview(brief)) return undefined;
   const plan = buildFoodReview(brief, { resolution, voice: (brief as { voice?: string }).voice, dialect: (brief as { dialect?: string }).dialect });
   if (plan.error || !plan.edit) return undefined;

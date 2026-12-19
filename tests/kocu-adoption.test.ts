@@ -8,12 +8,14 @@ const product = (id: string, weight: number): Product => ({ id, persona: 'AFFILI
   name: id, knowledge: 'k', target: '', shopId: '', weight });
 
 test('simulator kredit: per video/hari/minggu/bulan dan saldo', () => {
+  // Brief terkunci 10 detik = 5 scene x generate 4 detik.
   const sim = simulateCredits({ duration: '10', resolution: '720p', videosPerDay: 3, balance: 200 });
-  assert.equal(sim.perVideo, 30); assert.equal(sim.perDay, 90);
-  assert.equal(sim.perWeek, 630); assert.equal(sim.perMonth, 2700);
-  assert.equal(sim.videosFromBalance, 6); assert.equal(sim.daysFromBalance, 2);
+  assert.equal(sim.perVideo, 60); assert.equal(sim.perDay, 180);
+  assert.equal(sim.perWeek, 1260); assert.equal(sim.perMonth, 5400);
+  assert.equal(sim.videosFromBalance, 3); assert.equal(sim.daysFromBalance, 1);
   assert.equal(sim.balanceEnoughForDay, true);
-  assert.equal(simulateCredits({ duration: '8', resolution: '360p', videosPerDay: 1 }).perVideo, 8);
+  assert.equal(simulateCredits({ duration: '10', resolution: '360p', videosPerDay: 3 }).perVideo, 20);
+  assert.equal(simulateCredits({ duration: '8', resolution: '360p', videosPerDay: 1 }).perVideo, 20);
 });
 
 test('wizard 3 langkah menandai yang sudah beres', () => {

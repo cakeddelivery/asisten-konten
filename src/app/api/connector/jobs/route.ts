@@ -391,7 +391,7 @@ export async function POST(request: Request) {
       // The brief is attached so the connector can write the prompt; it is read from the stored draft.
       if (job) await readyProductLook(job.draftId);
       const brief = job ? briefForDraft(job.draftId) : undefined;
-      const resolution = job?.resolution === '360p' ? '360p' : '720p';
+      const resolution = job?.resolution === '720p' ? '720p' : '360p';
       // A culinary review has its own nine shots, so its credits come from that plan, not from the chosen length.
       const credits = job ? foodPlan(brief, resolution)?.credits ?? flowCreditEstimate(String(job.duration), resolution) : undefined;
       return Response.json(job ? { ...job, brief, credits, ...excludedField() } : { code: 'no_job', ...excludedField() }, { headers: privateHeaders });

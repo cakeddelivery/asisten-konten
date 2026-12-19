@@ -25,7 +25,7 @@ export const brandingItems = [
   { id: '5f1c2a40-7d3e-4b8a-9c11-2a6e0b9d4f04', name: 'Jadwal posting otomatis Asiko', image: 'asiko-phone-jadwal.png',
     knowledge: 'Di Asiko, pengguna mengatur berapa video per hari dan jam rekomendasinya. Asiko mengisi slot berikutnya sendiri, merender video sebelum jadwal, lalu memposting ke TikTok. Semua jadwal terlihat di menu Jadwal lengkap dengan thumbnail video, dan bisa dipantau dari HP.' },
   { id: '5f1c2a40-7d3e-4b8a-9c11-2a6e0b9d4f05', name: 'Kredit Flow transparan di Asiko', image: 'asiko-kredit.png',
-    knowledge: 'Asiko menampilkan perkiraan kredit Google Flow sebelum video dirender: 3 kredit per detik di 720p dan 1 kredit per detik di 360p. Video 10 detik 720p sekitar 30 kredit. Kredit memakai akun Google Flow milik pengguna sendiri; tagihan akhir mengikuti penawaran Flow saat render.' },
+    knowledge: 'Asiko menampilkan perkiraan kredit Google Flow sebelum video dirender. Default render 360p hemat kredit: video 10 detik brief terkunci 5 scene terpisah estimasi 20 kredit di 360p (60 kredit di 720p). Kredit memakai akun Google Flow milik pengguna sendiri; tagihan akhir mengikuti penawaran Flow saat render.' },
   { id: '5f1c2a40-7d3e-4b8a-9c11-2a6e0b9d4f06', name: 'Dashboard Asiko di HP', image: 'asiko-phone-produksi.png',
     knowledge: 'Dashboard Asiko nyaman dipakai di HP, dengan mode terang dan mode malam. Menu utama ada di bawah jempol: Beranda, Produksi, tombol Buat, Jadwal, dan Lainnya. Pengguna bisa melihat video yang sedang dirender, memutar hasil, dan mengecek jadwal tayang dari mana saja.' },
 ] as const;

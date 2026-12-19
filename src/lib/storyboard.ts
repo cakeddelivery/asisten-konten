@@ -23,7 +23,7 @@ export function storyboardForDraft(draftId: string): Storyboard | undefined {
   const brief = briefForDraft(draftId);
   const duration = durationForDraft(draftId);
   if (!brief) return undefined;
-  const resolution = resolutionForDraft(draftId) === '360p' ? '360p' : '720p';
+  const resolution = resolutionForDraft(draftId) === '720p' ? '720p' : '360p';
   const food = foodPlan(brief as Parameters<typeof foodPlan>[0], resolution);
   if (food) {
     let at = 0;

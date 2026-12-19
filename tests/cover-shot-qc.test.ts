@@ -38,23 +38,25 @@ test('cover composite renders 1080x1920 JPEG from real photo without stretching 
   assert.deepEqual([probe.streams[0].width, probe.streams[0].height], [1080, 1920]);
 });
 
-test('10s uses hook-relate-proof-CTA restructure, longer keeps five-shot grammar', () => {
+test('8/10s brief terkunci 5 scene, longer keeps five-shot grammar', () => {
   for (const duration of [8, 10, 15, 20, 25, 30]) {
     const plan = buildScenes(brief, { duration, voice: 'female' });
     const text = plan.scenes.map((s: any) => s.prompt).join(' ');
-    assert.match(text, /HOOK CLOSE-UP/); assert.match(text, /FINAL CTA SHOT/);
+    assert.match(text, /FINAL CTA/);
     if (duration <= 10) {
-      assert.match(text, /SHOT BUKTI \/ PROOF/); assert.match(text, /NATURAL HUMAN STYLE/);
-      assert.match(text, /SCRIPT STYLE \(fashion\//);
-      if (duration === 10) assert.match(text, /SHOT RELATE/);
+      assert.match(text, /SCENE 1 HOOK/); assert.match(text, /SCENE TRY-ON/);
+      assert.match(text, /SCENE CLOSE-UP BUKTI RELEVAN/); assert.match(text, /SCENE PRODUCT DETAIL/);
+      assert.match(text, /LOCKED BRIEF/); assert.match(text, /NATURAL HUMAN STYLE/);
+      assert.equal(plan.scenes.length, 5);
     } else {
+      assert.match(text, /HOOK CLOSE-UP/);
       assert.match(text, /MODEL TALKING/);
       assert.match(text, /TRY-ON \/ USE/); assert.match(text, /PRODUCT DETAIL/);
     }
     assert.match(text, /never one long static talking shot/);
     assert.match(text, /PRODUCT LOCK \/ ANTI-GLITCH/);
-    assert.equal(plan.scenes.reduce((n: number, s: any) => n + s.duration, 0), duration);
-    assert.equal(plan.storyboard![0].part, 'Hook close-up produk');
+    assert.equal(plan.scenes.reduce((n: number, s: any) => n + (s.finalDuration ?? s.duration), 0), duration);
+    assert.equal(plan.storyboard![0].part, duration <= 10 ? 'Hook — nama produk' : 'Hook close-up produk');
     assert.equal(plan.storyboard![plan.storyboard!.length - 1].part, 'CTA');
   }
 });

@@ -13,15 +13,15 @@ const briefFor = (name: string, knowledge: string, seed: string) => ({
 });
 const words = (line: string) => line.trim().split(/\s+/).filter(Boolean).length;
 
-test('10 detik = hook-relate-bukti-CTA, padat tanpa jeda, satu CTA, tanpa harga/sapaan', () => {
+test('10 detik brief terkunci = hook nama produk-try on-close-up bukti-detail-CTA, tanpa harga/sapaan', () => {
   const plan = buildScenes(briefFor('Jas Hujan Gamis Syari Wanita', 'panjang, tudung, PVC',
     'diana|2026-12-19T08:00:00.000Z|jas'), { duration: 10, voice: 'female' });
   assert.equal(plan.error, undefined);
   assert.deepEqual(plan.storyboard!.map(row => row.part),
-    ['Hook close-up produk', 'Relate / masalah penonton', 'Bukti visual relevan', 'CTA']);
+    ['Hook — nama produk', 'Try on / coba produk', 'Close-up bukti relevan', 'Detail produk', 'CTA']);
   const lines = plan.storyboard!.map(row => row.line);
-  assert.match(lines[0], /Hujan deras, gamisku tetap kering\?/);
-  assert.match(lines[1], /tudungnya nutup hijab/);
+  assert.match(lines[0], /Jas Hujan Syari ini!/);
+  assert.match(lines[1], /Tudungnya nutup hijab/);
   assert.match(lines[2], /Airnya langsung meluncur/);
   assert.ok(lines.reduce((n, line) => n + words(line), 0) <= 22, lines.join(' / '));
   assert.ok(words(lines[0]) <= 7);
@@ -30,8 +30,8 @@ test('10 detik = hook-relate-bukti-CTA, padat tanpa jeda, satu CTA, tanpa harga/
     assert.doesNotMatch(line, /^(hai|halo)\s+\w+/i, line);
   }
   // Satu CTA saja di beat terakhir.
-  assert.match(lines[3], /keranjang kuning|komen|checkout|MAU/i);
-  assert.doesNotMatch(lines.slice(0, 3).join(' '), /keranjang kuning|komen|checkout/i);
+  assert.match(lines[4], /keranjang kuning|komen|checkout|MAU/i);
+  assert.doesNotMatch(lines.slice(0, 4).join(' '), /keranjang kuning|komen|checkout/i);
   // Bukti relevan, bukan close-up logo/kain diam.
   const text = plan.scenes.map((s: any) => s.prompt).join(' ');
   assert.match(text, /water is poured on the sleeve and visibly runs off/);
@@ -39,10 +39,11 @@ test('10 detik = hook-relate-bukti-CTA, padat tanpa jeda, satu CTA, tanpa harga/
   assert.match(text, /never a logo, still fabric, packaging or face alone/);
   assert.match(text, /NATURAL HUMAN STYLE/);
   assert.match(text, /no silent gap longer than 0\.3 seconds/);
-  assert.equal(plan.scenes.reduce((n: number, s: any) => n + s.duration, 0), 10);
-  // Jeda antar-line dari speech windows <= 0,3 detik + sisa beat pendek.
-  const speech = plan.speech![0];
-  for (let i = 1; i < speech.length; i++) assert.ok(speech[i].start - speech[i - 1].end <= 1.2, JSON.stringify(speech));
+  assert.equal(plan.scenes.reduce((n: number, s: any) => n + s.finalDuration, 0), 10);
+  assert.equal(plan.scenes.reduce((n: number, s: any) => n + s.duration, 0), 20, 'generate 5x4 detik');
+  // Tiap scene satu line yang muat di scene final 2 detik.
+  assert.equal(plan.speech!.length, 5);
+  for (const lines of plan.speech!) assert.ok(lines[0].end <= 2, JSON.stringify(lines));
 });
 
 test('setiap konten beda style: slot berurutan dan sektor berbeda', () => {
@@ -69,19 +70,19 @@ test('setiap konten beda style: slot berurutan dan sektor berbeda', () => {
   assert.equal(a.id, b.id);
 });
 
-test('8 detik hook-bukti-CTA dan storyboard stills memakai bukti relevan', () => {
+test('8 detik brief terkunci 5 scene dan storyboard stills memakai bukti relevan', () => {
   const plan = buildScenes(briefFor('Jas Hujan Gamis Syari', 'panjang tudung',
     'diana|2026-12-19T08:00:00.000Z|jas'), { duration: 8 });
   assert.deepEqual(plan.storyboard!.map(row => row.part),
-    ['Hook close-up produk', 'Bukti visual relevan', 'CTA']);
-  assert.match(plan.storyboard![0].line, /Hujan deras/);
+    ['Hook — nama produk', 'Try on / coba produk', 'Close-up bukti relevan', 'Detail produk', 'CTA']);
+  assert.match(plan.storyboard![0].line, /Jas Hujan Syari ini!/);
   const scenes = storyboardScenePlans({ seed: 'diana|jas', productName: 'Jas Hujan Gamis Syari',
     rows: plan.storyboard!.map(row => ({ part: row.part, visual: row.visual, line: row.line })) });
   const detail = scenes.find(scene => scene.key === 'detail')!;
-  assert.match(detail.visual, /relevant proof close-up/);
-  assert.match(detail.visual, /never a logo, still fabric/);
+  assert.match(detail.visual, /active ASIKO background/);
   const model = scenes.find(scene => scene.key === 'model')!;
-  assert.match(model.visual, /relate beat/);
+  assert.match(model.visual, /relevant proof close-up/);
+  assert.match(model.visual, /never a logo, still fabric/);
 });
 
 test('caption kreator tanpa menyapa Diana dan cover hook tanpa harga tetap berlaku', () => {

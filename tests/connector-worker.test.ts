@@ -54,7 +54,7 @@ test('a job fails clearly when no renderer is configured, and nothing is uploade
 
 test('a rendered job reaches deliver, and a refusal from the server fails the job instead of stalling it', async t => {
   const { origin, password } = server(t);
-  const worker = createWorker({ pickProfile: (credits: number) => (credits <= 50 ? { id: 'sesi-a', credits: 50 } : undefined) });
+  const worker = createWorker({ pickProfile: (credits: number) => (credits <= 60 ? { id: 'sesi-a', credits: 60 } : undefined) }); // 8 dtk 720p brief terkunci = 60 kredit
   // The clips are not a real video, so the server must refuse the delivery.
   worker.configure(origin, password, async () => [{ bytes: new Uint8Array([1, 2, 3]), duration: 4 }]);
   const jobId = createConnectorJob('88888888-8888-4888-8888-888888888888', 8, '720p', ['sesi-a']).id;

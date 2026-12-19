@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
 import { buildScenes } from '../connector/flow-prompt.mjs';
-import { alignSpeech, burnSubtitles, fontsDir, SUBTITLE_FONT, SUBTITLE_MARGIN_BOTTOM, SUBTITLE_MARGIN_RIGHT, videoSubtitles, voicedParts } from '../src/lib/video-subtitles';
+import { alignSpeech, burnSubtitles, fontsDir, SUBTITLE_FONT, SUBTITLE_MARGIN_RIGHT, SUBTITLE_MARGIN_TOP, videoSubtitles, voicedParts } from '../src/lib/video-subtitles';
 import { productionProfile } from '../src/lib/workspace-data';
 
 const run = promisify(execFile);
@@ -19,23 +19,24 @@ test('the planner gives every clip its spoken lines with the moments the prompt 
     plan.speech!.forEach((lines, index) => {
       for (const line of lines) {
         assert.ok(plan.scenes[index].prompt.includes(`${line.start.toFixed(1)}-${line.end.toFixed(1)} s: she says in Indonesian, "${line.text}"`), line.text);
-        assert.ok(line.end <= plan.scenes[index].duration - 0.5);
+        assert.ok(line.end <= (plan.scenes[index].finalDuration ?? plan.scenes[index].duration) - 0.05);
       }
     });
   }
 });
 
-test('subtitles sit above TikTok\'s caption area and clear of its buttons, in Poppins, three words at most', () => {
+test('subtitle terkunci pill kiri-atas aman keranjang kuning, Poppins italic kuning, maks tiga kata', () => {
   const ass = videoSubtitles([{ duration: 8, speech: [{ start: 0, end: 1.8, text: 'Tunggu! Tumbler Stainless beda.' }, { start: 5.3, end: 7.1, text: 'Cek keranjang kuning ya.' }] },
     { duration: 5, speech: [{ start: 0.3, end: 2.1, text: 'Halus, nggak kasar.' }] }]);
   const style = ass.split('\n').find(line => line.startsWith('Style: Sub,'))!.split(',');
   assert.equal(style[1], SUBTITLE_FONT);
-  assert.equal(style[18], '2', 'bottom centre');
-  // TikTok covers about the lowest 300 px (caption, name, music, yellow cart) and the right 100 px of 720x1280.
-  assert.ok(SUBTITLE_MARGIN_BOTTOM >= 360 && Number(style[21]) === SUBTITLE_MARGIN_BOTTOM);
-  assert.ok(SUBTITLE_MARGIN_RIGHT >= 110 && Number(style[20]) === SUBTITLE_MARGIN_RIGHT);
+  assert.equal(style[18], '7', 'kiri-atas, jauh dari keranjang kuning/caption di bawah');
+  assert.ok(SUBTITLE_MARGIN_TOP >= 150 && Number(style[21]) === SUBTITLE_MARGIN_TOP);
+  assert.ok(SUBTITLE_MARGIN_RIGHT >= 150 && Number(style[20]) === SUBTITLE_MARGIN_RIGHT);
   assert.ok(Number(style[2]) >= 40 && Number(style[2]) <= 52, 'firm but not oversized');
-  assert.equal(style[15], '1', 'an outline, not a box over the picture');
+  assert.equal(style[15], '3', 'pill sempit semitransparan');
+  assert.equal(style[3], '&H001FD2FF', 'kuning');
+  assert.equal(style[8], '-1', 'italic');
   const events = ass.split('\n').filter(line => line.startsWith('Dialogue:'));
   for (const event of events) assert.ok(event.split(',,0,0,0,,')[1].split(' ').length <= 3, event);
   assert.match(events[0], /0:00:00\.00,/);
@@ -62,11 +63,12 @@ test('a profile can switch subtitles on; the video gets them burned in', async (
     const bytes = await readFile(join(dir, 'clip.mp4'));
     const out = await burnSubtitles(bytes, [{ bytes, duration: 4, speech: [{ start: 0.2, end: 3, text: 'Cek keranjang kuning' }] }]);
     await (await import('node:fs/promises')).writeFile(join(dir, 'out.mp4'), out);
-    // The frame at 1 s has white text pixels in the subtitle band (above the caption area) and none in the caption area.
+    // Frame 1 detik: pill subtitle kuning di kiri-atas (y~170), dan tidak
+    // ada apa-apa di zona caption/keranjang kuning bawah.
     const band = async (y: number) => (await run('ffmpeg', ['-hide_banner', '-ss', '1', '-i', join(dir, 'out.mp4'), '-frames:v', '1', '-vf',
-      `crop=720:60:0:${y},format=gray,signalstats,metadata=print:key=lavfi.signalstats.YMAX`, '-f', 'null', '-'])).stderr;
+      `crop=720:80:0:${y},format=gray,signalstats,metadata=print:key=lavfi.signalstats.YMAX`, '-f', 'null', '-'])).stderr;
     const ymax = (text: string) => Number(text.match(/YMAX=(\d+)/)?.[1]);
-    assert.ok(ymax(await band(1280 - 400 - 60)) > 200, 'white subtitle text above the caption area');
+    assert.ok(ymax(await band(150)) > 200, 'subtitle pill kiri-atas');
     assert.ok(ymax(await band(1280 - 200)) < 120, 'nothing drawn where TikTok shows the caption');
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

@@ -38,7 +38,7 @@ export async function POST(request: Request) {
   if (body?.regenerateHeld === true) {
     try {
       const duration = durationForDraft(draftId) ?? Number(context.draft.brief.duration) ?? 15;
-      const resolution = resolutionForDraft(draftId) ?? context.draft.brief.resolution ?? '720p';
+      const resolution = resolutionForDraft(draftId) ?? context.draft.brief.resolution ?? '360p';
       const regenerated = regenerateHeldConnectorJob(draftId, duration, resolution,
         Math.max(Date.now(), Date.parse(context.draft.scheduledAt)));
       return regenerated ? Response.json({ ok: true, queued: 1, repairNote: regenerated.repairNote }, {headers: privateHeaders})
@@ -89,7 +89,7 @@ export async function PATCH(request: Request) {
     const duration = (flowClipDurations as readonly string[]).includes(draft.brief.duration) ? draft.brief.duration as '10' : '10';
     const productionProfiles = existing
       ? profiles.map(item => item.accountId === target ? { ...item, enabled: true } : item)
-      : [...profiles, { accountId: target, videosPerDay: 1 as const, duration, resolution: draft.brief.resolution === '360p' ? '360p' as const : '720p' as const, recommendedTimes: ['19:00'], enabled: true }];
+      : [...profiles, { accountId: target, videosPerDay: 1 as const, duration, resolution: draft.brief.resolution === '720p' ? '720p' as const : '360p' as const, recommendedTimes: ['19:00'], enabled: true }];
     return { ...data, productionProfiles, drafts: data.drafts.map(item => item.id === draftId ? { ...item, tiktokAccountId: target } : item) };
   });
   if (typeof result === 'string') return Response.json({code: result}, {status: result === 'conflict' ? 409 : 422, headers: privateHeaders});

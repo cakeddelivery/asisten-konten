@@ -202,15 +202,27 @@ export function directDraftVideo(draftId:string){
  * re-check and the render job's completion). Duplicate id is ignored:
  * the post exists once however often delivery is retried.
  */
-export function insertDirectJobRow(db:DatabaseSync,id:string,account:string,caption:string,due:number,duration:number,video:Buffer,draftId?:string,openId?:string,held?:string,businessProfileId?:string){
-  const payload=seal(Buffer.from(JSON.stringify({caption,video:video.toString('base64')})));
+export function insertDirectJobRow(db:DatabaseSync,id:string,account:string,caption:string,due:number,duration:number,video:Buffer,draftId?:string,openId?:string,held?:string,businessProfileId?:string,cover?:Buffer){
+  // Cover final brief terkunci (krem arch dari frame hasil video, sama
+  // dengan thumbnail 0,1 detik di awal video) ikut tersimpan agar
+  // post-cover TikTok memakai gambar yang sama persis.
+  const payload=seal(Buffer.from(JSON.stringify({caption,video:video.toString('base64'),
+    ...(cover?.length?{cover:cover.toString('base64'),coverSource:'locked-brief'}:{})})));
   const added=db.prepare("INSERT OR IGNORE INTO direct_job(id,account,due,duration,state,media,draft_id,open_id,business_profile_id) VALUES(?,?,?,?,?,?,?,?,?)")
     .run(id,account,due,duration,held?'review':'scheduled',payload,draftId??null,openId??null,businessProfileId??null).changes===1;
   if(added&&held)db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id,'qc_failed',held.slice(0,600));
   return added;
 }
-export function enqueueDirectJob(id:string,account:string,caption:string,due:number,duration:number,video:Buffer,draftId?:string,openId?:string,held?:string,businessProfileId?:string){
-  return dbWork(db=>insertDirectJobRow(db,id,account,caption,due,duration,video,draftId,openId,held,businessProfileId));
+export function enqueueDirectJob(id:string,account:string,caption:string,due:number,duration:number,video:Buffer,draftId?:string,openId?:string,held?:string,businessProfileId?:string,cover?:Buffer){
+  return dbWork(db=>insertDirectJobRow(db,id,account,caption,due,duration,video,draftId,openId,held,businessProfileId,cover));
+}
+// Cover final tersimpan untuk job ini (brief terkunci), bila ada. Lease dan
+// revoked-account check tetap di browserPostDraftId pada route post-cover.
+export function directJobCover(id:string){
+  const row=dbWork(db=>db.prepare('SELECT media FROM direct_job WHERE id=?').get(id));
+  if (!row?.media) return undefined;
+  const payload=JSON.parse(unseal(row.media as Uint8Array).toString('utf8'));
+  return payload.cover ? { bytes: Buffer.from(payload.cover,'base64'), mime: 'image/jpeg', source: 'locked-brief' as const } : undefined;
 }
 // "Setujui & posting" for a video held by its quality check: it is posted at its own time, or now when that has passed.
 export function approveHeldPost(draftId:string,now=Date.now()){
@@ -670,6 +682,12 @@ export function browserPostDraftId(id: string, leaseToken?: string | null, now =
     return found && !revokedForJob(db, found) ? found : undefined;
   });
   return row?.draft_id ?? undefined;
+}
+// Cover final brief terkunci hanya untuk connector pemilik lease posting
+// ini (gerbang yang sama dengan browserPostDraftId: state posting, akun
+// browser, lease cocok, akun tidak revoked).
+export function browserPostCover(id: string, leaseToken?: string | null, now = Date.now()) {
+  return browserPostDraftId(id, leaseToken, now) ? directJobCover(id) : undefined;
 }
 // Only the connector that claimed the post, presenting its lease token
 // before the lease runs out, may finish it. A finish without a token (an

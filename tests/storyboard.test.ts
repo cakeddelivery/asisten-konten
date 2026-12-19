@@ -22,23 +22,22 @@ test('storyboard plans cover the five-shot grammar plus a unique Flow thumbnail'
   const scenes = storyboardScenePlans(input);
   assert.deepEqual(scenes.map(s => s.key), SCENE_ORDER);
   assert.deepEqual(scenes.slice(0, 5).map(s => s.part),
-    ['Hook close-up produk', 'Model ngomong', 'Try on / coba produk', 'Detail produk', 'CTA']);
+    ['Hook — nama produk', 'Try on / coba produk', 'Close-up bukti relevan', 'Detail produk', 'CTA']);
   for (const scene of scenes) {
     assert.match(scene.prompt, /real product photo as the exact reference/);
     assert.match(scene.prompt, /PRODUCT LOCK/);
     assert.match(scene.prompt, /dimensions and size relative to hand\/body/);
   }
-  assert.match(scenes[0].prompt, /hook action already in progress/);
-  assert.match(scenes[3].prompt, /relevant proof close-up/);
+  assert.match(scenes[0].prompt, /active ASIKO background/);
+  assert.match(scenes[2].prompt, /relevant proof close-up/);
   const thumb = scenes[5];
   assert.ok(thumb.hook && thumb.hook.split(/\s+/).length <= 7);
-  assert.match(thumb.prompt, /safe zone/);
+  assert.match(thumb.prompt, /krem arch/);
   assert.match(thumb.prompt, /Do not draw the text yourself/);
-  // Same product, next draft: different thumbnail composition/hook variation.
+  // Thumbnail terkunci konsisten: desain krem arch yang sama, gambar dari
+  // frame hasil video — bukan variasi acak per draft.
   const next = storyboardScenePlans({ ...input, seed: 'diana|2026-12-19|draft-2' });
-  assert.notEqual(next[5].prompt, thumb.prompt);
-  const regen = storyboardScenePlans({ ...input, variant: 1 });
-  assert.notEqual(regen[5].prompt, thumb.prompt);
+  assert.match(next[5].prompt, /krem arch/);
 });
 
 test('storyboard QC prompt is strict and an unclear verdict never passes', () => {
@@ -158,7 +157,7 @@ test('storyboard/QC adopt affiliate craft: varied shots, anti-glitch physics, sa
   const plans = storyboardScenePlans({ seed: 'diana|draft-x', productName: 'Gamis X', rows: [] });
   const all = plans.map(plan => plan.prompt).join('\n');
   assert.match(all, /one video, one product, one message/);
-  assert.match(all, /wider process\/use shot/);
+  assert.match(all, /try-on\/use shot/);
   assert.match(all, /honest reaction/);
   assert.match(all, /relevant proof close-up/);
   assert.match(all, /never floating, spinning on its own, appearing\/disappearing or switching hands/);

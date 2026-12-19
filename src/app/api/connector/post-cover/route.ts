@@ -1,6 +1,6 @@
 import { accessMode, denied, privateHeaders } from '@/lib/private-access';
 import { connectorAuthorized } from '@/lib/connector-token';
-import { browserPostDraftId } from '@/lib/tiktok-direct-queue';
+import { browserPostCover, browserPostDraftId } from '@/lib/tiktok-direct-queue';
 import { browserPostPlan } from '@/lib/production-scheduler';
 import { coverPhoto } from '@/lib/product-look';
 import { renderCoverArt } from '@/lib/cover-art';
@@ -15,6 +15,14 @@ export async function GET(request: Request) {
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) return Response.json({ code: 'invalid_job' }, { status: 400, headers: privateHeaders });
   const draftId = browserPostDraftId(id, request.headers.get('x-asko-lease'));
   if (!draftId) return Response.json({ code: 'not_found' }, { status: 404, headers: privateHeaders });
+  // Cover final brief terkunci (krem arch dari frame hasil video, sama
+  // dengan thumbnail 0,1 detik di video) menang atas thumbnail storyboard.
+  const lockedCover = browserPostCover(id, request.headers.get('x-asko-lease'));
+  if (lockedCover) {
+    return new Response(new Uint8Array(lockedCover.bytes), { headers: { ...privateHeaders,
+      'content-type': lockedCover.mime, 'content-length': String(lockedCover.bytes.length),
+      'x-asiko-cover': 'locked-brief' } });
+  }
   const plan = await browserPostPlan(draftId);
   // The Flow-drawn thumbnail (real product photo as reference, hook text in
   // the safe zone, QC-passed or owner-approved) wins; the unique server

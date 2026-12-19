@@ -13,10 +13,11 @@ test('accepts 8, 10, 15, 20, 25 and 30 second videos and refuses every other len
   for (const duration of ['8', '10', '15', '20', '25', '30']) assert.equal(validateBrief({...brief, duration}, 0, 3), null);
   for (const duration of ['6', '7', '9', '12', '60']) assert.match(validateBrief({...brief, duration}, 0, 3) ?? '', /durasi/, 'duration ' + duration);
 });
-test('the credit estimate is what the renderer will spend: 3 credits a second at 720p, 1 at 360p', async () => {
+test('the credit estimate is what the renderer will spend: locked 8/10 s = 5 scenes x 4 s generate', async () => {
   for (const duration of ['8', '10', '15', '20', '25', '30']) {
-    assert.equal(flowCreditEstimate(duration, '720p'), Number(duration) * 3, duration + ' s at 720p');
-    assert.equal(flowCreditEstimate(duration, '360p'), Number(duration), duration + ' s at 360p');
+    const generated = Number(duration) <= 10 ? 20 : Number(duration);
+    assert.equal(flowCreditEstimate(duration, '720p'), generated * 3, duration + ' s at 720p');
+    assert.equal(flowCreditEstimate(duration, '360p'), generated, duration + ' s at 360p');
   }
   // The server's estimate must match the sum the renderer checks against the balance, whatever clips the planner
   // cuts the video into (a 20 s video at 360p was quoted 30 while the renderer needed 20).

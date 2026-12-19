@@ -53,7 +53,7 @@ export default function Home() {
           <BrowserMock/>
           <PhoneMock screen="production" toast/>
           <div className="lp-float lp-float-a" aria-hidden="true"><span className="stat-icon"><BadgeCheck size={18}/></span><div>Video sudah tayang<small>@tokoanda · 19.00 WIB · keranjang kuning</small></div></div>
-          <div className="lp-float lp-float-b" aria-hidden="true"><span className="stat-icon"><Gauge size={18}/></span><div>Estimasi 30 kredit Flow<small>10 detik · 720p · sebelum render</small></div></div>
+          <div className="lp-float lp-float-b" aria-hidden="true"><span className="stat-icon"><Gauge size={18}/></span><div>Estimasi 20 kredit Flow<small>10 detik · 360p · 5 scene · sebelum render</small></div></div>
         </div>
       </section>
 
@@ -65,7 +65,7 @@ export default function Home() {
 
       <section className="lp-section container" aria-label="Fakta produk">
         <div className="lp-facts">
-          {[['10–30 dtk', 'Durasi video, maksimal 4 klip'], ['360p · 720p', 'Pilih tajam atau hemat kredit'], ['Otomatis', 'Render dan posting sesuai jadwal'], ['Langsung', 'Tayang di TikTok tanpa unggah manual']].map(([value, label], index) =>
+          {[['10 dtk', 'Brief terkunci 5 scene terpisah'], ['360p', 'Default hemat kredit, 720p pilihan'], ['Otomatis', 'Render dan posting sesuai jadwal'], ['Langsung', 'Tayang di TikTok tanpa unggah manual']].map(([value, label], index) =>
             <div className="lp-fact reveal" style={{ ['--d' as string]: index }} key={value}><b>{value}</b><span>{label}</span></div>)}
         </div>
       </section>
@@ -93,8 +93,8 @@ export default function Home() {
             <h3>Kredit terlihat sebelum render</h3>
             <p>Tidak ada kejutan tagihan Flow.</p>
             <div className="bento-visual">
-              <div className="credit"><span data-count="30">30</span><small>kredit · 10 dtk 720p</small></div>
-              <div className="credit-rows"><div>15 detik · 720p <b>45</b></div><div>30 detik · 360p <b>30</b></div><div>20 detik · 360p <b>20</b></div></div>
+              <div className="credit"><span data-count="20">20</span><small>kredit · 10 dtk 360p</small></div>
+              <div className="credit-rows"><div>10 detik · 720p <b>60</b></div><div>30 detik · 360p <b>30</b></div><div>20 detik · 360p <b>20</b></div></div>
             </div>
           </article>
           <article className="bento-card b-mid reveal" data-observe>

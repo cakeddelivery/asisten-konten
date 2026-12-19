@@ -209,7 +209,7 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
             onPlay={state === 'done' ? () => void previewVideo(draft.id) : undefined}/>
           <div className="result-body">
             <h3>{draft.brief.title}</h3>
-            <div className="btn-row"><span className={'pill '+(state==='done'?'pill-ok':state==='failed'?'pill-bad':state?'pill-warn':'')}>{state ? jobLabels[state] ?? state : 'Menunggu antrean'}</span><span className="pill pill-plain">{draft.brief.duration} detik · {draft.brief.resolution ?? '720p'}</span></div>
+            <div className="btn-row"><span className={'pill '+(state==='done'?'pill-ok':state==='failed'?'pill-bad':state?'pill-warn':'')}>{state ? jobLabels[state] ?? state : 'Menunggu antrean'}</span><span className="pill pill-plain">{draft.brief.duration} detik · {draft.brief.resolution ?? '360p'}</span></div>
             <p className="compact-help">Tayang {wib.format(new Date(draft.scheduledAt!))} WIB</p>
             <p className="result-caption">{draft.caption}</p>
             {job?.billing?.account && <p className="compact-help">Kredit Flow dari <b>{job.billing.account}</b>{Number.isFinite(job.creditsCharged ?? job.billing.charged) ? ` · ${job.creditsCharged ?? job.billing.charged} kredit` : ''}{flowLink(job.billing.projectUrl) && <> · <a className="text-link" href={flowLink(job.billing.projectUrl)} target="_blank" rel="noopener noreferrer">Buka di Flow</a></>}</p>}

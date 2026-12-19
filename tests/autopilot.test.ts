@@ -111,15 +111,15 @@ test('three videos of the same product are three different videos, also without 
   assert.equal(new Set(drafts.map(draft => draft.caption)).size, 3, 'another caption each time');
   const prompts = drafts.map(draft => JSON.stringify(buildScenes({ ...draft.brief, direction: draft.direction }).scenes.map((scene: { prompt: string }) => scene.prompt)));
   assert.equal(new Set(prompts).size, 3, 'another script for Flow each time');
-  // The spoken lines really reach the script (they fit the timeline), and the call to action stays.
-  drafts.forEach((draft, index) => assert.ok(prompts[index].includes(draft.direction!.lines[0]), 'line used: ' + draft.direction!.lines[0]));
-  assert.ok(prompts.every(prompt => /keranjang kuning|komen|komentar|checkout|simpan/i.test(prompt)), 'every video ends on a rotated CTA');
-  // A 10-second video has one beat between hook and call to action: it says a fact of the product (here: rayon,
-  // jumbo, tidak menerawang), and the angle's line when the product has none.
+  // Brief terkunci: line VO terkunci (hook nama produk) menang atas line
+  // direction; variasi antar-video dari goal/caption/style/CTA.
+  assert.ok(drafts.every(draft => JSON.stringify(buildScenes({ ...draft.brief, duration: '10' }, { duration: 10 }).scenes).includes('LOCKED BRIEF')));
+  assert.ok(prompts.every(prompt => /keranjang kuning|komen|komentar|checkout|simpan|MAU/i.test(prompt)), 'every video ends on a rotated CTA');
   const short = buildScenes({ ...drafts[0].brief, duration: '10', direction: { lines: [AUTOPILOT_ANGLES[2].lines[0]], product_notes: '' } }, { duration: 10 });
-  assert.match(JSON.stringify(short.speech), /Bahannya rayon, adem\.|Ada ukuran jumbo!|Nggak nerawang, aman!/);
+  assert.equal(short.scenes.length, 5);
+  assert.match(short.hookLine, /ini!/);
   const plain = buildScenes({ ...drafts[0].brief, product: { name: 'Mukena Safwah', knowledge: '' }, duration: '10', direction: { lines: [AUTOPILOT_ANGLES[2].lines[0]], product_notes: '' } }, { duration: 10 });
-  assert.ok(JSON.stringify(plain.scenes).includes(AUTOPILOT_ANGLES[2].lines[0]));
+  assert.match(plain.hookLine, /Mukena Safwah ini!/);
 });
 
 test('drafts written before angles, still waiting to render, are rewritten so they differ', async () => {

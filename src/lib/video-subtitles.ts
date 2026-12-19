@@ -14,15 +14,18 @@ const run = promisify(execFile);
 // lowest 300 px and the rightmost 100 px. The subtitle sits above that: its bottom edge 400 px from the bottom
 // (two thirds of the way down), kept clear of the right-hand buttons, so neither covers the other and it stays
 // below the face.
-// How: Poppins SemiBold (bundled in public/fonts, SIL Open Font License), white with a thin dark outline and a
-// soft shadow: firm and easy to read on any background, without a box over the picture. Short pieces of at most
-// three words follow the speech, one line at a time.
+// How (brief terkunci Cak, 2026-12-19): font keren relevan — Poppins
+// SemiBold italic kuning outline hitam tebal di pill sempit kiri-atas,
+// jauh di atas zona keranjang kuning/caption TikTok dan tidak menutup
+// wajah/model/produk utama (model di tengah frame, pill maks 3 kata).
+// Font dibundel di public/fonts (SIL OFL) supaya sama di server produksi.
 export const SUBTITLE_FONT = 'Poppins SemiBold';
-export const SUBTITLE_SIZE = 44;
-export const SUBTITLE_MARGIN_BOTTOM = 400;
-export const SUBTITLE_MARGIN_LEFT = 80;
-export const SUBTITLE_MARGIN_RIGHT = 120;
-export const SUBTITLE_STYLE = `Style: Sub,${SUBTITLE_FONT},${SUBTITLE_SIZE},&H00FFFFFF,&H00FFFFFF,&H00141414,&H78000000,0,0,0,0,100,100,0,0,1,3,1.5,2,${SUBTITLE_MARGIN_LEFT},${SUBTITLE_MARGIN_RIGHT},${SUBTITLE_MARGIN_BOTTOM},1`;
+export const SUBTITLE_SIZE = 46;
+export const SUBTITLE_MARGIN_TOP = 170;
+export const SUBTITLE_MARGIN_LEFT = 36;
+export const SUBTITLE_MARGIN_RIGHT = 190;
+// Alignment 7 = kiri-atas; BorderStyle 3 = pill/box semitransparan.
+export const SUBTITLE_STYLE = `Style: Sub,${SUBTITLE_FONT},${SUBTITLE_SIZE},&H001FD2FF,&H001FD2FF,&H00000000,&H80000000,-1,-1,0,0,100,100,0,0,3,5,0,7,${SUBTITLE_MARGIN_LEFT},${SUBTITLE_MARGIN_RIGHT},${SUBTITLE_MARGIN_TOP},1`;
 const W = 720, H = 1280;
 
 // The bundled fonts, for libass. Without the folder libass falls back to a system font: the video is still made.
@@ -98,9 +101,9 @@ export function alignSpeech(planned: SpeechWindow[], voiced: { start: number; en
 }
 
 // The subtitle file for a video made of `clips` played back to back.
-export function videoSubtitles(clips: { duration: number; speech: SpeechWindow[] }[]) {
+export function videoSubtitles(clips: { duration: number; speech: SpeechWindow[] }[], initialOffset = 0) {
   const events: string[] = [];
-  let offset = 0;
+  let offset = initialOffset;
   for (const clip of clips) {
     for (const line of clip.speech) {
       for (const piece of subtitlePieces(line.text, offset + line.start, offset + line.end, 3)) {
@@ -124,26 +127,29 @@ export function assFile(styles: string[], events: string[]) {
 
 // Burns subtitles into an assembled video (720x1280). Each clip's real speech is found in its own audio, so the
 // words appear when they are said. Throws on failure: the caller then posts the video without subtitles.
-export async function burnSubtitles(video: Buffer | Uint8Array, clips: { bytes: Buffer; duration: number; speech: SpeechWindow[] }[]) {
+export async function burnSubtitles(video: Buffer | Uint8Array, clips: { bytes: Buffer; duration: number; speech: SpeechWindow[] }[], options: { initialOffset?: number } = {}) {
   let dir: string | undefined;
   try {
     dir = await mkdtemp(join(tmpdir(), 'asko-subs-'));
-    const options = (timeout: number) => ({ cwd: dir!, timeout, windowsHide: true, maxBuffer: 16 << 20 });
+    const execOptions = (timeout: number) => ({ cwd: dir!, timeout, windowsHide: true, maxBuffer: 16 << 20 });
     const timed: { duration: number; speech: SpeechWindow[] }[] = [];
     for (const [index, clip] of clips.entries()) {
       const file = `clip-${index}.mp4`;
       await writeFile(join(dir, file), clip.bytes);
-      const probe = JSON.parse((await run('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type:format=duration', '-of', 'json', file], options(30_000))).stdout);
-      const duration = Number(probe.format?.duration) || clip.duration;
+      const probe = JSON.parse((await run('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type:format=duration', '-of', 'json', file], execOptions(30_000))).stdout);
+      // Klip brief terkunci digenerate 4 detik tetapi finalnya dipotong:
+      // timing subtitle mengikuti durasi final, bukan durasi generate.
+      const probed = Number(probe.format?.duration) || clip.duration;
+      const duration = clip.duration > 0 ? Math.min(probed, clip.duration) : probed;
       const audio = probe.streams?.some((stream: { codec_type: string }) => stream.codec_type === 'audio');
-      const log = audio ? (await run('ffmpeg', ['-nostdin', '-hide_banner', '-i', file, '-vn', '-af', 'silencedetect=noise=-32dB:d=0.25', '-f', 'null', '-'], options(30_000))).stderr : '';
+      const log = audio ? (await run('ffmpeg', ['-nostdin', '-hide_banner', '-i', file, '-vn', '-af', 'silencedetect=noise=-32dB:d=0.25', '-f', 'null', '-'], execOptions(30_000))).stderr : '';
       timed.push({ duration, speech: alignSpeech(clip.speech, audio ? voicedParts(log, duration) : [], duration) });
     }
-    await writeFile(join(dir, 'subs.ass'), videoSubtitles(timed));
+    await writeFile(join(dir, 'subs.ass'), videoSubtitles(timed, options.initialOffset ?? 0));
     await writeFile(join(dir, 'in.mp4'), video);
     await run('ffmpeg', ['-nostdin', '-v', 'error', '-filter_threads', '1', '-i', 'in.mp4', '-vf', assFilter('subs.ass'),
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-threads', '2', '-pix_fmt', 'yuv420p', '-maxrate', '4M', '-bufsize', '8M',
-      '-c:a', 'copy', '-movflags', '+faststart', 'out.mp4'], options(180_000));
+      '-c:a', 'copy', '-movflags', '+faststart', 'out.mp4'], execOptions(180_000));
     return await readFile(join(dir, 'out.mp4'));
   } finally {
     if (dir) await rm(dir, { recursive: true, force: true });
