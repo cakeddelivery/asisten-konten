@@ -93,6 +93,31 @@ export function ensureDirectJobTables(db:DatabaseSync){
     try{db.prepare(`UPDATE direct_job SET attempts=0, next_check=0
       WHERE state='scheduled' AND due<=? AND media IS NOT NULL`).run(Date.now());}catch{/* fresh DB */}
   }
+  // One-time revive v30 (2026-12-19 night): revive v28 ran at web deploy
+  // while the connector was still old, so its fresh budget/backoff was
+  // burned again before 2026121907 landed; updating the connector then
+  // triggered nothing and Sepatu/schedule_date sat unchanged. Fresh
+  // budget once more, overdue posts claimable at once, and review-parked
+  // PRE-Post schedule failures back to scheduled (Post/Schedule button
+  // was never pressed for schedule_date/time/option, so no double post).
+  if(!columns.has('schedule_revive_v30')){
+    try{db.exec('ALTER TABLE direct_job ADD COLUMN schedule_revive_v30 INTEGER DEFAULT 0');}catch{/* raced */}
+    try{db.prepare(`UPDATE direct_job SET no_tiktok_schedule=0, schedule_attempts=0, attempts=0, next_check=0
+      WHERE state='scheduled' AND due>?
+      AND id IN (SELECT id FROM direct_job_error WHERE code IN
+        ('schedule_retry','schedule_unavailable','caption_not_set','ai_label_not_set','content_check_not_set')
+        OR code LIKE 'ui_changed_schedule%')`)
+      .run(Date.now()+25*60_000);}catch{/* fresh DB */}
+    try{db.prepare(`UPDATE direct_job SET attempts=0, next_check=0
+      WHERE state='scheduled' AND due<=? AND media IS NOT NULL`).run(Date.now());}catch{/* fresh DB */}
+    try{db.prepare(`UPDATE direct_job SET state='scheduled', attempts=0, next_check=0, due=CASE WHEN due<? THEN ? ELSE due END
+      WHERE state='review' AND media IS NOT NULL
+      AND id IN (SELECT id FROM direct_job_error WHERE code IN
+        ('schedule_retry','schedule_unavailable','caption_not_set','ai_label_not_set','content_check_not_set')
+        OR code LIKE 'ui_changed_schedule%')`).run(Date.now(), Date.now());}catch{/* fresh DB */}
+    try{db.prepare(`UPDATE direct_job SET verify_attempts=0, next_check=0
+      WHERE state='review' AND media IS NOT NULL AND COALESCE(verify_attempts,0)>=6`).run();}catch{/* fresh DB */}
+  }
   if(!columns.has('schedule_attempts')){
     try{db.prepare(`UPDATE direct_job SET no_tiktok_schedule=0, schedule_attempts=0, next_check=0
       WHERE state='scheduled' AND COALESCE(no_tiktok_schedule,0)=1 AND due>?
@@ -505,11 +530,21 @@ export function claimBrowserPost(accounts: string[], now = Date.now(), options?:
     // owner must not have to press "Coba posting lagi" (2026-12-19).
     if (wantedAll.length) {
       const marksRevive = wantedAll.map(() => '?').join(',');
-      const codes = [...PRE_POST_AUTO_RETRY_CODES];
+      const codes = [...PRE_POST_AUTO_RETRY_CODES, 'schedule_retry', 'schedule_unavailable'];
       db.prepare(`UPDATE direct_job SET state='scheduled', attempts=0, next_check=?, due=CASE WHEN due<? THEN ? ELSE due END
         WHERE state='review' AND media IS NOT NULL AND account IN (${marksRevive})
-        AND id IN (SELECT id FROM direct_job_error WHERE code IN (${codes.map(() => '?').join(',')}))`)
+        AND id IN (SELECT id FROM direct_job_error WHERE (code IN (${codes.map(() => '?').join(',')})
+          OR (code LIKE 'ui_changed_%' AND code NOT IN ('ui_changed_post','ui_changed_confirm'))))`)
         .run(now, now, now, ...wantedAll, ...codes);
+      // Overdue + PRE-Post error: a long backoff (exhausted cycle = 60m)
+      // must not strand a video whose time already passed; Post was never
+      // pressed, so claiming now cannot double-post.
+      db.prepare(`UPDATE direct_job SET next_check=?
+        WHERE state='scheduled' AND due<=? AND media IS NOT NULL AND account IN (${marksRevive})
+        AND COALESCE(next_check,0)>?
+        AND id IN (SELECT id FROM direct_job_error WHERE (code IN (${codes.map(() => '?').join(',')})
+          OR (code LIKE 'ui_changed_%' AND code NOT IN ('ui_changed_post','ui_changed_confirm'))))`)
+        .run(now, now - 15 * 60_000, now, ...wantedAll, ...codes);
     }
     // A scheduled post whose target is held (slot revoked / deactivated /
     // emptied / deleted without an explicit legacy choice) or whose draft
@@ -746,7 +781,7 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
       const step = result.step && /^[a-z0-9_]{1,40}$/.test(result.step) ? `tahap ${result.step}` : null;
       const attempts = (job.schedule_attempts ?? 0) + 1;
       if (attempts < SCHEDULE_HANDOVER_ATTEMPTS && job.due > now + SCHEDULE_CLAIM_LEAD_MS) {
-        const retryAt = Math.min(now + scheduleRetryDelayMs(attempts), job.due - SCHEDULE_CLAIM_LEAD_MS);
+        const retryAt = Math.min(now + scheduleRetryDelayMs(attempts), job.due - SCHEDULE_CLAIM_LEAD_MS - 5 * 60_000);
         db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=0, schedule_attempts=?, attempts=0, next_check=? WHERE id=?`).run(attempts, Math.max(retryAt, now + 2 * 60_000), id);
         db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'schedule_retry', step);
         return true;
@@ -792,7 +827,7 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
       const atSchedule = (result.step ?? '').startsWith('schedule') || result.code.startsWith('ui_changed_');
       const attempts = atSchedule ? (job.schedule_attempts ?? 0) + 1 : (job.schedule_attempts ?? 0);
       if (attempts < SCHEDULE_HANDOVER_ATTEMPTS) {
-        const retryAt = Math.min(now + scheduleRetryDelayMs(attempts), job.due - SCHEDULE_CLAIM_LEAD_MS);
+        const retryAt = Math.min(now + scheduleRetryDelayMs(attempts), job.due - SCHEDULE_CLAIM_LEAD_MS - 5 * 60_000);
         db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=0, schedule_attempts=?, attempts=0, next_check=? WHERE id=?`)
           .run(attempts, Math.max(retryAt, now + 2 * 60_000), id);
         return true;

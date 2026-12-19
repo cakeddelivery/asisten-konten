@@ -119,9 +119,9 @@ test('maintenance waiting for the Flow scan no longer blocks posting claims', ()
   const busyAt = connector.indexOf('maintenanceBusy = true;', waitAt);
   assert.ok(waitAt > 0 && busyAt > waitAt, 'busy set only after the scan wait');
   assert.match(connector, /!tabFreeSubset && \(isRendering\(\) \|\| isPosting\(\) \|\| isControlling\(\)\)/);
-  assert.equal(read('connector/VERSION').trim(), '2026121907');
+  assert.equal(read('connector/VERSION').trim(), '2026121908');
   assert.match(read('connector/brief-version.mjs'), /locked-brief-19des-v29/);
-  assert.match(read('src/lib/connector-brief.ts'), /2026121907/);
+  assert.match(read('src/lib/connector-brief.ts'), /2026121908/);
   const workspace = read('src/components/workspace.tsx');
   assert.match(workspace, /autoRetryWaitingText\(item\)/);
   const pcStatus = read('src/components/pc-status.tsx');

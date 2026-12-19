@@ -78,17 +78,18 @@ export const SELECTORS = Object.freeze({
     { xpath: "//*[@role='radio' and (normalize-space(.)='Schedule' or normalize-space(.)='Jadwalkan' or @aria-label='Schedule' or @aria-label='Jadwalkan')]" },
     { xpath: "//*[contains(@data-e2e,'schedule') and (@role='radio' or @role='switch' or @role='button' or self::label)]" },
     { xpath: "//div[@data-e2e='schedule_container' or contains(@class,'schedule-switch')]//*[@role='switch']" },
-    { xpath: "//*[contains(., 'When to post') or contains(., 'Kapan posting') or contains(., 'Waktu posting') or contains(., 'Jadwal posting')]//*[self::label or @role='radio' or @role='switch' or @role='button'][contains(normalize-space(.), 'Schedule') or contains(normalize-space(.), 'Jadwalkan') or contains(normalize-space(.), 'Jadwal')]" },
+    { xpath: "//*[contains(., 'When to post') or contains(., 'Kapan posting') or contains(., 'Waktu posting') or contains(., 'Jadwal posting')]//*[self::label or @role='radio' or @role='switch' or @role='tab'][contains(normalize-space(.), 'Schedule') or contains(normalize-space(.), 'Jadwalkan') or contains(normalize-space(.), 'Jadwal')]" },
     // Never a bare text fallback: it can lift to the main Schedule/Post
     // button (a remembered draft) and pressing it would publish.
+    { xpath: "//*[@role='tab' and (normalize-space(.)='Schedule' or normalize-space(.)='Jadwalkan' or @aria-label='Schedule')]" },
     { xpath: "//label[normalize-space(.)='Schedule' or normalize-space(.)='Jadwalkan']" },
   ],
-  datePicker: [{ xpath: "//div[contains(@class,'date-picker-input')]" }, { xpath: "//input[contains(@class,'date-picker')]" }, { css: '[data-e2e="schedule_date_picker"]' },
+  datePicker: [{ css: 'input[type="date"],input[type="datetime-local"]' }, { xpath: "//div[contains(@class,'date-picker-input')]" }, { xpath: "//input[contains(@class,'date-picker')]" }, { css: '[data-e2e="schedule_date_picker"]' },
     { xpath: "//*[contains(@data-e2e,'schedule') and contains(@data-e2e,'date')]" },
     { xpath: "//*[contains(@class,'DatePicker') or contains(@class,'datePicker')]//input" },
     { xpath: "//input[contains(@placeholder,'date') or contains(@placeholder,'Date') or contains(@placeholder,'tanggal') or contains(@placeholder,'Tanggal') or contains(@aria-label,'date') or contains(@aria-label,'tanggal')]" },
     { xpath: "//input[contains(@placeholder,'YYYY') or contains(@placeholder,'yyyy') or contains(@placeholder,'MM/DD') or contains(@placeholder,'DD/MM')]" }],
-  timePicker: [{ xpath: "//div[contains(@class,'time-picker-input')]" }, { xpath: "//input[contains(@class,'time-picker')]" }, { css: '[data-e2e="schedule_time_picker"]' },
+  timePicker: [{ css: 'input[type="time"]' }, { xpath: "//div[contains(@class,'time-picker-input')]" }, { xpath: "//input[contains(@class,'time-picker')]" }, { css: '[data-e2e="schedule_time_picker"]' },
     { xpath: "//*[contains(@data-e2e,'schedule') and contains(@data-e2e,'time')]" },
     { xpath: "//*[contains(@class,'TimePicker') or contains(@class,'timePicker')]//input" },
     { xpath: "//input[contains(@placeholder,'time') or contains(@placeholder,'Time') or contains(@placeholder,'waktu') or contains(@placeholder,'Waktu') or contains(@aria-label,'time') or contains(@aria-label,'waktu')]" },
@@ -151,7 +152,9 @@ export const FINDER = `((specs, token) => {
           return own && (norm(target.innerText) === own || own.startsWith(norm(target.innerText)));
         })());
     return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height, text: norm(target.innerText).slice(0, 120),
-      checked: target.getAttribute('aria-checked') === 'true' || target.getAttribute('data-state') === 'checked' || inputChecked,
+      checked: target.getAttribute('aria-checked') === 'true' || target.getAttribute('aria-selected') === 'true'
+        || target.getAttribute('aria-pressed') === 'true' || target.getAttribute('data-state') === 'checked'
+        || target.getAttribute('data-checked') === 'true' || /(^|[-_ ])(checked|selected|active)([-_ ]|$)/i.test(String(target.className || '')) || inputChecked,
       kind: inputs[0] ? inputs[0].type : (target.getAttribute('role') || target.tagName.toLowerCase()),
       disabled: target.disabled === true || target.getAttribute('aria-disabled') === 'true' || target.getAttribute('data-disabled') === 'true' };
   }
@@ -826,7 +829,7 @@ export const READ_SCHEDULE = `(() => {
   if (!dateText || !timeText) {
     const pool = [...document.querySelectorAll('input,div[role=button],div[tabindex]')].filter(visible);
     for (const e of pool) { const t = text(e); if (t.length > 40) continue;
-      if (!dateText && /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{1,2}\s+(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)\b|\b(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)[a-z]*\s+\d{1,2}\b/i.test(t)) dateText = t;
+      if (!dateText && /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{1,2}\s+(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)[a-z]*|\b(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)[a-z]*\s+\d{1,2}\b/i.test(t)) dateText = t;
       if (!timeText && /^\d{1,2}:\d{2}\s*(am|pm)?$/i.test(t)) timeText = t; }
   }
   return { date: dateText, time: timeText };
@@ -862,7 +865,7 @@ export const SCHEDULE_FIELD = `((kind) => {
   const shown = e => { if (!e || !e.isConnected) return false; const r = e.getBoundingClientRect(); const st = getComputedStyle(e);
     return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity) !== 0; };
   const text = e => String(e.value || e.getAttribute('placeholder') || e.getAttribute('aria-label') || e.innerText || '').trim();
-  const dateLike = t => /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{1,2}\s+(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)\b|\b(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)[a-z]*\s+\d{1,2}\b|yyyy|mm\/dd|dd\/mm|tanggal|\bdate\b/i.test(t);
+  const dateLike = t => /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{1,2}\s+(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)[a-z]*|\b(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)[a-z]*\s+\d{1,2}\b|yyyy|mm\/dd|dd\/mm|tanggal|\bdate\b/i.test(t);
   const timeLike = t => /\d{1,2}:\d{2}|hh:mm|\bwaktu\b|\btime\b/i.test(t);
   const want = kind === 'date' ? dateLike : timeLike;
   const pool = [...document.querySelectorAll('input,[role=combobox],[role=textbox],div[role=button],div[tabindex],button,div,span')]
@@ -893,8 +896,8 @@ export const SCHEDULE_FIELDS = `(() => {
   const shown = e => { if (!e || !e.isConnected) return false; const r = e.getBoundingClientRect(); const st = getComputedStyle(e);
     return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity) !== 0; };
   const text = e => String(e.value || e.getAttribute('placeholder') || e.getAttribute('aria-label') || e.innerText || '').trim();
-  const dateLike = t => /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{1,2}\s+(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)\b|\b(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)[a-z]*\s+\d{1,2}\b|yyyy|mm\/dd|dd\/mm|tanggal|\bdate\b/i.test(t);
-  const timeLike = t => /^\d{1,2}:\d{2}\s*(am|pm)?$/i.test(t) || /hh:mm|\bwaktu\b|\btime\b/i.test(t);
+  const dateLike = t => /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{1,2}\s+(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)[a-z]*|\b(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)[a-z]*\s+\d{1,2}\b|yyyy|mm\/dd|dd\/mm|tanggal|\bdate\b/i.test(t);
+  const timeLike = t => /^\d{1,2}[:.]\d{2}\s*(am|pm)?$/i.test(t) || /hh:mm|\bwaktu\b|\btime\b/i.test(t);
   const sections = [...document.querySelectorAll('div,section,fieldset')]
     .filter(e => shown(e) && /when to post|kapan (mem)?posting|waktu posting|jadwal posting|posting time/i.test(e.innerText || '')
       && /schedule|jadwal/i.test(e.innerText || ''))
@@ -934,6 +937,10 @@ export async function setSchedule(page, at) {
     const chosen = option ?? (page.learned?.schedule_option ? await page.find(page.learned.schedule_option, true).catch(() => null) : null)
       ?? (page.adapt ? await page.adapt("schedule_option").catch(() => null) : null);
     if (!chosen || chosen.disabled) throw unavailable("schedule_option");
+    // Never the main Schedule/Post button: a bare button (no radio/switch/
+    // tab/label choice semantics) labelled Schedule would publish at once.
+    if (chosen.kind === 'button' && /^(schedule|jadwalkan|post|posting|publish)$/i.test(String(chosen.text || '').trim()))
+      throw unavailable("schedule_option");
     // Already chosen (a retry, or TikTok remembered it): clicking again would switch Schedule OFF and the
     // date/time fields would vanish, which is how a hand-over used to fail schedule_date.
     if (!chosen.checked) await clickFound(page, chosen);
@@ -959,6 +966,7 @@ export async function setSchedule(page, at) {
     // re-click Schedule while it still reads unchosen, before giving up.
     let date = await findField('date');
     for (let i = 0; i < 15 && !date; i++) {
+      await sweepPopups(page, 1).catch(() => {});
       await page.sleep(1000);
       // The fields may only render once their section is on screen (lazy form sections on a slow VPS).
       await page.evaluate(`(() => { const el = [...document.querySelectorAll('div,span,label')].find(e => /^(when to post|kapan (mem)?posting|waktu posting|jadwal posting)$/i.test((e.innerText || '').trim()));
@@ -1005,7 +1013,7 @@ export async function setSchedule(page, at) {
     if (!picked) throw unavailable("schedule_calendar");
     // The time: open the list, pick the hour, then the minute.
     let time = await findField('time');
-    for (let i = 0; i < 15 && !time; i++) { await page.sleep(1000); time = await findField('time'); }
+    for (let i = 0; i < 15 && !time; i++) { await sweepPopups(page, 1).catch(() => {}); await page.sleep(1000); time = await findField('time'); }
     if (!time && page.adapt) time = await page.adapt("schedule_time").catch(() => null);
     if (!time) throw unavailable("schedule_time");
     await clickFound(page, time);
