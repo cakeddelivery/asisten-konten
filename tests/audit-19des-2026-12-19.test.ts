@@ -22,12 +22,12 @@ test('product dialog Next is found tag-agnostically and progress verified', () =
 test('schedule fields fall back to value-shaped finder (schedule_date)', () => {
   const poster = read('connector/tiktok-poster.mjs');
   assert.match(poster, /SCHEDULE_FIELD/, 'generic schedule field finder');
-  assert.match(poster, /SCHEDULE_FIELD\}\('date'\)/, 'date fallback before schedule_date failure');
-  assert.match(poster, /SCHEDULE_FIELD\}\('time'\)/, 'time fallback before schedule_time failure');
+  assert.match(poster, /SCHEDULE_FIELD\}\('\$\{kind\}'\)/, 'value-shaped fallback before schedule_date failure');
+  assert.match(poster, /SCHEDULE_FIELDS/, 'section-position fallback before schedule_date failure');
 });
 
 test('connector release bumped for audit fixes', () => {
-  assert.equal(read('connector/VERSION').trim(), '2026121904');
-  assert.match(read('connector/brief-version.mjs'), /posting-e2e-v26/);
-  assert.match(read('src/lib/connector-brief.ts'), /2026121904/);
+  assert.equal(read('connector/VERSION').trim(), '2026121905');
+  assert.match(read('connector/brief-version.mjs'), /schedule-date-v27/);
+  assert.match(read('src/lib/connector-brief.ts'), /2026121905/);
 });

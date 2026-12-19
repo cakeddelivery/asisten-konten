@@ -62,6 +62,20 @@ export function ensureDirectJobTables(db:DatabaseSync){
          'product_not_attached','ui_changed_upload','browser_step_failed','post_button_disabled'))`)
       .run(Date.now(), Date.now());}catch{/* fresh DB */}
   }
+  // One-time revive v27 (2026-12-19 midday): Mukena/Jas Hujan hand-overs
+  // kept failing schedule_date (the date field was not found after
+  // choosing Schedule) and burned their budget/backoff on the old field
+  // finder. The fixed connector finds the fields by section position,
+  // value shape, learned way, or adapt; give those videos a fresh
+  // hand-over budget at once while their time is still schedulable.
+  if(!columns.has('schedule_revive_v27')){
+    try{db.exec('ALTER TABLE direct_job ADD COLUMN schedule_revive_v27 INTEGER DEFAULT 0');}catch{/* raced */}
+    try{db.prepare(`UPDATE direct_job SET no_tiktok_schedule=0, schedule_attempts=0, attempts=0, next_check=0
+      WHERE state='scheduled' AND due>?
+      AND id IN (SELECT id FROM direct_job_error WHERE code IN
+        ('schedule_retry','schedule_unavailable'))`)
+      .run(Date.now()+25*60_000);}catch{/* fresh DB */}
+  }
   if(!columns.has('schedule_attempts')){
     try{db.prepare(`UPDATE direct_job SET no_tiktok_schedule=0, schedule_attempts=0, next_check=0
       WHERE state='scheduled' AND COALESCE(no_tiktok_schedule,0)=1 AND due>?
@@ -397,6 +411,11 @@ type BrowserJob = { id: string; account: string; due: number; duration: number; 
 // once TikTok has it. TikTok takes times in steps of 5 minutes, at least 15 minutes and at most 10 days ahead.
 // A video closer to its time, or one TikTok Studio could not schedule, is posted at its time from the window.
 export const SCHEDULE_MIN_LEAD_MS = 15 * 60_000;
+// A hand-over is only claimed with this much lead (upload + product +
+// labels + the schedule fields must finish inside TikTok's 15-minute
+// minimum), so a retry must be due by due-SCHEDULE_CLAIM_LEAD_MS or it
+// can never be claimed as a hand-over at all.
+export const SCHEDULE_CLAIM_LEAD_MS = SCHEDULE_MIN_LEAD_MS + 10 * 60_000;
 export const SCHEDULE_MAX_LEAD_MS = 9 * 86_400_000;
 export const TIKTOK_SCHEDULE_STEP_MS = 5 * 60_000;
 export const tiktokScheduleTime = (due: number) => Math.ceil(due / TIKTOK_SCHEDULE_STEP_MS) * TIKTOK_SCHEDULE_STEP_MS;
@@ -555,7 +574,7 @@ export function claimBrowserPost(accounts: string[], now = Date.now(), options?:
     // Then, earliest first, the videos TikTok can schedule ahead.
     if (!job && tiktokSchedulingOn())
       job = claimScheduled('COALESCE(no_tiktok_schedule,0)=0 AND due>=? AND due<=?',
-        [now + SCHEDULE_MIN_LEAD_MS + 10 * 60_000, now + SCHEDULE_MAX_LEAD_MS]);
+        [now + SCHEDULE_CLAIM_LEAD_MS, now + SCHEDULE_MAX_LEAD_MS]);
     if (!job) return undefined;
     // A transient-unreadable deferral reason is cleared once the job is
     // really claimed; it must not linger as a stale error while posting.
@@ -685,8 +704,8 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
     if (!result.ok && result.code === 'schedule_unavailable') {
       const step = result.step && /^[a-z0-9_]{1,40}$/.test(result.step) ? `tahap ${result.step}` : null;
       const attempts = (job.schedule_attempts ?? 0) + 1;
-      if (attempts < SCHEDULE_HANDOVER_ATTEMPTS && job.due > now + SCHEDULE_MIN_LEAD_MS) {
-        const retryAt = Math.min(now + scheduleRetryDelayMs(attempts), job.due - SCHEDULE_MIN_LEAD_MS);
+      if (attempts < SCHEDULE_HANDOVER_ATTEMPTS && job.due > now + SCHEDULE_CLAIM_LEAD_MS) {
+        const retryAt = Math.min(now + scheduleRetryDelayMs(attempts), job.due - SCHEDULE_CLAIM_LEAD_MS);
         db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=0, schedule_attempts=?, attempts=0, next_check=? WHERE id=?`).run(attempts, Math.max(retryAt, now + 2 * 60_000), id);
         db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'schedule_retry', step);
         return true;
@@ -723,10 +742,10 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
     // A hand-over that fails before the Schedule step (label AI, product,
     // processing) keeps its native-schedule chance while lead time and
     // hand-over budget remain; only then is it posted at its time instead.
-    if (effectiveRetry && job.due > now + SCHEDULE_MIN_LEAD_MS) {
+    if (effectiveRetry && job.due > now + SCHEDULE_CLAIM_LEAD_MS) {
       const attempts = (job.schedule_attempts ?? 0) + 1;
       if (attempts < SCHEDULE_HANDOVER_ATTEMPTS) {
-        const retryAt = Math.min(now + scheduleRetryDelayMs(attempts), job.due - SCHEDULE_MIN_LEAD_MS);
+        const retryAt = Math.min(now + scheduleRetryDelayMs(attempts), job.due - SCHEDULE_CLAIM_LEAD_MS);
         db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=0, schedule_attempts=?, attempts=0, next_check=? WHERE id=?`)
           .run(attempts, Math.max(retryAt, now + 2 * 60_000), id);
         return true;

@@ -136,9 +136,20 @@ export const FINDER = `((specs, token) => {
     if (!spec.hidden) target.scrollIntoView({ block: 'center', inline: 'center' });
     if (token) target.setAttribute('data-asiko-pick', token);
     const r = target.getBoundingClientRect();
-    const input = target.matches('input') ? target : target.querySelector('input[type=radio],input[type=checkbox]');
+    const inputs = target.matches('input') ? [target] : [...target.querySelectorAll('input[type=radio],input[type=checkbox]')];
+    // A container holding BOTH choices ("Now" + "Schedule") must not read
+    // as checked just because its first radio (Now) is: that made
+    // setSchedule skip the Schedule click, the date fields never appeared
+    // and every hand-over failed schedule_date (2026-12-19). With several
+    // inputs, checked only when the checked one's own label/value is the
+    // target's text.
+    const inputChecked = inputs.length === 1 ? !!inputs[0].checked
+      : inputs.some(input => input.checked && (() => {
+          const own = norm((input.closest('label') || {}).innerText || input.getAttribute('aria-label') || input.value || '');
+          return own && (norm(target.innerText) === own || own.startsWith(norm(target.innerText)));
+        })());
     return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height, text: norm(target.innerText).slice(0, 120),
-      checked: target.getAttribute('aria-checked') === 'true' || target.getAttribute('data-state') === 'checked' || !!(input && input.checked),
+      checked: target.getAttribute('aria-checked') === 'true' || target.getAttribute('data-state') === 'checked' || inputChecked,
       disabled: target.disabled === true || target.getAttribute('aria-disabled') === 'true' || target.getAttribute('data-disabled') === 'true' };
   }
   return null;
@@ -287,6 +298,8 @@ export const ADAPT = Object.freeze({
   product_next: { want: "the Next button of the open product dialog", kind: "button", dialog: true, labels: ["Next", "Berikutnya", "Selanjutnya"] },
   product_add: { want: "the Add button of the open product dialog", kind: "button", dialog: true, labels: ["Add", "Tambahkan", "Tambah"] },
   schedule_option: { want: "the 'Schedule' choice under 'When to post'", kind: "choice", loose: true, labels: ["Schedule", "Jadwalkan", "Jadwal"] },
+  schedule_date: { want: "the date field under 'When to post' that opens the calendar for the scheduled post (it shows a date)", kind: "field", labels: [] },
+  schedule_time: { want: "the time field under 'When to post' that opens the hour/minute list for the scheduled post (it shows a time)", kind: "field", labels: [] },
   post: { want: "the main red button at the bottom of the form that posts or schedules the video", kind: "button",
     labels: ["Post", "Posting", "Publish", "Unggah", "Schedule", "Jadwalkan"] },
 });
@@ -302,6 +315,8 @@ export const ELEMENT_AT = `((x, y, rule) => {
   else if (rule.kind === 'input') e = hit.closest('input,textarea') || hit.querySelector('input:not([type=hidden]),textarea');
   else if (rule.kind === 'select') e = hit.closest('[role=combobox],select,[class*=select],[class*=Select]');
   else if (rule.kind === 'choice') e = hit.closest('label,[role=radio],[role=switch],[role=tab],button,[role=button]');
+  else if (rule.kind === 'field') e = hit.closest('input,[role=combobox],[role=textbox],div[tabindex],button,[class*=picker],[class*=Picker]')
+    || hit.querySelector('input:not([type=hidden]):not([type=radio]):not([type=checkbox])');
   else e = hit.closest('button,[role=button]');
   if (!e) return null;
   if (rule.dialog && !inDialog(e)) return null;
@@ -316,8 +331,8 @@ export const ELEMENT_AT = `((x, y, rule) => {
   const e2e = e.getAttribute('data-e2e');
   let spec = null;
   if (e2e && quote(e2e)) spec = { xpath: '//*[@data-e2e=' + quote(e2e) + ']' };
-  else if (rule.kind === 'input' && e.placeholder && quote(e.placeholder)) spec = { xpath: '//input[@placeholder=' + quote(e.placeholder) + ']' };
-  else if (text && text.length <= 40 && quote(text) && rule.kind !== 'editable') {
+  else if ((rule.kind === 'input' || rule.kind === 'field') && e.placeholder && quote(e.placeholder)) spec = { xpath: '//input[@placeholder=' + quote(e.placeholder) + ']' };
+  else if (text && text.length <= 40 && quote(text) && rule.kind !== 'editable' && rule.kind !== 'field') {
     const tag = e.tagName.toLowerCase() === 'button' ? 'button' : e.getAttribute('role') ? '*[@role=' + quote(e.getAttribute('role')) + ']' : e.tagName.toLowerCase();
     spec = { xpath: (rule.dialog ? "//*[@role='dialog' or @aria-modal='true' or contains(@class,'Modal') or contains(@class,'modal')]" : '') + '//' + tag + '[normalize-space(.)=' + quote(text) + ']', top: true };
   }
@@ -750,7 +765,7 @@ export const READ_SCHEDULE = `(() => {
   if (!dateText || !timeText) {
     const pool = [...document.querySelectorAll('input,div[role=button],div[tabindex]')].filter(visible);
     for (const e of pool) { const t = text(e); if (t.length > 40) continue;
-      if (!dateText && /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}/.test(t)) dateText = t;
+      if (!dateText && /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{1,2}\s+(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)\b|\b(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)[a-z]*\s+\d{1,2}\b/i.test(t)) dateText = t;
       if (!timeText && /^\d{1,2}:\d{2}\s*(am|pm)?$/i.test(t)) timeText = t; }
   }
   return { date: dateText, time: timeText };
@@ -786,10 +801,10 @@ export const SCHEDULE_FIELD = `((kind) => {
   const shown = e => { if (!e || !e.isConnected) return false; const r = e.getBoundingClientRect(); const st = getComputedStyle(e);
     return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity) !== 0; };
   const text = e => String(e.value || e.getAttribute('placeholder') || e.getAttribute('aria-label') || e.innerText || '').trim();
-  const dateLike = t => /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|yyyy|mm\/dd|dd\/mm|tanggal|\bdate\b/i.test(t);
+  const dateLike = t => /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{1,2}\s+(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)\b|\b(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)[a-z]*\s+\d{1,2}\b|yyyy|mm\/dd|dd\/mm|tanggal|\bdate\b/i.test(t);
   const timeLike = t => /\d{1,2}:\d{2}|hh:mm|\bwaktu\b|\btime\b/i.test(t);
   const want = kind === 'date' ? dateLike : timeLike;
-  const pool = [...document.querySelectorAll('input,div[role=button],div[tabindex],button')]
+  const pool = [...document.querySelectorAll('input,[role=combobox],[role=textbox],div[role=button],div[tabindex],button')]
     .filter(e => shown(e) && !e.closest('[role=dialog],[aria-modal=true]') && want(text(e)) && text(e).length <= 40);
   // Prefer fields in a schedule/when-to-post section, then the smallest.
   pool.sort((a, b) => {
@@ -802,6 +817,43 @@ export const SCHEDULE_FIELD = `((kind) => {
   const r = e.getBoundingClientRect();
   return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height, text: text(e).slice(0, 40) };
 })`;
+
+// The date/time fields by their place in the "When to post" section, for
+// Studio layouts where neither the picker classes nor a recognisable
+// value/placeholder survive (schedule_date retrying for hours on Mukena
+// and Jas Hujan, 2026-12-19): the smallest section that says "When to
+// post" and offers Schedule, then its field-like elements in DOM order
+// (the radios and the Post/Schedule button excluded). A field whose
+// text already looks like a date/time wins that slot; the rest fill in
+// by position (date first, time second, as Studio lays them out).
+export const SCHEDULE_FIELDS = `(() => {
+  const shown = e => { if (!e || !e.isConnected) return false; const r = e.getBoundingClientRect(); const st = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity) !== 0; };
+  const text = e => String(e.value || e.getAttribute('placeholder') || e.getAttribute('aria-label') || e.innerText || '').trim();
+  const dateLike = t => /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{1,2}\s+(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)\b|\b(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)[a-z]*\s+\d{1,2}\b|yyyy|mm\/dd|dd\/mm|tanggal|\bdate\b/i.test(t);
+  const timeLike = t => /^\d{1,2}:\d{2}\s*(am|pm)?$/i.test(t) || /hh:mm|\bwaktu\b|\btime\b/i.test(t);
+  const sections = [...document.querySelectorAll('div,section,fieldset')]
+    .filter(e => shown(e) && /when to post|kapan posting|waktu posting|jadwal posting/i.test(e.innerText || '')
+      && /schedule|jadwal/i.test(e.innerText || ''))
+    .sort((a, b) => (a.innerText || '').length - (b.innerText || '').length);
+  for (const section of sections) {
+    let fields = [...section.querySelectorAll('input,[role=combobox],[role=textbox],div[role=button],div[tabindex],button')]
+      .filter(e => shown(e) && !e.closest('[role=dialog],[aria-modal=true]')
+        && !(e.matches('input') && /radio|checkbox|file|hidden/.test(e.type || ''))
+        && !e.querySelector('input[type=radio],input[type=checkbox]')
+        && text(e).length <= 40
+        && !/^(schedule|jadwalkan|jadwal|now|sekarang|post|posting|publish)$/i.test(text(e)));
+    // Drop ancestors of another field (the wrapper around the input).
+    fields = fields.filter(e => !fields.some(other => other !== e && e.contains(other)));
+    if (!fields.length) continue;
+    const at = e => { e.scrollIntoView({ block: 'center', inline: 'center' }); const r = e.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height, text: text(e).slice(0, 40) }; };
+    const date = fields.find(e => dateLike(text(e))) || fields.find(e => !timeLike(text(e))) || null;
+    const time = fields.find(e => e !== date && timeLike(text(e))) || fields.find(e => e !== date) || null;
+    if (date || time) return { date: date ? at(date) : null, time: time ? at(time) : null };
+  }
+  return null;
+})()`;
 
 // Sets "When to post" to Schedule at `at` (ms, a multiple of 5 minutes). Every step happens before anything is
 // published; whatever goes wrong here throws schedule_unavailable, and the video is posted at its time instead.
@@ -824,37 +876,62 @@ export async function setSchedule(page, at) {
     // "Allow your video to be saved for scheduled posting?": Allow (TikTok keeps the video until its time).
     if (await clickIfVisible(page, SELECTORS.scheduleAllow, 4000)) await pause(page, 900, 1600);
     await clickIfVisible(page, SELECTORS.gotIt, 2000);
+    // The date/time fields, however Studio lays them out today: picker
+    // classes first, then a value-shaped field, then the fields by their
+    // place in the "When to post" section, then a way learned earlier,
+    // then Gemini adapt (screenshot, verified element) as the last word.
+    const findField = async kind => {
+      const specs = kind === 'date' ? SELECTORS.datePicker : SELECTORS.timePicker;
+      return await page.find(specs, true).catch(() => null)
+        ?? await page.evaluate(`${SCHEDULE_FIELD}('${kind}')`).catch(() => null)
+        ?? (await page.evaluate(SCHEDULE_FIELDS).catch(() => null))?.[kind]
+        ?? (page.learned?.[`schedule_${kind}`] ? await page.find(page.learned[`schedule_${kind}`], true).catch(() => null) : null);
+    };
     // The date: open the calendar, go to the month, pick the day. On a slow
-    // VPS the fields can take well over 8s to appear, and the first click
-    // sometimes only scrolls the section into view: wait longer and click
-    // the Schedule choice once more before giving up.
-    let date = await page.find(SELECTORS.datePicker, true).catch(() => null);
+    // VPS the fields can take well over 8s to appear, the first click
+    // sometimes only scrolls the section into view, and the Allow dialog
+    // can arrive late and cover the fields: keep clearing dialogs and
+    // re-click Schedule while it still reads unchosen, before giving up.
+    let date = await findField('date');
     for (let i = 0; i < 15 && !date; i++) {
       await page.sleep(1000);
-      date = await page.find(SELECTORS.datePicker, true).catch(() => null);
-      if (!date && i === 7) {
+      if (await clickIfVisible(page, SELECTORS.scheduleAllow, 600)) await pause(page, 700, 1200);
+      date = await findField('date');
+      if (!date && (i === 4 || i === 9)) {
         const again = await page.find(SELECTORS.scheduleOption, true).catch(() => null);
         if (again && !again.disabled && !again.checked) { await clickFound(page, again); await pause(page, 900, 1600);
           if (await clickIfVisible(page, SELECTORS.scheduleAllow, 3000)) await pause(page, 900, 1600); }
       }
     }
-    if (!date) date = await page.evaluate(`${SCHEDULE_FIELD}('date')`).catch(() => null);
+    if (!date && page.adapt) date = await page.adapt("schedule_date").catch(() => null);
     if (!date) throw unavailable("schedule_date");
     await clickFound(page, date);
     await pause(page, 700, 1200);
     let picked = false;
-    for (let i = 0; i < 14 && !picked; i++) {
+    for (let i = 0, reopened = 0; i < 20 && !picked; i++) {
       const cell = await page.evaluate(`${CALENDAR}(${want.y}, ${want.m}, ${want.d})`).catch(() => null);
-      if (!cell || cell.error) throw unavailable("schedule_calendar");
+      if (!cell || cell.error) {
+        // The click may have only focused/scrolled the field, or a dialog
+        // covered it: clear dialogs and click the field again (twice)
+        // instead of failing the whole hand-over at once.
+        if (reopened >= 2) throw unavailable("schedule_calendar");
+        reopened++;
+        if (await clickIfVisible(page, SELECTORS.scheduleAllow, 800)) await pause(page, 700, 1200);
+        const again = await findField('date');
+        if (!again) throw unavailable("schedule_date");
+        await clickFound(page, again);
+        await pause(page, 700, 1200);
+        continue;
+      }
       await page.clickAt(cell.x, cell.y);
       await pause(page, 500, 900);
       picked = !cell.move;
     }
     if (!picked) throw unavailable("schedule_calendar");
     // The time: open the list, pick the hour, then the minute.
-    let time = await page.find(SELECTORS.timePicker, true).catch(() => null);
-    for (let i = 0; i < 15 && !time; i++) { await page.sleep(1000); time = await page.find(SELECTORS.timePicker, true).catch(() => null); }
-    if (!time) time = await page.evaluate(`${SCHEDULE_FIELD}('time')`).catch(() => null);
+    let time = await findField('time');
+    for (let i = 0; i < 15 && !time; i++) { await page.sleep(1000); time = await findField('time'); }
+    if (!time && page.adapt) time = await page.adapt("schedule_time").catch(() => null);
     if (!time) throw unavailable("schedule_time");
     await clickFound(page, time);
     await pause(page, 700, 1200);
@@ -864,6 +941,12 @@ export async function setSchedule(page, at) {
       { xpath: `//li[not(*) and (normalize-space(.)='${h}' or normalize-space(.)='${String(h).padStart(2, '0')}')]` },
       { xpath: `//*[contains(@class,'time-picker') or contains(@class,'timepicker') or contains(@class,'TimePicker')]//*[not(*) and (normalize-space(.)='${h}' or normalize-space(.)='${String(h).padStart(2, '0')}')]` }], true).catch(() => null);
     let hour = await findHour(want.h);
+    if (!hour) {
+      // The list may not have opened (the click only focused the field):
+      // click the time field once more and look again before failing.
+      const again = await findField('time');
+      if (again) { await clickFound(page, again); await pause(page, 700, 1200); hour = await findHour(want.h); }
+    }
     if (!hour && (want.h > 12 || want.h === 0)) {
       // 12-hour Studio: 20.00 is "8" + PM, 00.00 is "12" + AM. The picker
       // was assumed 24-hour, so evening slots could never be found.
@@ -882,19 +965,33 @@ export async function setSchedule(page, at) {
       if (!shownNow || !timeShows(shownNow.time, want)) throw unavailable("schedule_hour");
     }
     await pause(page, 500, 900);
-    const minute = await page.find([{ xpath: `//span[contains(@class,'timepicker-right') and number(normalize-space(.))=${want.min}]` },
+    const findMinute = () => page.find([{ xpath: `//span[contains(@class,'timepicker-right') and number(normalize-space(.))=${want.min}]` },
       { xpath: `//*[contains(@class,'minute')]//*[not(*) and number(normalize-space(.))=${want.min}]` },
       { xpath: `//*[@role='option' or @role='listbox']//*[not(*) and (normalize-space(.)='${want.min}' or normalize-space(.)='${String(want.min).padStart(2, '0')}')]` },
       { xpath: `//li[not(*) and (normalize-space(.)='${want.min}' or normalize-space(.)='${String(want.min).padStart(2, '0')}')]` },
       { xpath: `//*[contains(@class,'time-picker') or contains(@class,'timepicker') or contains(@class,'TimePicker')]//*[not(*) and (normalize-space(.)='${want.min}' or normalize-space(.)='${String(want.min).padStart(2, '0')}')]` }], true).catch(() => null);
+    let minute = await findMinute();
+    if (!minute) {
+      // Picking the hour closed the list on some layouts: reopen it once.
+      const again = await findField('time');
+      if (again) { await clickFound(page, again); await pause(page, 700, 1200); minute = await findMinute(); }
+    }
     if (!minute) throw unavailable("schedule_minute");
     await clickFound(page, minute);
     await pause(page, 500, 900);
     await page.press("Escape").catch(() => {});
     await pause(page, 500, 900);
     // Read back what the fields show: anything but exactly the wanted date and time is not scheduled.
-    const shown = await page.evaluate(READ_SCHEDULE).catch(() => null);
-    if (!shown || !dateShows(shown.date, want) || !timeShows(shown.time, want)) throw unavailable("schedule_check");
+    // The section fields are the fallback reader when the class-based one
+    // sees nothing (same layout change that hid the fields themselves).
+    let shown = await page.evaluate(READ_SCHEDULE).catch(() => null);
+    if (!shown || !dateShows(shown.date, want) || !timeShows(shown.time, want)) {
+      const fields = await page.evaluate(SCHEDULE_FIELDS).catch(() => null);
+      if (fields) shown = { date: fields.date?.text ?? shown?.date ?? '', time: fields.time?.text ?? shown?.time ?? '' };
+    }
+    if (!shown || !dateShows(shown.date, want) || !timeShows(shown.time, want))
+      throw new PostError("schedule_unavailable", { step: "schedule_check",
+        detail: `jadwal terbaca ${shown?.date || '-'} ${shown?.time || '-'}, diminta ${want.y}-${want.m}-${want.d} ${want.h}:${String(want.min).padStart(2, '0')}` });
     return want;
   } catch (error) {
     if (error instanceof PostError) throw error;
