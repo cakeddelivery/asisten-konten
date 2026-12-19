@@ -373,7 +373,7 @@ export const scheduleRetryDelayMs = (attempt: number) =>
 // for the whole verify budget escalates to the owner.
 export const PRE_POST_AUTO_RETRY_CODES = new Set([
   'product_link_unavailable','product_not_found','product_not_attached','ui_changed_product_next',
-  'tiktok_login_required','captcha','caption_not_set','post_button_disabled','browser_step_failed',
+  'tiktok_login_required','captcha','caption_not_set','post_button_disabled','browser_step_failed','post_timeout',
   'chrome_unreachable','cdp_unreachable','tiktok_window_missing','video_unavailable',
   'ai_label_not_set','content_check_not_set']);
 export const UNCERTAIN_POST_CODES = new Set([
@@ -401,6 +401,35 @@ export const SCHEDULE_MAX_LEAD_MS = 9 * 86_400_000;
 export const TIKTOK_SCHEDULE_STEP_MS = 5 * 60_000;
 export const tiktokScheduleTime = (due: number) => Math.ceil(due / TIKTOK_SCHEDULE_STEP_MS) * TIKTOK_SCHEDULE_STEP_MS;
 export const tiktokSchedulingOn = () => process.env.ASIKO_TIKTOK_SCHEDULE !== '0';
+/**
+ * Expires browser-post leases whose connector stopped reporting (restart,
+ * self-update, hung Studio step). This MUST run on the server's own clock
+ * (scheduler tick, connector report, dashboard read), never only inside
+ * claimBrowserPost: the claim that would sweep is exactly the one that
+ * cannot happen while the account's only window is held, in maintenance,
+ * controlled from Layar, or stuck inside the orphaned post itself — so
+ * Mukena sat "Sedang diposting" for an hour, Sepatu/Jas Hujan queued
+ * behind the per-account busy check, and no Diana video went out
+ * (2026-12-19). The total lease cap is enforced here too, so a heartbeat
+ * that kept extending next_check past the cap cannot hold the account.
+ * An expired post goes to review as interrupted and is verified against
+ * TikTok before any repost (anti-double-post unchanged).
+ */
+export function sweepExpiredBrowserPosts(now = Date.now()): number {
+  return dbWorkTx(db => {
+    const lost = db.prepare(`UPDATE direct_job SET state='review', lease_token=NULL, next_check=?
+      WHERE state='posting' AND account LIKE 'browser:%'
+        AND (next_check<=? OR (lease_started_at IS NOT NULL AND lease_started_at+?<=?))
+      RETURNING id`).all(now + 2 * 60_000, now, BROWSER_POST_LEASE_MAX_MS, now) as { id: string }[];
+    for (const { id } of lost)
+      db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'browser_post_interrupted', null);
+    const verifying = db.prepare(`UPDATE direct_job SET state='review', lease_token=NULL, next_check=?
+      WHERE state='verifying' AND account LIKE 'browser:%'
+        AND (next_check<=? OR (lease_started_at IS NOT NULL AND lease_started_at+?<=?))
+      RETURNING id`).all(now + verifyRetryDelayMs(2), now, VERIFY_LEASE_MAX_MS, now) as { id: string }[];
+    return lost.length + verifying.length;
+  });
+}
 export function claimBrowserPost(accounts: string[], now = Date.now(), options?: { verify?: boolean }) {
   const wantedAll = [...new Set(accounts.filter(id => id.startsWith('browser:')))].slice(0, 20);
   return dbWorkTx(db => {
@@ -411,13 +440,17 @@ export function claimBrowserPost(accounts: string[], now = Date.now(), options?:
     const wanted = slotState
       ? wantedAll.filter(account => !tiktokAccountRevoked(slotState, account))
       : [];
-    const lost = db.prepare(`UPDATE direct_job SET state='review', next_check=? WHERE state='posting' AND next_check<=? AND account LIKE 'browser:%' RETURNING id`).all(now + 2 * 60_000, now) as { id: string }[];
+    // Same sweep as sweepExpiredBrowserPosts (inlined: already in a
+    // transaction), including the total lease cap.
+    const lost = db.prepare(`UPDATE direct_job SET state='review', lease_token=NULL, next_check=?
+      WHERE state='posting' AND account LIKE 'browser:%'
+        AND (next_check<=? OR (lease_started_at IS NOT NULL AND lease_started_at+?<=?))
+      RETURNING id`).all(now + 2 * 60_000, now, BROWSER_POST_LEASE_MAX_MS, now) as { id: string }[];
     for (const { id } of lost) db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'browser_post_interrupted', null);
-    // A verify check that never reported: back to review for the next
-    // verify attempt after backoff; the original uncertain reason stays.
     db.prepare(`UPDATE direct_job SET state='review', lease_token=NULL, next_check=?
-      WHERE state='verifying' AND next_check<=? AND account LIKE 'browser:%'`)
-      .run(now + verifyRetryDelayMs(2), now);
+      WHERE state='verifying' AND account LIKE 'browser:%'
+        AND (next_check<=? OR (lease_started_at IS NOT NULL AND lease_started_at+?<=?))`)
+      .run(now + verifyRetryDelayMs(2), now, VERIFY_LEASE_MAX_MS, now);
     // Videos parked in review by an older connector for a PRE-Post failure
     // (product steps, login, captcha, UI change) go back to the queue by
     // themselves: Post was never pressed, so nothing can double, and the

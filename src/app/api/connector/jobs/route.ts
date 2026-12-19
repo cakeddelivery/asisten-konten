@@ -17,7 +17,7 @@ import { foodPlan } from '@/lib/food-plan';
 import { claimCharacterJob, failCharacterJob, finishCharacterJob, heartbeatCharacterJob } from '@/lib/character-jobs';
 import { claimStoryboardScene, failStoryboardScene, finishStoryboardScene, heartbeatStoryboardScene, storyboardGateForDraft } from '@/lib/storyboard-store';
 import { browserAccountId, recordBrowserAccounts, validUsername } from '@/lib/browser-tiktok';
-import { claimBrowserPost, extendBrowserPostLease, finishBrowserPost, finishBrowserVerify } from '@/lib/tiktok-direct-queue';
+import { claimBrowserPost, extendBrowserPostLease, finishBrowserPost, finishBrowserVerify, sweepExpiredBrowserPosts } from '@/lib/tiktok-direct-queue';
 import { browserPostPlan } from '@/lib/production-scheduler';
 import { coverPhoto } from '@/lib/product-look';
 import { sanitizeMachineName, sanitizeTikTokPublishUrl } from '@/lib/connector-resources';
@@ -425,6 +425,7 @@ export async function POST(request: Request) {
         throw error;
       }
       ensureQueueReconcileTimer();
+      try { sweepExpiredBrowserPosts(); } catch { /* scheduler tick retries */ }
       try { reconcileWaitingSlotJobs(); } catch { /* next poll retries */ }
       // The TikTok accounts signed in to the connector's Chrome windows become accounts Asiko can post to.
       recordBrowserAccounts(clean.machine ?? 'default', clean.tiktok);

@@ -243,14 +243,27 @@ export function cdpPage(cdp, { sleep = ms => new Promise(r => setTimeout(r, ms))
 // ---------- the steps (page = cdpPage(...) or a test fake) ----------
 
 const clock = page => (page.now ? page.now() : Date.now());
+// Overall post deadline: every step is individually bounded, but their
+// sum on a slow VPS (processing + cover + product + schedule + adapt
+// lookups) could hold the account's only posting lease for most of an
+// hour while later videos queue behind it (2026-12-19 Mukena). Before
+// Post/Schedule is pressed a deadline overrun is a safe pre-Post retry;
+// after the press the confirm loop's own bound decides (uncertain).
+export const POST_DEADLINE_MS = 18 * 60_000;
+export function checkPostDeadline(page, step) {
+  if (page.deadlineAt && clock(page) > page.deadlineAt)
+    throw new PostError("post_timeout", { retry: true, step });
+}
 async function waitFor(page, specs, { timeoutMs, step, every = 1000, retry = true }) {
-  const until = clock(page) + timeoutMs;
+  checkPostDeadline(page, step);
+  const until = Math.min(clock(page) + timeoutMs, page.deadlineAt ?? Infinity);
   // Ways learned earlier for this step (see ADAPT) are tried after the built-in ones.
   const list = page.learned?.[step]?.length ? [...specs, ...page.learned[step]] : specs;
   for (;;) {
     const found = await page.find(list, true).catch(() => null);
     if (found) return found;
     if (clock(page) >= until) {
+      checkPostDeadline(page, step);
       const adapted = page.adapt && ADAPT[step] ? await page.adapt(step).catch(() => null) : null;
       if (adapted) return adapted;
       throw new PostError("ui_changed_" + step, { retry, step });
@@ -993,9 +1006,10 @@ async function closeCover(page, step) {
  * @param {any} page
  * @param {{ videoPath: string, caption: string, coverPath?: string, onCover?: (result: string) => unknown, privacy?: string, product?: { id?: string, name?: string }, scheduleAt?: number, onStep?: (step: string) => unknown }} options
  */
-export async function runPost(page, { videoPath, caption, coverPath, onCover = () => {}, privacy = "public", product, scheduleAt, onStep = () => {} }) {
+export async function runPost(page, { videoPath, caption, coverPath, onCover = () => {}, privacy = "public", product, scheduleAt, onStep = () => {}, deadlineMs = POST_DEADLINE_MS }) {
   let step = "open";
-  const mark = async name => { step = name; await onStep(name); };
+  if (!page.deadlineAt) page.deadlineAt = clock(page) + deadlineMs;
+  const mark = async name => { step = name; checkPostDeadline(page, name); await onStep(name); };
   try {
     await waitFor(page, SELECTORS.root, { timeoutMs: 45_000, step: "open" });
     await pause(page, 1500, 3000);

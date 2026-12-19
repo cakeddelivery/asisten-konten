@@ -26,7 +26,7 @@ const clean = (text, max = 300) => String(text ?? "").replace(/\s+/g, " ").trim(
 /**
  * @param {{ checks: { id: string, label: string, run: (trigger: string) => Promise<any> }[], file?: string, now?: () => number, log?: (line: string) => void }} options
  */
-export function createMaintenance({ checks, file, now = Date.now, log = () => {} }) {
+export function createMaintenance({ checks, file, now = Date.now, log = () => {}, shouldStop = () => false }) {
   let last = null;
   let events = [];
   let running = null;
@@ -85,6 +85,9 @@ export function createMaintenance({ checks, file, now = Date.now, log = () => {}
     running = (async () => {
       const items = [];
       for (const check of selected) {
+        // Production wins between checks: a post/render that claimed
+        // while maintenance ran must not wait for every remaining probe.
+        if (items.length && shouldStop()) break;
         let results;
         try { results = await check.run(trigger); }
         catch (error) { results = { state: "failed", note: "Pemeriksaan berhenti: " + clean(error?.message, 120) }; }

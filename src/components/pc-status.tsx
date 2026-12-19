@@ -15,7 +15,7 @@ import { FullscreenVideo } from './video-thumb';
 import { VersionInfoPanel } from './version-info';
 import type { WebVersionInfo } from '@/lib/version-info';
 
-export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued'; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; suggest?: string[]; autoRetry?: { kind: 'post' | 'schedule' | 'verify'; attempt: number; budget: number; nextAt?: number | null; owner?: boolean; waiting?: 'backoff' | 'due' | 'connector'; sinceAt?: number | null };
+export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued'; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; suggest?: string[]; postingSince?: number | null; postingLeaseUntil?: number | null; autoRetry?: { kind: 'post' | 'schedule' | 'verify'; attempt: number; budget: number; nextAt?: number | null; owner?: boolean; waiting?: 'backoff' | 'due' | 'connector'; sinceAt?: number | null };
   render?: { renderedAt?: number | null; machine?: string | null; release?: number | null; hash?: string | null; briefVersion?: string | null }; proof?: { aiLabelAt?: number | null; contentCheckAt?: number | null; handedAt?: number | null } };
 export type FlowStatus = {
   code?: string; online?: boolean;
@@ -81,7 +81,7 @@ const postNames: Record<string, string> = {
   captcha_after_post: 'captcha muncul setelah Post; dicek dulu ke TikTok agar tidak dobel', product_link_unavailable: 'akun ini belum bisa menautkan produk (tombol Add link tidak ada); dicoba lagi otomatis',
   product_not_found: 'produk tidak ditemukan di etalase akun; dicoba lagi otomatis', product_not_attached: 'produk gagal ditautkan; dicoba lagi otomatis', rate_limited: 'TikTok membatasi posting (terlalu sering)',
   publication_uncertain: 'Post sudah ditekan tapi konfirmasi tidak terbaca; dicek dulu ke TikTok agar tidak dobel, lalu dicoba lagi otomatis', browser_post_interrupted: 'posting terputus (connector dinyalakan ulang); dicek dulu ke TikTok agar tidak dobel, lalu dicoba lagi otomatis', verifying_tiktok: 'memeriksa TikTok Studio agar tidak dobel', verify_absent_retry: 'tidak ditemukan di TikTok; diposting ulang otomatis',
-  caption_not_set: 'caption tidak masuk', post_button_disabled: 'tombol Post tidak aktif', video_unavailable: 'video tidak bisa diunduh dari server',
+  caption_not_set: 'caption tidak masuk', post_button_disabled: 'tombol Post tidak aktif', post_timeout: 'posting terlalu lama di TikTok Studio, dihentikan sebelum Post ditekan', video_unavailable: 'video tidak bisa diunduh dari server',
   qc_failed: 'ditahan cek visual (karakter tidak konsisten); tonton dulu',
   qc_regenerated: 'QC sistem membuat ulang video; posting otomatis dilanjutkan tanpa menunggu Anda',
   ai_label_not_set: 'label AI belum aktif; video tidak diposting, dicoba lagi otomatis',
@@ -479,7 +479,12 @@ export function queueLabel(item: QueueItem | undefined, pc: PcState, refill = ''
   if (item.state === 'ready' && item.reason === 'qc_regenerated') return { tone: 'busy', text: 'QC sistem membuat ulang video · posting otomatis dilanjutkan' };
   if (item.state === 'posted') return { tone: 'ok', text: 'Sudah diposting' + proofText(item) };
   if (item.state === 'posting' && item.reason === 'verifying_tiktok') return { tone: 'busy', text: 'Memeriksa TikTok Studio agar tidak dobel · percobaan ' + (item.autoRetry?.attempt ?? 1) + ' dari ' + (item.autoRetry?.budget ?? 6) };
-  if (item.state === 'posting') return { tone: 'busy', text: 'Sedang diposting' };
+  if (item.state === 'posting') {
+    const mins = item.postingSince ? Math.max(0, Math.round((Date.now() - item.postingSince) / 60_000)) : null;
+    return { tone: 'busy', text: 'Sedang diposting' +
+      (mins !== null ? ' · sudah ' + mins + ' menit' : '') +
+      (item.postingLeaseUntil ? ' · bila belum selesai, dicek ke TikTok otomatis sesudah ' + wibTime(new Date(item.postingLeaseUntil).toISOString()) : '') };
+  }
   if (item.state === 'post_failed' && item.reason === 'qc_failed') return { tone: 'warn', text: 'Ditahan cek visual' + (item.detail ? ': ' + item.detail : '') + ' · tonton lalu setujui' };
   if (item.state === 'post_failed' && item.autoRetry && !item.autoRetry.owner)
     return { tone: 'warn', text: 'Belum tayang: ' + postName(item.reason) + (item.detail ? ' · ' + item.detail : '') + ' · dicoba lagi otomatis (percobaan ' + item.autoRetry.attempt + ' dari ' + item.autoRetry.budget + ')' + autoRetryWaitingText(item) };

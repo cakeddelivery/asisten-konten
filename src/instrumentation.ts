@@ -3,7 +3,9 @@ export async function register() {
   const { autoEnqueueScheduledDrafts } = await import('./lib/production-scheduler');
   // The TikTok publishing worker only runs when the owner has enabled scheduled Direct Post.
   const publishing = process.env.TIKTOK_SCHEDULE_WORKER === 'true' && process.env.TIKTOK_DIRECT_POST === 'true';
-  const { runDirectWorker } = publishing ? await import('./lib/tiktok-direct-queue') : { runDirectWorker: undefined };
+  const { runDirectWorker, sweepExpiredBrowserPosts } = publishing
+    ? await import('./lib/tiktok-direct-queue')
+    : { ...(await import('./lib/tiktok-direct-queue')), runDirectWorker: undefined };
   const { tiktokAccountId } = publishing ? await import('./lib/tiktok') : { tiktokAccountId: undefined };
   const { listConnectorJobs } = publishing ? await import('./lib/connector-jobs') : { listConnectorJobs: undefined };
   let working = false;
@@ -11,6 +13,9 @@ export async function register() {
     if (working) return;
     working = true;
     try {
+      // Orphaned browser-post leases expire on the server clock, whether
+      // or not any connector can claim right now (2026-12-19 Mukena).
+      try { sweepExpiredBrowserPosts(); } catch { /* next tick retries */ }
       if (runDirectWorker) await runDirectWorker();
       // Every scheduled brief is queued for rendering by itself; the user only sets profile, schedule and quality.
       autoEnqueueScheduledDrafts();
