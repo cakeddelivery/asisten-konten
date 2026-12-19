@@ -15,7 +15,7 @@ import { FullscreenVideo } from './video-thumb';
 import { VersionInfoPanel } from './version-info';
 import type { WebVersionInfo } from '@/lib/version-info';
 
-export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued'; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; suggest?: string[]; autoRetry?: { kind: 'post' | 'schedule' | 'verify'; attempt: number; budget: number; nextAt?: number | null; owner?: boolean };
+export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued'; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; suggest?: string[]; autoRetry?: { kind: 'post' | 'schedule' | 'verify'; attempt: number; budget: number; nextAt?: number | null; owner?: boolean; waiting?: 'backoff' | 'due' | 'connector'; sinceAt?: number | null };
   render?: { renderedAt?: number | null; machine?: string | null; release?: number | null; hash?: string | null; briefVersion?: string | null }; proof?: { aiLabelAt?: number | null; contentCheckAt?: number | null; handedAt?: number | null } };
 export type FlowStatus = {
   code?: string; online?: boolean;
@@ -444,6 +444,18 @@ const waitingFor: Record<string, string> = { no_profile: 'Menunggu kredit Flow',
   resource_held: 'Mesin ditahan penjaga sumber daya; dicoba lagi otomatis begitu longgar',
   disk_free_low: 'Ruang disk mesin connector hampir habis; ditahan sampai longgar' };
 const wibTime = (iso: string) => new Date(iso).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) + ' WIB';
+/** Why an auto-retry has not moved yet, in owner words: backoff until
+ * nextAt, airtime at nextAt, or due+backoff passed and waiting for a
+ * connector to claim it since sinceAt. Never a bare "percobaan 0". */
+export function autoRetryWaitingText(item: QueueItem | undefined): string {
+  const retry = item?.autoRetry;
+  if (!retry || retry.owner) return '';
+  if (retry.waiting === 'backoff' && retry.nextAt) return ' · berikutnya ' + wibTime(new Date(retry.nextAt).toISOString());
+  if (retry.waiting === 'due' && retry.nextAt) return ' · diposting pada jam tayang ' + wibTime(new Date(retry.nextAt).toISOString());
+  if (retry.waiting === 'connector') return ' · menunggu connector mengambil postingnya' +
+    (retry.sinceAt ? ' (seharusnya sudah jalan sejak ' + wibTime(new Date(retry.sinceAt).toISOString()) + ')' : '');
+  return retry.nextAt && retry.nextAt > Date.now() ? ' · berikutnya ' + wibTime(new Date(retry.nextAt).toISOString()) : '';
+}
 /** Posting proof recorded at upload: AI label + content checks were read
  * back ON in TikTok Studio, and when TikTok took the schedule. */
 export function proofText(item: QueueItem | undefined): string {
@@ -470,7 +482,7 @@ export function queueLabel(item: QueueItem | undefined, pc: PcState, refill = ''
   if (item.state === 'posting') return { tone: 'busy', text: 'Sedang diposting' };
   if (item.state === 'post_failed' && item.reason === 'qc_failed') return { tone: 'warn', text: 'Ditahan cek visual' + (item.detail ? ': ' + item.detail : '') + ' · tonton lalu setujui' };
   if (item.state === 'post_failed' && item.autoRetry && !item.autoRetry.owner)
-    return { tone: 'warn', text: 'Belum tayang: ' + postName(item.reason) + (item.detail ? ' · ' + item.detail : '') + ' · dicoba lagi otomatis (percobaan ' + item.autoRetry.attempt + ' dari ' + item.autoRetry.budget + ')' };
+    return { tone: 'warn', text: 'Belum tayang: ' + postName(item.reason) + (item.detail ? ' · ' + item.detail : '') + ' · dicoba lagi otomatis (percobaan ' + item.autoRetry.attempt + ' dari ' + item.autoRetry.budget + ')' + autoRetryWaitingText(item) };
   if (item.state === 'post_failed') return { tone: 'bad', text: 'Posting berhenti: ' + postName(item.reason) + (item.detail ? ' · ' + item.detail : '') + ' · perlu keputusanmu' };
   if (item.state === 'ready' && item.reason) return { tone: 'warn', text: 'Posting diulang sebentar lagi: ' + postName(item.reason) + (item.detail ? ' · ' + item.detail : '') };
   if (item.state === 'ready') return { tone: 'ok', text: 'Video siap' };

@@ -256,8 +256,14 @@ function postStates(draftIds: string[]) {
     const retryCols = cols.has('verify_attempts')
       ? ', j.attempts, j.schedule_attempts, j.verify_attempts, j.next_check'
       : ', NULL AS attempts, NULL AS schedule_attempts, NULL AS verify_attempts, NULL AS next_check';
+    // A superseded post (QC regenerate: media cleared, error
+    // qc_regenerated, attempts 0) can never post again and must never
+    // drive the dashboard: with the same due as its replacement it won
+    // the map below by row order and Sepatu sat at "percobaan 0 dari 3"
+    // for half an hour while the real post's state stayed hidden
+    // (2026-12-19). Only rows that can still post count.
     const rows = db.prepare(`SELECT j.draft_id, j.state, j.due, e.code, e.log_id${proof}${retryCols} FROM direct_job j LEFT JOIN direct_job_error e ON e.id=j.id
-      WHERE j.draft_id IN (${draftIds.map(() => '?').join(',')}) ORDER BY j.due`).all(...draftIds) as { draft_id: string; state: string; due: number; code: string | null; log_id: string | null; ai_label_at: number | null; content_check_at: number | null; handed_at: number | null; attempts: number | null; schedule_attempts: number | null; verify_attempts: number | null; next_check: number | null }[];
+      WHERE j.draft_id IN (${draftIds.map(() => '?').join(',')}) AND j.state<>'superseded' ORDER BY j.due`).all(...draftIds) as { draft_id: string; state: string; due: number; code: string | null; log_id: string | null; ai_label_at: number | null; content_check_at: number | null; handed_at: number | null; attempts: number | null; schedule_attempts: number | null; verify_attempts: number | null; next_check: number | null }[];
     for (const row of rows) states.set(row.draft_id, { state: row.state, error: row.code, detail: row.code === 'qc_failed' || row.code === 'caption_not_set' ? row.log_id
         // The failing schedule step must be visible, or every fix guesses
         // (2026-12-18: 8 identical hand-over failures, step never shown).
@@ -280,7 +286,12 @@ export type QueueItem = { draftId: string; scheduledAt: string; state: QueueStat
   // instead of asking the owner to press a button. `owner` is true only
   // when escalation is real: QC hold, or an uncertain outcome whose
   // TikTok verification budget is exhausted.
-  autoRetry?: { kind: 'post' | 'schedule' | 'verify'; attempt: number; budget: number; nextAt?: number | null; owner?: boolean } };
+  autoRetry?: { kind: 'post' | 'schedule' | 'verify'; attempt: number; budget: number; nextAt?: number | null; owner?: boolean;
+    // Why it has not moved yet, so "percobaan 0" is never a mystery:
+    // backoff (next try at nextAt), due (posts at its airtime nextAt),
+    // connector (due and backoff both passed; waiting for a connector
+    // to claim it since sinceAt).
+    waiting?: 'backoff' | 'due' | 'connector'; sinceAt?: number | null } };
 // The next `count` free posting times of a profile after `now` (times already taken by other videos are skipped).
 export function suggestSlots(now: number, times: string[], taken: string[], count = 3) {
   const out: string[] = [];
@@ -298,6 +309,15 @@ export function rescheduleMissedPost(draftId: string, at: string, now = Date.now
 }
 // `profile`: only that business profile's videos (the dashboard); all of them otherwise (push, scheduler).
 type Draft = z.infer<typeof workspaceSchema>['drafts'][number];
+type AutoRetryView = NonNullable<QueueItem['autoRetry']>;
+export function autoRetryView(kind: AutoRetryView['kind'], attempt: number, budget: number,
+  post: { due: number; nextCheck?: number | null }, now: number, owner?: boolean): AutoRetryView {
+  const nextCheck = post.nextCheck ?? 0;
+  if (nextCheck > now) return { kind, attempt, budget, nextAt: nextCheck, waiting: 'backoff', ...(owner ? { owner } : {}) };
+  if (kind === 'post' && post.due > now) return { kind, attempt, budget, nextAt: post.due, waiting: 'due', ...(owner ? { owner } : {}) };
+  return { kind, attempt, budget, nextAt: null, waiting: 'connector',
+    sinceAt: Math.max(post.due, nextCheck), ...(owner ? { owner } : {}) };
+}
 export function productionQueue(now = Date.now(), profile?: string): QueueItem[] {
   const data = readWorkspace();
   if (!data) return [];
@@ -348,18 +368,18 @@ export function productionQueue(now = Date.now(), profile?: string): QueueItem[]
         // Handed to TikTok's own scheduler: TikTok publishes it at that time (shown as posted once the time has passed).
         if (post.state === 'TIKTOK_SCHEDULED') return { ...base, scheduledAt: new Date(post.due).toISOString(), ...(post.due > now ? { state: 'ready', reason: 'tiktok_scheduled' } : { state: 'posted', reason: 'tiktok_scheduled' }) } as QueueItem;
         if (post.state === 'verifying') return { ...base, state: 'posting', reason: 'verifying_tiktok',
-          autoRetry: { kind: 'verify', attempt: post.verifyAttempts ?? 1, budget: 6, nextAt: post.nextCheck ?? null } } as QueueItem;
+          autoRetry: autoRetryView('verify', post.verifyAttempts ?? 1, 6, post, now) } as QueueItem;
         if (post.state === 'posting' || post.state === 'sending' || post.state === 'processing') return { ...base, state: 'posting', reason: null } as QueueItem;
         if (post.state === 'review' || post.state === 'FAILED') {
           const reason = post.error ?? 'publication_uncertain';
           const owner = reason === 'qc_failed' || (post.verifyAttempts ?? 0) >= 6;
           return { ...base, state: 'post_failed', reason, ...(post.detail ? { detail: post.detail } : {}),
-            autoRetry: { kind: 'verify', attempt: post.verifyAttempts ?? 0, budget: 6, nextAt: post.nextCheck ?? null, owner } } as QueueItem;
+            autoRetry: autoRetryView('verify', post.verifyAttempts ?? 0, 6, post, now, owner) } as QueueItem;
         }
         if (post.error) return { ...base, state: 'ready', reason: post.error, ...(post.detail ? { detail: post.detail } : {}),
           autoRetry: post.error === 'schedule_retry' || post.error === 'schedule_unavailable'
-            ? { kind: 'schedule' as const, attempt: post.scheduleAttempts ?? 0, budget: 8, nextAt: post.nextCheck ?? null }
-            : { kind: 'post' as const, attempt: post.attempts ?? 0, budget: 3, nextAt: post.nextCheck ?? null } } as QueueItem;
+            ? autoRetryView('schedule', post.scheduleAttempts ?? 0, 8, post, now)
+            : autoRetryView('post', post.attempts ?? 0, 3, post, now) } as QueueItem;
       }
       if (live) {
         // A queued render still locked by the storyboard gate must say so,

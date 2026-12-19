@@ -126,3 +126,22 @@ export function higherPriorityMachine(
 ): string | undefined {
   return higherPriorityReports(claimant, reports, ready, env)[0]?.machine;
 }
+
+// PC-first is a preference, never a lock: a higher-priority machine that
+// looks ready in its report but never actually claims (its local guard
+// holds it, its tick is stuck rendering, its TikTok window is not the
+// one offering the account) must not starve the VPS fallback forever
+// (2026-12-19: Sepatu's retry sat unclaimed while both machines looked
+// ready). Claims are atomic, so letting the lower-priority machine try
+// after this wait cannot double-claim a job.
+export const PRIORITY_WAIT_MAX_MS = 3 * 60_000;
+export function priorityWaitDecision(
+  waits: Map<string, number>, key: string, higherMachine: string | undefined,
+  now = Date.now(), maxMs = PRIORITY_WAIT_MAX_MS,
+): boolean {
+  if (!higherMachine) { waits.delete(key); return false; }
+  const since = waits.get(key);
+  if (since === undefined) { waits.set(key, now); return true; }
+  if (now - since >= maxMs) { waits.delete(key); return false; }
+  return true;
+}

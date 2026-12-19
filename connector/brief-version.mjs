@@ -3,5 +3,5 @@
 // try-on/use, product detail, CTA), product lock and strict QC. Bump this
 // together with VERSION whenever that brief changes, so a render can be
 // attributed to the exact brief that produced it.
-export const CONNECTOR_BRIEF_VERSION = "auto-retry-posting-v24";
-export const CONNECTOR_BRIEF_RELEASE = 2026121902;
+export const CONNECTOR_BRIEF_VERSION = "retry-claim-v25";
+export const CONNECTOR_BRIEF_RELEASE = 2026121903;

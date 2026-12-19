@@ -18,7 +18,7 @@ export function ensureDirectJobTables(db:DatabaseSync){
   // no_tiktok_schedule when TikTok Studio could not schedule it (it is then posted at its time, as before).
   // lease_token: the browser-post claim's ownership token (claim answer only).
   for(const column of ['draft_id TEXT','open_id TEXT','posted_at INTEGER','attempts INTEGER DEFAULT 0',
-    'sent_at INTEGER','handed_at INTEGER','no_tiktok_schedule INTEGER DEFAULT 0','lease_token TEXT','business_profile_id TEXT','ai_label_at INTEGER','content_check_at INTEGER','schedule_attempts INTEGER DEFAULT 0','verify_attempts INTEGER DEFAULT 0']){
+    'sent_at INTEGER','handed_at INTEGER','no_tiktok_schedule INTEGER DEFAULT 0','lease_token TEXT','business_profile_id TEXT','ai_label_at INTEGER','content_check_at INTEGER','schedule_attempts INTEGER DEFAULT 0','verify_attempts INTEGER DEFAULT 0','lease_started_at INTEGER']){
     if(columns.has(column.split(' ')[0]))continue;
     // Two processes migrating at once: the loser sees "duplicate column".
     try{db.exec('ALTER TABLE direct_job ADD COLUMN '+column);}
@@ -343,6 +343,14 @@ export async function runDirectWorker(){
 // the video, posts it in TikTok Studio and reports back. Nothing is posted twice by itself: a claim that is never
 // reported (connector restarted halfway) ends as "review", because TikTok may already have published it.
 export const BROWSER_POST_LEASE_MS = 25 * 60_000;
+// A heartbeat must not hold an account forever: a hung TikTok Studio
+// step (2026-12-19: upload stopped at Add product links) kept extending
+// its lease every 30 s, and the per-account busy check then starved
+// every later post of that account — Sepatu's retry never even claimed.
+// Extensions stop at this cap from the claim; the lease then expires,
+// the post goes to review, and TikTok is verified before any repost.
+export const BROWSER_POST_LEASE_MAX_MS = 45 * 60_000;
+export const VERIFY_LEASE_MAX_MS = 15 * 60_000;
 // Spacing between two posts of one account, and the most posts a day, so the account never posts like a machine.
 export const BROWSER_POST_GAP_MS = 15 * 60_000;
 export const browserPostDailyMax = () => { const value = Number(process.env.ASIKO_BROWSER_POST_DAILY_MAX); return Number.isInteger(value) && value > 0 ? value : 12; };
@@ -479,10 +487,10 @@ export function claimBrowserPost(accounts: string[], now = Date.now(), options?:
     if (!ready.length) return undefined;
     const marks = ready.map(() => '?').join(',');
     const leaseToken = randomBytes(32).toString('base64url');
-    const claimScheduled = (where: string, params: (string | number)[]) => db.prepare(`UPDATE direct_job SET state='posting', next_check=?, lease_token=?, attempts=COALESCE(attempts,0)+1 WHERE id=(SELECT id FROM direct_job
+    const claimScheduled = (where: string, params: (string | number)[]) => db.prepare(`UPDATE direct_job SET state='posting', next_check=?, lease_token=?, lease_started_at=?, attempts=COALESCE(attempts,0)+1 WHERE id=(SELECT id FROM direct_job
       WHERE state='scheduled' AND account IN (${marks}) AND COALESCE(next_check,0)<=? AND (${where})
       ORDER BY due LIMIT 1) RETURNING id,account,due,duration,draft_id,media,attempts`)
-      .get(now + BROWSER_POST_LEASE_MS, leaseToken, ...ready, now, ...params) as BrowserJob | undefined;
+      .get(now + BROWSER_POST_LEASE_MS, leaseToken, now, ...ready, now, ...params) as BrowserJob | undefined;
     // A video whose time has come first (a missed Sepatu posts as soon as
     // its backoff ends, never waits for a reschedule click).
     let job = claimScheduled('due<=?', [now]);
@@ -498,10 +506,10 @@ export function claimBrowserPost(accounts: string[], now = Date.now(), options?:
         ORDER BY j.due LIMIT 1`).get(...ready, now, VERIFY_ATTEMPTS, ...OWNER_ONLY_POST_CODES) as
         { id: string; account: string; open_id: string | null; draft_id: string | null; business_profile_id: string | null } | undefined;
       if (candidate && !heldReasonForJob(db, candidate)) {
-        const verifyJob = db.prepare(`UPDATE direct_job SET state='verifying', next_check=?, lease_token=?,
+        const verifyJob = db.prepare(`UPDATE direct_job SET state='verifying', next_check=?, lease_token=?, lease_started_at=?,
           verify_attempts=COALESCE(verify_attempts,0)+1 WHERE id=? AND state='review'
           RETURNING id,account,due,duration,draft_id,media,verify_attempts`)
-          .get(now + BROWSER_POST_LEASE_MS, leaseToken, candidate.id) as
+          .get(now + BROWSER_POST_LEASE_MS, leaseToken, now, candidate.id) as
           (BrowserJob & { verify_attempts: number }) | undefined;
         if (verifyJob) {
           const payload = JSON.parse(unseal(verifyJob.media).toString('utf8')) as { caption: string; video: string };
@@ -540,11 +548,16 @@ export function claimBrowserPost(accounts: string[], now = Date.now(), options?:
 export function extendBrowserPostLease(id: string, leaseToken?: string | null, now = Date.now()) {
   if (typeof leaseToken !== 'string' || !leaseToken) return false;
   return dbWorkTx(db => {
-    const row = db.prepare(`SELECT account,open_id,draft_id,business_profile_id FROM direct_job
+    const row = db.prepare(`SELECT account,open_id,draft_id,business_profile_id,state,lease_started_at FROM direct_job
       WHERE id=? AND state IN ('posting','verifying') AND account LIKE 'browser:%'
         AND lease_token IS NOT NULL AND lease_token=? AND next_check>?`)
-      .get(id, leaseToken, now) as { account: string; open_id: string | null; draft_id: string | null; business_profile_id: string | null } | undefined;
+      .get(id, leaseToken, now) as { account: string; open_id: string | null; draft_id: string | null; business_profile_id: string | null; state: string; lease_started_at: number | null } | undefined;
     if (!row) return false;
+    // Total lease cap (see BROWSER_POST_LEASE_MAX_MS): a legacy claim
+    // without a start stamp starts its cap at the first extension.
+    const startedAt = row.lease_started_at ?? now;
+    const deadline = startedAt + (row.state === 'verifying' ? VERIFY_LEASE_MAX_MS : BROWSER_POST_LEASE_MAX_MS);
+    if (now >= deadline) return false;
     // Deactivated/revoked mid-flight (or workspace unreadable): the lease
     // is not extended and the post parks in review, so its late finish
     // is refused instead of counted posted.
@@ -554,10 +567,10 @@ export function extendBrowserPostLease(id: string, leaseToken?: string | null, n
       db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, held, null);
       return false;
     }
-    return db.prepare(`UPDATE direct_job SET next_check=?
+    return db.prepare(`UPDATE direct_job SET next_check=?, lease_started_at=COALESCE(lease_started_at,?)
       WHERE id=? AND state IN ('posting','verifying') AND account LIKE 'browser:%'
         AND lease_token IS NOT NULL AND lease_token=? AND next_check>?`)
-      .run(now + BROWSER_POST_LEASE_MS, id, leaseToken, now).changes === 1;
+      .run(Math.min(now + BROWSER_POST_LEASE_MS, deadline), startedAt, id, leaseToken, now).changes === 1;
   });
 }
 // The video of a post the connector is working on (only while it holds the claim).
