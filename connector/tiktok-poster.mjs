@@ -1144,6 +1144,76 @@ export async function postToTikTok({ port, videoPath, caption, privacy, product,
   }
 }
 
+// ---------- anti-double-post verification ----------
+// A post whose outcome is uncertain (Post pressed, confirmation unread, or
+// the connector restarted halfway) is checked against TikTok Studio before
+// any repost: the caption's first line is searched in the content list and
+// the scheduled list. Found settles it without a repost; absent (both lists
+// loaded and searched) requeues it; anything unreadable is "unknown" and
+// the server backs off and checks again — never a blind repost.
+export const CONTENT_URL = "https://www.tiktok.com/tiktokstudio/content";
+export function captionNeedle(caption) {
+  const first = String(caption ?? "").split(/\n/)[0].replace(/#\S+/g, " ").replace(/\s+/g, " ").trim();
+  return first.slice(0, 48);
+}
+export function presenceInText(text, needle) {
+  const norm = value => String(value ?? "").toLowerCase().replace(/\s+/g, " ").trim();
+  const hay = norm(text), pin = norm(needle);
+  if (!pin || pin.length < 12) return false;
+  if (hay.includes(pin)) return true;
+  // Studio truncates long captions: the first 6 words still identify it.
+  const words = pin.split(" ").slice(0, 6).join(" ");
+  return words.length >= 12 && hay.includes(words);
+}
+export async function checkTikTokPresence({ port, caption, log = () => {} }) {
+  const needle = captionNeedle(caption);
+  if (needle.length < 12) return { outcome: "unknown" };
+  const tab = await openTab(port, CONTENT_URL);
+  let cdp;
+  try {
+    cdp = await connect(tab.webSocketDebuggerUrl);
+    await cdp.call("Page.enable");
+    await cdp.call("Runtime.enable");
+    await cdp.call("Page.bringToFront").catch(() => {});
+    const page = cdpPage(cdp);
+    const readList = async () => {
+      for (let i = 0; i < 15; i++) {
+        await page.sleep(2000);
+        if (await page.evaluate(CHECK_LOGIN).catch(() => false)) return null;
+        const text = await page.evaluate("document.body ? document.body.innerText : ''").catch(() => "");
+        if (typeof text === "string" && text.length > 200) return text;
+      }
+      return null;
+    };
+    const postedText = await readList();
+    if (postedText === null) return { outcome: "unknown" };
+    if (presenceInText(postedText, needle)) {
+      const url = await page.evaluate(`(() => { const a = document.querySelector('a[href*="/video/"]'); return a ? a.href : null; })()`).catch(() => null);
+      log("TikTok: video uncertain ditemukan sudah tayang, tidak diposting ulang");
+      return { outcome: "found_posted", url: typeof url === "string" ? url : undefined };
+    }
+    // Scheduled list: its tab/filter, when Studio shows one.
+    const clicked = await clickIfVisible(page, [
+      { text: "Scheduled" }, { text: "Terjadwal" }, { text: "Dijadwalkan" },
+      { xpath: "//*[contains(@data-e2e,'scheduled') or contains(@href,'scheduled')]" }], 4000);
+    if (clicked) {
+      const scheduledText = await readList();
+      if (scheduledText !== null && presenceInText(scheduledText, needle)) {
+        log("TikTok: video uncertain ditemukan di daftar terjadwal, tidak diposting ulang");
+        return { outcome: "found_scheduled" };
+      }
+      if (scheduledText === null) return { outcome: "unknown" };
+    }
+    log("TikTok: video uncertain tidak ditemukan, aman diposting ulang otomatis");
+    return { outcome: "absent" };
+  } catch {
+    return { outcome: "unknown" };
+  } finally {
+    cdp?.close();
+    await closeTab(port, tab.id);
+  }
+}
+
 // MAINTENANCE PROBE: opens TikTok Studio's upload page in a new tab, checks that it is usable and closes the tab again,
 // without uploading anything. { login: false } (signed out), { captcha: true }, or { upload, select } (the video field
 // and its button were found). Only the upload page can be checked like this: the form after it appears only once a

@@ -417,7 +417,7 @@ export function createWorker(options = {}) {
     const usernames = config.postAccounts();
     if (!usernames.length) return undefined;
     const claimed = await callClaim({ action: "claim_post", usernames,
-      machine: config.machine?.(), capabilities: { accountSlots: 1 } }, validPostJob,
+      machine: config.machine?.(), capabilities: { accountSlots: 1, ...(config.verifyPost ? { verifyPost: 1 } : {}) } }, validPostJob,
       false, { action: "claim_post", usernames });
     if (claimed.error) return claimed.error;
     if (claimed.empty) return undefined;
@@ -425,6 +425,22 @@ export function createWorker(options = {}) {
     posting++;
     const stopLease = keepLeaseAlive("heartbeat_post", job.id, job.leaseToken);
     try {
+      // Anti-double-post check: an uncertain outcome is verified against
+      // TikTok Studio first; no video is downloaded or reposted here.
+      if (job.verify) {
+        const checked = config.verifyPost
+          ? await config.verifyPost(job).catch(() => ({ outcome: "unknown" }))
+          : { outcome: "unknown" };
+        const verified = ["found_posted", "found_scheduled", "absent", "unknown"].includes(checked?.outcome)
+          ? checked.outcome : "unknown";
+        const finish = await callVerified("/api/connector/jobs", { action: "finish_post", id: job.id,
+          ...(job.leaseToken ? { leaseToken: job.leaseToken } : {}),
+          ok: true, verified, ...(checked?.url ? { url: checked.url } : {}) });
+        if (!finish.ok || finish.body?.ok !== true)
+          throw Object.assign(new Error("finish_post_not_confirmed"), { unconfirmed: true });
+        state.lastError = null;
+        return { outcome: "verified_" + verified, id: job.id };
+      }
       const response = await fetch(base() + "/api/connector/post-video?id=" + encodeURIComponent(job.id), {
         headers: { authorization: basic(), "x-asko-lease": job.leaseToken ?? "" },
         signal: AbortSignal.timeout(180_000), redirect: "error" });

@@ -82,7 +82,9 @@ test('a browser post is handed out immediately once ready, once, back-to-back, a
   const second = claimBrowserPost([account], now + 300_000 + 1000);
   assert.ok(second, 'next ready video uploads immediately, no artificial gap');
   assert.equal(second?.id, 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
-  // Failed before Post: tried again 20 minutes later, at most three times, then left for the owner.
+  // Failed before Post: retried automatically with backoff; after the
+  // 3-attempt budget a fresh cycle starts an hour later (2026-12-19: the
+  // owner is never asked to press "Coba posting lagi").
   let at = now + 300_000 + 1000;
   finishBrowserPost(second!.id, { ok: false, code: 'ui_changed_processing', retry: true }, at);
   assert.equal(stateOf(second!.id)?.state, 'scheduled');
@@ -92,8 +94,10 @@ test('a browser post is handed out immediately once ready, once, back-to-back, a
     assert.equal(claimBrowserPost([account], at)?.attempt, attempt);
     finishBrowserPost(second!.id, { ok: false, code: 'ui_changed_processing', retry: true }, at);
   }
-  assert.equal(stateOf(second!.id)?.state, 'review');
+  assert.equal(stateOf(second!.id)?.state, 'scheduled', 'budget spent: fresh auto-retry cycle, not owner review');
   assert.equal(stateOf(second!.id)?.error_code, 'ui_changed_processing');
+  assert.equal(claimBrowserPost([account], at + 59 * 60_000), undefined, 'cycle backoff respected');
+  assert.equal(claimBrowserPost([account], at + 61 * 60_000)?.id, second!.id, 'retried by itself');
 });
 
 test('a post that may already be on TikTok is never posted again by itself', t => {
@@ -142,7 +146,9 @@ test('the connector worker claims a due post, downloads the video, posts it and 
   assert.equal(stateOf('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee')?.state, 'PUBLISH_COMPLETE');
   assert.equal(worker.state.posted, 1);
 
-  // A failure is reported with its code. Without `retry` (it may have happened after "Post") it waits for the owner.
+  // A failure is reported with its code. Captcha before Post is retried
+  // automatically with backoff (2026-12-19); only uncertain outcomes
+  // wait, and those are verified against TikTok first.
   const other = browserAccountId('toko.lain');
   enqueueDirectJob('ffffffff-ffff-4fff-8fff-ffffffffffff', other, 'Kedua', Date.now() - 1000, 15, VIDEO, undefined, other);
   const failing = createWorker({ postAccounts: () => ['toko.lain'], canClaim: () => false,
@@ -151,7 +157,7 @@ test('the connector worker claims a due post, downloads the video, posts it and 
   const failed = await failing.tick();
   assert.equal(failed.outcome, 'post_failed');
   assert.equal(failed.error, 'captcha');
-  assert.equal(stateOf('ffffffff-ffff-4fff-8fff-ffffffffffff')?.state, 'review');
+  assert.equal(stateOf('ffffffff-ffff-4fff-8fff-ffffffffffff')?.state, 'scheduled', 'captcha pre-Post: auto-retry, no owner click');
   assert.equal(failing.state.lastError, 'posting: captcha');
 });
 

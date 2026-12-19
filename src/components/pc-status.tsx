@@ -15,7 +15,7 @@ import { FullscreenVideo } from './video-thumb';
 import { VersionInfoPanel } from './version-info';
 import type { WebVersionInfo } from '@/lib/version-info';
 
-export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued'; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; suggest?: string[];
+export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued'; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; suggest?: string[]; autoRetry?: { kind: 'post' | 'schedule' | 'verify'; attempt: number; budget: number; nextAt?: number | null; owner?: boolean };
   render?: { renderedAt?: number | null; machine?: string | null; release?: number | null; hash?: string | null; briefVersion?: string | null }; proof?: { aiLabelAt?: number | null; contentCheckAt?: number | null; handedAt?: number | null } };
 export type FlowStatus = {
   code?: string; online?: boolean;
@@ -78,9 +78,9 @@ export { failName };
 // Why a post through the connector's Chrome window (TikTok Studio) stopped.
 const postNames: Record<string, string> = {
   tiktok_login_required: 'TikTok minta login ulang di jendela Chrome connector', captcha: 'TikTok menampilkan captcha; selesaikan lewat VNC',
-  captcha_after_post: 'captcha muncul setelah Post; periksa akun dulu', product_link_unavailable: 'akun ini belum bisa menautkan produk (tombol Add link tidak ada)',
-  product_not_found: 'produk tidak ditemukan di etalase akun', product_not_attached: 'produk gagal ditautkan', rate_limited: 'TikTok membatasi posting (terlalu sering)',
-  publication_uncertain: 'Post sudah ditekan tapi konfirmasi tidak terbaca; periksa akun dulu', browser_post_interrupted: 'posting terputus (connector dinyalakan ulang); periksa akun dulu',
+  captcha_after_post: 'captcha muncul setelah Post; dicek dulu ke TikTok agar tidak dobel', product_link_unavailable: 'akun ini belum bisa menautkan produk (tombol Add link tidak ada); dicoba lagi otomatis',
+  product_not_found: 'produk tidak ditemukan di etalase akun; dicoba lagi otomatis', product_not_attached: 'produk gagal ditautkan; dicoba lagi otomatis', rate_limited: 'TikTok membatasi posting (terlalu sering)',
+  publication_uncertain: 'Post sudah ditekan tapi konfirmasi tidak terbaca; dicek dulu ke TikTok agar tidak dobel, lalu dicoba lagi otomatis', browser_post_interrupted: 'posting terputus (connector dinyalakan ulang); dicek dulu ke TikTok agar tidak dobel, lalu dicoba lagi otomatis', verifying_tiktok: 'memeriksa TikTok Studio agar tidak dobel', verify_absent_retry: 'tidak ditemukan di TikTok; diposting ulang otomatis',
   caption_not_set: 'caption tidak masuk', post_button_disabled: 'tombol Post tidak aktif', video_unavailable: 'video tidak bisa diunduh dari server',
   qc_failed: 'ditahan cek visual (karakter tidak konsisten); tonton dulu',
   qc_regenerated: 'QC sistem membuat ulang video; posting otomatis dilanjutkan tanpa menunggu Anda',
@@ -88,7 +88,7 @@ const postNames: Record<string, string> = {
   content_check_not_set: 'pengecekan konten belum aktif; video tidak diposting, dicoba lagi otomatis',
   schedule_retry: 'penjadwalan TikTok dicoba lagi otomatis',
   schedule_unavailable: 'penjadwalan TikTok belum berhasil sesudah dicoba otomatis; video tetap tayang tepat pada jamnya',
-  post_status_unknown: 'TikTok tidak memberi kabar hasil posting selama 3 jam; periksa akun dulu', shop_post_failed: 'TikTok Shop menolak posting',
+  post_status_unknown: 'TikTok tidak memberi kabar hasil posting; dicek dulu ke TikTok agar tidak dobel', shop_post_failed: 'TikTok Shop menolak posting',
   cart_unavailable: 'ditahan: ID produk TikTok Shop tidak ditemukan, keranjang kuning tidak bisa dipasang. Isi ID di Produk lalu coba posting lagi',
   shop_creator_disconnected: 'ditahan: akun TikTok Shop profil ini tidak tersambung, keranjang kuning tidak bisa dipasang',
   tiktok_window_missing: 'jendela Chrome akun ini tidak menyala', chrome_unreachable: 'Chrome connector tidak menjawab', cdp_unreachable: 'Chrome connector tidak menjawab',
@@ -466,9 +466,12 @@ export function queueLabel(item: QueueItem | undefined, pc: PcState, refill = ''
   if (item.state === 'ready' && item.reason === 'schedule_unavailable') return { tone: 'warn', text: 'Video siap · penjadwalan TikTok belum berhasil sesudah dicoba otomatis' + (item.detail ? ' (' + item.detail + ')' : '') + '; tetap diposting tepat pada jamnya' };
   if (item.state === 'ready' && item.reason === 'qc_regenerated') return { tone: 'busy', text: 'QC sistem membuat ulang video · posting otomatis dilanjutkan' };
   if (item.state === 'posted') return { tone: 'ok', text: 'Sudah diposting' + proofText(item) };
+  if (item.state === 'posting' && item.reason === 'verifying_tiktok') return { tone: 'busy', text: 'Memeriksa TikTok Studio agar tidak dobel · percobaan ' + (item.autoRetry?.attempt ?? 1) + ' dari ' + (item.autoRetry?.budget ?? 6) };
   if (item.state === 'posting') return { tone: 'busy', text: 'Sedang diposting' };
   if (item.state === 'post_failed' && item.reason === 'qc_failed') return { tone: 'warn', text: 'Ditahan cek visual' + (item.detail ? ': ' + item.detail : '') + ' · tonton lalu setujui' };
-  if (item.state === 'post_failed') return { tone: 'bad', text: 'Posting berhenti: ' + postName(item.reason) + (item.detail ? ' · ' + item.detail : '') };
+  if (item.state === 'post_failed' && item.autoRetry && !item.autoRetry.owner)
+    return { tone: 'warn', text: 'Belum tayang: ' + postName(item.reason) + (item.detail ? ' · ' + item.detail : '') + ' · dicoba lagi otomatis (percobaan ' + item.autoRetry.attempt + ' dari ' + item.autoRetry.budget + ')' };
+  if (item.state === 'post_failed') return { tone: 'bad', text: 'Posting berhenti: ' + postName(item.reason) + (item.detail ? ' · ' + item.detail : '') + ' · perlu keputusanmu' };
   if (item.state === 'ready' && item.reason) return { tone: 'warn', text: 'Posting diulang sebentar lagi: ' + postName(item.reason) + (item.detail ? ' · ' + item.detail : '') };
   if (item.state === 'ready') return { tone: 'ok', text: 'Video siap' };
   if (item.state === 'rendering') return { tone: 'busy', text: 'Sedang dirender' };

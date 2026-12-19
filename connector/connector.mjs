@@ -11,7 +11,7 @@ import { createWorker, readWorkerSettings } from "./connector-worker.mjs";
 import { CONNECTOR_BRIEF_VERSION } from "./brief-version.mjs";
 import { createRenderer, readRenderSettings } from "./flow-renderer.mjs";
 import { enterPost, exitPost, isPosting, isRendering } from "./connector-worker.mjs";
-import { postToTikTok, probeUploadPage, readTikTokAccount } from "./tiktok-poster.mjs";
+import { checkTikTokPresence, postToTikTok, probeUploadPage, readTikTokAccount } from "./tiktok-poster.mjs";
 import { MAINTENANCE_EVERY_MS, bundleRelease, bundleUpdateDecision, bundleVersion, createMaintenance, freeBytes, gb, removeOld, selfUpdate } from "./maintenance.mjs";
 import { fileURLToPath } from "node:url";
 import { rm, writeFile } from "node:fs/promises";
@@ -662,6 +662,19 @@ async function postVideo(job, bytes, cover) {
   } finally {
     await rm(videoPath, { force: true }).catch(() => {});
     if (coverPath) await rm(coverPath, { force: true }).catch(() => {});
+    await activateFlow(profile.cdpPort);
+  }
+}
+// Anti-double-post: check TikTok Studio for an uncertain post before the
+// server requeues it. Read-only; nothing is uploaded here.
+async function verifyPost(job) {
+  updateExcludedAccounts(job);
+  const profile = tiktokWindows().find(p => p.tiktok.username.toLowerCase() === String(job.username).toLowerCase());
+  if (!profile) return { outcome: "unknown" };
+  console.log(`Memeriksa TikTok Studio @${profile.tiktok.username}: video uncertain sudah tayang/terjadwal atau belum`);
+  try {
+    return await checkTikTokPresence({ port: profile.cdpPort, caption: job.caption, log: line => console.log(line) });
+  } finally {
     await activateFlow(profile.cdpPort);
   }
 }
@@ -1321,7 +1334,7 @@ const worker = createWorker({ machine: machineName,
       status: a.profile.status };
   }); },
   pendingDir: join(root, "pending-deliveries"), drawCharacter, drawStoryboard, canClaim, pickProfile: (credits, job) => takeAccount(credits, job), retake: (job, profile, shots) => renderer.retake(job, profile, shots), limit: Number(process.env.ASKO_WORKER_LIMIT || 0), report: () => statusPayload(),
-  postAccounts: () => isControlling() || maintenanceBusy || restartAfterUpdate || resourceHeld() ? [] : tiktokWindows().map(p => p.tiktok.username), postVideo,
+  postAccounts: () => isControlling() || maintenanceBusy || restartAfterUpdate || resourceHeld() ? [] : tiktokWindows().map(p => p.tiktok.username), postVideo, verifyPost,
   // The server's authoritative revoked-account list may ride on any claim or
   // report answer, not only on a job: the worker forwards those payloads here.
   onServerPayload: payload => updateExcludedAccounts(payload),

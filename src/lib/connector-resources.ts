@@ -384,7 +384,7 @@ export const KNOWN_FAIL_CODES = new Set([
   'account_slot_revoked', 'tiktok_slot_revoked', 'tiktok_no_active_slot',
   'used_account_rejected',
   // Posting / direct
-  'browser_post_failed', 'browser_post_interrupted', 'browser_step_failed',
+  'browser_post_failed', 'browser_post_interrupted', 'browser_step_failed', 'verify_absent_retry',
   // TikTok Studio step failures from connector/tiktok-poster.mjs
   // (PostError "ui_changed_" + step): the step name is the diagnosis.
   'ui_changed_add_link', 'ui_changed_ai_label', 'ui_changed_caption', 'ui_changed_confirm', 'ui_changed_open', 'ui_changed_post', 'ui_changed_privacy', 'ui_changed_privacy_option', 'ui_changed_processing', 'ui_changed_product_add', 'ui_changed_product_next', 'ui_changed_product_pick', 'ui_changed_product_search', 'ui_changed_product_verify', 'ui_changed_schedule_button', 'ui_changed_upload',
