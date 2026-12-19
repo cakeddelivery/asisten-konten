@@ -18,7 +18,7 @@ export function ensureDirectJobTables(db:DatabaseSync){
   // no_tiktok_schedule when TikTok Studio could not schedule it (it is then posted at its time, as before).
   // lease_token: the browser-post claim's ownership token (claim answer only).
   for(const column of ['draft_id TEXT','open_id TEXT','posted_at INTEGER','attempts INTEGER DEFAULT 0',
-    'sent_at INTEGER','handed_at INTEGER','no_tiktok_schedule INTEGER DEFAULT 0','lease_token TEXT','business_profile_id TEXT','ai_label_at INTEGER','content_check_at INTEGER','schedule_attempts INTEGER DEFAULT 0','verify_attempts INTEGER DEFAULT 0','lease_started_at INTEGER']){
+    'sent_at INTEGER','handed_at INTEGER','no_tiktok_schedule INTEGER DEFAULT 0','lease_token TEXT','business_profile_id TEXT','ai_label_at INTEGER','content_check_at INTEGER','schedule_attempts INTEGER DEFAULT 0','verify_attempts INTEGER DEFAULT 0','lease_started_at INTEGER','schedule_revive_release INTEGER DEFAULT 0']){
     if(columns.has(column.split(' ')[0]))continue;
     // Two processes migrating at once: the loser sees "duplicate column".
     try{db.exec('ALTER TABLE direct_job ADD COLUMN '+column);}
@@ -527,7 +527,7 @@ export function sweepExpiredBrowserPosts(now = Date.now()): number {
     return lost.length + verifying.length;
   });
 }
-export function claimBrowserPost(accounts: string[], now = Date.now(), options?: { verify?: boolean }) {
+export function claimBrowserPost(accounts: string[], now = Date.now(), options?: { verify?: boolean; connectorRelease?: number }) {
   const wantedAll = [...new Set(accounts.filter(id => id.startsWith('browser:')))].slice(0, 20);
   return dbWorkTx(db => {
     // A revoked account is never handed a post, even when the connector
@@ -617,6 +617,20 @@ export function claimBrowserPost(accounts: string[], now = Date.now(), options?:
         AND id IN (SELECT id FROM direct_job_error WHERE code IN ('schedule_retry','schedule_unavailable')
           OR code LIKE 'ui_changed_schedule%')`)
         .run(now, ...wantedAll, now + SCHEDULE_CLAIM_LEAD_MS, now + 5 * 60_000, SCHEDULE_HANDOVER_ATTEMPTS);
+    }
+    // Revive bound to the connector release that actually claims: a web
+    // deploy before the connector update cannot burn the fresh budget,
+    // and an old connector never consumes it. Once per release per job.
+    const connectorRelease = options?.connectorRelease ?? 0;
+    if (wanted.length && connectorRelease >= 2026121910) {
+      const marksRelease = wanted.map(() => '?').join(',');
+      db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=0, schedule_attempts=0,
+        attempts=0, next_check=?, schedule_revive_release=?
+        WHERE account IN (${marksRelease}) AND media IS NOT NULL AND state='scheduled'
+        AND due>? AND COALESCE(schedule_revive_release,0)<?
+        AND id IN (SELECT id FROM direct_job_error WHERE code IN ('schedule_retry','schedule_unavailable')
+          OR code LIKE 'ui_changed_schedule%')`)
+        .run(now, connectorRelease, ...wanted, now + SCHEDULE_CLAIM_LEAD_MS, connectorRelease);
     }
     if (!wanted.length) return undefined;
     const ready = wanted.filter(account => {
@@ -824,7 +838,7 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
       const attempts = (job.schedule_attempts ?? 0) + 1;
       if (attempts < SCHEDULE_HANDOVER_ATTEMPTS && job.due > now + SCHEDULE_CLAIM_LEAD_MS) {
         const retryAt = Math.min(now + scheduleRetryDelayMs(attempts), job.due - SCHEDULE_CLAIM_LEAD_MS - 5 * 60_000);
-        db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=0, schedule_attempts=?, attempts=0, next_check=? WHERE id=?`).run(attempts, Math.max(retryAt, now + 2 * 60_000), id);
+        db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=0, schedule_attempts=?, attempts=0, next_check=? WHERE id=?`).run(attempts, Math.min(Math.max(retryAt, now + 30_000), job.due - SCHEDULE_CLAIM_LEAD_MS), id);
         db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'schedule_retry', step);
         return true;
       }
@@ -875,7 +889,7 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
       if (attempts < SCHEDULE_HANDOVER_ATTEMPTS) {
         const retryAt = Math.min(now + scheduleRetryDelayMs(attempts), job.due - SCHEDULE_CLAIM_LEAD_MS - 5 * 60_000);
         db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=0, schedule_attempts=?, attempts=0, next_check=? WHERE id=?`)
-          .run(attempts, Math.max(retryAt, now + 2 * 60_000), id);
+          .run(attempts, Math.min(Math.max(retryAt, now + 30_000), job.due - SCHEDULE_CLAIM_LEAD_MS), id);
         return true;
       }
       db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=1, schedule_attempts=?, attempts=0, next_check=0 WHERE id=?`).run(attempts, id);

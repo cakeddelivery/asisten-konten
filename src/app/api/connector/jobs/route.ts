@@ -140,7 +140,7 @@ const actionSchema = z.discriminatedUnion('action', [
     leaseToken: z.string().min(1).max(200).optional() }),
   // Posting through the connector's Chrome window (TikTok Studio), for the TikTok accounts signed in there.
   z.strictObject({ action: z.literal('claim_post'), usernames: z.array(z.string().max(30)).min(1).max(20),
-    machine: z.string().min(1).max(80).optional(),
+    machine: z.string().min(1).max(80).optional(), connectorRelease: z.number().int().min(0).max(9999999999).optional(),
     // verifyPost: this connector checks TikTok Studio before reposting an
     // uncertain outcome instead of posting blind (anti-double-post).
     capabilities: z.strictObject({ accountSlots: z.literal(1), verifyPost: z.literal(1).optional() }).optional() }),
@@ -455,7 +455,7 @@ export async function POST(request: Request) {
           revokedAccountTombstone('tiktok', profileId, browserAccountId(username)))));
       const priority = priorityWait(a.machine, 'post', report => machineReadyForPost(report, usernames));
       if (priority) return priority;
-      const post = claimBrowserPost(usernames.map(browserAccountId), Date.now(), { verify: a.capabilities?.verifyPost === 1 });
+      const post = claimBrowserPost(usernames.map(browserAccountId), Date.now(), { verify: a.capabilities?.verifyPost === 1, connectorRelease: a.connectorRelease });
       if (!post) return Response.json({ code: 'no_job', ...(excluded ? { excludedAccounts: excluded } : {}) }, { headers: privateHeaders });
       if ('verify' in post && post.verify)
         return Response.json({ ...post, username: post.account.slice('browser:'.length), ...(excluded ? { excludedAccounts: excluded } : {}) }, { headers: privateHeaders });

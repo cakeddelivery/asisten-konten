@@ -74,3 +74,17 @@ test('poster finder adaptif + versi', () => {
   assert.match(read('connector/brief-version.mjs'), /schedule-retry-19des-v31/);
   assert.match(read('src/lib/tiktok-direct-queue.ts'), /schedule_revive_v31/);
 });
+
+test('revive terikat release connector: budget habis hidup sekali, release lama tidak', t => {
+  env(t);
+  const now = Date.parse('2026-12-19T14:30:00Z');
+  const due = Date.parse('2026-12-20T02:00:00Z');
+  enqueueDirectJob(id(1), account, 'jas hujan', due, 10, VIDEO, DRAFT);
+  const db = new DatabaseSync(process.env.ASKO_DB_PATH!);
+  db.prepare('UPDATE direct_job SET next_check=?, schedule_attempts=8, no_tiktok_schedule=1 WHERE id=?').run(now + 3600_000, id(1));
+  db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id(1), 'schedule_unavailable', 'tahap schedule_date');
+  db.close();
+  assert.equal(claimBrowserPost([account], now, { verify: true, connectorRelease: 2026121909 }), undefined, 'release lama tidak mengonsumsi revive');
+  const claimed = claimBrowserPost([account], now, { verify: true, connectorRelease: 2026121910 }) as unknown as { id: string; scheduleAt?: number };
+  assert.ok(claimed && claimed.id === id(1) && claimed.scheduleAt, 'release baru revive + klaim hand-over');
+});

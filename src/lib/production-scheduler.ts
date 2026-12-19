@@ -361,6 +361,8 @@ export function autoRetryView(kind: AutoRetryView['kind'], attempt: number, budg
   const nextCheck = post.nextCheck ?? 0;
   if (nextCheck > now) return { kind, attempt, budget, nextAt: nextCheck, waiting: 'backoff', ...(owner ? { owner } : {}) };
   if (kind === 'post' && post.due > now) return { kind, attempt, budget, nextAt: post.due, waiting: 'due', ...(owner ? { owner } : {}) };
+  if (kind === 'schedule' && post.due > now && (attempt >= budget || post.due - now <= 25 * 60_000))
+    return { kind, attempt, budget, nextAt: post.due, waiting: 'due', ...(owner ? { owner } : {}) };
   return { kind, attempt, budget, nextAt: null, waiting: 'connector',
     sinceAt: Math.max(post.due, nextCheck), ...(owner ? { owner } : {}) };
 }

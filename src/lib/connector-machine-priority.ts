@@ -146,6 +146,6 @@ export function priorityWaitDecision(
   // expired once, so claims of every kind proceed for one more window
   // instead of each kind restarting its own 3-minute starvation clock.
   if (since > now) return false;
-  if (now - since >= maxMs) { waits.set(key, now + maxMs); return false; }
+  if (now - since >= maxMs) { waits.set(key, now + 10 * 60_000); return false; }
   return true;
 }

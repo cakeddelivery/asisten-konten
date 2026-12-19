@@ -417,7 +417,8 @@ export function createWorker(options = {}) {
     const usernames = config.postAccounts();
     if (!usernames.length) return undefined;
     const claimed = await callClaim({ action: "claim_post", usernames,
-      machine: config.machine?.(), capabilities: { accountSlots: 1, ...(config.verifyPost ? { verifyPost: 1 } : {}) } }, validPostJob,
+      machine: config.machine?.(), connectorRelease: config.connectorInfo?.().release,
+      capabilities: { accountSlots: 1, ...(config.verifyPost ? { verifyPost: 1 } : {}) } }, validPostJob,
       false, { action: "claim_post", usernames });
     if (claimed.error) return claimed.error;
     if (claimed.empty) return undefined;
