@@ -7,6 +7,7 @@ import type { Blocker } from '@/lib/production-health';
 import { failCode, failName } from '@/lib/fail-code';
 import { RENDER_AHEAD_MS } from '@/lib/render-ahead';
 import { CONNECTOR_BRIEF_RELEASE, briefStateOf, briefStateText } from '@/lib/connector-brief';
+import { flowCreditSummary } from '@/lib/flow-credit-summary';
 import { Modal } from './ui';
 import { Storyboard } from './storyboard';
 import { SubmitButton } from './submit-feedback';
@@ -210,14 +211,20 @@ export function flowAccountsOf(status: FlowStatus | undefined): FlowAccountView[
   // active window — the stale duplicate used to sit under the live row
   // with an old balance (2026-12-18 panel).
   const byAccount = new Map<string, FlowAccountView>();
+  // Same winner order as lib/flow-credit-summary, so the row shown here is
+  // the report the counts used: fresh machine, then a balance read fresh
+  // (<=20 min), then the newest read, then the active window.
+  const freshRead = (view: FlowAccountView) => view.credits !== null &&
+    view.readAtMs !== undefined && Math.abs(Date.now() - view.readAtMs) <= 20 * 60_000;
   for (const view of views) {
     const key = view.account.toLowerCase();
     const seen = byAccount.get(key);
     if (!seen) { byAccount.set(key, view); continue; }
     const better = (a: FlowAccountView, b: FlowAccountView) =>
       (!a.stale && !!b.stale) ||
-      (!!a.stale === !!b.stale && (a.readAtMs ?? 0) > (b.readAtMs ?? 0)) ||
-      (!!a.stale === !!b.stale && (a.readAtMs ?? 0) === (b.readAtMs ?? 0) && a.active && !b.active);
+      (!!a.stale === !!b.stale && freshRead(a) && !freshRead(b)) ||
+      (!!a.stale === !!b.stale && freshRead(a) === freshRead(b) && (a.readAtMs ?? 0) > (b.readAtMs ?? 0)) ||
+      (!!a.stale === !!b.stale && freshRead(a) === freshRead(b) && (a.readAtMs ?? 0) === (b.readAtMs ?? 0) && a.active && !b.active);
     if (better(view, seen)) byAccount.set(key, view);
   }
   return [...byAccount.values()];
@@ -265,35 +272,16 @@ export function capabilitySummary(status: FlowStatus | undefined, now = Date.now
   if (!status) return [{ key: 'connector', label: 'Connector', tone: 'warn', text: 'memeriksa…' }];
   const fresh = freshMachinesOf(status);
   const readyProfiles = (status.profiles ?? []).filter(item => item.fresh !== false && profileFlowReady(item, now));
-  // One row per account (the same account in the PC and VPS windows is one
-  // account), and only a balance read fresh (<=20 min, scan ready) counts
-  // as known credit: a stale figure is "belum terbaca", exactly as the
-  // server's creditsOf judges it (2026-12-18 counts disagreed per panel).
-  const byAccount = new Map<string, FlowAccount>();
-  for (const item of (status.profiles ?? []).filter(p => p.fresh !== false).flatMap(p => p.accounts ?? [])) {
-    const key = (item.account ?? '').toLowerCase();
-    if (!key) continue;
-    const seen = byAccount.get(key);
-    const at = item.creditsReadAt ? Date.parse(item.creditsReadAt) : NaN;
-    const seenAt = seen?.creditsReadAt ? Date.parse(seen.creditsReadAt) : NaN;
-    if (!seen || (Number.isFinite(at) && (!Number.isFinite(seenAt) || at > seenAt))) byAccount.set(key, item);
-  }
-  const accounts = [...byAccount.values()];
-  const freshBalance = (item: FlowAccount) => {
-    const readAt = item.creditsReadAt ? Date.parse(item.creditsReadAt) : NaN;
-    return typeof item.credits === 'number' && Number.isFinite(readAt) &&
-      Math.abs(now - readAt) <= 20 * 60_000 && (!item.scanState || item.scanState === 'ready');
-  };
-  const withCredit = accounts.filter(item => freshBalance(item) && (item.credits ?? 0) > 0).length;
-  // "Punya kredit" is not "siap render": an account resting after a switch
-  // failure, carrying a problem, or age-gated cannot take a job, however
-  // fresh its balance is (2026-12-18: 9 accounts with credit, none
-  // renderable, panel green). Count ready with the render predicate.
-  const blocked = (item: FlowAccount) => !!item.problem || item.gate === 'AGE_RESTRICTED' ||
-    item.resting === true || (typeof item.restingUntil === 'number' && item.restingUntil > now);
-  const readyCredit = accounts.filter(item => freshBalance(item) && (item.credits ?? 0) > 0 && !blocked(item)).length;
-  const restingCredit = withCredit - readyCredit;
-  const unread = accounts.filter(item => !freshBalance(item)).length;
+  // One shared predicate (lib/flow-credit-summary): deduped per account,
+  // fresh-machine only, fresh-read balance only, ready = credit > 0 and
+  // not resting/problem/age-gated. Beranda, CCTV and Settings all count
+  // through it, so their numbers cannot disagree (audit 2026-12-19).
+  const summary = flowCreditSummary(status.profiles, now);
+  const accounts = summary.accounts;
+  const readyCredit = summary.readyCredit;
+  const restingCredit = summary.blockedCredit;
+  const unread = summary.unread;
+  const zeroCredit = summary.zeroCredit;
   const queue = status.queue ?? [];
   const scheduledNative = queue.filter(item => item.reason === 'tiktok_scheduled').length;
   const scheduleProblem = queue.filter(item => item.state === 'ready' && ['schedule_retry', 'schedule_unavailable'].includes(item.reason ?? '')).length;
@@ -303,8 +291,8 @@ export function capabilitySummary(status: FlowStatus | undefined, now = Date.now
       text: fresh.length ? `${fresh.length} mesin melapor segar` : 'tidak ada mesin melapor segar' },
     { key: 'flow', label: 'Google Flow', tone: readyProfiles.length ? 'ok' : 'bad',
       text: readyProfiles.length ? 'siap merender' : 'belum siap (proyek/saldo akun aktif belum terbaca)' },
-    { key: 'credit', label: 'Kredit Flow', tone: readyCredit && !unread && !restingCredit ? 'ok' : readyCredit ? 'warn' : 'bad',
-      text: accounts.length ? `${readyCredit} akun siap render${restingCredit ? ` · ${restingCredit} punya kredit tapi istirahat/bermasalah` : ''}${unread ? ` · ${unread} belum terbaca` : ''}` : 'belum ada akun terbaca' },
+    { key: 'credit', label: 'Kredit Flow', tone: readyCredit && !unread && !restingCredit && !zeroCredit ? 'ok' : readyCredit ? 'warn' : 'bad',
+      text: accounts.length ? `${readyCredit} akun siap render${restingCredit ? ` · ${restingCredit} punya kredit tapi istirahat/bermasalah` : ''}${zeroCredit ? ` · ${zeroCredit} saldo habis` : ''}${unread ? ` · ${unread} belum terbaca` : ''}` : 'belum ada akun terbaca' },
     { key: 'schedule', label: 'Jadwal TikTok', tone: scheduleProblem ? 'warn' : 'ok',
       text: scheduleProblem ? `${scheduleProblem} video belum terjadwal di TikTok, dicoba lagi otomatis` : scheduledNative ? `${scheduledNative} video terjadwal di TikTok` : 'belum ada yang perlu dijadwalkan' },
     ...(urgent ? [{ key: 'health', label: 'Produksi', tone: 'bad' as const, text: `${urgent} hal perlu tindakan (lihat peringatan di atas)` }] : []),

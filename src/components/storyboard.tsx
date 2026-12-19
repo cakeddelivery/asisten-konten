@@ -21,6 +21,31 @@ const qcLabel = (scene: Scene) => scene.state !== 'ready'
   : scene.qc === 'pass' ? 'QC lulus'
   : scene.qc === 'fix' ? `Perlu perbaiki: ${scene.qcReason ?? 'produk beda dengan foto'}`
   : `Belum terverifikasi: ${scene.qcReason ?? 'QC belum jalan'}`;
+/**
+ * "Setujui storyboard & render" only unlocks the render when every scene is
+ * ready and QC-passed and the gate is merely waiting for the owner
+ * (storyboard_owner_pending). While QC still locks the render — a scene
+ * failed/unverified, still being drawn, or queued for regenerate — the
+ * button is shown disabled with the exact reason instead of looking
+ * clickable and then failing (or overriding a QC rejection in one click).
+ * The per-scene "Setujui" remains the deliberate owner override.
+ */
+export function storyboardApproveState(
+  gate: { ok: boolean; code?: string; detail?: string } | undefined,
+  mode?: string,
+): { visible: boolean; disabled: boolean; reason: string } {
+  if (!gate || gate.ok) return { visible: false, disabled: true, reason: '' };
+  const visible = mode === 'owner'
+    || gate.code === 'storyboard_qc_fix' || gate.code === 'storyboard_qc_unverified';
+  if (gate.code === 'storyboard_owner_pending')
+    return { visible: true, disabled: false, reason: '' };
+  const detail = gate.detail ?? 'Storyboard belum lulus.';
+  const reason = gate.code === 'storyboard_qc_fix' || gate.code === 'storyboard_qc_unverified'
+    ? `Belum bisa disetujui & render — render terkunci QC: ${detail} Pakai Regenerate agar scene digambar ulang, atau setujui scene-nya satu per satu di bawah bila produknya memang sudah benar.`
+    : `Belum bisa disetujui & render: ${detail} Tombol aktif sesudah semua scene selesai digambar dan lulus QC.`;
+  return { visible, disabled: true, reason };
+}
+
 const sourceLabel = (scene: Scene) => scene.source === 'flow'
   ? `Dibuat di Flow${scene.machine ? ` · ${scene.machine}` : ''}${scene.release ? ` · rilis ${scene.release}` : ''}${scene.briefVersion ? ` · brief ${scene.briefVersion}` : ''}`
   : scene.source === 'server-fallback' ? `Fallback komposit foto produk yang sama untuk semua scene — bukan shot ini. Flow gagal${scene.error ? ': ' + scene.error.replace(/^flow:/, '') : ''}${scene.attempts ? ` sesudah ${scene.attempts} percobaan` : ''}. Regenerate untuk gambar Flow yang berbeda.`
@@ -90,6 +115,7 @@ export function Storyboard({ draftId, version, fallback, onDone }: { draftId: st
     } else setFeedback(errorFeedback(value?.gate?.detail
       ?? (action === 'render_now' ? 'Render belum bisa jalan. Periksa alasan di atas lalu coba lagi.' : 'Belum berhasil. Coba lagi sebentar.')));
   };
+  const approve = storyboardApproveState(state.gate, state.mode);
   return <div className="draft-preview storyboard">
     <h3>Storyboard · {state.duration} detik</h3>
     <p className="compact-help">{state.mode === 'owner'
@@ -100,8 +126,10 @@ export function Storyboard({ draftId, version, fallback, onDone }: { draftId: st
     </p>}
     {state.applies && <span className="storyboard-actions">
       {state.gate && !state.gate.ok && <>
-        {(state.mode === 'owner' || state.gate.code === 'storyboard_qc_fix' || state.gate.code === 'storyboard_qc_unverified') &&
-        <SubmitButton className="btn btn-primary btn-small" busy={busy === 'approve_all'} busyLabel="Menyetujui…" disabled={!!busy}
+        {approve.visible &&
+        <SubmitButton className="btn btn-primary btn-small" busy={busy === 'approve_all'} busyLabel="Menyetujui…"
+          disabled={!!busy || approve.disabled} title={approve.disabled ? approve.reason : undefined}
+          aria-describedby={approve.disabled ? 'storyboard-approve-reason' : undefined}
           onClick={() => void actAll('approve_all')}>Setujui storyboard &amp; render</SubmitButton>}
         <SubmitButton className="btn btn-small btn-outline" busy={busy === 'regenerate_blocking'} busyLabel="Mengirim…" disabled={!!busy}
           onClick={() => void actAll('regenerate_blocking')}>Regenerate</SubmitButton>
@@ -109,6 +137,8 @@ export function Storyboard({ draftId, version, fallback, onDone }: { draftId: st
       {state.gate?.ok && <SubmitButton className="btn btn-primary btn-small" busy={busy === 'render_now'} busyLabel="Memasukkan ke antrean…" disabled={!!busy}
         onClick={() => void actAll('render_now')}>Render sekarang</SubmitButton>}
     </span>}
+    {state.applies && approve.visible && approve.disabled &&
+      <p id="storyboard-approve-reason" role="status" className="compact-help storyboard-locked">{approve.reason}</p>}
     <SubmitFeedback feedback={feedback}/>
     {!!state.scenes?.length && <div className="storyboard-scenes">
       {state.scenes.map(scene => <figure className="storyboard-scene" key={scene.id}>

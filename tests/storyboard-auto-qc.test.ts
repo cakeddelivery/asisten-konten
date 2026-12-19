@@ -61,5 +61,9 @@ test('auto mode UI: approve is not a mandatory gate, Tinjau optional', () => {
   const board = readFileSync(new URL('../src/components/storyboard.tsx', import.meta.url), 'utf8');
   assert.match(board, /QC storyboard oleh sistem/);
   assert.match(board, /Tinjau hanya opsional/);
-  assert.match(board, /state\.mode === 'owner' \|\| state\.gate\.code === 'storyboard_qc_fix'/);
+  // Approve-all only unlocks after QC passes (owner_pending); while QC locks
+  // the render it is disabled with the reason (audit UI 2026-12-19).
+  assert.match(board, /storyboardApproveState\(state\.gate, state\.mode\)/);
+  assert.match(board, /disabled=\{!!busy \|\| approve\.disabled\}/);
+  assert.match(board, /storyboard-approve-reason/);
 });

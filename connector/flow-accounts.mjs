@@ -144,7 +144,11 @@ export const READ_PANEL = `(async () => {
       ?? (avatar ? (name(avatar).match(/[\w.+-]+@[\w-]+\.[\w.]+/) ?? [])[0] ?? null : null);
     return JSON.stringify({ state: 'NO_CREDIT_LINK', credits: null, account, href: location.href });
   }
-  const n = Number(link.innerText.replace(/[^0-9]/g, ''));
+  // Parse only the number beside credits/kredit, never every digit in the
+  // link (refresh times etc. glued on: 50 + 9:33 -> 50933, 2026-12-19).
+  const creditMatch = (link.innerText || '').match(/(\d[\d.,]*)\s*(?:Google Flow\s*)?(?:credits|kredit)\b/i)
+    ?? (link.innerText || '').match(/(?:credits|kredit)\s*[:\u2022]\s*(\d[\d.,]*)/i);
+  const n = creditMatch ? Number(creditMatch[1].replace(/[^0-9]/g, '')) : NaN;
   // The refill time is worded "Credits refresh daily at 11:21 AM" while credits remain and "Resets Dec 1 at 3:49 PM"
   // once they are used up (so the next refill is a date, not daily).
   const daily = text.match(/Credits refresh daily at (\\d{1,2}:\\d{2}\\s?(?:AM|PM))/i);
