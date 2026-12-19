@@ -119,7 +119,7 @@ test('default 360p + subtitle aktif + cover final tersimpan di jalur deliver/pos
   assert.match(read('src/lib/connector-deliver.ts'), /extractVideoFrame\(clipBlobs\[1\]/);
   assert.match(read('src/lib/tiktok-direct-queue.ts'), /coverSource:'locked-brief'/);
   assert.match(read('src/app/api/connector/post-cover/route.ts'), /browserPostCover/);
-  assert.equal(read('connector/VERSION').trim(), '2026121909');
-  assert.match(read('connector/brief-version.mjs'), /qc-regen-19des-v30/);
-  assert.match(read('src/lib/connector-brief.ts'), /2026121909/);
+  assert.equal(read('connector/VERSION').trim(), '2026121910');
+  assert.match(read('connector/brief-version.mjs'), /schedule-retry-19des-v31/);
+  assert.match(read('src/lib/connector-brief.ts'), /2026121910/);
 });
