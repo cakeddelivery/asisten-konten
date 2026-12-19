@@ -33,7 +33,7 @@ test('a culinary review is always a hook and 8 shots in 3 scenes, each shot its 
   assert.deepEqual(plan.edit.hookText, ['MANUK KOAK - CUMA Rp15.000?!', 'KULINER UNIK HANYA ADA DI DESA BALUN']);
   assert.equal(plan.edit.banner, 'PESEN LEWAT CAK ED DELIVERY');
   assert.deepEqual(plan.edit.shots.filter(s => s.insert).map(s => s.insert), ['outlet', 'product']);
-  assert.equal(plan.estimatedCredits, plan.duration * 3, '720p: 3 credits a second');
+  assert.equal(plan.estimatedCredits, plan.duration, 'default terkunci 360p: 1 kredit per detik');
   for (const shot of plan.edit.shots) assert.ok(shot.speechEnd <= shot.seconds - 0.4, 'every sentence ends inside its clip');
 });
 

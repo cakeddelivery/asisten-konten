@@ -15,7 +15,7 @@
 // lock: the pilot appends both to every scene.
 
 import { beatAction, beatLine, commentAsk, ctaLineFor, greetingFor, hookLine, misfit, pick, productKind, shortCtaLine, shortCtaWithGreeting, valueLines, withGreeting, wornSlot } from "./product-lexicon.mjs";
-import { NATURAL_HUMAN_RULES, scriptStyle } from "./script-style.mjs";
+import { NATURAL_HUMAN_RULES, scriptStyle, productEnvironment, lockedSceneLines, LOCKED_BRIEF_RULES } from "./script-style.mjs";
 
 export const indonesianRule = 'Everyone speaks INDONESIAN (Bahasa Indonesia), with a natural Indonesian accent.';
 
@@ -40,7 +40,15 @@ const TIGHT_WORDS = 4;
 export const minClipSeconds = 3;
 export const maxClipSeconds = 10;
 // The most clips one video is made of: 3 joins at most.
-export const maxClipsPerVideo = 4;
+// Brief terkunci 2026-12-19: video pendek = 5 scene klip terpisah
+// (hook, try-on, close-up bukti, detail, CTA), jadi batas klip 5.
+export const maxClipsPerVideo = 5;
+// Thumbnail krem arch dari frame hasil video dimasukkan ke awal video
+// mentok 0,1 detik untuk pemilihan thumbnail TikTok (keputusan Cak).
+export const thumbnailSeconds = 0.1;
+// Tiap scene brief terkunci digenerate minimum 4 detik di Flow lalu
+// dipotong ke durasi finalnya saat edit (10 detik -> 5 x 2 detik).
+export const lockedSceneGenerateSeconds = 4;
 
 // The cast. The speaker's gender follows the CHARACTER chosen on the AsKO profile, never a separate switch, so a
 // video can never show a woman and sound like a man. `name` is the Flow character referenced in every scene;
@@ -103,7 +111,7 @@ const hookVisuals = {
   UMKM_OFFLINE: product => `${product} diangkat ke kamera sampai memenuhi layar.`,
 };
 // THE STORYBOARD Asiko shows for each video (Indonesian): the part of the video, what is seen, what is said.
-const beatLabels = { hook: 'Hook close-up produk', relate: 'Relate / masalah penonton', proofBeat: 'Bukti visual relevan', payoff: 'Model ngomong', reveal: 'Perkenalan', actOut: 'Bedah produk', tryIt: 'Try on / coba produk', spec: 'Spesifikasi',
+const beatLabels = { hook: 'Hook — nama produk', relate: 'Relate / masalah penonton', proofBeat: 'Close-up bukti relevan', payoff: 'Model ngomong', reveal: 'Perkenalan', actOut: 'Bedah produk', tryIt: 'Try on / coba produk', spec: 'Spesifikasi',
   detail: 'Detail produk', tryDetail: 'Try on + detail produk', proof: 'Bukti', showcase: 'Pamer produk', cta: 'CTA' };
 const beatVisuals = {
   payoff: 'Mengangkat {p} ke kamera, lalu tertawa kecil.',
@@ -131,8 +139,13 @@ const plans = {
   // relevan -> satu CTA, empat beat bicara tanpa beat visual-only yang bikin
   // jeda. Style (pembuka/kamera/lokasi/bukti) dirotasi per sektor+slot di
   // script-style.mjs, jadi tiap konten beda style. 8 dtk: hook-bukti-CTA.
-  8: { name: 'Hook-bukti-CTA', beats: ['hook', 'proofBeat', 'cta'] },
-  10: { name: 'Hook-relate-bukti-CTA', beats: ['hook', 'relate', 'proofBeat', 'cta'] },
+  // BRIEF TERKUNCI (Cak, 2026-12-19): 8/10 detik = 5 scene klip terpisah
+  // hook -> try-on -> close-up bukti relevan -> detail -> CTA. Tiap scene
+  // digenerate 4 detik lalu dipotong ke durasi finalnya saat edit.
+  8: { name: 'Brief terkunci 5 scene', beats: ['hook', 'tryIt', 'proofBeat', 'detail', 'cta'],
+    legacy: { name: 'Hook-bukti-CTA', beats: ['hook', 'proofBeat', 'cta'] } },
+  10: { name: 'Brief terkunci 5 scene', beats: ['hook', 'tryIt', 'proofBeat', 'detail', 'cta'],
+    legacy: { name: 'Hook-relate-bukti-CTA', beats: ['hook', 'relate', 'proofBeat', 'cta'] } },
   15: { name: '5 shot + bedah produk', beats: ['hook', 'payoff', 'tryIt', 'detail', 'cta'] },
   20: { name: '5 shot + bedah produk', beats: ['hook', 'payoff', 'actOut', 'tryIt', 'detail', 'cta'] },
   25: { name: 'Storytelling 5 shot lengkap', beats: ['hook', 'payoff', 'spec', 'tryIt', 'detail', 'showcase', 'cta'] },
@@ -148,9 +161,15 @@ const knownTechniques = ['handheld', 'lateral-track', 'static', 'pull-back-revea
 // EACH BEAT: one specific action (start and end) plus the line spoken at that moment. `line` is Indonesian.
 // `hold` lets a beat run longer; beats share the scene's seconds in proportion.
 const beatLibrary = {
-  hook: (c, product, h) => ({ weight: 3, shot: 'hook-close-up', text: `SHOT 1 HOOK CLOSE-UP: the camera starts tight on ${product} filling about 60% of the frame, its real shape and details readable, then pulls back just enough to reveal the presenter as ${c.subjectCap} ${h.action}, the action already in full swing on the very first frame.`, line: h.line, sayFirst: true }),
+  hook: (c, product, h, _cta, _style, _env, locked) => locked
+    ? ({ weight: 3, shot: 'hook', sayFirst: true, line: h.line,
+        visual: `Hook di background aktif ASIKO: model/produk utuh terlihat, aksi sudah berjalan di frame pertama, VO menyebut nama produk.`,
+        text: `SCENE 1 HOOK in the exact active ASIKO background location, full-body/medium framing with the presenter and ${product} fully visible head-to-toe (or the whole product clearly held), action already in full swing on the very first frame as ${c.subjectCap} ${h.action}; the product name is spoken immediately.` })
+    : ({ weight: 3, shot: 'hook-close-up', text: `SHOT 1 HOOK CLOSE-UP: the camera starts tight on ${product} filling about 60% of the frame, its real shape and details readable, then pulls back just enough to reveal the presenter as ${c.subjectCap} ${h.action}, the action already in full swing on the very first frame.`, line: h.line, sayFirst: true }),
   relate: (c, product, _h, _cta, style) => ({ weight: 3, shot: 'relate', line: style.relate, visual: `Relate (${style.label}): masalah/target penonton jelas sambil produk dipakai/ditunjukkan bergerak, bukan model diam ngomong. Kamera: ${style.camera}.`, text: `SHOT RELATE: ${c.subjectCap} is already in motion in ${style.location}, the relatable problem or target viewer is clear from the action itself while ${product} is worn/used naturally; camera: ${style.camera}; ${c.subject} speaks while moving, eyes on the product, never a standing catalogue pose.` }),
-  proofBeat: (c, product, _h, _cta, style) => ({ weight: 4, shot: 'proof', line: style.proof, visual: style.proofId, text: `SHOT BUKTI / PROOF (try-on/use + relevant detail in one action): ${style.proofEn}. The close-up part shows the action and its result for at most 2 seconds, never a logo, still fabric, packaging or face alone.` }),
+  proofBeat: (c, product, _h, _cta, style, env) => ({ weight: 4, shot: 'proof-close-up', line: style.proof,
+    visual: env ? env.closeUpId : style.proofId,
+    text: `SCENE CLOSE-UP BUKTI RELEVAN, visibly different footage: ${env ? env.closeUpEn : style.proofEn}. ${style.proofEn} Tight framing on the product and hands; the proof action and its result happen in this shot, never a logo, still fabric, packaging or face alone.` }),
   payoff: (c, product) => ({ weight: 3, text: `${c.subjectCap} holds ${product} up to the lens and breaks into a short, genuine laugh.`, line: `Enak banget. Serius.` }),
   // The payoff of a physical product also SHOWS it: a close-up of the product itself (its material, texture,
   // stitching, label), then back to the face, all while the line is said.
@@ -161,13 +180,21 @@ const beatLibrary = {
     : `SHOT 2 MODEL TALKING: medium close-up, face clear and ${product} held naturally beside the face at true relative size; ${c.subjectCap} speaks straight to the lens with one purposeful gesture.` }),
   reveal: (c, product) => ({ weight: 3, text: `${c.subjectCap} turns ${product} over slowly so the whole of it is seen, then stops it dead facing the lens.`, line: `${product}, lihat ini.` }),
   actOut: (c, product) => ({ weight: 4, text: `${c.subjectCap} opens ${product}, takes it apart or squeezes it, and shows the inside or the result straight to the lens.`, line: `Bahannya begini, rapi semua.` }),
-  tryIt: (c, product) => ({ weight: 4, shot: 'try-on', text: `SHOT TRY-ON / USE: hard visual change to a closer angle; ${c.subjectCap} actually uses/wears ${product} in the normal way, with correct body/product proportions and a natural grip, then reacts honestly.`, line: `Aku coba ya. Hmm, bagus!` }),
+  tryIt: (c, product, _h, _cta, _style, env) => ({ weight: 4, shot: 'try-on',
+    visual: env ? env.tryOnId : `Memakai atau mencoba ${product} bergerak, lalu bereaksi jujur.`,
+    text: `SCENE TRY-ON / USE, visibly different footage and angle: ${env ? env.tryOnEn : `${c.subjectCap} actually uses/wears ${product} in the normal way`}; ${c.subjectCap} actually uses/wears ${product} in the normal way, correct body/product proportions, natural grip, whole product visible in motion, then an honest reaction.`,
+    line: `Aku coba ya. Hmm, bagus!` }),
   spec: (c, product) => ({ weight: 4, text: `${c.subjectCap} points at one specific part of ${product} with ${c.possessive} fingertip, then at the next, naming each.`, line: `Ukurannya pas, tutupnya rapat.` }),
   tryDetail: (c, product) => ({ weight: 4, shot: 'try-on+detail', visualOnly: true, line: '', visual: `Mencoba/memakai ${product}, lalu cut ke close-up detailnya.`, text: `SHOT TRY-ON / USE then PRODUCT DETAIL: hard cut to ${c.subjectCap} actually uses/wears ${product} normally with correct proportions and natural grip; halfway through, hard cut to an extreme close-up insert of one real seam, texture, fastening or label, steady enough to verify shape, colour and logo placement.` }),
-  detail: (c, product) => ({ weight: 4, shot: 'product-detail', text: `SHOT PRODUCT DETAIL: extreme close-up insert of ${product}; ${c.subject} runs ${c.possessive} thumb along the surface, then one fingertip traces one real seam, texture, fastening or label without covering it, camera steady enough to verify shape, colour and logo placement.`, line: `Halus, nggak kasar.` }),
+  detail: (c, product) => ({ weight: 4, shot: 'product-detail',
+    visual: `Balik ke background aktif ASIKO, angle beda: detail ${product} dekat kamera, bahan/jahitan/kancing/finishing persis foto referensi.`,
+    text: `SCENE PRODUCT DETAIL back in the exact active ASIKO background location at a different angle from the hook: extreme close-up insert of ${product}; ${c.subject} runs ${c.possessive} thumb along the surface, turns it slowly and one fingertip traces one real seam, texture, fastening or label without covering it, camera steady enough to verify shape, colour and logo placement exactly matching its reference photo.`,
+    line: `Halus, nggak kasar.` }),
   proof: (c, product) => ({ weight: 3, text: `${c.subjectCap} weighs ${product} in ${c.possessive} palm and gives a small, satisfied nod.`, line: `Beratnya pas, solid.` }),
   showcase: (c, product) => ({ weight: 4, text: `${c.subjectCap} presents ${product} with both hands, turning it once, proud of it, face clearly in frame.`, line: `Ini dia, ${product}.` }),
-  cta: (c, product, _h, cta) => ({ weight: 3, shot: 'cta', isCta: true, text: `FINAL CTA SHOT: return to a clean medium close-up with ${product} clearly visible at true size; ${c.subjectCap} looks straight into the lens, points down at the bottom of the frame, and ends on a warm smile.`, line: cta }),
+  cta: (c, product, _h, cta) => ({ weight: 3, shot: 'cta', isCta: true,
+    visual: `CTA di background aktif ASIKO: menatap kamera, produk jelas, menunjuk ke bawah layar, ditutup senyum hangat.`,
+    text: `FINAL CTA SCENE back in the exact active ASIKO background location: clean medium close-up with ${product} clearly visible at true size; ${c.subjectCap} looks straight into the lens, points down at the bottom of the frame, and ends on a warm smile.`, line: cta }),
 };
 
 
@@ -217,7 +244,7 @@ function paceFor(brief, product) {
 // A line is given as long as it needs at a comfortable 2.2 words a second (at least 1.5 s). It is never squeezed
 // into a shorter space, which used to cut the end of a sentence off.
 export function speechSeconds(line) {
-  return line ? Math.max(1.5, line.trim().split(/\s+/).length / 2.2) : 0;
+  return line ? Math.max(1.2, line.trim().split(/\s+/).length / 2.2) : 0;
 }
 
 // How long a beat needs in total: its line, plus room for the action around it (half a second before the words
@@ -449,7 +476,7 @@ function referenceLines(references, { characterPhoto, productPhoto, backgroundPh
     firstFramePhoto ? `FIRST FRAME: the ${nth(firstFramePhoto)} reference image is the approved storyboard hook still. The video starts from exactly that frame (image-to-video): same product, presenter, pose, background and light, then the action continues naturally from it. Never a black or blank first frame.` : '',
     characterPhoto ? `CHARACTER REFERENCE: the ${nth(characterPhoto)} reference image is the presenter. Only the person is taken from it (not the background in it).` : '',
     productPhoto ? `PRODUCT REFERENCE: the ${nth(productPhoto)} reference image is the real photo of ${product}. ${worn ? 'What the presenter wears' : 'The product shown'} must be exactly that product: identical shape, silhouette, dimensions and proportions relative to the hand/body, colours, pattern, print, logo/text placement, cut, fastenings and details as in that photo, in every clip; never another product, never enlarged, shrunk, stretched, duplicated or redesigned. Only the product is taken from it (not the person, pose or background in it).` : '',
-    backgroundPhoto ? `LOCATION REFERENCE: the ${nth(backgroundPhoto)} reference image is the real place where every clip is filmed: the same room or backdrop, furniture, wall, colours and light as in that photo, in every clip. Only the place is taken from it (never a person or product in it).` : '',
+    backgroundPhoto ? `LOCATION REFERENCE: the ${nth(backgroundPhoto)} reference image is the ACTIVE ASIKO BACKGROUND: hook, detail, CTA (and indoor try-on) are filmed in exactly that room/backdrop, furniture, colours and light, consistent across scenes with only the camera angle changing. Only the place is taken from it (never a person or product in it).` : '',
     !characterImage && references.length ? 'No reference image shows the presenter: the presenter is never a person, model or mannequin seen in a reference image.' : '',
   ].filter(Boolean).join(' ');
 }
@@ -474,7 +501,9 @@ export function buildScenes(brief, options = {}) {
   const duration = Number(options.duration ?? brief.duration);
   const plan = plans[duration];
   if (!plan) return { scenes: [], error: 'invalid_duration', duration };
-  const resolution = options.resolution === '360p' ? '360p' : '720p';
+  // Default render terkunci 360p (Cak, 2026-12-19): hemat kredit, bisa
+  // jadi banyak konten. 720p hanya bila dipilih eksplisit.
+  const resolution = options.resolution === '720p' ? '720p' : '360p';
   // WHO speaks is decided by the voice (the character chosen on the account's profile). `character` may only name
   // the Flow character to reference; it can never change the gender, so a male voice always reads as a man.
   const gender = options.voice === 'male' || brief.voice === 'male' ? 'male' : 'female';
@@ -504,10 +533,12 @@ export function buildScenes(brief, options = {}) {
   // FASHION THAT IS WORN: the presenter wears the product being sold, in place of that part of the reference outfit.
   const worn = wornSlot(kind, brief.product?.name ?? product, brief.product?.knowledge);
   const style = scriptStyle({ kind, name: brief.product?.name ?? product, knowledge: brief.product?.knowledge, seed });
+  const environment = productEnvironment({ kind, name: brief.product?.name ?? product, knowledge: brief.product?.knowledge });
+  const physical = !['jasa', 'pendidikan', 'hospitality', 'hiburan'].includes(kind) && persona !== 'SERVICE';
+  // Brief terkunci berlaku format pendek produk fisik (8/10 detik).
+  const locked = duration <= 10 && physical;
   const h = hook(persona, product, member, kind, seed, worn);
-  // 8-10 dtk memakai script style sektor: hook konflik/relate/bukti relevan,
-  // bukan hook generik + payoff katalog.
-  if (duration <= 10 && persona !== 'SERVICE') { h.line = style.hook; h.visual = `Hook ${style.label}: ${style.opening}; aksi sudah berjalan di frame pertama. ${style.proofId}`; }
+  if (!locked && duration <= 10 && persona !== 'SERVICE') { h.line = style.hook; h.visual = `Hook ${style.label}: ${style.opening}; aksi sudah berjalan di frame pertama. ${style.proofId}`; }
   const cta = brief.commentAsk === false && (!brief.cta || brief.cta === 'Keranjang kuning') ? ctaLine(brief.cta) : ctaLineFor(kind, brief.cta, seed) ?? ctaLine(brief.cta);
   // WHAT THE PRODUCT IS WORTH, from its own name and description (the material, a feature): said in the payoff
   // (or the first product beat) and one more beat at most, starting at a different fact for each video, so the
@@ -515,14 +546,24 @@ export function buildScenes(brief, options = {}) {
   const facts = valueLines(brief.product?.name ?? product, brief.product?.knowledge).filter(line => !misfit(line, kind));
   const start = facts.length ? Number.parseInt(pick(facts.map((_, i) => String(i)), seed, 'fact'), 10) : 0;
   const factQueue = facts.slice(start).concat(facts.slice(0, start)).slice(0, 2);
-  const physical = !['jasa', 'pendidikan', 'hospitality', 'hiburan'].includes(kind) && persona !== 'SERVICE';
-  const beats = plan.beats.map(name => {
-    const made = name === 'payoff' && physical ? beatLibrary.payoffCloseUp(c, product, worn) : beatLibrary[name](c, product, h, cta, style);
+  const lockedLines = locked ? lockedSceneLines({ style, productName: brief.product?.name ?? product,
+    ctaLine: brief.commentAsk === false ? ctaLine(brief.cta) : shortCtaLine(brief.cta, seed),
+    maxWords: duration <= 8 ? 3 : 4 }) : null;
+  if (locked) { h.line = lockedLines.hook; h.visual = `Hook di background aktif ASIKO, model/produk utuh, VO menyebut nama produk: "${lockedLines.hook}"`; }
+  const activePlan = locked || !plan.legacy ? plan : plan.legacy;
+  const beats = activePlan.beats.map(name => {
+    const made = name === 'payoff' && physical ? beatLibrary.payoffCloseUp(c, product, worn) : beatLibrary[name](c, product, h, cta, style, environment, locked);
     // Worn clothing is revealed on the body: the presenter turns, the garment is not turned over in the hands.
     const wornReveal = (name === 'reveal' || name === 'tryIt') && worn;
     const visual = name === 'hook' ? h.visual : wornReveal ? `Berputar pelan di tempat sampai ${product} yang dipakai terlihat utuh, lalu close-up detailnya.`
       : made.visual ?? `${(beatVisuals[name] ?? '').replaceAll('{p}', product)}${name === 'reveal' && physical ? ' Lalu close-up detailnya.' : ''}`;
-    const beat = { ...made, label: beatLabels[name] ?? name, visual };
+    const beat = { ...made, label: name === 'hook' && !locked ? 'Hook close-up produk' : beatLabels[name] ?? name, visual };
+    if (locked) {
+      const line = name === 'hook' ? lockedLines.hook : name === 'tryIt' ? lockedLines.tryOn
+        : name === 'proofBeat' ? lockedLines.proof : name === 'detail' ? lockedLines.detail : lockedLines.cta;
+      const backgroundMode = (name === 'tryIt' || name === 'proofBeat') && environment.outdoor ? 'outdoor' : 'active-background';
+      return { ...beat, name, line, backgroundMode, visual: name === 'hook' ? h.visual : made.visual ?? visual };
+    }
     if (beat.visualOnly || (duration <= 10 && (name === 'tryIt' || name === 'detail')) || (duration === 15 && (name === 'reveal' || name === 'detail'))) return { ...beat, line: '', visualOnly: true, ...(wornReveal ? { text: `SHOT TRY-ON / USE: ${c.subjectCap} turns slowly on the spot so the whole ${product} ${c.subject} is wearing is seen from the front and the side, then stops facing the lens. Then SHOT PRODUCT DETAIL: the camera pushes in to an extreme close-up insert of its fabric and details for a moment.` } : {}) };
     if (name === 'hook' || name === 'cta') return beat;
     const fact = ['payoff', 'spec', 'detail', 'proof', 'actOut', 'tryIt', 'relate'].includes(name) ? factQueue.shift() : undefined;
@@ -568,7 +609,7 @@ export function buildScenes(brief, options = {}) {
     usedLines.add(next);
     return next;
   };
-  const directed = beats.map(beat => {
+  const directed = locked ? beats : beats.map(beat => {
     // The hook line is tuned to the product name and the call to action to the link: both stay as written. A beat
     // that says one of the product's own facts keeps it: that is the value the video must get across.
     if (beat.sayFirst || beat.isCta || beat.fact || beat.visualOnly) return beat;
@@ -595,36 +636,65 @@ export function buildScenes(brief, options = {}) {
     : { ...beat, line: shortLine(beat, product, brief.cta, seed, facts.find(line => wordCount(line) <= 3)) }) : list;
   // Where the clips are cut follows from the script: every beat gets the time its line needs.
   let clips = null;
-  for (const option of ctaOptions.filter(Boolean)) {
-    clips = planVideo(fit(directed.map(beat => beat.isCta ? { ...beat, line: option } : beat)), duration);
-    if (clips) break;
+  if (locked) {
+    // Tiap scene klip Flow sendiri: generate 4 detik (minimum Flow),
+    // final dipotong saat edit. Kredit mengikuti durasi generate.
+    const finals = duration === 10 ? [2, 2, 2, 2, 2] : [2, 1.5, 1.5, 1.5, 1.5];
+    clips = directed.map((beat, index) => ({ seconds: lockedSceneGenerateSeconds, finalSeconds: finals[index],
+      beats: [{ beat, seconds: finals[index] }], durations: [finals[index]] }));
+  } else {
+    for (const option of ctaOptions.filter(Boolean)) {
+      clips = planVideo(fit(directed.map(beat => beat.isCta ? { ...beat, line: option } : beat)), duration);
+      if (clips) break;
+    }
   }
   if (!clips) return { scenes: [], error: 'invalid_duration', duration };
 
   const scenes = clips.map((clip, clipIndex) => {
     // planVideo was run on `directed`, so each entry already holds the beat (with its AI line) to play.
     const clipBeats = clip.beats.map(entry => entry.beat);
+    const sceneBeat = locked ? clipBeats[0] : null;
+    const outdoorScene = sceneBeat?.backgroundMode === 'outdoor';
+    // Referensi per scene (brief terkunci): first-frame storyboard hanya
+    // scene hook; background aktif hanya scene indoor — scene outdoor
+    // tidak menerima referensi ruangan indoor agar tidak dibangun ulang.
+    const sceneReferences = locked ? referenceImages({
+      character: options.characterAsset !== false ? member.name : '', characterPhoto, productPhoto,
+      backgroundPhoto: outdoorScene ? '' : backgroundPhoto,
+      firstFramePhoto: clipIndex === 0 ? firstFramePhoto : '',
+    }) : references;
+    const sceneCharacterImage = characterPhoto ? ordinals[sceneReferences.indexOf(characterPhoto)] : options.characterAsset !== false;
+    const finalSeconds = clip.finalSeconds ?? clip.seconds;
     return {
       type: 'video', model: 'Omni 1.2 Flash', aspect_ratio: '9:16', resolution, duration: clip.seconds, variants: 1,
-      // The product photo from Menu Produk and the active background's photo (both saved on the connector machine)
-      // are references after the character: Flow copies the product and the place from them, not from words alone.
-      ...(references.length ? { reference_images: references } : {}),
+      ...(locked ? { finalDuration: finalSeconds, trimSeconds: finalSeconds,
+        part: sceneBeat.name, backgroundMode: sceneBeat.backgroundMode } : {}),
+      ...(sceneReferences.length ? { reference_images: sceneReferences } : {}),
       technique: techniquesByClip[clipIndex % techniquesByClip.length],
       on_screen_text: false,
       prompt: [
         `Scene ${clipIndex + 1} of ${clips.length}. Fast-cut vertical product film, never one long static talking shot; every timeline beat is a visibly different framing/angle with a clean cut or decisive camera move, while action and speech stay continuous.`,
         'SECOND-BY-SECOND TIMELINE, in exactly this order:', timeline(clip.durations, clipBeats, c),
-        who(member, shownLook, worn, product, productPhoto ? '' : productLook || aiProduct || clean(brief.product?.knowledge).slice(0, 240), characterImage),
-        referenceLines(references, { characterPhoto, productPhoto, backgroundPhoto, firstFramePhoto, product, worn, characterImage }), characterDirection,
+        who(member, shownLook, worn, product, productPhoto ? '' : productLook || aiProduct || clean(brief.product?.knowledge).slice(0, 240), sceneCharacterImage),
+        referenceLines(sceneReferences, { characterPhoto, productPhoto,
+          backgroundPhoto: outdoorScene ? '' : backgroundPhoto,
+          firstFramePhoto: locked && clipIndex > 0 ? '' : firstFramePhoto, product, worn, characterImage: sceneCharacterImage }),
+        outdoorScene ? 'OUTDOOR SCENE: this scene is filmed outdoors exactly as the timeline describes; there is deliberately no indoor location reference for it, so never rebuild any indoor room, closet or backdrop here.' : '',
+        characterDirection,
         // A product that is held or shown (not worn) looks like its photo in Menu Produk, in every clip.
         !worn && shownProduct ? `THE PRODUCT: ${product} looks exactly like this, the same in every clip: ${productLook.replace(/[.\s]*$/, '')}. Its colours, shape and pattern never change and are never swapped for another product.` : '',
         criticalRules(worn ? '' : shownLook, productPhoto ? "the product being sold looks exactly like its photo, never like other clothes or products;"
-          : productLook ? `the product being sold has exactly the colours and pattern described for it, never the colours of ${characterImage ? "the reference image's clothes" : 'other clothes'};` : '', worn ? worn.replaces : '', characterImage),
+          : productLook ? `the product being sold has exactly the colours and pattern described for it, never the colours of ${characterImage ? "the reference image's clothes" : 'other clothes'};` : '', worn ? worn.replaces : '', sceneCharacterImage),
         `Voice: ${member.subject === 'she' ? 'a woman' : 'a man'} speaking Indonesian, ${pace}.`,
-        `Location: ${backgroundPhoto ? 'exactly the place in the location reference image.' : setting || (duration <= 10 ? style.location + '.' : settingsByPersona[persona] + '.')} Mood: ${mood}.`, realism,
+        `Location: ${outdoorScene ? 'outdoors as described in the timeline (adaptive try-on/proof location for this product).'
+          : backgroundPhoto ? 'exactly the active ASIKO background in the location reference image, consistent with the other indoor scenes; only the camera angle changes.'
+          : setting ? setting + ' This is the active ASIKO background: keep it consistent across hook, detail and CTA; only the camera angle changes.'
+          : duration <= 10 ? 'the active ASIKO background location, consistent across hook, detail and CTA; only the camera angle changes.'
+          : settingsByPersona[persona] + '.'} Mood: ${mood}.`, realism,
         `Sound: ${member.possessive} real voice and the real sound of the action (the slap, the click, the pour), no music, no narrator.`,
-        AFFILIATE_VIDEO_RULES, NATURAL_HUMAN_RULES,
-        `SCRIPT STYLE (${style.sector}/${style.id} ${style.label}): opening = ${style.opening}; camera = ${style.camera}; location = ${style.location}; natural cues: ${style.natural}. This style is specific to this content; do not fall back to a generic talking-head catalogue shot.`,
+        AFFILIATE_VIDEO_RULES, NATURAL_HUMAN_RULES, locked ? LOCKED_BRIEF_RULES : '',
+        locked ? `TRIM RULE: this scene is generated ${clip.seconds} seconds but only the first ${finalSeconds} seconds are used in the edit; the spoken line and the main action must be complete inside the first ${finalSeconds} seconds, then the same action continues naturally to the end of the clip.` : '',
+        `SCRIPT STYLE (${style.sector}/${style.id} ${style.label}): opening = ${style.opening}; camera = ${style.camera}; ${locked ? 'location follows the locked background rule above, not a style location' : 'location = ' + style.location}; natural cues: ${style.natural}. This style is specific to this content; do not fall back to a generic talking-head catalogue shot.`,
         speechRule(c),
         motionRule(c, product),
         clipIndex === 0 && goal ? `What this must get across: ${goal}.` : '',
@@ -647,9 +717,11 @@ export function buildScenes(brief, options = {}) {
       storyboard.push({ part: entry.beat.label, clip: clipIndex + 1, start: at, end: at + clip.durations[index], visual: entry.beat.visual, line: entry.beat.line });
       at += clip.durations[index];
     }
-    offset += clip.seconds;
+    offset += clip.finalSeconds ?? clip.seconds;
   }
-  return { scenes, speech, storyboard, duration, plan: plan.name, style: { id: style.id, label: style.label, sector: style.sector, opening: style.opening, camera: style.camera, location: style.location }, character: member.name, voice: member.label, hookLine: storyboard[0]?.line || h.line, clips: scenes.length,
+  return { scenes, speech, storyboard, duration, plan: activePlan.name, lockedBrief: locked,
+    environment: { mode: environment.mode, outdoor: environment.outdoor },
+    thumbnailSeconds, style: { id: style.id, label: style.label, sector: style.sector, opening: style.opening, camera: style.camera, location: style.location }, character: member.name, voice: member.label, hookLine: storyboard[0]?.line || h.line, clips: scenes.length,
     estimatedCredits: scenes.reduce((sum, scene) => sum + flowCredits(scene.duration, resolution), 0) };
 }
 

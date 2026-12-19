@@ -31,7 +31,7 @@ export function FlowPool({ accounts, live, creditSummary, busy, connectHref, sav
   const [creditsPerClip, setCreditsPerClip] = useState(30);
   // The length and resolution the plan is costed for. The estimate follows the choice at once.
   const [duration, setDuration] = useState<string>(defaultFlowDuration);
-  const [resolution, setResolution] = useState<FlowResolution>('720p');
+  const [resolution, setResolution] = useState<FlowResolution>('360p');
   const estimate = { total: flowCreditEstimate(duration, resolution) };
   const total = accounts.reduce((sum, account) => sum + account.credits, 0);
   const requiredClips = monthlyVideos * clipsPerVideo;
@@ -112,7 +112,7 @@ export function TikTokProductionProfile({accountId,current,save,shopCreators=[],
   const [privacy,setPrivacy]=useState<'public'|'friends'|'private'>(current?.browserPrivacy??'public');
   const [shopAnchor,setShopAnchor]=useState(current?.shopAnchor??false);
   const [shopCreatorId,setShopCreatorId]=useState(current?.shopCreatorId??shopCreators.find(item=>item.canPost)?.openId??'');
-  const [quantity,setQuantity]=useState<1|3|5|10>(current?.videosPerDay??1); const [duration,setDuration]=useState<FlowDuration>(current?.duration??'20'); const [resolution,setResolution]=useState<FlowResolution>(current?.resolution??'720p'); const [enabled,setEnabled]=useState(current?.enabled??true); const [autopilot,setAutopilot]=useState(current?.autopilot??false); const [subtitles,setSubtitles]=useState(current?.subtitles??false);
+  const [quantity,setQuantity]=useState<1|3|5|10>(current?.videosPerDay??1); const [duration,setDuration]=useState<FlowDuration>(current?.duration??'10'); const [resolution,setResolution]=useState<FlowResolution>(current?.resolution??'360p'); const [enabled,setEnabled]=useState(current?.enabled??true); const [autopilot,setAutopilot]=useState(current?.autopilot??false); const [subtitles,setSubtitles]=useState(current?.subtitles??true);
   const [greeting,setGreeting]=useState<string>(current?.greeting??''); const [commentAsk,setCommentAsk]=useState(current?.commentAsk!==false); const [storyboardMode,setStoryboardMode]=useState<'auto'|'owner'|'off'>(current?.storyboardMode??'auto');
   // Posting times (WIB): one per video a day. They start as Asiko's suggestion and can be changed freely.
   const [times,setTimes]=useState<string[]>(()=>current?.recommendedTimes?.length===(current?.videosPerDay??1)?[...current!.recommendedTimes]:recommendedTimes(current?.videosPerDay??1));
@@ -124,7 +124,7 @@ export function TikTokProductionProfile({accountId,current,save,shopCreators=[],
   async function submit(){
     if(clean.length!==quantity)return setNotice('Setiap jam posting harus berbeda dan terisi.');
     if(shopAnchor&&!browser&&!shopCreators.some(item=>item.openId===shopCreatorId))return setNotice('Pilih akun TikTok Shop untuk keranjang kuning, atau sambungkan dulu di tab TikTok Shop.');
-    if(await save({accountId,videosPerDay:quantity,duration,resolution,recommendedTimes:clean,enabled,...(autopilot?{autopilot:true}:{}),...(subtitles?{subtitles:true}:{}),...(greeting?{greeting:greeting as NonNullable<WorkspaceData['productionProfiles']>[number]['greeting']}:{}),...(commentAsk?{}:{commentAsk:false}),...(storyboardMode==='auto'?{}:{storyboardMode}),
+    if(await save({accountId,videosPerDay:quantity,duration,resolution,recommendedTimes:clean,enabled,...(autopilot?{autopilot:true}:{}),subtitles,...(greeting?{greeting:greeting as NonNullable<WorkspaceData['productionProfiles']>[number]['greeting']}:{}),...(commentAsk?{}:{commentAsk:false}),...(storyboardMode==='auto'?{}:{storyboardMode}),
       ...(shopAnchor?(browser?{shopAnchor:true}:{shopAnchor:true,shopCreatorId}):{}),...(browser&&privacy!=='public'?{browserPrivacy:privacy}:{})}))setNotice(autopilot?'Tersimpan. Autopilot menulis dan menjadwalkan konten akun ini sendiri, mulai dalam 10 menit.':'Pengaturan produksi tersimpan. Brief berikutnya diposting di jam ini.');
   }
   return <div className="form-grid">

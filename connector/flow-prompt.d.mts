@@ -3,10 +3,12 @@ export type CastMember = { name: string; label: string; subject: string; possess
 export type Scene = {
   type: 'video'; model: string; aspect_ratio: '9:16'; resolution: '360p' | '720p'; duration: number; variants: number;
   reference_images?: string[]; technique: string; on_screen_text: boolean; prompt: string;
+  finalDuration?: number; trimSeconds?: number; part?: string; backgroundMode?: 'active-background' | 'outdoor';
 };
 export type Plan = {
   scenes: Scene[]; duration?: number; error?: 'invalid_duration'; plan: string; character: string; voice: string;
   hookLine: string; estimatedCredits: number; clips: number;
+  lockedBrief?: boolean; environment?: { mode: string; outdoor: boolean }; thumbnailSeconds?: number;
   // Per clip: each spoken line and when the timeline says it (seconds from the clip's start).
   speech?: SpeechWindow[][];
   // The storyboard of this script (Indonesian), one row per beat, seconds from the start of the video.
@@ -26,6 +28,8 @@ export const videoDurations: number[];
 export const minClipSeconds: number;
 export const maxClipsPerVideo: number;
 export const maxClipSeconds: number;
+export const thumbnailSeconds: number;
+export const lockedSceneGenerateSeconds: number;
 export const cast: Record<'female' | 'male', CastMember>;
 export function castFor(value: unknown): CastMember;
 export function flowCredits(seconds: number, resolution: '360p' | '720p'): number;

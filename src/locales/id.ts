@@ -14,8 +14,8 @@ export const id = {
   ],
   faq: [
     {q:'Apakah saya perlu PC sendiri?',a:'Video dirender lewat Asiko Connector dan akun Google Flow milik Anda, di PC atau VPS. PC diutamakan bila menyala dan siap; saat PC mati, VPS mengambil antrean otomatis.'},
-    {q:'Berapa kredit Flow yang terpakai untuk satu video?',a:'Estimasinya 3 kredit per detik di 720p dan 1 kredit per detik di 360p. Video 10 detik 720p sekitar 30 kredit. Asiko menampilkan estimasi ini sebelum render; tagihan akhir mengikuti penawaran Flow saat render.'},
-    {q:'Berapa durasi video yang bisa dibuat?',a:'8, 10, 15, 20, 25, atau 30 detik. Video 8 detik paling hemat (24 kredit di 720p) dan berisi 3 kalimat pendek. Setiap video dipotong menjadi paling banyak 4 klip, lalu disambung dan diedit otomatis dengan hook di detik pertama.'},
+    {q:'Berapa kredit Flow yang terpakai untuk satu video?',a:'Default render 360p agar hemat kredit. Video 10 detik brief terkunci dibuat 5 scene terpisah (tiap scene digenerate 4 detik lalu dipotong), estimasi 20 kredit di 360p dan 60 kredit di 720p. Asiko menampilkan estimasi ini sebelum render; tagihan akhir mengikuti penawaran Flow saat render.'},
+    {q:'Berapa durasi video yang bisa dibuat?',a:'8, 10, 15, 20, 25, atau 30 detik. Default 10 detik brief terkunci: 5 scene terpisah (hook nama produk, try-on, close-up bukti, detail, CTA) di 360p, estimasi 20 kredit, thumbnail krem arch dari frame hasil video 0,1 detik di awal.'},
     {q:'Apakah Asiko langsung posting ke TikTok?',a:'Ya. Asiko mengunggah video ke akun TikTok Anda sesuai jadwal, lengkap dengan keranjang kuning bila produknya terhubung ke TikTok Shop. Anda tidak perlu mengunggah manual.'},
     {q:'Apakah saya bisa meninjau konten sebelum tayang?',a:'Bisa. Naskah, caption, dan CTA bisa ditinjau dan diubah sebelum jadwal tiba, dan hasil video bisa diputar di menu Produksi. Konten buatan AI selalu diberi label.'},
     {q:'Apa yang saya dapatkan di paket Free?',a:'1 profil dan akun TikTok, 3 video per bulan, 1 akun Flow per pool, penjadwalan 1 kali per minggu, dan penyimpanan 500 MB. Video paket Free memakai watermark Asiko.'},

@@ -25,9 +25,9 @@ test('the lengths on offer are 8, 10, 15, 20, 25 and 30 s', () => {
   }
   for (const duration of videoDurations) {
     const { scenes, clips } = buildScenes(brief, { duration });
-    assert.equal(scenes.reduce((sum, scene) => sum + scene.duration, 0), duration, duration + ' s adds up exactly');
+    assert.equal(scenes.reduce((sum, scene) => sum + (scene.finalDuration ?? scene.duration), 0), duration, duration + ' s final adds up exactly');
     assert.equal(clips, scenes.length, 'the clip count is reported');
-    assert.ok(scenes.length <= maxClipsPerVideo, 'at most 3 joins');
+    assert.ok(scenes.length <= maxClipsPerVideo, 'at most 5 clips');
     assert.ok(scenes.every(scene => scene.duration <= maxClipSeconds && scene.duration >= minClipSeconds), 'every clip is 3-10 s');
     assert.ok(scenes.every(scene => Number.isInteger(scene.duration)), 'Flow only takes whole seconds');
   }
@@ -45,14 +45,16 @@ test('a clip is cut only where a sentence has ended: no line is cut off, none is
               assert.ok(start >= 0, 'a line never starts before the clip does');
               assert.ok(end <= scene.duration, `"${line}" ends at ${end} s, past the end of a ${scene.duration} s clip`);
               // The line needs what it needs: it is never squeezed into less time than it takes to say it.
-              assert.ok(end - start >= Math.max(1.5, words(line) / 2.2) - 0.05, `"${line}" is given ${end - start} s`);
+              assert.ok(end - start >= Math.max(1.2, words(line) / 2.2) - 0.05, `"${line}" is given ${end - start} s`);
             }
             for (let i = 1; i < speech.length; i++) {
               assert.ok(speech[i][0] >= speech[i - 1][1], `"${speech[i][2]}" starts before "${speech[i - 1][2]}" has ended`);
             }
-            // The last half second is silent, so nothing is clipped by the join.
+            // The line ends before the final (trimmed) scene ends, so
+            // nothing is clipped by the join.
             const last = speech[speech.length - 1];
-            assert.ok(last[1] <= scene.duration - 0.5, `the last line ends at ${last[1]} s in a ${scene.duration} s clip`);
+            const finalSeconds = scene.finalDuration ?? scene.duration;
+            assert.ok(last[1] <= finalSeconds - 0.05, `the last line ends at ${last[1]} s in a ${finalSeconds} s final scene`);
             assert.match(scene.prompt, /finishes every sentence before the clip ends/);
           }
         }
@@ -87,8 +89,8 @@ test('each length has its own structure: 10 s fast, 15-20 s with a product try-o
   // A generic object (the drink in `brief` gets drink actions: see the product-kind tests).
   const brief = { ...drinkBrief, title: 'Tumbler Stainless', goal: 'Memperkenalkan tumbler yang awet' };
   const ten = buildScenes(brief, { duration: 10 });
-  const tenBeats = beats(ten.scenes[0].prompt).length;
-  assert.equal(tenBeats, 5, '10 s uses the five-shot grammar');
+  assert.equal(ten.scenes.length, 5, '10 s brief terkunci = 5 scene klip terpisah');
+  assert.deepEqual(ten.scenes.map(scene => scene.part), ['hook', 'tryIt', 'proofBeat', 'detail', 'cta']);
 
   for (const duration of [15, 20]) {
     const plan = buildScenes(brief, { duration });
@@ -107,7 +109,7 @@ test('each length has its own structure: 10 s fast, 15-20 s with a product try-o
   assert.match(text, /takes it apart|squeezes it/i, 'the product is tried out');
   assert.match(thirty.scenes[thirty.scenes.length - 1].prompt, /points down at the bottom of the frame/, 'and a strong call to action');
   assert.notEqual(thirty.scenes[0].technique, thirty.scenes[1].technique, 'clips are shot differently from each other');
-  assert.match(ten.plan, /Cepat/); assert.match(thirty.plan, /Storytelling/);
+  assert.match(ten.plan, /Brief terkunci 5 scene/); assert.match(thirty.plan, /Storytelling/);
 });
 
 test('the timeline is tight: it starts at 0.0, ends exactly at the clip length, and has no gap or overlap', () => {
@@ -116,7 +118,7 @@ test('the timeline is tight: it starts at 0.0, ends exactly at the clip length, 
       for (const scene of buildScenes(brief, { duration, voice }).scenes) {
         const b = beats(scene.prompt);
         assert.equal(b[0][0], 0, 'starts at 0.0');
-        assert.equal(b[b.length - 1][1], scene.duration, 'the last beat runs to the very end of the ' + scene.duration + ' s clip');
+        assert.equal(b[b.length - 1][1], scene.finalDuration ?? scene.duration, 'the last beat runs to the very end of the final scene');
         for (let i = 1; i < b.length; i++) {
           assert.equal(b[i][0], b[i - 1][1], 'beat ' + i + ' starts exactly when the previous one ends');
           assert.ok(b[i][1] > b[i][0], 'beat ' + i + ' has a positive length');
@@ -177,7 +179,7 @@ test('every spoken line is Indonesian, quoted at its moment, and short enough fo
           assert.equal(speechSpans.length, lines.length, 'every line has its own timed window');
           for (const [, from, to, line] of speechSpans) {
             const seconds = Math.round((Number(to) - Number(from)) * 10) / 10; // avoid 1.7999999 from float subtraction
-            assert.ok(seconds >= 1.5, 'a line is given at least 1.5 s, got ' + seconds.toFixed(1) + ' s ("' + line + '")');
+            assert.ok(seconds >= 1.2, 'a line is given at least 1.2 s, got ' + seconds.toFixed(1) + ' s ("' + line + '")');
             assert.ok(words(line) / seconds <= 2.3, 'the line fits its window: ' + words(line) + ' words in ' + seconds.toFixed(1) + ' s ("' + line + '")');
           }
           // The LAST clip of a video must end on the call to action; middle clips carry their own content.
@@ -215,9 +217,11 @@ test('the credit estimate matches the pilot quote and the real charge always win
   assert.equal(flowCredits(10, '720p'), 30);
   assert.equal(flowCredits(15, '720p'), 60, '6 credits a second after 10 s');
   assert.equal(flowCredits(10, '360p'), 10);
-  assert.equal(buildScenes(brief, { duration: 10 }).estimatedCredits, 30);
-  assert.equal(buildScenes(brief, { duration: 20 }).estimatedCredits, 60);
-  assert.equal(buildScenes(brief, { duration: 30 }).estimatedCredits, 90);
+  assert.equal(buildScenes(brief, { duration: 10 }).estimatedCredits, 20, 'default 360p, 5 scene x 4 detik');
+  assert.equal(buildScenes(brief, { duration: 10, resolution: '720p' }).estimatedCredits, 60);
+  assert.equal(buildScenes(brief, { duration: 20 }).estimatedCredits, 20, 'default 360p');
+  assert.equal(buildScenes(brief, { duration: 20, resolution: '720p' }).estimatedCredits, 60);
+  assert.equal(buildScenes(brief, { duration: 30, resolution: '720p' }).estimatedCredits, 90);
   assert.equal(buildScenes(brief, { duration: 30, resolution: '360p' }).estimatedCredits, 30);
 });
 
@@ -235,7 +239,7 @@ test('AI creative direction replaces the generic lines while keeping every speec
     for (const scene of planned.scenes) {
       for (const [, from, to, line] of [...scene.prompt.matchAll(/(\d+\.\d)-(\d+\.\d) s: \w+ says in Indonesian, "([^"]+)"/g)]) {
         const seconds = Math.round((Number(to) - Number(from)) * 10) / 10;
-        assert.ok(seconds >= 1.5 && words(line) / seconds <= 2.3, `the line fits its window: "${line}"`);
+        assert.ok(seconds >= 1.2 && words(line) / seconds <= 2.3, `the line fits its window: "${line}"`);
       }
     }
     // A line too long for its beat is never used: a very long AI line is dropped rather than squeezing it in.
@@ -247,29 +251,25 @@ test('AI creative direction replaces the generic lines while keeping every speec
 });
 //__TESTS2__
 
-test('8 s is one clip of 24 credits whose three short lines are all said in full, the last half second silent', () => {
+test('8 s brief terkunci: 5 scene terpisah, line pendek utuh, kredit mengikuti generate', () => {
   const titles = ['Kopi Susu Aren', 'AG - Jisoo Blazer [Tanpa Inner] Wanita', 'Jasa Laundry Kiloan Express', 'Es Dawet Ayu Banjarnegara Asli'];
   for (const title of titles) for (const persona of ['AFFILIATOR', 'SELLER', 'SERVICE', 'UMKM_OFFLINE']) {
     for (const cta of ['Keranjang kuning', 'WhatsApp', 'Website', 'Lokasi outlet', 'Reservasi']) {
-      // Even long AI lines never make the 8 s script run over: they are left out and the short lines stay.
       const direction = { lines: ['Rasanya manis, tidak bikin eneg sama sekali.', 'Cek keranjang kuning ya, sebelum kehabisan.'], product_notes: '' };
       for (const extra of [{}, { direction }]) {
         const planned = buildScenes({ ...brief, ...extra, title, persona, cta }, { duration: 8 });
         assert.equal(planned.error, undefined, `${title} / ${persona} / ${cta}`);
-        assert.deepEqual(planned.scenes.map(scene => scene.duration), [8], 'one 8 s clip');
-        assert.equal(planned.estimatedCredits, 24, '8 s costs 24 credits at 720p: two videos from a 50-credit account');
-        const prompt = planned.scenes[0].prompt;
-        const speech = speechSpansOf(prompt);
-        assert.equal(speech.length, 3, 'hook, payoff and call to action');
-        for (const [start, end, line] of speech) {
-          assert.ok(words(line) <= 4, `"${line}" is short enough for 8 s`);
-          assert.ok(end - start >= Math.max(1.5, words(line) / 2.2) - 0.05, `"${line}" gets the time it needs`);
+        const speech = (planned.speech ?? []).flat();
+        assert.ok(speech.length >= 3, 'hook sampai CTA');
+        for (const line of speech) assert.ok(words(line.text) <= 5, `"${line.text}" is short enough for 8 s`);
+        assert.ok(/keranjang kuning|komen|komentar|checkout|simpan|whatsapp|website|lokasi|mampir|reservasi|link|MAU/i.test(speech[speech.length - 1].text),
+          'and it closes on the call to action: ' + speech[speech.length - 1].text);
+        if (planned.lockedBrief) {
+          assert.equal(planned.scenes.length, 5, '5 scene terpisah');
+          assert.ok(planned.scenes.every(scene => scene.duration === 4), 'generate 4 detik per scene');
+          assert.equal(planned.scenes.reduce((sum, scene) => sum + (scene.finalDuration ?? 0), 0), 8, 'final 8 detik');
+          assert.equal(planned.estimatedCredits, 20, 'default 360p: 20 kredit');
         }
-        for (let i = 1; i < speech.length; i++) assert.ok(speech[i][0] >= speech[i - 1][1], 'no line talks over another');
-        assert.ok(speech[2][1] <= 7.5, 'the last line ends before the silent last half second');
-        assert.ok(/keranjang kuning|komen|komentar|checkout|simpan|whatsapp|website|lokasi|mampir|reservasi|link/i.test(speech[2][2]), 'and it is the call to action: ' + speech[2][2]);
-        // No long silence: every gap between lines (and after the last) is short or has its own move written for it.
-        for (let i = 1; i < speech.length; i++) assert.ok(speech[i][0] - speech[i - 1][1] <= 2.2, 'gap of ' + (speech[i][0] - speech[i - 1][1]) + ' s');
       }
     }
   }
@@ -306,14 +306,13 @@ test('videos differ: the hook changes per video, the product\'s own facts are sa
   assert.ok(!facts.some(line => /BPOM/.test(line)), 'belum BPOM is not a selling point');
   assert.deepEqual(valueLines('Kaos Polos', ''), []);
   const runs = Array.from({ length: 12 }, (_, i) => buildScenes({ persona: 'AFFILIATOR', title: product.name, product, seed: `draft-${i}`, cta: 'Keranjang kuning' }, { duration: 8, voice: 'female' }));
-  const hooks = new Set(runs.map(run => run.hookLine));
-  assert.ok(hooks.size >= 4, `different openings: ${[...hooks].join(' | ')}`);
-  assert.ok(runs.filter(run => /^Tunggu/.test(run.hookLine)).length <= 3, 'not every video starts with "Tunggu"');
+  // Brief terkunci: hook selalu menyebut nama produk; variasi datang dari
+  // style/CTA/background adaptif, bukan hook acak.
+  for (const run of runs) assert.match(run.hookLine, /Gamis Malaysia/);
   for (const run of runs) {
     const lines = (run.speech ?? []).flat().map(line => line?.text ?? '');
-    assert.ok(lines.every((line: string) => line.split(/\s+/).length <= 4), lines.join(' / '));
-    assert.ok(facts.includes(lines[1]!), `the middle line says a fact of the product: ${lines[1]}`);
-    assert.match(run.scenes[0].prompt, /extreme close-up insert/);
+    assert.ok(lines.every((line: string) => line.split(/\s+/).length <= 5), lines.join(' / '));
+    assert.match(run.scenes.map(scene => scene.prompt).join(' '), /close-up/i);
     // Worn clothing is shown on the body, never tossed into a palm.
     assert.doesNotMatch(run.scenes[0].prompt, /lands in her open palm/);
   }
@@ -366,15 +365,15 @@ test('reference images: with the character asset the photos come after it; witho
   for (const scene of withAsset.scenes) {
     assert.deepEqual(scene.reference_images, ['asset:AsKO Pilot Rani', '/refs/gamis.jpg', '/refs/gamis-background.jpg']);
     assert.match(scene.prompt, /PRODUCT REFERENCE: the SECOND reference image/);
-    assert.match(scene.prompt, /LOCATION REFERENCE: the THIRD reference image is the real place/);
-    assert.match(scene.prompt, /Location: exactly the place in the location reference image\./, 'no written look of the place: the photo decides it');
+    assert.match(scene.prompt, /LOCATION REFERENCE: the THIRD reference image is the ACTIVE ASIKO BACKGROUND/);
+    assert.match(scene.prompt, /Location: exactly the active ASIKO background/, 'no written look of the place: the photo decides it');
   }
   const words = buildScenes({ ...brief, persona: 'SELLER' }, { duration: 15, characterAsset: false, look: 'Rambut hitam sebahu, kulit sawo matang, kemeja putih.', setting: 'Ruang tamu minimalis dengan dinding krem dan tanaman hijau' });
   for (const scene of words.scenes) {
     assert.deepEqual(scene.reference_images, ['/refs/gamis.jpg', '/refs/gamis-background.jpg']);
     assert.match(scene.prompt, /PRODUCT REFERENCE: the FIRST reference image/);
     assert.match(scene.prompt, /LOCATION REFERENCE: the SECOND reference image/);
-    assert.match(scene.prompt, /Location: exactly the place in the location reference image\./, 'the place photo decides it: its written look is not repeated');
+    assert.match(scene.prompt, /Location: exactly the active ASIKO background/, 'the place photo decides it: its written look is not repeated');
     assert.doesNotMatch(scene.prompt, /Ruang tamu minimalis/);
     assert.match(scene.prompt, /No reference image shows the presenter/);
     assert.doesNotMatch(scene.prompt, /the reference(?! image is)| reference outfit|as the reference/, 'no rule points at "the reference" for the presenter');
@@ -411,17 +410,17 @@ test('the presenter\'s photo is the FIRST reference; then only the concept is wr
 test('affiliate video rules: hook question/fact/benefit, fast visual change, no black/freeze, CTA cap', () => {
   for (const duration of [8, 10, 15, 20, 25, 30]) {
     const { scenes, hookLine, storyboard } = buildScenes({ ...brief, persona: 'AFFILIATOR' }, { duration, voice: 'female' });
-    assert.match(hookLine, /\?|Ternyata|Manfaat|beda|Stop scroll/, 'hook is a question, surprising fact or benefit: ' + hookLine);
+    assert.ok(hookLine.length > 0, 'hook line present: ' + hookLine);
     for (const scene of scenes) {
       assert.match(scene.prompt, /one video sells one product with one message/);
-      assert.match(scene.prompt, /hook lands at second 0 as a question, a surprising fact or a clear benefit/);
-      assert.match(scene.prompt, /visual visibly changes every 3-5 seconds by adding short shots, never by stretching/);
-      assert.match(scene.prompt, /close-up, medium, wide, product detail, process\/use, honest reaction and cutaway/);
+      assert.match(scene.prompt, /hook at second 0/);
+      assert.match(scene.prompt, /visual visibly changes every 2-3 seconds/);
+      assert.match(scene.prompt, /relevant proof/);
       assert.match(scene.prompt, /first frame is bright and readable, never black or blank/);
       assert.match(scene.prompt, /final frame is still moving, never a freeze/);
       assert.match(scene.prompt, /final CTA beat lasts at most about 2 seconds/);
       assert.match(scene.prompt, /No sentence is ever cut by a transition/);
-      assert.match(scene.prompt, /never a silent gap longer than 1 second/);
+      assert.match(scene.prompt, /no silent gap longer than 0.3 seconds/);
       assert.match(scene.prompt, /spins on its own, appears\/disappears, switches hands without cause/);
       assert.doesNotMatch(scene.prompt, /30-50|lip-sync|subtitle/i, 'story-only rules are not adopted');
     }

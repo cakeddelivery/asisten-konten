@@ -8,21 +8,27 @@ export type FlowDuration = typeof flowClipDurations[number];
 export const defaultFlowDuration = '10';
 export const flowMaxClipSeconds = 10;
 // The most clips one video is cut into. The real count follows the script and is decided when the prompt is written.
-export const flowMaxClips = 4;
+export const flowMaxClips = 5;
+// Default render terkunci 360p (Cak, 2026-12-19): hemat kredit, bisa jadi
+// banyak konten. 720p hanya pilihan eksplisit yang sudah tersimpan/dipilih.
+export const defaultFlowResolution: FlowResolution = '360p';
 export type FlowResolution = '360p' | '720p';
-// What a video of `duration` seconds costs in Flow credits with Omni 1.2 Flash, to show the user before they render
-// and to pick a Flow account that can pay for it. The planner (connector/flow-prompt.mjs) always cuts a video into
-// whole-second clips of at most 10 s, and Flow charges 3 credits a second for such a clip at 720p (a third of that
-// at 360p), so the whole video costs exactly 3 credits a second at 720p and 1 a second at 360p however it is cut.
-// Flow's own quote at render time stays final; the renderer reports what was really charged.
+// What a video of `duration` seconds costs in Flow credits, to show the user
+// before they render and to pick a Flow account that can pay for it. Brief
+// terkunci 8/10 detik = 5 scene terpisah, tiap scene digenerate minimum
+// 4 detik lalu dipotong: kredit mengikuti durasi GENERATE (20 detik), bukan
+// durasi final — 20 kredit di 360p, 60 di 720p. Durasi 15-30 detik tetap
+// grammar lama: 3 kredit/detik di 720p, 1/detik di 360p. Flow's own quote
+// at render time stays final; the renderer reports what was really charged.
 export function flowCreditEstimate(duration: string, resolution: FlowResolution) {
   if (!flowClipDurations.some(value => value === duration)) return 0;
   const seconds = Number(duration);
-  return resolution === '720p' ? seconds * 3 : seconds;
+  const generated = seconds <= 10 ? 20 : seconds;
+  return resolution === '720p' ? generated * 3 : generated;
 }
 // The choice as the user reads it: the length and what it costs, so the cheapest one is easy to spot.
 export function durationLabel(duration: string, resolution: FlowResolution) {
-  return `${duration} detik · ${flowCreditEstimate(duration, resolution)} kredit${duration === flowClipDurations[0] ? ' (paling hemat)' : ''}`;
+  return `${duration} detik · ${flowCreditEstimate(duration, resolution)} kredit${duration === defaultFlowDuration ? ' (brief terkunci 5 scene)' : ''}`;
 }
 // Posting times (WIB) suggested for a number of videos a day: evening first, the busiest time on TikTok in
 // Indonesia, then spread over the day. Every account can change them in Produksi akun.
@@ -49,7 +55,7 @@ export function nextRecommendedSlot(now: number, times: string[], scheduledAt: s
   }
   return new Date(now + 24 * 60 * 60 * 1000).toISOString();
 }
-// `resolution` is optional so a brief saved before resolutions existed is still a valid Brief; it renders at 720p.
+// `resolution` is optional so a brief saved before resolutions existed is still a valid Brief; it renders at the locked 360p default.
 export type Brief = { title: string; persona: string; goal: string; audience: string; tone: string; duration: string; resolution?: FlowResolution; restrictions: string; cadence: string; cta: string };
 export function validateBrief(brief: Brief, used: number, quota: number): string | null {
   if (Object.values(brief).some(value => !value.trim())) return 'Lengkapi semua bagian briefing terlebih dahulu.';

@@ -96,7 +96,7 @@ export function createRenderer(options = {}) {
     const food = isFoodReview(job.brief);
     // Only the lengths the server offers: anything else could not be planned into whole clips.
     if (!food && !videoDurations.includes(duration)) throw fail("invalid_duration");
-    const resolution = job.resolution === "360p" ? "360p" : "720p";
+    const resolution = job.resolution === "720p" ? "720p" : "360p";
     // WHO speaks comes from the account's profile (job.brief.voice), so the voice follows the character chosen
     // there. settings.character may still name the Flow character to use; it cannot change the gender.
     const voice = job.brief.voice === "male" ? "male" : "female";
@@ -155,7 +155,7 @@ export function createRenderer(options = {}) {
           charged: Number.isFinite(item?.credits) ? item.credits : null, retake: true, status: item?.status ?? "missing" });
         const file = item?.status === "done" ? (item.files ?? []).find(name => /\.(mp4|mov)$/i.test(name)) : undefined;
         const bytes = file ? new Uint8Array(await readFile(file).catch(() => Buffer.alloc(0))) : undefined;
-        if (bytes?.length) clips.push({ index: shot.index, bytes, duration: scene.duration, file });
+        if (bytes?.length) clips.push({ index: shot.index, bytes, duration: scene.duration, finalDuration: scene.finalDuration ?? scene.duration, file });
       }
       return { clips, billing: { scenes: billing, estimated: needed, charged: billing.reduce((sum, item) => sum + (item.charged ?? 0), 0) } };
     } finally { await client.close().catch(() => {}); }
@@ -275,7 +275,7 @@ export function createRenderer(options = {}) {
               if (!file) throw fail("flow_file_missing", { billing: partialBilling() });
               const bytes = new Uint8Array(await readFile(file));
               if (!bytes.length) throw fail("flow_file_empty", { billing: partialBilling() });
-              clips.push({ bytes, duration: scenes[index].duration, file });
+              clips.push({ bytes, duration: scenes[index].duration, finalDuration: scenes[index].finalDuration ?? scenes[index].duration, file });
               billing.push({ scene: index + 1, seconds: scenes[index].duration, estimated: sceneCredits(scenes[index]),
                 charged: Number.isFinite(item.credits) ? item.credits : null, retried: !keep[index]?.item });
             }
@@ -306,7 +306,7 @@ export function createRenderer(options = {}) {
         if (!file) throw fail("flow_file_missing", { billing: partialBilling() });
         const bytes = new Uint8Array(await readFile(file).catch(() => Buffer.alloc(0)));
         if (!bytes.length) throw fail("flow_file_empty", { billing: partialBilling() });
-        clips.push({ bytes, duration: scenes[index].duration, file });
+        clips.push({ bytes, duration: scenes[index].duration, finalDuration: scenes[index].finalDuration ?? scenes[index].duration, file });
         // THE REAL CHARGE, per scene, exactly as Flow reported it. Never recomputed from a formula.
         billing.push({ scene: index + 1, seconds: scenes[index].duration, estimated: sceneCredits(scenes[index]),
           charged: Number.isFinite(item.credits) ? item.credits : null });

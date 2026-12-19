@@ -131,3 +131,85 @@ export async function overlayCoverHook(image: { bytes: Buffer; mime: string }, i
     return { bytes, mime: 'image/jpeg', lines, design };
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
+
+// ---------------------------------------------------------------------------
+// THUMBNAIL TERKUNCI (pilihan Cak 2026-12-19: opsi 2 krem arch premium).
+// Gambar model/produk diambil dari frame HASIL VIDEO (bukan foto katalog,
+// bukan thumbnail Flow terpisah), teks nama produk responsif mengikuti
+// jumlah kata, model/produk tidak tertutup teks karena frame menempati
+// panel bawah sendiri, tanpa harga. Dimasukkan ke awal video 0,1 detik
+// dan dipakai juga sebagai cover TikTok.
+export const LOCKED_COVER = {
+  width: 1080, height: 1920, cream: 'F7F0E1', teal: '0E4D57',
+  maroon: 'A3163B', yellow: 'FFD21F', bandTop: 880, bandBottom: 1020,
+} as const;
+const COVER_KEEP = new Set(['premium', 'rayon', 'syar\'i', 'syari', 'running', 'waterproof']);
+export function lockedCoverText(title?: string) {
+  const words = clean(title).split(/\s+/).filter(Boolean)
+    .filter(word => COVER_KEEP.has(word.toLowerCase()) || !FILLER.has(word.toLowerCase()));
+  const usable = words.length ? words : ['Produk'];
+  // Baris besar: dua kata pertama nama produk (satu baris per kata supaya
+  // raksasa); pill: kata pembeda berikutnya (Rayon Premium / Syar'i).
+  const big = usable.slice(0, 2).map(word => word.toUpperCase());
+  const pill = usable.slice(2, 4).map(word => word.toUpperCase()).join(' ');
+  const text = usable.join(' ').toLowerCase();
+  const hook = /jas hujan|raincoat/.test(text) ? 'SEKEREN INI?!'
+    : /mukena|gamis|hijab/.test(text) ? 'SELEMBUT INI?!'
+    : /sepatu|sandal/.test(text) ? 'SENYAMAN INI?!' : 'SEKEREN INI?!';
+  // Responsif: baris pendek raksasa, baris panjang mengecil secukupnya
+  // agar tetap di dalam arch (lebar aman 860 px, huruf dikondensasi).
+  const longest = Math.max(...big.map(line => line.length), hook.length);
+  const fontSize = Math.max(96, Math.min(248, Math.floor(860 / (longest * 0.52))));
+  return { big, pill, hook, fontSize };
+}
+const bgr = (hex: string) => hex.slice(4, 6) + hex.slice(2, 4) + hex.slice(0, 2);
+function lockedCoverAss(title?: string, part: 'main' | 'hook' = 'main') {
+  const { big, pill, hook, fontSize } = lockedCoverText(title);
+  const events: string[] = [];
+  // Arch outline + pill as ASS vector drawings (libass), text as events.
+  const draw = (path: string, fill: string, fillAlpha: string, outline: string, bord: number) =>
+    `Dialogue: 0,0:00:00.00,0:00:10.00,Draw,,0,0,0,,{\\an7\\pos(0,0)\\1c&H${bgr(fill)}&\\1a&H${fillAlpha}&\\3c&H${bgr(outline)}&\\bord${bord}\\shad0\\p1}${path}{\\p0}`;
+  // Closed arch path; its bottom edge is covered by the yellow band,
+  // which is drawn between the two ASS passes.
+  if (part === 'main') events.push(draw('m 92 880 l 92 480 b 92 240 292 96 540 96 b 788 96 988 240 988 480 l 988 880',
+    LOCKED_COVER.cream, 'FF', LOCKED_COVER.teal, 13));
+  if (pill && part === 'main') events.push(draw('m 300 218 l 780 218 b 850 218 880 244 880 272 b 880 300 850 326 780 326 l 300 326 b 230 326 200 300 200 272 b 200 244 230 218 300 218',
+    LOCKED_COVER.teal, '00', LOCKED_COVER.teal, 0));
+  const text = (value: string, y: number, size: number, colour: string, outline = '000000', bord = 0) =>
+    `Dialogue: 1,0:00:00.00,0:00:10.00,Text,,0,0,0,,{\\an8\\pos(540,${y})\\fs${size}\\fscx78\\b1\\1c&H${bgr(colour)}&\\3c&H${bgr(outline)}&\\bord${bord}\\shad0}${assText(value)}`;
+  if (pill && part === 'main') events.push(text(pill, 238, Math.max(88, Math.min(128, Math.floor(1200 / (pill.length * 0.52)))), 'FFFFFF', '000000', 6));
+  // Kalibrasi libass: fs ASS ter-render ~0,37x tinggi piksel dan lebar
+  // huruf ~0,283x fs (Poppins SemiBold fscx78). Nama produk harus raksasa
+  // memenuhi arch, responsif terhadap kata terpanjang.
+  const longest = Math.max(...big.map(line => line.length));
+  const assFont = Math.max(240, Math.min(500, Math.floor(760 / (longest * 0.283))));
+  const startY = big.length > 1 ? 335 : 470;
+  if (part === 'main') big.forEach((line, index) => events.push(text(line,
+    startY + index * Math.round(assFont * 0.42), assFont,
+    index === 0 ? LOCKED_COVER.teal : LOCKED_COVER.maroon)));
+  if (part === 'hook') events.push(text(hook, LOCKED_COVER.bandTop - 28,
+    Math.max(190, Math.min(260, Math.floor(900 / (hook.length * 0.283)))), '111111'));
+  return `[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Draw,Poppins SemiBold,40,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1\nStyle: Text,Poppins SemiBold,120,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,0,0,8,60,60,0,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n${events.join('\n')}\n`;
+}
+/** Locked cream-arch cover from a frame of the rendered video. */
+export async function renderLockedCover(frame: { bytes: Buffer; mime: string }, input: { title?: string }) {
+  const dir = await mkdtemp(join(tmpdir(), 'asiko-locked-cover-'));
+  try {
+    const ext = /png/.test(frame.mime) ? 'png' : /webp/.test(frame.mime) ? 'webp' : 'jpg';
+    await writeFile(join(dir, `frame.${ext}`), frame.bytes);
+    await writeFile(join(dir, 'cover.ass'), lockedCoverAss(input.title, 'main'));
+    await writeFile(join(dir, 'hook.ass'), lockedCoverAss(input.title, 'hook'));
+    const filter = [
+      `color=c=0x${LOCKED_COVER.cream}:s=1080x1920[bg]`,
+      // Frame hasil video: panel bawah utuh 1080x900, tidak tertutup teks.
+      `[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,crop=1080:900:0:170[fg]`,
+      `[bg][fg]overlay=0:${LOCKED_COVER.bandBottom}[base]`,
+      `[base]${assFilter('cover.ass')},drawbox=x=0:y=${LOCKED_COVER.bandTop}:w=1080:h=${LOCKED_COVER.bandBottom - LOCKED_COVER.bandTop}:color=0x${LOCKED_COVER.yellow}:t=fill,${assFilter('hook.ass')},format=yuv420p[out]`,
+    ].join(';');
+    await run('ffmpeg', ['-nostdin', '-v', 'error', '-y', '-i', `frame.${ext}`, '-filter_complex', filter,
+      '-map', '[out]', '-frames:v', '1', '-q:v', '3', 'cover.jpg'], { cwd: dir, timeout: 30_000, windowsHide: true });
+    const bytes = await readFile(join(dir, 'cover.jpg'));
+    if (!bytes.length) throw new Error('locked_cover_empty');
+    return { bytes, mime: 'image/jpeg', text: lockedCoverText(input.title) };
+  } finally { await rm(dir, { recursive: true, force: true }); }
+}

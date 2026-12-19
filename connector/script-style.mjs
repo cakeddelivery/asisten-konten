@@ -196,22 +196,27 @@ export const SCRIPT_STYLES = {
 const PRODUCT_PROOF = [
   [/jas hujan|raincoat|ponco/i, {
     hook: 'Hujan deras, gamisku tetap kering?', relate: 'Panjang, tudungnya nutup hijab.', proof: 'Airnya langsung meluncur, lihat.',
+    tryLine: 'Tudungnya nutup hijab.', detailLine: 'Kancing, strip, talinya rapi.',
     proofEn: 'the presenter already wearing the raincoat under visible drizzle/sprayed water walks two steps so its length covers the gamis and the hood covers the hijab, then water is poured on the sleeve and visibly runs off, inside shown dry; never a logo close-up',
     proofId: 'Sudah memakai jas hujan di gerimis/semprotan air, berjalan dua langkah: panjang menutup gamis, tudung menutup hijab, lalu air dituang ke lengan dan meluncur, bagian dalam kering.',
   }],
   [/\btas\b|tote|ransel|backpack/i, {
+    tryLine: 'Barang masuk satu-satu.', detailLine: 'Jahitannya rapi, talinya kuat.',
     proofEn: 'real daily items are put into the bag one by one until it is visibly full, it closes without forcing and is carried on the shoulder at true size',
     proofId: 'Barang harian asli dimasukkan satu per satu sampai terlihat penuh, ditutup tanpa dipaksa, lalu disandang dengan ukuran sebenarnya.',
   }],
   [/sepatu|sandal|sneakers/i, {
+    tryLine: 'Dipakai jalan, tetap nyaman.', detailLine: 'Solnya lentur, jahitannya rapi.',
     proofEn: 'the presenter walks naturally in the shoes, bends the sole with one hand to show flexibility, then walks again; feet and shoes fully in frame',
     proofId: 'Berjalan natural memakai sepatunya, sol ditekuk satu tangan membuktikan lentur, lalu berjalan lagi; kaki utuh di frame.',
   }],
   [/mukena/i, {
+    tryLine: 'Coverage-nya nutup, jatuhnya adem.', detailLine: 'Bahannya adem, jahitannya rapi.',
     proofEn: 'the presenter wears the mukena and moves through a gentle prayer-like bow so its length, coverage and fabric fall are proven in motion',
     proofId: 'Memakai mukena dan bergerak rukuk pelan: panjang, coverage dan jatuhnya bahan terbukti bergerak.',
   }],
   [/gamis|abaya|dress|tunik/i, {
+    tryLine: 'Dipakai jalan, jatuhnya adem.', detailLine: 'Bahannya adem, jahitannya rapi.',
     proofEn: 'the presenter walks two steps and turns once wearing the garment so its length, coverage and fabric fall are proven in motion, full body in frame',
     proofId: 'Berjalan dua langkah dan berputar sekali memakai gamisnya: panjang, coverage dan jatuhnya bahan terbukti, full body.',
   }],
@@ -238,3 +243,107 @@ export const NATURAL_HUMAN_RULES = 'NATURAL HUMAN STYLE: this must feel like a r
   + 'action and its result for at most 2 seconds, never a logo, still fabric, packaging or face alone. One problem, one main '
   + 'proof, one CTA only (checkout or comment, never both, never follow/share as well). No greeting naming the account owner, '
   + 'no price or discount spoken.';
+
+
+// BRIEF TERKUNCI (Cak, 2026-12-19 sore, sesudah video tes storyboard Flow
+// dinilai keren): background konsisten mengikuti background AKTIF ASIKO
+// untuk hook/detail/CTA; hanya try-on + close-up bukti yang boleh pindah
+// outdoor, dan itu pun hanya bila produknya memang dipakai/dibuktikan di
+// luar. Produk indoor (mukena, gamis, skincare, dapur) semua scene di
+// background aktif yang sama. Klasifikasi dari nama+pengetahuan produk
+// saat briefing, bukan ditebak per scene.
+const OUTDOOR_TRY_ON = [
+  [/jas hujan|raincoat|ponco|payung/i, {
+    mode: 'hybrid',
+    tryOnEn: 'outdoors in visible heavy rain, side angle, the presenter walks slowly while rain drips from the hood/product edge and the inside stays dry',
+    tryOnId: 'Di luar saat hujan deras, angle samping, berjalan pelan, air menetes dari tudung/produk dan bagian dalam tetap kering.',
+    closeUpEn: 'outdoors in the rain, extreme close-up of water beading, streaming and dripping off the product surface while a hand shakes the water off',
+    closeUpId: 'Di luar saat hujan, close-up air berbutir meluncur dan menetes dari permukaan produk, tangan mengibaskan airnya.',
+  }],
+  [/sepatu|sandal|sneakers|running|lari|hiking|gunung|trekking/i, {
+    mode: 'outdoor',
+    tryOnEn: 'outdoors on a clean walking path or running track, full feet in frame, the presenter walks or jogs naturally so fit and sole movement are proven',
+    tryOnId: 'Di luar di jalan/track bersih, kaki utuh di frame, berjalan atau jogging natural membuktikan pas dan gerak solnya.',
+    closeUpEn: 'outdoors on the same path/track, close-up of the sole bending and gripping the ground while walking, then the foot lifts cleanly',
+    closeUpId: 'Di luar di jalan/track yang sama, close-up sol menekuk dan mencengkeram tanah saat berjalan, lalu kaki terangkat bersih.',
+  }],
+  [/fashion outdoor|jaket gunung|outdoor|renang|swim|sepeda|helm|kacamata hitam|sunscreen|tabir surya|camping|tenda/i, {
+    mode: 'outdoor',
+    tryOnEn: 'outdoors in the place this product is really used (park, street, poolside or trail as fits the product), natural daylight, the product used in motion',
+    tryOnId: 'Di luar di tempat produk ini benar-benar dipakai (taman, jalan, tepi kolam, atau jalur sesuai produk), cahaya natural, produk dipakai bergerak.',
+    closeUpEn: 'outdoors in that same place, relevant action close-up proving the product works there, result visible',
+    closeUpId: 'Di luar di tempat yang sama, close-up aksi relevan membuktikan produk bekerja di sana, hasil terlihat.',
+  }],
+];
+
+export function productEnvironment({ kind = 'barang', name = '', knowledge = '' } = {}) {
+  const text = `${name} ${knowledge}`;
+  const found = OUTDOOR_TRY_ON.find(([pattern]) => pattern.test(text))?.[1];
+  if (found) return { ...found, outdoor: true };
+  return {
+    mode: 'indoor', outdoor: false,
+    tryOnEn: 'in the exact active background location, the presenter tries on / uses the product in motion without leaving that room',
+    tryOnId: 'Di background aktif yang sama, mencoba/memakai produk bergerak tanpa pindah ruangan.',
+    closeUpEn: 'in the exact active background location, relevant action close-up with the result visible',
+    closeUpId: 'Di background aktif yang sama, close-up aksi relevan dengan hasil terlihat.',
+  };
+}
+
+const NAME_FILLER = new Set(['wanita','pria','premium','casual','elegan','terbaru','original','berkualitas','menggunakan','dengan','untuk','yang','dan','di','ini','itu','baru','best','seller','terlaris','murah','promo','gratis','ongkir','bahan','tebal','kuat','elastis']);
+const NAME_DISTINCTIVE = /syar|waterproof|anti|busui|wudhu|jumbo|portable|lipat|instan|electric|elektrik|running|rayon/i;
+const titleCaseWord = word => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+/** Nama produk pendek yang disebut VO hook + teks thumbnail: maks 3 kata,
+ * kata pembeda (Syar'i, Rayon, Running) dipertahankan. Responsif terhadap
+ * jumlah kata nama produk: nama panjang dipadatkan, bukan dibaca utuh. */
+export function shortProductName(name = '') {
+  const words = String(name).replace(/[^\p{L}\p{N}\s'’-]/gu, ' ').split(/\s+/).filter(Boolean)
+    .filter(word => !NAME_FILLER.has(word.toLowerCase()));
+  if (!words.length) return 'Produk ini';
+  const distinctive = words.slice(3).find(word => NAME_DISTINCTIVE.test(word));
+  const chosen = distinctive ? [...words.slice(0, 2), distinctive] : words.slice(0, 3);
+  return chosen.map(titleCaseWord).join(' ');
+}
+
+const wordsOf = line => String(line ?? '').trim().split(/\s+/).filter(Boolean);
+const atMostWords = (line, max = 4) => {
+  const words = wordsOf(line);
+  if (words.length <= max) return String(line).trim();
+  return words.slice(0, max).join(' ').replace(/[,;:]$/, '') + '.';
+};
+const TRY_LINES = {
+  fashion: 'Dipakai bergerak, lihat jatuhnya.',
+  rumah: 'Dipakai langsung, lihat hasilnya.',
+  kecantikan: 'Dipakai langsung, lihat hasilnya.',
+  makanan: 'Dicicip langsung, lihat teksturnya.',
+  gadget: 'Dipakai langsung, lihat hasilnya.',
+  umum: 'Dipakai langsung, lihat hasilnya.',
+};
+
+/** Lima line VO brief terkunci, masing-masing maks 4 kata supaya utuh
+ * dalam scene final 2 detik (generate Flow 4 detik dipotong 0-2 detik):
+ * hook menyebut nama produk, try-on, close-up bukti, detail, satu CTA. */
+const shortCta = (line, maxWords) => {
+  if (wordsOf(line).length <= maxWords) return line;
+  if (/MAU/.test(line)) return 'Ketik MAU ya!';
+  if (/keranjang/i.test(line)) return 'Cek keranjang kuning!';
+  if (/komen/i.test(line)) return 'Tulis di komentar!';
+  if (/checkout/i.test(line)) return 'Klik produk, checkout!';
+  if (/simpan/i.test(line)) return 'Simpan videonya ya!';
+  return atMostWords(line, maxWords);
+};
+export function lockedSceneLines({ style, productName = '', ctaLine = 'Cek keranjang kuning!', maxWords = 4 } = {}) {
+  const short = shortProductName(productName);
+  return {
+    hook: `${short} ini!`,
+    tryOn: atMostWords(style?.tryLine ?? TRY_LINES[style?.sector] ?? TRY_LINES.umum, maxWords),
+    proof: atMostWords(style?.proof ?? 'Lihat hasilnya, beneran berfungsi.', maxWords),
+    detail: atMostWords(style?.detailLine ?? 'Detailnya rapi, lihat dekat.', maxWords),
+    cta: shortCta(ctaLine, maxWords),
+  };
+}
+
+export const LOCKED_BRIEF_RULES = 'LOCKED BRIEF (owner-approved 2026-12-19): five separate scenes with visibly different footage '
+  + '(hook, try-on/use, relevant close-up proof, product detail, CTA), never one long talking shot. '
+  + 'Hook, detail and CTA stay in the exact active ASIKO background location (same room, layout, colours and light; only the camera angle changes). '
+  + 'Try-on and the proof close-up move outdoors ONLY when the product is really used/proven outdoors (raincoat in rain, running shoes on a path/track, outdoor fashion outside); '
+  + 'indoor products never leave the active background. The hook voice-over names the product. No price spoken.';

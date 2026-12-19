@@ -11,7 +11,7 @@ export function BeginnerWizard({ profileName, persona, products, scheduled, auto
   profileName?: string; persona?: string; products: Product[]; scheduled: number; autopilot?: boolean;
 }) {
   const [duration, setDuration] = useState('10');
-  const [resolution, setResolution] = useState<FlowResolution>('720p');
+  const [resolution, setResolution] = useState<FlowResolution>('360p');
   const [perDay, setPerDay] = useState(3);
   const [balance, setBalance] = useState('');
   const steps = wizardSteps({ profileName, persona, products: products.length, scheduled, autopilot });

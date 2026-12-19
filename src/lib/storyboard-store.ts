@@ -14,6 +14,7 @@ import { imageType } from './characters';
 import { overlayCoverHook, renderCoverArt } from './cover-art';
 import { ADMIN_SPACE, browserMode, geminiConnected, geminiText, seal, unseal } from './gemini';
 import { coverPhoto, productLook } from './product-look';
+import { activeBackground } from './media';
 import {
   parseStoryboardVerdict, storyboardGate, storyboardQcPrompt, storyboardScenePlans,
   type SceneKey, type StoryboardMode,
@@ -129,10 +130,12 @@ export function ensureStoryboard(draftId: string, now = Date.now()): StoryboardS
     ...(context.production?.greeting ? { greeting: context.production.greeting } : {}),
     ...(context.production?.commentAsk === false ? { commentAsk: false } : {}),
   };
-  const plan = buildScenes(brief, { duration, resolution: '720p', voice: context.voice });
+  const plan = buildScenes(brief, { duration, resolution: '360p', voice: context.voice });
+  const background = activeBackground(ADMIN_SPACE, profileId);
   const plans = storyboardScenePlans({
     seed: brief.seed, productName: draft.product!.name, title: draft.brief.title,
     caption: draft.caption, goal: draft.brief.goal, rows: plan.storyboard ?? [],
+    backgroundLook: background?.look || background?.name, knowledge: draft.product!.knowledge,
   });
   return table(db => {
     // Insert-only: re-ensuring on every scheduler/claim poll must not churn
@@ -421,10 +424,12 @@ export function regenerateStoryboardScene(id: string, now = Date.now(), resetAtt
   const context = readDraftContext(String(scene.draft_id));
   if (!context?.draft.product) return false;
   const variant = Number(scene.variant ?? 0) + 1;
+  const background = activeBackground(ADMIN_SPACE, context.profileId);
   const plan = storyboardScenePlans({
     seed: `${context.profileId}|${context.draft.scheduledAt ?? ''}|${scene.draft_id}`,
     productName: context.draft.product.name, title: context.draft.brief.title,
     caption: context.draft.caption, goal: context.draft.brief.goal,
+    backgroundLook: background?.look || background?.name, knowledge: context.draft.product.knowledge,
     rows: [{ part: String(scene.part), visual: String(scene.visual ?? ''), line: String(scene.line ?? '') }],
     variant,
   }).find(item => item.key === scene.scene_key);

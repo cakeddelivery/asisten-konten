@@ -5,32 +5,35 @@
 // (0 image credits), QC'd against that photo, and only then may the video
 // render be claimed. Pure planning/prompt/gate logic lives here; storage,
 // claiming and the Gemini call live in lib/storyboard-store.
-import { coverDesign, coverHash, coverHook, COVER_SAFE_ZONE } from './cover-art';
+import { coverDesign, coverHash, lockedCoverText } from './cover-art';
+import { productEnvironment } from '../../connector/script-style.mjs';
 
 export type StoryboardMode = 'auto' | 'owner' | 'off';
 export type SceneKey = 'hook' | 'model' | 'tryon' | 'detail' | 'cta' | 'thumbnail';
 export type SceneQc = 'pending' | 'pass' | 'fix' | 'unverified';
 export type SceneOwner = 'pending' | 'approved' | 'regenerate';
 
-export const SCENE_ORDER: SceneKey[] = ['hook', 'model', 'tryon', 'detail', 'cta', 'thumbnail'];
+// Brief terkunci: hook -> try-on -> close-up bukti (key lama 'model') ->
+// detail -> CTA, plus thumbnail krem arch dari frame hasil video.
+export const SCENE_ORDER: SceneKey[] = ['hook', 'tryon', 'model', 'detail', 'cta', 'thumbnail'];
 export const SCENE_PARTS: Record<SceneKey, string> = {
-  hook: 'Hook close-up produk',
-  model: 'Model ngomong',
+  hook: 'Hook — nama produk',
+  model: 'Close-up bukti relevan',
   tryon: 'Try on / coba produk',
   detail: 'Detail produk',
   cta: 'CTA',
-  thumbnail: 'Thumbnail / cover',
+  thumbnail: 'Thumbnail krem arch',
 };
 
 // What each still must show, so QC can judge it against its own purpose and
 // no two scenes may collapse into the same long shot of the model talking.
 export const SCENE_SHOTS: Record<SceneKey, string> = {
-  hook: 'hook action already in progress on the first frame: product large and readable while the presenter is mid-action/reaction (never standing still, never a logo-only macro)',
-  model: 'relate beat: presenter in motion wearing/using the product so the viewer problem/target is clear, eyes on the product, expression matching the line (never a standing catalogue pose)',
-  tryon: 'wider process/use shot: the presenter trying on / using the product in action with an honest reaction, full product visible on the body or in use',
-  detail: 'relevant proof close-up: an action and its visible result (water running off, items going in, zipper closing, bite/texture, task finished) for at most 2 seconds, never a logo, still fabric, packaging or face alone',
-  cta: 'presenter smiling and pointing down toward the comment / yellow-cart area, product clearly visible beside them',
-  thumbnail: 'bold vertical cover composition: product large and sharp in the centre-lower frame, presenter reacting beside it, clean empty space in the top safe zone for the hook text',
+  hook: 'hook in the exact active ASIKO background, full-body/medium framing, presenter and product fully visible, action already in progress, product name spoken (never standing still, never a logo-only macro)',
+  model: 'relevant proof close-up: tight framing on product and hands, the proof action and its visible result happening in shot (never a logo, still fabric, packaging or face alone)',
+  tryon: 'try-on/use shot with visibly different footage: presenter using/wearing the product in motion with an honest reaction, full product visible',
+  detail: 'product detail back in the exact active ASIKO background at a different angle: material, stitching, fastening and finishing exactly as the reference photo, one fingertip tracing a real detail',
+  cta: 'CTA back in the exact active ASIKO background: presenter smiling and pointing down toward the comment / yellow-cart area, product clearly visible',
+  thumbnail: 'locked cream-arch cover frame: presenter and product fully visible in the lower panel, clean cream arch space above for the responsive product-name text, nothing covering model or product',
 };
 
 // Deterministic per-draft variation so repeat posts of the same product never
@@ -70,25 +73,34 @@ const PRODUCT_LOCK = 'PRODUCT LOCK: the product must be EXACTLY the product in t
 export function storyboardScenePlans(input: {
   seed: string; productName: string; title?: string; caption?: string; goal?: string;
   rows: { part: string; visual: string; line: string }[]; variant?: number;
+  backgroundLook?: string; knowledge?: string;
 }): StoryboardScenePlan[] {
+  const environment = productEnvironment({ name: input.productName, knowledge: input.knowledge });
+  const activeBackground = input.backgroundLook?.trim()
+    ? `the exact active ASIKO background (${input.backgroundLook.trim()}), consistent room/layout/colours/light, only the camera angle changes`
+    : 'the exact active ASIKO background location, consistent room/layout/colours/light, only the camera angle changes';
+  const backgroundFor = (key: SceneKey) =>
+    (key === 'tryon' || key === 'model') && environment.outdoor
+      ? (key === 'tryon' ? environment.tryOnEn : environment.closeUpEn)
+      : activeBackground;
   const variant = input.variant ?? 0;
   const rowFor = (key: SceneKey) => {
     const part = SCENE_PARTS[key].toLowerCase();
     return input.rows.find(row => row.part.toLowerCase() === part)
-      ?? (key === 'model' ? input.rows.find(row => /relate/i.test(row.part)) : undefined)
-      ?? (key === 'tryon' ? input.rows.find(row => /try on|bukti/i.test(row.part)) : undefined)
-      ?? (key === 'detail' ? input.rows.find(row => /detail|spesifikasi|bedah|bukti/i.test(row.part)) : undefined);
+      ?? (key === 'model' ? input.rows.find(row => /close-up bukti|bukti/i.test(row.part)) : undefined)
+      ?? (key === 'tryon' ? input.rows.find(row => /try on/i.test(row.part)) : undefined)
+      ?? (key === 'detail' ? input.rows.find(row => /detail/i.test(row.part)) : undefined)
+      ?? (key === 'cta' ? input.rows.find(row => /cta/i.test(row.part)) : undefined);
   };
-  const hook = coverHook({ seed: `${input.seed}|thumbnail|${variant}`, title: input.title ?? input.productName,
-    caption: input.caption, goal: input.goal });
+  const coverText = lockedCoverText(input.title ?? input.productName);
+  const hook = [...coverText.big, coverText.hook].join(' ');
   return SCENE_ORDER.map((key, sort) => {
     const row = rowFor(key);
     const look = sceneVariation(input.seed, key, variant);
     const visual = key === 'thumbnail'
-      ? `Cover thumbnail: ${look.pose}; ${look.composition}; background: ${look.background}. ` +
-        `Keep the top ${COVER_SAFE_ZONE.top}px and the bottom ${COVER_SAFE_ZONE.bottom}px free of faces and product so the hook text ` +
-        `"${hook}" sits inside the TikTok safe zone and is never cropped by the profile grid or feed overlay. Do not draw the text yourself.`
-      : `${SCENE_SHOTS[key]}. Background: ${look.background}. ${row?.visual ? `Scene action: ${row.visual}` : ''}`;
+      ? `Thumbnail krem arch terkunci: frame hasil video menempati panel bawah, model/produk utuh tidak tertutup teks; ` +
+        `panel krem arch di atas untuk teks nama produk responsif "${hook}". Background panel: ${activeBackground}. Do not draw the text yourself.`
+      : `${SCENE_SHOTS[key]}. Background: ${backgroundFor(key)}. ${row?.visual ? `Scene action: ${row.visual}` : ''}`;
     return {
       key, part: SCENE_PARTS[key], sort, visual, line: row?.line ?? '',
       ...(key === 'thumbnail' ? { hook } : {}),

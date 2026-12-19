@@ -150,7 +150,7 @@ const realism = "Handheld smartphone vlog look, natural daylight, true-to-life c
 export function buildFoodReview(brief, options = {}) {
   const script = foodScript(brief, options);
   if (!script) return { scenes: [], error: "food_details_missing" };
-  const resolution = options.resolution === "360p" ? "360p" : "720p";
+  const resolution = options.resolution === "720p" ? "720p" : "360p";
   const male = options.voice === "male" || brief.voice === "male";
   const member = { name: typeof options.character === "string" && options.character.trim() && !["female", "male"].includes(options.character.trim()) ? options.character.trim() : (male ? "AsKO Bima" : "AsKO Rani"),
     subject: male ? "he" : "she", possessive: male ? "his" : "her", object: male ? "him" : "her", person: male ? "Indonesian man" : "Indonesian woman" };

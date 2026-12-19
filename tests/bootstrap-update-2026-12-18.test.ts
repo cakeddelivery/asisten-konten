@@ -22,6 +22,6 @@ test('subset update tidak dibuang saat maintenance penuh berjalan, dan update ja
 
 test('panel menyebut alasan connector lama belum naik', () => {
   assert.match(machineUpdateText(null, 2026121803), /connector lama rilis 2026121803.*jangan restart berulang/);
-  assert.equal(machineUpdateText(null, 2026121906), '');
+  assert.equal(machineUpdateText(null, 2026121907), '');
   assert.match(machineUpdateText({ state: 'failed', note: 'cek versi ditolak server (HTTP 401)' }), /HTTP 401/);
 });

@@ -450,7 +450,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
     if(!values.cadence)values.cadence='Slot rekomendasi berikutnya.';
     const savedProduction=demo.productionProfiles?.find(item=>item.accountId===tiktokAccountId);
     const duration=savedProduction?.duration??String(form.get('duration')||defaultFlowDuration);
-    const resolution=savedProduction?.resolution??(form.get('resolution')==='360p'?'360p':'720p');
+    const resolution=savedProduction?.resolution??(form.get('resolution')==='720p'?'720p':'360p');
     const brief = {...values,duration,resolution, persona: demo.profile.persona} as Brief;
     const error = validateBrief(brief, demo.drafts.length, currentPlan.videos);
     if (error) return briefFail(error,error.toLowerCase().includes('topik')||error.toLowerCase().includes('judul')?'title':error.toLowerCase().includes('manfaat')?'goal':error.toLowerCase().includes('siapa')?'audience':undefined);
@@ -498,7 +498,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
   // or the local template when that is not possible.
   // Review kuliner: the nine-shot plan of a culinary draft (credits and length shown before it renders).
   const foodPlanOf = (d: Draft) => d.brief.persona==='UMKM_OFFLINE' && d.product?.food ? foodPlan({ persona: d.brief.persona, title: d.brief.title, product: { name: d.product.name },
-    food: d.product.food, dialect: demo?.profile.dialect, direction: d.direction } as Parameters<typeof foodPlan>[0], d.brief.resolution ?? '720p') : undefined;
+    food: d.product.food, dialect: demo?.profile.dialect, direction: d.direction } as Parameters<typeof foodPlan>[0], d.brief.resolution ?? '360p') : undefined;
   // Review kuliner: the outlet details and the profile's dialect go to the writers with the product.
   const foodOf = (product: Product) => product.persona==='UMKM_OFFLINE' && product.food ? { food: product.food, ...(demo?.profile.dialect ? { dialect: demo.profile.dialect } : {}) } : {};
   async function writeCopy(brief: Brief, product?: Product): Promise<{caption:string;direction?:Draft['direction'];note:string}> {
@@ -689,7 +689,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           {upcoming.length>0&&<><div className="section-h"><h2>Akan tayang</h2><Link href="/dashboard/schedule" className="text-link">Lihat jadwal</Link></div>
             <div className="hscroll">{upcoming.slice(0,10).map(item=><button type="button" className="vcard" key={item.id} onClick={()=>setCalendarDraft(item)}>
               <VideoThumb draftId={item.id} title={item.brief.title} productId={item.product?.id} status={shortTime.format(new Date(item.scheduledAt!))} tone="accent"/>
-              <span className="vcard-title">{item.brief.title}</span><span className="vcard-meta">{item.brief.duration} detik · {item.brief.resolution ?? '720p'}</span>
+              <span className="vcard-title">{item.brief.title}</span><span className="vcard-meta">{item.brief.duration} detik · {item.brief.resolution ?? '360p'}</span>
               {ops&&(()=>{const label=queueLabel(queueOf.get(item.id),pcState,nextRefill(flowStatus));return label?<span className="vcard-state" data-tone={label.tone}><StatusIcon kind={queueIconOf(queueOf.get(item.id))} size={14}/> {label.text}</span>:null;})()}
             </button>)}</div></>}
           <div className="section-h"><h2>Langkah berikutnya</h2></div>
@@ -875,7 +875,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
         </section>
         <details className="draft-section draft-manual"><summary>Buat video manual di Google Flow (opsional)</summary>
           {(()=>{const food=foodPlanOf(draft);return food?<p>Review kuliner · hook + 8 shot dalam 3 scene, {food.clips} klip Omni Flash 1.2 (satu per shot), sekitar {food.duration} detik sebelum dipangkas; estimasi {food.credits} kredit Flow. Harga diucapkan, logat {DIALECTS[(demo.profile.dialect ?? 'netral') as keyof typeof DIALECTS]}. Teks hook, subtitle, banner ajakan, dan backsound ditambahkan di server.</p>:null;})()}
-          {!foodPlanOf(draft)&&<p>Pilih Omni Flash 1.2 di Flow. Video {draft.brief.duration} detik dirender dalam {flowMaxClips} klip paling banyak (3 sambungan), masing-masing 3–10 detik, dengan resolusi {draft.brief.resolution ?? '720p'}; estimasi {flowCreditEstimate(draft.brief.duration, draft.brief.resolution ?? '720p')} kredit Flow. Hook tampil di detik pertama.</p>}
+          {!foodPlanOf(draft)&&<p>Pilih Omni Flash 1.2 di Flow. Video {draft.brief.duration} detik dirender brief terkunci 5 scene terpisah (hook, try-on, close-up bukti, detail, CTA) untuk 8/10 detik, dengan resolusi {draft.brief.resolution ?? '360p'}; estimasi {flowCreditEstimate(draft.brief.duration, draft.brief.resolution ?? '360p')} kredit Flow. Hook tampil di detik pertama.</p>}
           <div className="draft-actions"><button type="button" className="btn btn-outline btn-small"
             onClick={() => void copyDraftText(videoPrompt(draft), 'Prompt video')}><Copy size={15}/> Salin prompt video</button>
           <a className="btn btn-outline btn-small" href="https://labs.google/fx/tools/flow" target="_blank" rel="noopener noreferrer">Buka Google Flow <ArrowUpRight size={15}/></a></div>
@@ -892,11 +892,11 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
             return <><p className="vcard-state" data-tone={label.tone}>{label.text}</p>
               <p className="compact-help">{queued.proof?.aiLabelAt||queued.proof?.contentCheckAt ? 'Bukti posting TikTok:'+proofText(queued)+'.' : 'Label AI dan pengecekan konten wajib diaktifkan dan diverifikasi saat upload ke TikTok; buktinya tampil di sini sesudah video diserahkan.'}</p>
               {(render||post)&&<p><RetryButton id={calendarDraft.id} title={calendarDraft.brief.title} post={post} strong/></p>}</>;})()}
-        {(()=>{const queued=queueOf.get(calendarDraft.id);const locked=['rendering','ready','posting','posted','post_failed'].includes(queued?.state??'');return <form className="draft-quality" onSubmit={async event=>{event.preventDefault();const form=new FormData(event.currentTarget);const duration=String(form.get('duration'));const resolution=form.get('resolution')==='360p'?'360p':'720p';const next={...calendarDraft,brief:{...calendarDraft.brief,duration,resolution},qualityOverride:true} as Draft;setQualityFeedback(busyFeedback('Menyimpan kualitas…'));if(demo&&await save({...demo,drafts:demo.drafts.map(item=>item.id===next.id?next:item)})){setCalendarDraft(next);setNotice('Durasi dan resolusi diperbarui. Video dibuat dengan pengaturan ini.');setQualityFeedback(okFeedback('Kualitas tersimpan.'));setTimeout(()=>setCalendarDraft(undefined),900);}else setQualityFeedback(errorFeedback('Kualitas belum tersimpan. Coba lagi.'));}}>
+        {(()=>{const queued=queueOf.get(calendarDraft.id);const locked=['rendering','ready','posting','posted','post_failed'].includes(queued?.state??'');return <form className="draft-quality" onSubmit={async event=>{event.preventDefault();const form=new FormData(event.currentTarget);const duration=String(form.get('duration'));const resolution=form.get('resolution')==='720p'?'720p':'360p';const next={...calendarDraft,brief:{...calendarDraft.brief,duration,resolution},qualityOverride:true} as Draft;setQualityFeedback(busyFeedback('Menyimpan kualitas…'));if(demo&&await save({...demo,drafts:demo.drafts.map(item=>item.id===next.id?next:item)})){setCalendarDraft(next);setNotice('Durasi dan resolusi diperbarui. Video dibuat dengan pengaturan ini.');setQualityFeedback(okFeedback('Kualitas tersimpan.'));setTimeout(()=>setCalendarDraft(undefined),900);}else setQualityFeedback(errorFeedback('Kualitas belum tersimpan. Coba lagi.'));}}>
           <strong>Kualitas video</strong>
-          <div className="form-grid"><label>Durasi<select name="duration" defaultValue={calendarDraft.brief.duration} disabled={locked}>{flowClipDurations.map(seconds=><option key={seconds} value={seconds}>{durationLabel(seconds,(calendarDraft.brief.resolution??'720p') as '720p')}</option>)}</select></label>
-          <label>Resolusi<select name="resolution" defaultValue={calendarDraft.brief.resolution ?? '720p'} disabled={locked}><option value="720p">720p</option><option value="360p">360p (±⅓ kredit)</option></select></label></div>
-          <p className="compact-help">{locked?'Video ini sudah dirender atau sedang dirender, jadi durasi dan resolusinya tidak bisa diubah lagi.':`Perkiraan ${flowCreditEstimate(calendarDraft.brief.duration, (calendarDraft.brief.resolution ?? '720p') as '720p')} kredit Flow dengan pengaturan sekarang. Bisa diubah selama belum dirender.`}</p>
+          <div className="form-grid"><label>Durasi<select name="duration" defaultValue={calendarDraft.brief.duration} disabled={locked}>{flowClipDurations.map(seconds=><option key={seconds} value={seconds}>{durationLabel(seconds,(calendarDraft.brief.resolution??'360p') as '720p')}</option>)}</select></label>
+          <label>Resolusi<select name="resolution" defaultValue={calendarDraft.brief.resolution ?? '360p'} disabled={locked}><option value="720p">720p</option><option value="360p">360p (±⅓ kredit)</option></select></label></div>
+          <p className="compact-help">{locked?'Video ini sudah dirender atau sedang dirender, jadi durasi dan resolusinya tidak bisa diubah lagi.':`Perkiraan ${flowCreditEstimate(calendarDraft.brief.duration, (calendarDraft.brief.resolution ?? '360p') as '720p')} kredit Flow dengan pengaturan sekarang. Bisa diubah selama belum dirender.`}</p>
           {(()=>{const own=demo?.productionProfiles?.find(item=>item.accountId===calendarDraft.tiktokAccountId);return <p className="compact-help">{calendarDraft.qualityOverride?'Diatur khusus untuk konten ini.':own?`Mengikuti pengaturan profil (${own.duration} detik · ${own.resolution}).`:'Mengikuti pengaturan profil.'}</p>;})()}
           <SubmitFeedback feedback={qualityFeedback}/>
           {!locked&&<div className="btn-row"><SubmitButton className="btn btn-outline btn-small" busy={busy} busyLabel="Menyimpan…">Simpan kualitas</SubmitButton>
@@ -924,7 +924,7 @@ function videoPrompt({ brief, product }: Draft) {
   return JSON.stringify({
     durasiTargetDetik: flowPromptDuration(brief.duration),
     jumlahKlipMaksimal: flowMaxClips,
-    resolusi: brief.resolution ?? '720p',
+    resolusi: brief.resolution ?? '360p',
     judul: spokenOnly(brief.title),
     audiens: spokenOnly(brief.audience),
     gaya: spokenOnly(brief.tone),
@@ -999,7 +999,7 @@ function Agenda({items,queue,open}:{items:Draft[];queue?:Map<string,QueueItem>;o
     {items.length>0&&<ul className="rows">{items.slice(0,12).map(item=>{const label=draftStatusLabel(item,queue?.get(item.id));return <li key={item.id}><button type="button" className="row row-btn" onClick={()=>open(item)}>
       <VideoThumb size="sm" draftId={item.id} title={item.brief.title} productId={item.product?.id}/>
       <span className="row-body"><span className="row-title">{item.brief.title}</span>
-        <span className="row-meta">{item.brief.duration} detik · {item.brief.resolution ?? '720p'}{queue?.get(item.id)?.proof?.aiLabelAt || queue?.get(item.id)?.proof?.contentCheckAt ? proofText(queue.get(item.id)) : ' · label AI + pengecekan konten wajib diverifikasi saat upload'}{autoRetryWaitingText(queue?.get(item.id))}</span>
+        <span className="row-meta">{item.brief.duration} detik · {item.brief.resolution ?? '360p'}{queue?.get(item.id)?.proof?.aiLabelAt || queue?.get(item.id)?.proof?.contentCheckAt ? proofText(queue.get(item.id)) : ' · label AI + pengecekan konten wajib diverifikasi saat upload'}{autoRetryWaitingText(queue?.get(item.id))}</span>
         <span className="schedule-badges">
           {label.overdue&&label.status!=='Jadwal lewat'&&<span className="schedule-badge" data-tone="bad">Lewat jadwal</span>}
           <span className="schedule-badge" data-tone={label.tone}>{label.status}</span>

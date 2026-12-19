@@ -7,7 +7,7 @@ import { createRenderer } from '../connector/flow-renderer.mjs';
 import { buildScenes } from '../connector/flow-prompt.mjs';
 
 const brief = { title: 'Kopi Susu Aren', goal: 'Memperkenalkan rasa', audience: 'Pekerja kantoran', tone: 'Tenang', persona: 'SELLER', restrictions: '', cta: 'Keranjang kuning' };
-const job = { id: 'abcdef12-1111-4111-8111-111111111111', duration: 10, resolution: '720p', brief };
+const job = { id: 'abcdef12-1111-4111-8111-111111111111', duration: 10, resolution: '360p', brief };
 const profile = { id: 'sesi-a', cdpPort: 9333 };
 
 // A fake pilot: records every tool call so the test can assert what would have been asked of Flow.
@@ -21,7 +21,17 @@ function fakePilot(t: { after: (fn: () => void) => void }, replies: Record<strin
       calls.push({ name, args });
       const reply = replies[name];
       if (reply instanceof Error) return { isError: true, content: [{ type: 'text', text: reply.message }] };
-      const value = typeof reply === 'function' ? reply(args) : reply;
+      let value = typeof reply === 'function' ? reply(args) : reply;
+      // Brief terkunci = 5 scene: fake pilot menjawab satu job per scene.
+      const sceneCount = Array.isArray(args.scenes) ? args.scenes.length : 0;
+      if (name === 'flow_generate' && sceneCount > 1 && (value as { jobs?: unknown[] })?.jobs?.length === 1)
+        value = { jobs: Array.from({ length: sceneCount }, (_, i) => ({ id: 'job-' + (i + 1) })) };
+      const jobIds = Array.isArray(args.job_ids) ? args.job_ids : [];
+      if (name === 'flow_wait' && jobIds.length > 1 && (value as { jobs?: Record<string, unknown>[] })?.jobs?.length === 1) {
+        const template = (value as { jobs: Record<string, unknown>[] }).jobs[0];
+        value = { ...(value as object), jobs: jobIds.map(id => ({ ...template, id,
+          credits: typeof template.credits === 'number' ? Math.round(template.credits / jobIds.length) : template.credits })) };
+      }
       return { isError: false, content: [{ type: 'text', text: JSON.stringify(value) }] };
     },
     close: async () => { closed++; },
@@ -36,19 +46,20 @@ test('a clip is rendered: balance is checked first, max_credits matches the quot
   const pilot = fakePilot(t, {
     flow_status: { flow: { signedIn: true, inProject: true, credits_remaining: 50 } },
     flow_generate: { jobs: [{ id: 'job-1' }] },
-    flow_wait: { finished: true, jobs: [{ id: 'job-1', status: 'done', files: [file], credits: 30 }] },
+    flow_wait: { finished: true, jobs: [{ id: 'job-1', status: 'done', files: [file], credits: 20 }] },
   });
   const renderer = createRenderer({ output: pilot.dir, connect: pilot.connect, character: 'AsKO Pilot Rani' });
   const rendered = await renderer.render(job, profile);
 
   assert.deepEqual(pilot.calls.map(c => c.name), ['flow_status', 'flow_generate', 'flow_wait', 'flow_status'], 'balance first, then generate, then wait, then the balance again to reconcile the charge');
   const scene = (pilot.calls[1].args.scenes as Record<string, unknown>[])[0];
-  assert.equal(scene.max_credits, 30, 'the 10 s / 720p quote is the hard limit');
-  assert.equal(scene.duration, 10);
+  assert.equal(scene.max_credits, 4, 'tiap scene 4 detik di 360p = 4 kredit');
+  assert.equal(scene.duration, 4, 'scene digenerate 4 detik lalu dipotong');
   assert.equal(scene.type, 'video');
   assert.ok(String(scene.prompt).includes('Kopi Susu Aren'));
-  assert.equal(rendered.clips.length, 1, 'a 10 s video is one scene');
-  assert.equal(rendered.clips[0].duration, 10);
+  assert.equal(rendered.clips.length, 5, 'brief terkunci 10 detik = 5 scene');
+  assert.equal(rendered.clips[0].duration, 4);
+  assert.equal(rendered.clips[0].finalDuration, 2);
   assert.equal(rendered.clips[0].bytes.length, 12, 'the rendered file is returned as bytes');
   assert.equal(rendered.character, 'AsKO Pilot Rani');
   assert.equal(pilot.closed, 1, 'the pilot client is always closed');
@@ -78,7 +89,7 @@ test('a multi-scene video is one call, each scene capped by its own quote, and c
   assert.equal(scenes.length, count, 'the whole video is queued in a single call');
   assert.deepEqual(scenes.map(scene => scene.duration), planned.map(scene => scene.duration), 'the video follows the durations written in the prompt');
   assert.equal(scenes.reduce((sum, scene) => sum + Number(scene.duration), 0), 30, 'and they add up to the video asked for');
-  assert.deepEqual(scenes.map(scene => scene.max_credits), planned.map(scene => scene.duration * 3), 'each scene is capped by its own quote');
+  assert.deepEqual(scenes.map(scene => scene.max_credits), planned.map(scene => scene.duration), '360p: each scene capped by its own quote');
   assert.ok(scenes.every(scene => (scene.reference_images as string[])[0] === 'asset:AsKO Pilot Rani'), 'every scene references the character');
   assert.deepEqual(pilot.calls.find(c => c.name === 'flow_wait')!.args.job_ids, Array.from({ length: count }, (_, index) => 'j' + (index + 1)), 'it waits for every scene');
   assert.deepEqual(rendered.clips.map(clip => clip.duration), planned.map(scene => scene.duration), 'clips are in story order');
@@ -236,7 +247,7 @@ test('the product photo is Flow\'s second reference; a pilot that refuses it (no
   assert.deepEqual(tries[1].reference_images, ['asset:AsKO Pilot Rani'], 'refused before any credit was spent: the character alone');
   assert.doesNotMatch(tries[1].prompt, /PRODUCT REFERENCE/, 'the prompt no longer names a photo Flow does not have');
   assert.equal(generated, 1);
-  assert.equal(rendered.clips.length, 1);
+  assert.equal(rendered.clips.length, 5, 'brief terkunci 5 scene');
 });
 
 test('the maintenance check says which part of Flow is not ready', async t => {
@@ -265,7 +276,7 @@ test('production (no character asset): the product photo and the background phot
   assert.equal(first.length, 1);
   assert.deepEqual(first[0].reference_images, ['/tmp/refs/kopi.jpg', '/tmp/refs/kopi-background.jpg']);
   assert.match(first[0].prompt, /PRODUCT REFERENCE: the FIRST reference image is the real photo of Kopi Susu Aren/);
-  assert.match(first[0].prompt, /LOCATION REFERENCE: the SECOND reference image is the real place/);
+  assert.match(first[0].prompt, /LOCATION REFERENCE: the SECOND reference image is the ACTIVE ASIKO BACKGROUND/);
   assert.match(first[0].prompt, /No reference image shows the presenter/);
   assert.doesNotMatch(first[0].prompt, /identical to the reference|as the reference image|match the reference/, 'the face is never taken from the product or place photo');
   assert.deepEqual(rendered.references, { character: false, product: true, background: true });
@@ -281,7 +292,7 @@ test('production (no character asset): the product photo and the background phot
     refusing.calls.push({ name: call.name, args: call.arguments });
     const refs = (call.arguments.scenes as { reference_images?: string[] }[])[0].reference_images ?? [];
     if (refs.length > limit) return { isError: true, content: [{ type: 'text', text: 'reference upload failed' }] };
-    return { isError: false, content: [{ type: 'text', text: JSON.stringify({ jobs: [{ id: 'job-1' }] }) }] };
+    return { isError: false, content: [{ type: 'text', text: JSON.stringify({ jobs: (call.arguments.scenes as unknown[]).map((_, i) => ({ id: 'job-' + (i + 1) })) }) }] };
   } }; };
   const productOnly = await createRenderer({ output: refusing.dir, connect, characterAsset: false }).render(withPhotos, profile);
   let tries = refusing.calls.filter(c => c.name === 'flow_generate').map(c => (c.args.scenes as { reference_images?: string[]; prompt: string }[])[0]);
@@ -327,7 +338,7 @@ test('with the character photo too: three photos; a pilot that refuses them (not
     pilot.calls.push({ name: call.name, args: call.arguments });
     const refs = (call.arguments.scenes as { reference_images?: string[] }[])[0].reference_images ?? [];
     if (refs.length > limit) return { isError: true, content: [{ type: 'text', text: 'reference upload failed' }] };
-    return { isError: false, content: [{ type: 'text', text: JSON.stringify({ jobs: [{ id: 'job-1' }] }) }] };
+    return { isError: false, content: [{ type: 'text', text: JSON.stringify({ jobs: (call.arguments.scenes as unknown[]).map((_, i) => ({ id: 'job-' + (i + 1) })) }) }] };
   } }; };
   const withPhotos = { ...job, brief: { ...brief, characterLook: 'Hijab hitam, blazer maroon.', product: { name: 'Kopi Susu Aren', photo: true },
     characterReference: '/tmp/refs/rani.jpg', productReference: '/tmp/refs/kopi.jpg', backgroundReference: '/tmp/refs/bg.jpg' } };

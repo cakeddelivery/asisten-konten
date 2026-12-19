@@ -4,13 +4,13 @@ import { useState } from 'react';
 import { defaultFlowDuration, durationLabel, flowClipDurations, flowCreditEstimate, flowMaxClips, type FlowResolution } from '@/lib/domain';
 
 const numbers = new Intl.NumberFormat('id-ID');
-const resolutions: FlowResolution[] = ['720p', '360p'];
+const resolutions: FlowResolution[] = ['360p', '720p'];
 
 // Where the user picks how long and how sharp the video is. The credit estimate follows the choice at once.
 // The estimate is what the Flow playbook quotes for Omni 1.2 Flash; Flow's own quote at render time is final.
 export function DurationPicker() {
   const [duration, setDuration] = useState<string>(defaultFlowDuration);
-  const [resolution, setResolution] = useState<FlowResolution>('720p');
+  const [resolution, setResolution] = useState<FlowResolution>('360p');
   const credits = flowCreditEstimate(duration, resolution);
   return <>
     <label>Durasi video<select name="duration" value={duration} onChange={event => setDuration(event.target.value)}>

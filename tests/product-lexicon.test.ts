@@ -54,7 +54,7 @@ test('every kind gives a valid video at every length, with lines that fit the ki
         const brief = { ...base, title: names[kind], persona, kind, cta, seed: 'draft-' + duration };
         const plan = buildScenes(brief, { duration, look });
         assert.ok(!plan.error, `${kind}/${persona}/${duration}: ${plan.error}`);
-        assert.equal(plan.scenes.reduce((sum: number, scene: { duration: number }) => sum + scene.duration, 0), duration);
+        assert.equal(plan.scenes.reduce((sum: number, scene: { duration: number; finalDuration?: number }) => sum + (scene.finalDuration ?? scene.duration), 0), duration);
         const lines = plan.scenes.flatMap((scene: { prompt: string }) => [...scene.prompt.matchAll(/says in Indonesian, "([^"]+)"/g)].map(m => m[1]));
         for (const line of lines) assert.equal(misfit(line, kind), undefined, `${kind}/${persona}/${cta}/${duration}: "${line}"`);
         }
