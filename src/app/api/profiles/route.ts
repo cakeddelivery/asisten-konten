@@ -5,6 +5,7 @@ import { effectivePlan, planFor } from '@/lib/accounts';
 import { addProfile, activeProfileId, linkTikTok, profilesOf, removeProfile, summaries, switchProfile, syncTikTokBindings, tiktokLinkRevoked } from '@/lib/profiles';
 import { isRevokedAccount } from '@/lib/account-slots';
 import { listTikTokAccountIdentities, setActiveTikTokAccount, tiktokAccountIds } from '@/lib/tiktok';
+import { tiktokAccountOwnerProfileId } from '@/lib/tiktok-profile-accounts';
 import { database, readPayload, readRow, startingWorkspace, updateWorkspace } from '@/lib/workspace-store';
 import { serverBlockers } from '@/lib/production-health-server';
 
@@ -50,6 +51,7 @@ const messages: Record<string, string> = {
   not_found: 'Profil tidak ditemukan.',
   invalid: 'Isi nama profil dan pilih persona.',
   tiktok_revoked: 'Akun TikTok ini sudah dicabut dari Asiko dan tidak ditautkan lagi. Hubungkan kembali lewat slot Akun Terhubung bila memang diinginkan.',
+  tiktok_other_profile: 'Akun TikTok ini milik profil bisnis lain dan tidak bisa dipilih di profil ini. Ganti profil dulu bila memang akun itu yang ingin dipakai.',
 };
 
 export async function POST(request: Request) {
@@ -88,8 +90,18 @@ export async function PATCH(request: Request) {
     const username = typeof body.username === 'string' ? body.username.slice(0, 40)
       : listTikTokAccountIdentities().find(item => item.accountId === openId)?.username;
     const profileId = typeof body.profileId === 'string' ? body.profileId.slice(0, 40) : undefined;
-    const outcome = updateWorkspace(account, data =>
-      tiktokLinkRevoked(data, openId) ? 'tiktok_revoked' : linkTikTok(data, openId, username, profileId));
+    const outcome = updateWorkspace(account, data => {
+      if (tiktokLinkRevoked(data, openId)) return 'tiktok_revoked';
+      // An account owned by another business profile is never selectable
+      // here (audit UI 2026-12-19): refuse instead of stealing its binding.
+      if (openId) {
+        const targetId = profileId && profilesOf(data).some(item => item.id === profileId)
+          ? profileId : activeProfileId(data);
+        const owner = tiktokAccountOwnerProfileId(profilesOf(data), { openId, username });
+        if (owner && owner !== targetId) return 'tiktok_other_profile';
+      }
+      return linkTikTok(data, openId, username, profileId);
+    });
     // A deliberate link of the open profile also aims the global active
     // account at it (production), unless the account was revoked above.
     if (typeof outcome !== 'string' && openId && account.role === 'super_admin' &&

@@ -47,6 +47,7 @@ import { CountUp } from './count-up';
 import { UrgentAlerts } from './urgent-alerts';
 import { ErrorCleanup } from './error-cleanup';
 import { StaleTikTokAccounts } from './stale-tiktok-account';
+import { tiktokAccountsForProfile } from '@/lib/tiktok-profile-accounts';
 
 export type Viewer = { id: string; role: 'super_admin' | 'user'; plan: 'FREE'|'BASIC'|'PRO'|'BUSINESS'; username: string; fullName: string;
   email: string; whatsapp: string; planUntil: number | null; planSource: 'free' | 'paid' | 'gift' };
@@ -145,10 +146,15 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
     if (switchingAccount) return;
     setSwitchingAccount(true);
     try {
+      // The TikTok account chosen here belongs to the profile that is open.
+      // Link first: the server refuses an account owned by another profile,
+      // and that refusal must not leave the global active account switched.
+      if (privateMode) {
+        const linked = await fetch('/api/profiles', { method: 'PATCH', headers: {'content-type':'application/json'}, body: JSON.stringify({link: openId, username: tiktokAccounts?.find(item => item.openId === openId)?.username, profileId: demo?.activeProfileId}) });
+        if (!linked.ok) throw Error();
+      }
       const response = await fetch('/api/integrations/tiktok/accounts', { method: 'POST', headers: {'content-type':'application/json'}, body: JSON.stringify({openId}) });
       if (!response.ok) throw Error();
-      // The TikTok account chosen here belongs to the profile that is open.
-      if (privateMode) await fetch('/api/profiles', { method: 'PATCH', headers: {'content-type':'application/json'}, body: JSON.stringify({link: openId, username: tiktokAccounts?.find(item => item.openId === openId)?.username, profileId: demo?.activeProfileId}) });
       location.reload();
       setNotice('Akun TikTok aktif diganti.');
     } catch { setNotice('Akun belum bisa diganti. Coba lagi.'); }
@@ -746,7 +752,9 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           {(ops || !privateMode) && <section className="work-card" aria-labelledby="tiktok-accounts-heading">
             <h2 id="tiktok-accounts-heading">Akun TikTok</h2>
             <p className="compact-help">Akun TikTok untuk profil <b>{demo.profile.name}</b>. Brief profil ini diproduksi dan diposting ke akun yang dipilih di sini; setiap akun punya jam posting sendiri.</p>
-            {ops && (tiktokAccounts?.length ?? 0) > 0 && <label className="account-switcher">Akun aktif<select value={tiktokAccounts?.find(item=>item.active)?.openId??''} disabled={switchingAccount} onChange={event=>void switchTikTok(event.target.value)}>{tiktokAccounts!.map(item=><option key={item.openId} value={item.openId}>@{item.username ?? item.displayName ?? 'akun'}{item.browser ? ' · Chrome VPS' : ''}{item.status === 'expired' ? (item.browser ? ' · tidak terlihat 24 jam' : ' · kedaluwarsa') : ''}</option>)}</select></label>}
+            {ops && (() => { const own = tiktokAccountsForProfile(tiktokAccounts ?? [], demo.profiles ?? [], demo.activeProfileId); return own.length > 0
+              ? <label className="account-switcher">Akun aktif<select value={own.find(item=>item.active)?.openId ?? own[0].openId} disabled={switchingAccount} onChange={event=>void switchTikTok(event.target.value)}>{own.map(item=><option key={item.openId} value={item.openId}>@{item.username ?? item.displayName ?? 'akun'}{item.browser ? ' · Chrome VPS' : ''}{item.status === 'expired' ? (item.browser ? ' · tidak terlihat 24 jam' : ' · kedaluwarsa') : ''}</option>)}</select></label>
+              : <p className="compact-help">Akun TikTok profil ini belum terdeteksi. Akun milik profil bisnis lain tidak ditampilkan dan tidak bisa dipilih di sini.</p>; })()}
             {ops && tiktokAccount && <p className="compact-help">Aktif: <strong>@{tiktokAccount.username ?? 'tanpa username'}</strong>{tiktokAccount.displayName && <> · {tiktokAccount.displayName}</>}{tiktokAccountId?.startsWith('browser:') && <> · diposting lewat Chrome connector (TikTok Studio)</>}</p>}
             {ops && <p className="compact-help">Video diposting otomatis lewat TikTok Studio di jendela Chrome connector (PC atau VPS), dengan jeda seperti orang. Tidak perlu aplikasi TikTok Developer. Akun yang sudah login di jendela itu muncul di sini sendiri dengan tanda <b>Chrome VPS</b>.</p>}
             {ops && <p><Link className={hasTikTok ? 'btn btn-outline' : 'btn btn-dark'} href="/dashboard/layar?for=tiktok">{hasTikTok ? 'Tambah akun TikTok lewat layar connector' : 'Login TikTok lewat layar connector'}</Link>{' '}

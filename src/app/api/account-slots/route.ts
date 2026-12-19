@@ -10,6 +10,7 @@ import { readConnectorMachineStatuses, readConnectorStatus, resumeWaitingSlotJob
 import { holdDirectJobsForProfile, revokeDirectJobsForAccount } from '@/lib/tiktok-direct-queue';
 import { accountSlotMode, accountSlotsAccess, accountSlotsEnabled, flowSlotConstraint } from '@/lib/account-slot-queue';
 import { activeProfileId, profilesOf } from '@/lib/profiles';
+import { tiktokAccountOwnerProfileId } from '@/lib/tiktok-profile-accounts';
 import { listTikTokAccounts, setActiveTikTokAccount, tiktokAccountIds } from '@/lib/tiktok';
 import { database, readPayload, readRow, startingWorkspace, updateWorkspace } from '@/lib/workspace-store';
 
@@ -117,7 +118,10 @@ async function view(account: Parameters<typeof effectivePlan>[0], data: ReturnTy
     // TikTok profiles whose posting currently parks fail-closed (no
     // active bound slot / revoked), with the reason, so the UI can say
     // so and offer the explicit legacy choice instead of silence.
-    tiktokTargetHeld: profileIds.flatMap(profileId => {
+    // Only the open business profile is shown on this page (audit UI
+    // 2026-12-19): another profile's slots/accounts never appear here.
+    activeProfileId: activeProfileId(data),
+    tiktokTargetHeld: profileIds.filter(profileId => profileId === activeProfileId(data)).flatMap(profileId => {
       const target = resolveTikTokDeliverTarget({
         accountSlots: data.accountSlots,
         accountSlotTombstones: data.accountSlotTombstones,
@@ -128,8 +132,24 @@ async function view(account: Parameters<typeof effectivePlan>[0], data: ReturnTy
     // Ordinary accounts do not see production connector data; their slots
     // say so instead of reading as disconnected.
     productionVisible: production,
-    profiles: profilesOf(data).map(profile => ({ id: profile.id, name: profile.name, tiktokAccountId: profile.tiktokAccountId })),
-    ...combinedSlotStatus({ slots: slotsOf(data, effectivePlan(account)), planId: effectivePlan(account), reports, tiktokAccounts, productionVisible: production, now: Date.now() }),
+    profiles: profilesOf(data).filter(profile => profile.id === activeProfileId(data))
+      .map(profile => ({ id: profile.id, name: profile.name, tiktokAccountId: profile.tiktokAccountId })),
+    ...(() => {
+      const combined = combinedSlotStatus({ slots: slotsOf(data, effectivePlan(account)), planId: effectivePlan(account), reports, tiktokAccounts, productionVisible: production, now: Date.now() });
+      const activeId = activeProfileId(data);
+      // Bind options must not offer an account another profile owns, via
+      // its profile link or its bound slot.
+      const otherOwned = (accountRef: string, username?: string) => {
+        const owner = tiktokAccountOwnerProfileId(profilesOf(data), { openId: accountRef, username });
+        if (owner) return owner !== activeId;
+        return slotsOf(data, effectivePlan(account)).some(slot =>
+          slot.platform === 'tiktok' && slot.businessProfileId !== activeId &&
+          slot.accountRef === accountRef);
+      };
+      return { ...combined,
+        slots: combined.slots.filter(slot => slot.businessProfileId === activeId),
+        liveTikTokAccounts: combined.liveTikTokAccounts.filter(item => !otherOwned(item.openId, item.username)) };
+    })(),
   };
 }
 

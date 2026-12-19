@@ -41,6 +41,7 @@ type View = {
   tiktokTargetHeld?: { profileId: string; code: string; legacyRevoked?: boolean }[];
   plan: string;
   productionVisible?: boolean;
+  activeProfileId?: string;
   revoked?: Revoked;
   liveFlowAccounts?: { machine: string; profileRef: string; account: string; credits: number | null; fresh: boolean; problem?: string; profileStatus?: string; resting?: boolean; held?: boolean; busy?: boolean }[];
   liveTikTokAccounts?: { openId: string; username?: string; status: string; canPublish?: boolean; browser?: boolean }[];
@@ -95,7 +96,7 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
       const next = await readView(await fetch('/api/account-slots', { cache: 'no-store' }));
       if (seq !== loadSeq.current) return; // a newer load/mutation won
       setView(next);
-      setProfileId(current => current || next.profiles[0]?.id || '');
+      setProfileId(next.activeProfileId || next.profiles[0]?.id || '');
       if (!silent) setError('');
     } catch (caught) {
       if (seq === loadSeq.current && !silent) {
@@ -275,16 +276,21 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
   }
 
   const profileName = (id: string) => view.profiles.find(profile => profile.id === id)?.name ?? id;
+  // Only the open profile's slots belong on this page; the API already
+  // filters, this keeps a stale payload from leaking another profile.
+  const visibleSlots = view.activeProfileId
+    ? view.slots.filter(slot => slot.businessProfileId === view.activeProfileId)
+    : view.slots;
   const addLimit = view.limits[platform];
   const canControl = view.canControl === true;
-  const tiktokOccupied = platform === 'tiktok' && view.slots.some(slot =>
+  const tiktokOccupied = platform === 'tiktok' && visibleSlots.some(slot =>
     slot.platform === 'tiktok' && slot.businessProfileId === profileId);
 
   return <section className="work-card account-slots" aria-labelledby="account-slots-heading">
     <div className="section-title-row">
       <div>
         <h2 id="account-slots-heading">Akun Terhubung</h2>
-        <p className="compact-help">Slot aktif menentukan akun render/posting tiap profil. Sesi login tetap di Chrome connector; Asiko tidak menyimpan cookie/sesi.</p>
+        <p className="compact-help">Hanya akun profil yang sedang terbuka yang ditampilkan di sini; akun profil bisnis lain tidak tampil dan tidak bisa dipilih. Slot aktif menentukan akun render/posting profil ini. Sesi login tetap di Chrome connector; Asiko tidak menyimpan cookie/sesi.</p>
         <HelpDetails title="Cara kerja & keamanan slot"><p className="compact-help">
           Slot Flow aktif mengendalikan antrean render; akun cadangan hanya di mesin yang sama
           bila saldo akun aktif terbukti tidak cukup. Slot TikTok aktif adalah akun posting
@@ -354,14 +360,14 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
     {notice && <p role="status">{notice}{noticeHref && <> {' '}
       <a className="text-link" href={noticeHref}>Buka Layar mesin untuk logout manual</a></>}</p>}
 
-    {view.slots.length === 0
+    {visibleSlots.length === 0
       ? <p className="compact-help">{view.emergency
           ? 'Tidak ada slot tersimpan; yang tersisa hanya catatan pencabutan/keputusan slot, dan jalur darurat di halaman ini tetap terbuka.'
           : canControl
             ? 'Belum ada slot akun. Buat slot kosong di bawah, lalu hubungkan akunnya lewat layar connector.'
             : 'Belum ada slot akun. Pembuatan dan pengikatan slot dilakukan admin produksi.'}</p>
       : (['flow', 'tiktok'] as Platform[]).map(group => {
-        const slots = view.slots.filter(slot => slot.platform === group);
+        const slots = visibleSlots.filter(slot => slot.platform === group);
         if (!slots.length) return null;
         return <div key={group} className="account-slot-group">
           <h3>{platformLabel[group]}</h3>
@@ -397,11 +403,13 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
                       ? <span className="compact-help">
                           Layar mesin {machineName} tidak dibuka: mesin {machineKnown.fresh ? 'tidak punya layar' : 'sedang terputus'}.
                         </span>
-                      : <span className="compact-help">
-                          {canOpenScreen
-                            ? 'Langkah berikutnya: nyalakan connector, lalu hubungkan akun ini dari Layar connector.'
-                            : 'Langkah berikutnya: minta admin membuka Layar connector untuk menghubungkan akun ini.'}
-                        </span>}
+                      : slot.status === 'siap'
+                        ? <span className="compact-help">Siap posting untuk profil ini.</span>
+                        : <span className="compact-help">
+                            {canOpenScreen
+                              ? 'Langkah berikutnya: nyalakan connector, lalu hubungkan akun ini dari Layar connector.'
+                              : 'Langkah berikutnya: minta admin membuka Layar connector untuk menghubungkan akun ini.'}
+                          </span>}
                 </div>
                   {slot.overPlanLimit && <p className="work-notice" role="status"><span className="pill pill-warn">Melebihi batas paket</span> 
                     Slot {platformLabel[slot.platform]} melebihi batas paket sekarang.
@@ -431,7 +439,10 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
                 <details className="account-slot-detail" open={slot.active || undefined}>
                   <summary>Detail slot</summary>
                   <p className="compact-help">
-                    {machineName ? `Mesin ${machineName}. ` : 'Mesin connector belum diketahui. '}
+                    {machineName ? `Mesin ${machineName}. `
+                      : slot.status === 'siap'
+                        ? 'Mesin connector tidak diperlukan: izin posting akun ini sudah terverifikasi. '
+                        : 'Mesin connector belum diketahui. '}
                     {slot.note ?? ''}
                   </p>
                   {fallbackControlVisible(slot) && canControl && <label className="account-slot-fallback">

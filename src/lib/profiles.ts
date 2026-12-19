@@ -1,5 +1,6 @@
 import type { WorkspaceData } from './workspace-data';
 import { isRevokedAccount } from './account-slots';
+import { tiktokAccountOwnerProfileId } from './tiktok-profile-accounts';
 
 // Business profiles. One Asiko account can run several profiles (per plan), each with its own persona, TikTok
 // account, products, briefs and content, so nothing gets mixed up. They are all stored in the account's one
@@ -159,16 +160,17 @@ export function linkTikTok(data: Data, openId: string | undefined, username?: st
   // re-bind, which clears the tombstone. Unlinking (openId undefined) always works.
   if (openId && isRevokedAccount(data.accountSlotTombstones, 'tiktok', targetId, openId)) return data;
   const canonical = openId ? usernameOfAccount(openId, [], username) : undefined;
-  const profiles = profilesOf(data).map(item => {
-    if (item.id === targetId)
-      return { ...item, tiktokAccountId: openId, tiktokUsername: canonical };
-    // One TikTok account belongs to exactly one business profile: linking it
-    // here clears the stale link on any other profile.
-    if (openId && item.tiktokAccountId &&
-      sameTikTokAccount(item.tiktokAccountId, openId, [], item.tiktokUsername, canonical))
-      return { ...item, tiktokAccountId: undefined, tiktokUsername: undefined };
-    return item;
-  });
+  // One TikTok account belongs to exactly one business profile. Linking an
+  // account another profile already owns is refused outright (no-op): it
+  // must never silently steal/clear that profile's binding (audit UI
+  // 2026-12-19 — profile A's account was selectable inside profile B).
+  if (openId) {
+    const owner = tiktokAccountOwnerProfileId(profilesOf(data), { openId, username: canonical });
+    if (owner && owner !== targetId) return data;
+  }
+  const profiles = profilesOf(data).map(item => item.id === targetId
+    ? { ...item, tiktokAccountId: openId, tiktokUsername: canonical }
+    : item);
   // The production profile for this account follows the chosen business profile; production settings
   // bound to other profiles are never touched by a global active-account switch.
   const productionProfiles = (data.productionProfiles ?? []).map(item => {
