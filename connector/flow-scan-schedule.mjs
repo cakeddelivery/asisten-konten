@@ -87,3 +87,40 @@ export function oldestBalanceReadAt(accounts) {
     .filter(Number.isFinite);
   return reads.length ? Math.min(...reads) : null;
 }
+
+// RAM-aware rotating scan (owner order 2026-12-19: scanning must not be
+// too fast, the profile is clicked first so the credit is realtime, and
+// not every account is scanned every 5 minutes on a 4 GB VPS).
+//
+// Why: each account read navigates the one Flow tab to that account's
+// address, which reloads the whole Flow app in Chrome; opening a project
+// to find the balance loads it again. Ten-plus accounts back to back
+// every 5 minutes kept a 4 GB VPS in swap almost continuously, which is
+// exactly what starved renders. So the 5-minute tick now refreshes the
+// ACTIVE account (profile click, realtime) plus a small rotating batch
+// of the stalest other accounts, paced, one tab, sequentially. A full
+// discovery scan (every number, new accounts) is manual / first-run /
+// after the owner used the window — never the 5-minute tick.
+export function scanBatchSize(totalMemBytes) {
+  const gb = Number(totalMemBytes) / 1024 ** 3;
+  if (!Number.isFinite(gb) || gb <= 0) return 2;
+  if (gb <= 4.5) return 2;   // VPS 4 GB: active + 2 rotating per 5 min
+  if (gb <= 8.5) return 4;
+  return 8;
+}
+// Pause between accounts so Chrome can release the previous Flow app
+// instance instead of stacking reloads; slower on small RAM.
+export function scanPaceMs(totalMemBytes) {
+  const gb = Number(totalMemBytes) / 1024 ** 3;
+  return Number.isFinite(gb) && gb > 8.5 ? 1500 : 3000;
+}
+/** The authUsers to re-read this tick: known accounts, stalest balance
+ * first (never-read first), active account excluded (it is read anyway),
+ * capped at the RAM batch size. */
+export function scanBatch(accounts, { batchSize = 2, activeAccount = null } = {}) {
+  const rows = (Array.isArray(accounts) ? accounts : [])
+    .filter(account => account && Number.isInteger(account.authUser) && account.account
+      && String(account.account).toLowerCase() !== String(activeAccount ?? '').toLowerCase());
+  rows.sort((a, b) => (Date.parse(a.creditsReadAt ?? '') || 0) - (Date.parse(b.creditsReadAt ?? '') || 0));
+  return rows.slice(0, Math.max(0, batchSize)).map(account => account.authUser);
+}

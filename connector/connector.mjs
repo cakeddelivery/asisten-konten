@@ -4,7 +4,7 @@ import { loadProfiles, saveProfiles } from "./profiles-store.mjs";
 import { refreshAtOf } from "./flow-refresh.mjs";
 import { candidateMatchesSlot, chooseAccount, chooseSlotAccount, isExcludedAccount, parseExcludedAccounts, recordAccountProblem, recoverProblemAccounts, slotConstraintOf } from "./account-pick.mjs";
 import { machineNameOf } from "./machine-name.mjs";
-import { homedir, hostname } from "node:os";
+import { homedir, hostname, totalmem } from "node:os";
 import { dirname, join, isAbsolute } from "node:path";
 import { spawn } from "node:child_process";
 import { createWorker, readWorkerSettings } from "./connector-worker.mjs";
@@ -20,13 +20,14 @@ import { createGeminiRelay } from "./gemini-relay.mjs";
 import { createProductGrab } from "./product-grab.mjs";
 // Several Google accounts live in ONE Chrome window (the user signs in to each of them once); this module moves
 // the window from account to account, so a few windows can serve many accounts.
-import { authUserOf, closeDuplicateFlowTabs, closeGateTabs, closeOverlays, discoverAccounts, flowTabs, lastOpen, mergeScannedAccounts, openFirstProject, readActiveAccount, signInPending, switchAccount } from "./flow-accounts.mjs";
+import { authUserOf, closeDuplicateFlowTabs, closeGateTabs, closeOverlays, discoverAccounts, flowTabs, lastOpen, mergeScannedAccounts, openFirstProject, readActiveAccount, signInPending, switchAccount, uiFingerprints } from "./flow-accounts.mjs";
+import { UI_WATCH_EVERY_MS, uiChange, uiFingerprintHash } from "./ui-watch.mjs";
 import { clearStaleSingletonLocks, connectorHome, chromePath, stopChrome } from "./platform.mjs";
 import { createResourceGuard, readResources, resourceGuardConfig } from "./resource-guard.mjs";
 import { maintenanceOnlyWhileHeld, nextGuardReopen, planIdleWindowClose } from "./guard-recovery.mjs";
 import { chromeDeathNote, classifyChromeDeath, nextWatchdogReopen, profileWasUsed, watchdogBackoffMs } from "./chrome-watchdog.mjs";
 import { UPDATE_BUSY_RETRY_MS, UPDATE_CHECK_EVERY_MS, UPDATE_RETRY_MS, updateLaneDecision } from "./update-lane.mjs";
-import { flowScanDecision, flowScanEveryMs, flowScanStaggerMs, oldestBalanceReadAt } from "./flow-scan-schedule.mjs";
+import { flowScanDecision, flowScanEveryMs, flowScanStaggerMs, oldestBalanceReadAt, scanBatch, scanBatchSize, scanPaceMs } from "./flow-scan-schedule.mjs";
 
 const port = Number(process.env.ASKO_CONNECTOR_PORT || 8787);
 // How many Google account slots one Flow window is scanned for. Google numbers the accounts of a window /u/0/, /u/1/,
@@ -380,11 +381,22 @@ async function inspect(profile, { forceScan = false, generation = scanGeneration
     // The list of a window's accounts is read once, when it is not known yet: the scan opens each account's
     // address in turn, which takes a while, so it is not repeated every cycle. Afterwards only the active
     // account's balance is refreshed, which is quick and leaves the window where it is.
-    if (forceScan || !Array.isArray(profile.accounts) || !profile.accounts.length) {
+    // Full discovery only when asked (manual / first run / owner just used
+    // the window). The 5-minute tick is 'batch': active account (read
+    // below, profile clicked, realtime) + the stalest few others, sized
+    // and paced for this machine's RAM — scanning every account every
+    // 5 minutes kept the 4 GB VPS in swap and starved renders.
+    const batchAuthUsers = forceScan === 'batch' && Array.isArray(profile.accounts) && profile.accounts.length
+      ? scanBatch(profile.accounts, { batchSize: scanBatchSize(totalmem()), activeAccount: profile.account }) : null;
+    if (forceScan === true || (batchAuthUsers?.length) || !Array.isArray(profile.accounts) || !profile.accounts.length) {
       const previous = Array.isArray(profile.accounts) ? profile.accounts : [];
       const startedAt = Date.now();
-      setScanProgress(profile, { state: 'scanning', startedAt: new Date().toISOString(), done: 0, total: FLOW_ACCOUNT_SCAN_LIMIT, results: [], reason: null });
+      setScanProgress(profile, { state: 'scanning', startedAt: new Date().toISOString(), done: 0, total: batchAuthUsers?.length ?? FLOW_ACCOUNT_SCAN_LIMIT, results: [], reason: null });
       const scanned = await discoverAccounts(port, { limit: FLOW_ACCOUNT_SCAN_LIMIT, balance: () => pilotBalance(profile),
+        onlyAuthUsers: batchAuthUsers, paceMs: scanPaceMs(totalmem()),
+        // Creating a project just to read a balance is the heaviest step;
+        // the rotating batch never creates one (manual/full scan may).
+        allowProjectCreate: !batchAuthUsers,
         deadlineAt: startedAt + SCAN_WINDOW_TIMEOUT_MS, known: previous,
         shouldStop: () => generation !== scanGeneration || Date.now() - startedAt > SCAN_WINDOW_TIMEOUT_MS || isRendering() || isPosting() || isControlling() || maintenanceBusy || (loadHeld() && !swapOnlyHeld()),
         onProgress: progress => {
@@ -399,7 +411,7 @@ async function inspect(profile, { forceScan = false, generation = scanGeneration
         } });
       // Partial/timeout/cancelled scans merge over the previous list: an old
       // balance keeps its original creditsReadAt, never re-stamped live.
-      if (scanned.length) profile.accounts = mergeScannedAccounts(previous, scanned);
+      if (scanned.length) profile.accounts = mergeScannedAccounts(previous, scanned, { keepUnvisited: !!batchAuthUsers });
       else if (!previous.length) profile.accounts = scanned;
       const timedOut = Date.now() - startedAt > SCAN_WINDOW_TIMEOUT_MS;
       if (profile.scanProgress?.state === 'scanning')
@@ -409,7 +421,9 @@ async function inspect(profile, { forceScan = false, generation = scanGeneration
       // cancelled/timed-out scan never reached the later accounts, and
       // counting them missed twice reported 6 Flow accounts "keluar"
       // that were still signed in (2026-12-19 10.51 WIB).
-      if (profile.scanProgress?.state === 'done') noteFlowAccounts(profile);
+      // Only a FULL discovery may mark accounts signed out; a rotating
+      // batch never visited the others.
+      if (profile.scanProgress?.state === 'done' && !batchAuthUsers) noteFlowAccounts(profile);
       if (!profile.accounts.length) { profile.status = "NO_ACCOUNT_BUTTON"; profile.scanState = "scan_failed"; profile.scanReason = "no_account_button"; profile.scannedAt = new Date().toISOString(); return; }
       profile.account = profile.accounts[0].account;
     }
@@ -562,7 +576,7 @@ async function rescan(force = false) {
   // every account is the load that keeps swap high, so auto-rescan must not
   // feed the hold it is meant to recover from (2026-12-18). Manual scan and
   // the not-held rescan still discover every account.
-  const run = refresh(decision.action === "scan");
+  const run = refresh(decision.action === "scan" ? (force ? true : 'batch') : false);
   if (!run) {
     // Refresh throttled/refused: do not stamp the scan as done; the loop
     // retries in 30 s with the reason visible.
@@ -834,6 +848,9 @@ function statusPayload() {
     update: updateStatus,
     // Auto-scan cadence state (every 5 min per connector): last/next run
     // and the deferral reason, so stale balances always say why.
+    uiWatch: { everyMs: UI_WATCH_EVERY_MS, windows: profiles.filter(p => p.uiWatch).map(p => ({ profileId: p.id,
+      flow: p.uiWatch.flow ? { hash: p.uiWatch.flow.hash, at: p.uiWatch.flow.at, changedAt: p.uiWatch.flow.changedAt ?? null } : null,
+      tiktok: p.uiWatch.tiktok ? { hash: p.uiWatch.tiktok.hash, at: p.uiWatch.tiktok.at, changedAt: p.uiWatch.tiktok.changedAt ?? null } : null })) },
     autoScan: { ...autoScanState, oldestBalanceReadAt: (() => { const at = oldestBalanceReadAt(profiles.flatMap(p => p.accounts ?? [])); return at ? new Date(at).toISOString() : null; })() },
     worker: { running: worker.state.running, configured: !!startupWorkerSettings.server, renderer: !!renderer.settings.pilot,
       busy: isRendering() || isPosting(), posting: isPosting(), controlling: isControlling(), maintenance: maintenanceBusy, lastError: worker.state.lastError, handled: worker.state.handled, failed: worker.state.failed, posted: worker.state.posted } };
@@ -1486,6 +1503,46 @@ const server=http.createServer(async(req,res)=>{const url=new URL(req.url,"http:
   if(req.method==="GET"&&url.pathname==="/pick"){ kick(); const p=pick(Number(url.searchParams.get("credits")));return send(res,p?200:404,p||{code:"no_profile"});}
   send(res,404,{code:"not_found"});
 } catch(e){send(res,e.message==="invalid_json"?400:500,{code:e.message||"connector_error"});}});
+// UI WATCH, every minute: TikTok Studio and Flow change their frontend
+// without notice (new buttons, moved controls, announcement popups).
+// Production must not be the thing that discovers it by failing: while the
+// machine is idle, the structure of both pages is fingerprinted each
+// minute; a real change is noted on the dashboard at once, Flow balances
+// are re-scanned, and TikTok's learned selectors are re-validated by the
+// adapt step on the next post (a stale learned element is dropped there,
+// never clicked blind). Read-only: no click, no navigation, and never
+// while rendering/posting/controlling — the job in flight owns the window
+// and its own popup sweep + adapt handle changes mid-flight.
+let uiWatchRunning = false;
+async function uiWatchTick() {
+  if (uiWatchRunning || isRendering() || isPosting() || isControlling() || maintenanceBusy) return;
+  uiWatchRunning = true;
+  try {
+    for (const profile of profiles) {
+      if (typeof profile.cdpPort !== "number" || profile.status === "DISCONNECTED") continue;
+      const prints = await uiFingerprints(profile.cdpPort).catch(() => null);
+      if (!prints) continue;
+      profile.uiWatch = profile.uiWatch ?? {};
+      for (const kind of ["flow", "tiktok"]) {
+        const parts = prints[kind];
+        if (!parts?.length) continue;
+        const prev = profile.uiWatch[kind];
+        const change = prev ? uiChange(prev.parts, parts) : null;
+        profile.uiWatch[kind] = { hash: uiFingerprintHash(parts), parts, at: new Date().toISOString(),
+          changedAt: change ? new Date().toISOString() : prev?.changedAt ?? null };
+        if (!change) continue;
+        const label = kind === "flow" ? "Google Flow" : "TikTok Studio";
+        console.log(`[ui-watch] tampilan ${label} berubah di jendela ${profile.id}: +${change.added.length}/-${change.removed.length} elemen`);
+        maintenance.note({ id: kind + ":ui", label: "Tampilan " + label, state: "adapted",
+          note: `Tampilan ${label} berubah (terdeteksi pemantauan tiap menit). Asiko menyesuaikan otomatis: ${kind === "flow" ? "saldo dan kesiapan Flow dipindai ulang sekarang" : "elemen posting dicari ulang dan diverifikasi pada posting berikutnya, popup aman ditutup otomatis"}. Produksi tidak menunggu tindakan pemilik.` });
+        if (kind === "flow") void rescan(false).catch(() => {}); // batch refresh, never a full scan on a UI change
+      }
+    }
+    save();
+  } finally { uiWatchRunning = false; }
+}
+setInterval(() => { void uiWatchTick(); }, UI_WATCH_EVERY_MS).unref();
+setTimeout(() => { void uiWatchTick(); }, 20_000).unref();
 server.listen(port,"127.0.0.1",()=>{ console.log("AsKO Local Connector: http://127.0.0.1:"+port); setInterval(refresh, REFRESH_MS); refresh();
   // On a server (the Linux service sets this) nobody clicks "Buka Flow": every profile's Chrome is started here,
   // one after another, so renders can begin as soon as the machine is up.

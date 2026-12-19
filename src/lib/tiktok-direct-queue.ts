@@ -768,7 +768,10 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
     if (effectiveRetry && job.due > now + SCHEDULE_CLAIM_LEAD_MS) {
       // Only a failure AT the schedule step burns the native-schedule
       // budget; caption/product/label failures retry without disabling it.
-      const atSchedule = (result.step ?? '').startsWith('schedule');
+      // A UI change anywhere in the hand-over also burns budget: the page
+      // itself moved, so retrying the hand-over forever would loop; after
+      // the budget it posts at its time. Caption/product/label codes do not.
+      const atSchedule = (result.step ?? '').startsWith('schedule') || result.code.startsWith('ui_changed_');
       const attempts = atSchedule ? (job.schedule_attempts ?? 0) + 1 : (job.schedule_attempts ?? 0);
       if (attempts < SCHEDULE_HANDOVER_ATTEMPTS) {
         const retryAt = Math.min(now + scheduleRetryDelayMs(attempts), job.due - SCHEDULE_CLAIM_LEAD_MS);

@@ -9,6 +9,7 @@
 // Pure CDP (no dependencies): Node >= 22 ships fetch and WebSocket.
 
 import { FLOW_BALANCE_FRESH_MS } from "./flow-scan-schedule.mjs";
+import { UI_FINGERPRINT } from "./ui-watch.mjs";
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -124,9 +125,20 @@ export const READ_PANEL = `(async () => {
     return JSON.stringify({ state: 'READY', layout: 'google-bar', credits: Number.isNaN(n) ? null : n,
       refresh: daily?.[1] ?? dated?.[1] ?? null, refreshKind: daily ? 'daily' : dated ? 'date' : null, account, href: location.href });
   }
+  // Click the profile first and let the panel settle: the credit shown
+  // before the click (or in the first paint) can be a remembered figure;
+  // only the panel after the click, stable across two reads, is realtime
+  // (owner order 2026-12-19). Not too fast: ~0.8 s settle, then poll.
   btn.click();
-  let link = null;
-  for (let i = 0; i < 16 && !link; i++) { await wait(300); link = ${CREDIT_LINK}; }
+  await wait(800);
+  let link = null, lastText = null, stable = 0;
+  for (let i = 0; i < 20 && stable < 2; i++) {
+    await wait(400);
+    link = ${CREDIT_LINK};
+    const text = link ? (link.innerText || '').replace(/\s+/g, ' ').trim() : null;
+    stable = text && text === lastText ? stable + 1 : 0;
+    lastText = text;
+  }
   const panel = link ? link.closest('[role=dialog],[role=menu],cdk-overlay-container,mat-mdc-menu-panel') : null;
   const text = panel ? (panel.innerText || '').replace(/\\s+/g, ' ') : '';
   // English pages name the button "Close account panel", Indonesian ones "Tutup". Left open, the panel hides the rest
@@ -175,13 +187,26 @@ export const CLOSE_OVERLAYS = `(() => {
     .find(e => /^(claim|klaim)\\b.*(credit|kredit)/i.test(label(e)));
   if (claim) { claim.click(); return true; }
   const button = [...document.querySelectorAll('[role=dialog] button,[role=dialog] [role=button],[role=menu] button,[role=menu] [role=button],.cdk-overlay-container button')]
-    .find(e => /^(close account panel|close|tutup|tutup panel akun)$/i.test(label(e)));
+    .find(e => /^(close account panel|close|tutup|tutup panel akun|got it|mengerti|dismiss|not now|lain kali|skip|lewati|no thanks|maybe later|nanti saja|ok|oke)$/i.test(label(e)));
   if (button) { button.click(); return true; }
   const backdrop = document.querySelector('.cdk-overlay-backdrop.cdk-overlay-backdrop-showing');
   if (backdrop) { backdrop.click(); return true; }
   if (document.querySelector('[role=dialog],[role=menu]')) { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true })); return true; }
   return false;
 })()`;
+// Structural fingerprint of the Flow tab and of a TikTok Studio tab (if one
+// is open) in this window, for the every-minute UI watch (ui-watch.mjs).
+// Read-only: nothing is clicked, navigated or typed.
+export async function uiFingerprints(port) {
+  const tabs = await listTabs(port).catch(() => []);
+  const pick = test => tabs.find(tab => test(tab.url ?? ''));
+  const read = async tab => tab ? await onTab(tab, cdp => cdp.eval(UI_FINGERPRINT)).catch(() => null) : null;
+  const [flow, tiktok] = await Promise.all([
+    read(pick(url => /^https:\/\/flow\.google\.com/.test(url) && !/\/(?:age-restricted|about|unsupported)(?:[/?#]|$)/.test(url))),
+    read(pick(url => /^https:\/\/(?:www\.)?tiktok\.com\/(?:tiktokstudio|upload)/.test(url))),
+  ]);
+  return { flow: Array.isArray(flow) ? flow : null, tiktok: Array.isArray(tiktok) ? tiktok : null };
+}
 export async function closeOverlays(port) {
   let closed = false;
   for (const { tab } of await flowTabs(port)) {
@@ -555,7 +580,7 @@ async function openProject(port, authUser, { create = true, deadline = Infinity,
 // still signed in (credits, refill time, problem/gate flags). A scan is run while the window is being moved from one
 // account to the next, so balances it reports can be incomplete; preserving the previous metadata keeps the pool of
 // many accounts usable instead of briefly forgetting every balance on every rescan.
-export function mergeScannedAccounts(previous, scanned) {
+export function mergeScannedAccounts(previous, scanned, { keepUnvisited = false } = {}) {
   const before = new Map((Array.isArray(previous) ? previous : [])
     .filter(account => account?.account)
     .map(account => [String(account.account).toLowerCase(), account]));
@@ -572,7 +597,7 @@ export function mergeScannedAccounts(previous, scanned) {
         (Number.isFinite(readAt) && (!Number.isFinite(seenReadAt) || readAt > seenReadAt)))
       unique.set(key, account);
   }
-  return [...unique.values()].map(account => {
+  const mergedRows = [...unique.values()].map(account => {
     const kept = before.get(String(account?.account ?? '').toLowerCase()) ?? {};
     const merged = {
       ...kept,
@@ -600,12 +625,20 @@ export function mergeScannedAccounts(previous, scanned) {
     }
     return merged;
   });
+  // A rotating batch scan only visited a few accounts: the rest keep
+  // their remembered rows untouched (original creditsReadAt included).
+  if (keepUnvisited) {
+    const visited = new Set(mergedRows.map(row => String(row.account ?? '').toLowerCase()));
+    for (const row of Array.isArray(previous) ? previous : [])
+      if (row?.account && !visited.has(String(row.account).toLowerCase())) mergedRows.push(row);
+  }
+  return mergedRows;
 }
 
 /** @typedef {{state:string,authUser?:number,account?:string|null,done?:number,total?:number,reason?:string|null}} ScanProgressEvent */
 export const SCAN_ACCOUNT_TIMEOUT_MS = 90_000;
 /** @param {number} port @param {{limit?:number,balance?:()=>Promise<number|undefined>,onProgress?:(progress:ScanProgressEvent)=>void,shouldStop?:()=>boolean,accountTimeoutMs?:number}} [options] */
-export async function discoverAccounts(port, { limit = 30, balance, onProgress, shouldStop, accountTimeoutMs = SCAN_ACCOUNT_TIMEOUT_MS, deadlineAt = Infinity, known = [] } = {}) {
+export async function discoverAccounts(port, { limit = 30, balance, onProgress, shouldStop, accountTimeoutMs = SCAN_ACCOUNT_TIMEOUT_MS, deadlineAt = Infinity, known = [], onlyAuthUsers = null, paceMs = 0, allowProjectCreate = true } = {}) {
   // Balances read within the 5-minute scan cadence do not need a project
   // opened again: that per-account project open is the expensive part of
   // a scan (and what failed on every account on the new home,
@@ -621,7 +654,13 @@ export async function discoverAccounts(port, { limit = 30, balance, onProgress, 
   const found = [];
   const seen = new Set();
   let misses = 0;
-  for (let authUser = 0; authUser < limit; authUser++) {
+  const order = Array.isArray(onlyAuthUsers) && onlyAuthUsers.length
+    ? onlyAuthUsers.filter(n => Number.isInteger(n) && n >= 0 && n < limit)
+    : Array.from({ length: limit }, (_, i) => i);
+  for (const authUser of order) {
+    // Paced, never rushed: Chrome releases the previous account's Flow
+    // app before the next navigation loads it again (4 GB VPS swap).
+    if (paceMs > 0 && found.length) await sleep(paceMs);
     if (shouldStop?.()) { onProgress?.({ state: 'cancelled', authUser, done: found.length, total: limit, reason: 'scan_cancelled' }); break; }
     let deadline = Math.min(Date.now() + accountTimeoutMs, deadlineAt);
     onProgress?.({ state: 'scanning', authUser, done: found.length, total: limit });
@@ -635,7 +674,7 @@ export async function discoverAccounts(port, { limit = 30, balance, onProgress, 
     // not signed in shows that same account. Going on would take ~20 s per number for all 30 numbers, and the
     // window would look stuck all that time. Three misses in a row end the scan for the same reason.
     if (!state || state.state === 'NEEDS_LOGIN' || state.state === 'NO_ACCOUNT_BUTTON') {
-      if (authUser === 0 || ++misses >= 3) break;
+      if (!onlyAuthUsers && (authUser === 0 || ++misses >= 3)) break;
       continue;
     }
     misses = 0;
@@ -644,7 +683,7 @@ export async function discoverAccounts(port, { limit = 30, balance, onProgress, 
     // An account whose email could not be read (age-restricted, no credit
     // link) is a miss for THIS number, not proof the scan is done: the
     // empty key used to end the whole scan on the second such account.
-    if (seenKey && seen.has(seenKey)) break;
+    if (seenKey && seen.has(seenKey) && !onlyAuthUsers) break;
     if (seenKey) seen.add(seenKey);
     // Flow's home page no longer shows the balance; a project page still does. So an account whose balance the
     // home page hid is read again inside its first project (no project is created for this).
@@ -663,7 +702,7 @@ export async function discoverAccounts(port, { limit = 30, balance, onProgress, 
       // The global scan deadline caps this too: extending per account
       // without a cap let one scan run far past its window timeout.
       deadline = Math.min(Math.max(deadline, Date.now() + 45_000), deadlineAt);
-      const opened = await openFirstProject(port, authUser, { create: true, deadline, expectedAccount: state.account }).catch(() => false);
+      const opened = await openFirstProject(port, authUser, { create: allowProjectCreate, deadline, expectedAccount: state.account }).catch(() => false);
       projectState = opened ? 'project_open' : Date.now() > deadline ? 'scan_timeout' : lastOpen.steps.some(step => step.includes('belum ada proyek')) ? 'no_project' : 'project_open_failed';
       if (opened) {
       await closeOverlays(port).catch(() => false);

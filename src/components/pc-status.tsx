@@ -25,7 +25,7 @@ export type FlowStatus = {
   profiles?: { id: string; status: string; credits: number | null; account?: string | null; accounts?: FlowAccount[]; scanState?: string | null; scanReason?: string | null; scannedAt?: string | null; scanProgress?: ScanProgress | null; chromeDeadSince?: string | null; chromeDeadReason?: string | null; chromeReopenNextAt?: number | null; machine?: string; fresh?: boolean }[];
   queue?: QueueItem[];
   lastReportAt?: number | null;
-  machines?: { machine: string; profiles: number; renderer: boolean; busy: boolean; screen?: boolean; fresh?: boolean; reportedAt?: number; resources?: MachineResources; version?: string; release?: number; briefVersion?: string; flowReady?: boolean; scanProgress?: ScanProgress | null; update?: MachineUpdate; autoScan?: AutoScan | null }[];
+  machines?: { machine: string; profiles: number; renderer: boolean; busy: boolean; screen?: boolean; fresh?: boolean; reportedAt?: number; resources?: MachineResources; version?: string; release?: number; briefVersion?: string; flowReady?: boolean; scanProgress?: ScanProgress | null; update?: MachineUpdate; autoScan?: AutoScan | null; uiWatch?: { everyMs?: number; windows?: { profileId?: string; flow?: { hash?: string; at?: string; changedAt?: string | null } | null; tiktok?: { hash?: string; at?: string; changedAt?: string | null } | null }[] } | null }[];
   connectorBundle?: { release?: number | null; hash?: string | null; briefVersion?: string };
   webVersion?: WebVersionInfo;
   resources?: MachineResources;
@@ -297,6 +297,15 @@ export function capabilitySummary(status: FlowStatus | undefined, now = Date.now
       text: accounts.length ? `${readyCredit} akun siap render${restingCredit ? ` · ${restingCredit} punya kredit tapi istirahat/bermasalah` : ''}${zeroCredit ? ` · ${zeroCredit} saldo habis` : ''}${unread ? ` · ${unread} belum terbaca` : ''}` : 'belum ada akun terbaca' },
     { key: 'schedule', label: 'Jadwal TikTok', tone: scheduleProblem ? 'warn' : 'ok',
       text: scheduleProblem ? `${scheduleProblem} video belum terjadwal di TikTok, dicoba lagi otomatis` : scheduledNative ? `${scheduledNative} video terjadwal di TikTok` : 'belum ada yang perlu dijadwalkan' },
+    ...(() => { const watches = (status.machines ?? []).filter(machine => machine.fresh !== false)
+        .flatMap(machine => (machine.uiWatch?.windows ?? []) as Array<{ flow?: { at?: string; changedAt?: string | null } | null; tiktok?: { at?: string; changedAt?: string | null } | null }>);
+      if (!watches.length) return [];
+      const last = Math.max(0, ...watches.flatMap(w => [Date.parse(w.flow?.at ?? ''), Date.parse(w.tiktok?.at ?? '')]).filter(Number.isFinite));
+      const changed = watches.some(w => [w.flow?.changedAt, w.tiktok?.changedAt].some(at => at && Date.now() - Date.parse(at) < 3_600_000));
+      const stale = !last || Date.now() - last > 180_000;
+      return [{ key: 'uiwatch', label: 'Tampilan TikTok/Flow', tone: stale ? 'warn' as const : 'ok' as const,
+        text: stale ? 'pemantauan tiap menit belum melapor segar' : changed ? 'perubahan tampilan terdeteksi <1 jam lalu, adaptasi otomatis jalan' : 'dipantau tiap menit, belum ada perubahan tampilan' }];
+    })(),
     ...(urgent ? [{ key: 'health', label: 'Produksi', tone: 'bad' as const, text: `${urgent} hal perlu tindakan (lihat peringatan di atas)` }] : []),
   ];
 }

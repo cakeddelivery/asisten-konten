@@ -276,6 +276,9 @@ async function waitFor(page, specs, { timeoutMs, step, every = 1000, retry = tru
   for (;;) {
     const found = await page.find(list, true).catch(() => null);
     if (found) return found;
+    // A popup that arrived mid-wait (TikTok tours/announcements) is
+    // dismissed safely instead of letting the step time out behind it.
+    await sweepPopups(page, 1).catch(() => 0);
     if (clock(page) >= until) {
       checkPostDeadline(page, step);
       const adapted = page.adapt && ADAPT[step] ? await page.adapt(step).catch(() => null) : null;
@@ -391,6 +394,42 @@ export const CHECK_RATE_LIMIT = `(() => /exceeded the frequency|posting quota|ne
 async function guard(page, step) {
   if (await page.evaluate(CHECK_LOGIN).catch(() => false)) throw new PostError("tiktok_login_required", { step });
   if (await page.evaluate(CHECK_CAPTCHA).catch(() => false)) throw new PostError("captcha", { step });
+}
+
+// A popup TikTok put over the form (new-feature tour, announcement, cookie
+// or "what's new" dialog): the safe dismiss button, if any. Labels are the
+// same allow-list as connector/ui-watch.mjs safePopupLabel — never Post,
+// Schedule, Delete, Discard, Allow, Turn on, Confirm or anything that
+// publishes/pays/accepts. Unknown popups are left alone and the step that
+// they block fails honestly (retry + adapt), never a blind click.
+export const POPUP_SWEEP = `(() => {
+  const norm = t => String(t || '').replace(/\\s+/g, ' ').trim();
+  const shown = e => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) !== 0; };
+  const safe = /^(got it|mengerti|not now|lain kali|skip|lewati|close|tutup|dismiss|ok|oke|no thanks|tidak, terima kasih|maybe later|nanti saja|remind me later|ingatkan nanti)$/i;
+  const dialogs = [...document.querySelectorAll('[role=dialog],[aria-modal=true],[class*=Modal],[class*=modal],[class*=popup],[class*=Popup],[class*=tour],[class*=Tour]')].filter(shown);
+  for (const dialog of dialogs) {
+    const buttons = [...dialog.querySelectorAll('button,[role=button]')].filter(shown);
+    const hit = buttons.find(e => safe.test(norm(e.getAttribute('aria-label') || e.innerText)));
+    if (!hit) continue;
+    hit.scrollIntoView({ block: 'center' });
+    const r = hit.getBoundingClientRect();
+    const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    if (!top || !(hit === top || hit.contains(top))) continue;
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height, text: norm(hit.innerText || hit.getAttribute('aria-label')) };
+  }
+  return null;
+})`;
+export async function sweepPopups(page, max = 4) {
+  let closed = 0;
+  for (let i = 0; i < max; i++) {
+    const found = await page.evaluate(POPUP_SWEEP).catch(() => null);
+    if (!found || !Number.isFinite(found.x)) break;
+    await clickFound(page, found);
+    closed++;
+    await pause(page, 500, 1000);
+  }
+  return closed;
 }
 
 export const READ_CAPTION = `(() => { const list = [...document.querySelectorAll('[data-e2e="caption_container"] [contenteditable="true"]')];
@@ -1148,6 +1187,7 @@ export async function runPost(page, { videoPath, caption, coverPath, onCover = (
     await waitFor(page, SELECTORS.root, { timeoutMs: 45_000, step: "open" });
     await pause(page, 1500, 3000);
     await guard(page, "open");
+    await sweepPopups(page).catch(() => 0);
     await clickIfVisible(page, SELECTORS.cookieBanner, 2000);
     await clickIfVisible(page, SELECTORS.splitWindowNotNow, 2000);
     // An unsaved earlier upload: Discard on the banner, then Discard again on the "Discard this video?" question.
@@ -1166,6 +1206,7 @@ export async function runPost(page, { videoPath, caption, coverPath, onCover = (
     await clickIfVisible(page, SELECTORS.gotIt, 3000);
     await pause(page, 500, 1200);
     if (coverPath) { await mark("cover"); await onCover(await setCover(page, coverPath)); await pause(page, 500, 1200); }
+    await sweepPopups(page).catch(() => 0);
     await mark("caption");
     await typeCaption(page, caption);
     await pause(page, 800, 1800);
@@ -1177,7 +1218,9 @@ export async function runPost(page, { videoPath, caption, coverPath, onCover = (
     await setAiLabel(page); aiVerified = true;
     await mark("content_check");
     await setContentChecks(page, contentDialogOn); checkVerified = true;
+    await sweepPopups(page).catch(() => 0);
     if (scheduleAt) { await mark("schedule"); await setSchedule(page, scheduleAt); await pause(page, 800, 1600); }
+    await sweepPopups(page).catch(() => 0);
     // Final read-back right before Post/Schedule: both must still be active.
     let aiFinal = await page.evaluate(AI_LABEL).catch(() => null);
     if (!aiFinal?.on) { await setAiLabel(page); aiFinal = await page.evaluate(AI_LABEL).catch(() => null); }

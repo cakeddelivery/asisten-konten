@@ -323,6 +323,24 @@ const cleanScanProgress = (value: unknown) => {
 // Auto-scan cadence state (connector/flow-scan-schedule.mjs): known
 // states/reasons only, timestamps canonical, interval bounded.
 const AUTO_SCAN_STATES = new Set(['scheduled', 'scanning', 'done', 'deferred', 'active-only']);
+// Every-minute TikTok/Flow UI watch (connector/ui-watch.mjs): only hashes
+// and timestamps cross to the server, never page structure or text.
+const cleanUiWatchSide = (value: unknown) => isRecord(value) ? pick([
+  ['hash', typeof value.hash === 'string' && /^[a-f0-9]{8}$/.test(value.hash) ? value.hash : undefined],
+  ['at', cleanIsoDate(value.at)],
+  ['changedAt', value.changedAt === null ? null : cleanIsoDate(value.changedAt)],
+]) : null;
+const cleanUiWatch = (value: unknown) => {
+  if (!isRecord(value)) return undefined;
+  return pick([
+    ['everyMs', cleanInt(value.everyMs, 3_600_000)],
+    ['windows', Array.isArray(value.windows) ? value.windows.slice(0, 12).flatMap(item => isRecord(item) ? [pick([
+      ['profileId', cleanCode(item.profileId, 64)],
+      ['flow', cleanUiWatchSide(item.flow)],
+      ['tiktok', cleanUiWatchSide(item.tiktok)],
+    ])] : []) : undefined],
+  ]);
+};
 const cleanAutoScan = (value: unknown) => {
   if (!isRecord(value)) return undefined;
   const state = typeof value.state === 'string' && AUTO_SCAN_STATES.has(value.state) ? value.state : undefined;
@@ -609,6 +627,7 @@ export function sanitizeConnectorReport(value: unknown): SanitizedConnectorRepor
     ['resources', resources ?? undefined],
     ['update', update && Object.keys(update).length ? update : undefined],
     ['autoScan', cleanAutoScan(raw.autoScan)],
+    ['uiWatch', cleanUiWatch(raw.uiWatch)],
   ]) as SanitizedConnectorReport;
 }
 
@@ -1447,7 +1466,7 @@ export function readConnectorStatus(now = Date.now()) {
           version: typeof report.version === 'string' ? report.version : undefined,
           release: typeof report.release === 'number' ? report.release : undefined,
           briefVersion: typeof report.briefVersion === 'string' ? report.briefVersion : undefined,
-          resources: normalizeConnectorResources(report.resources), update: report.update, autoScan: report.autoScan, flowReady: false, scanProgress: (report.profiles ?? []).find(profile => profile.scanProgress)?.scanProgress };
+          resources: normalizeConnectorResources(report.resources), update: report.update, autoScan: report.autoScan, uiWatch: report.uiWatch, flowReady: false, scanProgress: (report.profiles ?? []).find(profile => profile.scanProgress)?.scanProgress };
       }) };
     return { status: status as Record<string, unknown>, reportedAt: latest, fresh: false };
   }
@@ -1467,7 +1486,7 @@ export function readConnectorStatus(now = Date.now()) {
     machines: allReports.map(item => ({ machine: item.machine, profiles: item.report.profiles?.length ?? 0, renderer: !!item.report.worker?.renderer, busy: item.fresh && !!item.report.worker?.busy, screen: item.report.screen === true, fresh: item.fresh, reportedAt: item.reportedAt,
       version: typeof item.report.version === 'string' ? item.report.version : undefined,
       release: typeof item.report.release === 'number' ? item.report.release : undefined,
-      briefVersion: typeof item.report.briefVersion === 'string' ? item.report.briefVersion : undefined, resources: normalizeConnectorResources(item.report.resources), update: item.report.update, autoScan: item.report.autoScan, flowReady: item.fresh && flowReadyOf(item.report, now), scanProgress: (item.report.profiles ?? []).find(profile => profile.scanProgress)?.scanProgress })),
+      briefVersion: typeof item.report.briefVersion === 'string' ? item.report.briefVersion : undefined, resources: normalizeConnectorResources(item.report.resources), update: item.report.update, autoScan: item.report.autoScan, uiWatch: item.report.uiWatch, flowReady: item.fresh && flowReadyOf(item.report, now), scanProgress: (item.report.profiles ?? []).find(profile => profile.scanProgress)?.scanProgress })),
     profiles: allReports.flatMap(item => (item.report.profiles ?? []).map(profile => ({ ...profile,
       machine: item.machine, fresh: item.fresh, reportedAt: item.reportedAt,
       id: allReports.length > 1 ? `${item.machine}/${String(profile.id)}` : profile.id }))),

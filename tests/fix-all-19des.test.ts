@@ -114,3 +114,45 @@ test('revive v28 + aset branding ada + rilis connector naik', t => {
     assert.ok(existsSync(join(process.cwd(), 'public/branding', match[1])), `aset branding ${match[1]} ada`);
   assert.doesNotMatch(read('src/components/workspace.tsx'), /Kode latihan|Buat kode demo/);
 });
+
+test('ui watch: fingerprint change detection and safe popup labels', async () => {
+  const watch = await import('../connector/ui-watch.mjs') as any;
+  assert.equal(watch.UI_WATCH_EVERY_MS, 60_000);
+  const before = ['button:post', 'button:schedule', 'e2e:upload'];
+  assert.equal(watch.uiChange(before, [...before, 'dialog:']), null, 'one dialog is noise');
+  const change = watch.uiChange(before, ['button:publish', 'button:plan', 'e2e:studio-upload']);
+  assert.ok(change && change.added.length === 3 && change.removed.length === 3);
+  assert.notEqual(watch.uiFingerprintHash(before), watch.uiFingerprintHash(['button:publish']));
+  for (const safe of ['Got it', 'Mengerti', 'Not now', 'Lain kali', 'Skip', 'Close', 'Tutup', 'OK'])
+    assert.equal(watch.safePopupLabel(safe), true, safe);
+  for (const never of ['Post', 'Schedule', 'Delete', 'Discard', 'Allow', 'Turn on', 'Confirm', 'Continue', 'Pay now', 'Add product'])
+    assert.equal(watch.safePopupLabel(never), false, never);
+  const poster = read('connector/tiktok-poster.mjs');
+  assert.match(poster, /POPUP_SWEEP/);
+  assert.match(poster, /sweepPopups\(page, 1\)/, 'popup sweep while waiting for a step');
+  const connector = read('connector/connector.mjs');
+  assert.match(connector, /setInterval\(\(\) => \{ void uiWatchTick\(\); \}, UI_WATCH_EVERY_MS\)/);
+  assert.match(connector, /isRendering\(\) \|\| isPosting\(\) \|\| isControlling\(\)/, 'watch never fights a job');
+});
+
+test('flow scan: RAM-aware rotating batch, paced, profile clicked for realtime credit', async () => {
+  const schedule = await import('../connector/flow-scan-schedule.mjs') as any;
+  assert.equal(schedule.scanBatchSize(4 * 1024 ** 3), 2, '4 GB VPS scans 2 rotating accounts per tick');
+  assert.equal(schedule.scanBatchSize(16 * 1024 ** 3), 8);
+  assert.equal(schedule.scanPaceMs(4 * 1024 ** 3), 3000);
+  const accounts = [
+    { authUser: 0, account: 'active@x.id', creditsReadAt: '2026-12-19T00:00:00Z' },
+    { authUser: 1, account: 'fresh@x.id', creditsReadAt: '2026-12-19T05:00:00Z' },
+    { authUser: 2, account: 'stale@x.id', creditsReadAt: '2026-12-19T01:00:00Z' },
+    { authUser: 3, account: 'never@x.id' },
+  ];
+  assert.deepEqual(schedule.scanBatch(accounts, { batchSize: 2, activeAccount: 'active@x.id' }), [3, 2],
+    'never-read then stalest, active excluded');
+  const flow = read('connector/flow-accounts.mjs');
+  assert.match(flow, /btn\.click\(\);\s*\n\s*await wait\(800\)/, 'profile clicked and settled before reading credit');
+  assert.match(flow, /stable < 2/, 'credit read until stable (realtime, not first paint)');
+  assert.match(flow, /keepUnvisited/, 'batch scan keeps unvisited account rows');
+  const connector = read('connector/connector.mjs');
+  assert.match(connector, /force \? true : 'batch'/, '5-minute tick is a batch, full scan only when forced');
+  assert.match(connector, /allowProjectCreate: !batchAuthUsers/, 'batch never creates a project to read balance');
+});

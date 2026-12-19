@@ -85,7 +85,7 @@ test('posting is not held by resource guard or maintenance; scan/maintenance yie
   assert.match(connector, /shouldStop: \(\) => isPosting\(\) \|\| isRendering\(\)/,
     'maintenance yields between checks');
   assert.match(connector, /ASKO_SCAN_WINDOW_TIMEOUT_MS \|\| 240_000/, 'scan fits its 5-minute cadence');
-  assert.match(connector, /scanProgress\?\.state === 'done'\) noteFlowAccounts/,
+  assert.match(connector, /scanProgress\?\.state === 'done' && !batchAuthUsers\) noteFlowAccounts/,
     'partial scan never marks accounts signed out');
   const maintenance = read('connector/maintenance.mjs');
   assert.match(maintenance, /shouldStop\(\)\) break/, 'maintenance stops between checks for production');
