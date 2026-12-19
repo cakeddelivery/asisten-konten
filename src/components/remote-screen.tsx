@@ -28,6 +28,18 @@ export const screenMachineEligible = (item: ScreenMachine | undefined, now = Dat
   typeof item.reportedAt === 'number' && Number.isFinite(item.reportedAt) &&
   now - item.reportedAt <= 90_000 && item.reportedAt - now <= 30_000;
 
+/**
+ * Machines offered in the Layar connector dropdown: only machines that
+ * actually have a screen (Desktop + VPS). Machines without a screen
+ * (`screen !== true`, e.g. the legacy `default` / old VM rows) are never
+ * picker options — they stay folded away in the "Mesin lama" panel in
+ * pc-status instead. A screen machine that is merely stale still shows
+ * (disabled, with its freshness label) so the user can see why it cannot
+ * open yet; only the no-screen rows are hidden.
+ */
+export const screenDropdownMachines = (machines: readonly ScreenMachine[]): ScreenMachine[] =>
+  machines.filter(item => item.screen === true);
+
 export function machineFreshnessLabel(item: ScreenMachine, now = Date.now()): string {
   if (item.screen === false) return 'tanpa layar';
   if (screenMachineEligible(item, now)) return 'laporan segar';
@@ -257,6 +269,9 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
     setTyped('');
   }
 
+  // Dropdown options: screen machines only (Desktop + VPS). No-screen
+  // legacy rows never appear here; see screenDropdownMachines.
+  const dropdownMachines = screenDropdownMachines(machines ?? []);
   const controlling = screenControlling(held, frame?.controlling, released);
   const current = frame?.tabs.find(tab => tab.id === frame.tabId);
   const age = frame ? Math.round((Date.now() - frame.at) / 1000) : 0;
@@ -270,10 +285,10 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
     <div className="screen-head">
       {!embedded && <Link href="/dashboard" className="text-link"><ArrowLeft size={16}/> Dashboard</Link>}
       {embedded ? (machine ? <span className="compact-help">Mesin: <b>{machine}</b></span> : null)
-        : <h1>Layar connector{machines?.length === 1 && machine ? <small> · {machine}</small> : null}</h1>}
-      {machines && machines.length > 0 && (machines.length > 1 || machineWarning || !machine) &&
+        : <h1>Layar connector{dropdownMachines.length === 1 && machine ? <small> · {machine}</small> : null}</h1>}
+      {dropdownMachines.length > 0 && (dropdownMachines.length > 1 || machineWarning || !machine) &&
         <select value={machine} onChange={event => {
-          const chosen = machines.find(item => item.machine === event.target.value);
+          const chosen = dropdownMachines.find(item => item.machine === event.target.value);
           if (!screenMachineEligible(chosen)) {
             setMachine('');
             setMachineWarning(chosen
@@ -286,7 +301,7 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
           setMachine(event.target.value); setMachineWarning('');
         }} aria-label="Mesin connector">
           {!machine && <option value="">Pilih mesin…</option>}
-          {machines.map(item => <option key={item.machine} value={item.machine} disabled={!screenMachineEligible(item)}>
+          {dropdownMachines.map(item => <option key={item.machine} value={item.machine} disabled={!screenMachineEligible(item)}>
             {item.machine}{item.busy ? ' · merender' : ''} · {machineFreshnessLabel(item)}
           </option>)}
         </select>}
