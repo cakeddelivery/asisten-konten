@@ -2,6 +2,8 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type WheelEvent } from 'react';
 import { ArrowLeft, Eye, MousePointerClick, RefreshCw, ShieldCheck, UserPlus, X } from 'lucide-react';
+import { VersionInfoPanel } from './version-info';
+import type { ConnectorBundleInfo, WebVersionInfo } from '@/lib/version-info';
 
 type Tab = { id: string; title: string; url: string };
 type Frame = { seq: number; at: number; image: string; width: number; height: number; tabs: Tab[]; tabId: string | null; busy: 'render' | 'post' | null; controlling: boolean; note?: string };
@@ -12,6 +14,8 @@ export type ScreenMachine = {
   // (review PR #59, Sedang 6). The /api/screen list must carry these fields
   // per machine (fresh: boolean, reportedAt: epoch ms).
   fresh?: boolean; reportedAt?: number;
+  version?: string; release?: number; briefVersion?: string;
+  update?: { state?: string; at?: string; fromRelease?: number; toRelease?: number; note?: string } | null;
 };
 type Machine = ScreenMachine;
 
@@ -107,6 +111,8 @@ const host = (url: string) => { try { return new URL(url).hostname.replace(/^www
 // `embedded`: shown inside the dashboard (side menu and page title come from there).
 export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachine?: string; guide?: 'tiktok' | 'flow'; embedded?: boolean }) {
   const [machines, setMachines] = useState<Machine[] | null>(null);
+  const [webVersion, setWebVersion] = useState<WebVersionInfo | undefined>(undefined);
+  const [connectorBundle, setConnectorBundle] = useState<ConnectorBundleInfo | undefined>(undefined);
   // Never start from the machine named in the URL: no frame is fetched
   // until the machine list has been loaded and that machine validated
   // fresh with a screen (chooseScreenMachine / an explicit eligible pick).
@@ -139,11 +145,13 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
         const value = await fetch('/api/screen', { cache: 'no-store' })
           .then(async r => {
             if (!r.ok) throw new Error('screen_list_failed');
-            return r.json() as Promise<{ machines?: Machine[] }>;
+            return r.json() as Promise<{ machines?: Machine[]; webVersion?: WebVersionInfo; connectorBundle?: ConnectorBundleInfo }>;
           });
         if (stop) return;
         const list = value.machines ?? [];
         setMachines(list);
+        setWebVersion(value.webVersion);
+        setConnectorBundle(value.connectorBundle);
         // An explicit user pick stands; freshness of that machine is shown
         // below instead of silently switching machines mid-session.
         if (userPicked.current) return;
@@ -288,6 +296,7 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
       <p className="compact-help">Mesin {machine}: {machineFreshnessLabel(machines.find(item => item.machine === machine)!)}
         {machines.find(item => item.machine === machine)?.fresh !== true
           ? ' — laporan terakhir tidak segar, gambar di bawah bisa jadi bukan keadaan sekarang.' : ''}</p>}
+    <VersionInfoPanel webVersion={webVersion} connectorBundle={connectorBundle} machines={machines ?? undefined} highlightMachine={machine || undefined}/>
     {machines && !machines.length && <p className="work-notice">Belum ada connector yang melapor ke Asiko. Nyalakan connector di VPS atau PC dulu.</p>}
     {machine && <>
       <p className="screen-state" data-tone={busy ? 'busy' : !live ? 'bad' : controlling ? 'hold' : 'ok'}>

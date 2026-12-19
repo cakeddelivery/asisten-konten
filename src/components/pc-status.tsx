@@ -12,6 +12,8 @@ import { Modal } from './ui';
 import { Storyboard } from './storyboard';
 import { SubmitButton } from './submit-feedback';
 import { FullscreenVideo } from './video-thumb';
+import { VersionInfoPanel } from './version-info';
+import type { WebVersionInfo } from '@/lib/version-info';
 
 export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued'; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; suggest?: string[];
   render?: { renderedAt?: number | null; machine?: string | null; release?: number | null; hash?: string | null; briefVersion?: string | null }; proof?: { aiLabelAt?: number | null; contentCheckAt?: number | null; handedAt?: number | null } };
@@ -25,6 +27,7 @@ export type FlowStatus = {
   lastReportAt?: number | null;
   machines?: { machine: string; profiles: number; renderer: boolean; busy: boolean; screen?: boolean; fresh?: boolean; reportedAt?: number; resources?: MachineResources; version?: string; release?: number; briefVersion?: string; flowReady?: boolean; scanProgress?: ScanProgress | null; update?: MachineUpdate; autoScan?: AutoScan | null }[];
   connectorBundle?: { release?: number | null; hash?: string | null; briefVersion?: string };
+  webVersion?: WebVersionInfo;
   resources?: MachineResources;
   scheduler?: { lastRun: number | null; error: string | null };
   autopilot?: { lastRun: number | null; created: number; lastCreatedAt: number | null; problems: Record<string, string>; diagnostics?: Record<string, { code: string; account: string; profiles: string[]; detail: string }> };
@@ -625,9 +628,7 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
       {(status?.machines ?? []).some(item => machineRetired(item)) && <details className="pc-more"><summary>Mesin lama ({(status?.machines ?? []).filter(item => machineRetired(item)).length})</summary>
         {(status?.machines ?? []).filter(item => machineRetired(item)).map(item => <p key={item.machine} className="compact-help">{item.machine} · {machineFreshnessText(item)}</p>)}
       </details>}
-      {status?.connectorBundle && <details className="pc-more"><summary>Detail teknis versi</summary>
-        <p className="compact-help">Server: versi {status.connectorBundle.release ?? 'tidak tercatat'} · {status.connectorBundle.briefVersion}{status.connectorBundle.hash ? ` · ${status.connectorBundle.hash}` : ''}. Mesin yang versinya tertinggal diperbarui otomatis (VPS) atau lewat pemasang ulang (PC Windows).</p>
-      </details>}
+      <VersionInfoPanel webVersion={status?.webVersion} connectorBundle={status?.connectorBundle} machines={status?.machines}/>
       {/* The connector's Chrome window, live: a render's progress, and signing in to another Flow account there. */}
       {screenLinkMachines(status).length > 0 && <div className="pc-pop-screens">
         {screenLinkMachines(status).map(item => <Link key={item.machine} href={'/dashboard/layar?machine=' + encodeURIComponent(item.machine)} className="btn btn-outline btn-small" onClick={() => setOpen(false)}>

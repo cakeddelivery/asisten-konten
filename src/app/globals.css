@@ -1531,3 +1531,19 @@ button.status-chip{cursor:pointer;color:inherit;font-family:inherit}
   .storyboard-actions{flex-wrap:wrap}
   .storyboard-actions .btn{flex:1 1 130px;white-space:normal}
 }
+
+/* Versi & pembaruan (2026-12-19): web HEAD + newest connector release +
+   per-machine release/brief/report/update reason, always visible in the
+   status panel and on Layar connector — never folded into a details. */
+.version-info{display:grid;gap:8px;padding:10px 12px;border:1px solid var(--line);border-radius:14px;background:var(--surface);font-size:13px;text-align:left}
+.version-info>b{font-size:13px}
+.version-info-web,.version-info-empty,.version-info-detail,.version-info-reason{margin:0;color:var(--muted);overflow-wrap:anywhere}
+.version-info-row{display:grid;gap:2px;padding-top:8px;border-top:1px solid var(--line)}
+.version-info-row[data-highlight]{outline:2px solid var(--line-strong);outline-offset:4px;border-radius:8px}
+.version-info-head{display:flex;justify-content:space-between;gap:10px;margin:0;flex-wrap:wrap}
+.version-info-head span{font-weight:700;overflow-wrap:anywhere}
+.version-info-head b{flex:none;font-size:12px}
+.version-info-head b[data-state="latest"]{color:var(--ok)}
+.version-info-head b[data-state="behind"],.version-info-head b[data-state="stale"]{color:var(--warn)}
+.version-info-head b[data-state="unknown"]{color:var(--bad)}
+.version-info-reason{color:var(--text)}
