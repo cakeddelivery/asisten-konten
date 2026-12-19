@@ -34,7 +34,7 @@ test('the server makes its own push keys once and keeps them', t => {
 test('held videos, stopped posts, spent failures and a PC that is off before a video are told', () => {
   const notices = noticesFor([
     item({ draftId: 'held', state: 'post_failed', reason: 'qc_failed', detail: 'Shot 3: jaket jadi biru', title: 'Manuk Koak' }),
-    item({ draftId: 'post', state: 'post_failed', reason: 'captcha' }),
+    item({ draftId: 'post', state: 'post_failed', reason: 'captcha', autoRetry: { kind: 'verify', attempt: 6, budget: 6, owner: true } }),
     item({ draftId: 'render', state: 'failed', reason: 'flow_render_failed', retry: true }),
     item({ draftId: 'free', state: 'failed', reason: 'insufficient_credits', retry: false }),
     item({ draftId: 'soon', state: 'queued', scheduledAt: new Date(NOW + 3600_000).toISOString() }),

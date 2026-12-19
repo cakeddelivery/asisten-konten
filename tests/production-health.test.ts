@@ -42,7 +42,7 @@ test('a scheduler that stopped is urgent', () => {
 test('stopped, stuck, late and never-made videos are told, urgent first', () => {
   const list = productionBlockers(base({ queue: [
     { draftId: 'h', scheduledAt: at(-30), state: 'post_failed', reason: 'qc_failed', title: 'Ditahan' },
-    { draftId: 'p', scheduledAt: at(-1), state: 'post_failed', reason: 'captcha', title: 'Captcha' },
+    { draftId: 'p', scheduledAt: at(-1), state: 'post_failed', reason: 'captcha', autoRetry: { kind: 'verify', attempt: 6, budget: 6, owner: true }, title: 'Captcha' },
     { draftId: 's', scheduledAt: at(-2), state: 'posting', reason: null, title: 'Lama' },
     { draftId: 'r', scheduledAt: at(-1), state: 'ready', reason: null, title: 'Siap' },
     { draftId: 'f', scheduledAt: at(-1), state: 'failed', reason: 'flow_render_failed', retry: true, title: 'Gagal' },
@@ -83,13 +83,13 @@ test('Autopilot, quota and the yellow cart', () => {
 test('push: every urgent blocker the queue notices do not cover, reminded every 3 hours', () => {
   const blockers = productionBlockers(base({ credits: [0], queue: [
     { draftId: 'q', scheduledAt: at(2), state: 'queued', reason: null },
-    { draftId: 'p', scheduledAt: at(-1), state: 'post_failed', reason: 'captcha' },
+    { draftId: 'p', scheduledAt: at(-1), state: 'post_failed', reason: 'captcha', autoRetry: { kind: 'verify', attempt: 6, budget: 6, owner: true } },
   ] }));
   const pushed = blockerNotices(blockers);
   assert.deepEqual(pushed.map(item => item.key), ['health:flow-no-credit:profile'], 'the stopped post is pushed by noticesFor already');
   assert.equal(pushed[0].url, '/dashboard/settings#flow');
   assert.ok(pushed[0].every! > 0);
-  assert.deepEqual(noticesFor([{ draftId: 'p', scheduledAt: at(-1), state: 'post_failed', reason: 'captcha' }], undefined, NOW).map(item => item.key), ['post:p:captcha']);
+  assert.deepEqual(noticesFor([{ draftId: 'p', scheduledAt: at(-1), state: 'post_failed', reason: 'captcha', autoRetry: { kind: 'verify', attempt: 6, budget: 6, owner: true } }], undefined, NOW).map(item => item.key), ['post:p:captcha']);
 });
 
 test('old posted drafts are cleared only when the quota is nearly full', () => {
@@ -139,15 +139,15 @@ test('a signed-out account still signed in elsewhere, or out for days, is not re
 test('warnings are grouped and labelled per business profile, never as one global production problem', () => {
   const list = productionBlockers(base({ queue: [
     { draftId: 'd1', scheduledAt: at(-1), state: 'failed', reason: 'flow_render_failed', retry: true, title: 'Mukena', profileId: 'diana', profileName: 'Diana', account: '@diana.livina' },
-    { draftId: 'a1', scheduledAt: at(-1), state: 'post_failed', reason: 'captcha', title: 'Poster ASIKO', profileId: 'asiko', profileName: 'ASIKO', account: '@lamonganasi' },
+    { draftId: 'a1', scheduledAt: at(-1), state: 'post_failed', reason: 'captcha', autoRetry: { kind: 'verify', attempt: 6, budget: 6, owner: true }, title: 'Poster ASIKO', profileId: 'asiko', profileName: 'ASIKO', account: '@lamonganasi' },
     { draftId: 'd2', scheduledAt: at(-1), state: 'post_failed', reason: 'caption_not_set', title: 'Gamis', profileId: 'diana', profileName: 'Diana', account: '@diana.livina' },
   ], autopilotProblems: { other: 'no_business_profile' },
     autopilotDiagnostics: { other: { code: 'no_business_profile', account: '@lain', profiles: ['Lain'], profileName: 'Lain', detail: 'Profil Lain (@lain) belum cocok.' } },
     maintenance: [{ machine: 'VM-1', at: new Date(NOW).toISOString(), items: [{ id: 'flow-window', label: 'Google Flow', state: 'failed', note: 'Proyek belum terbuka.' }] }] }));
   assert.deepEqual(list.filter(item => item.scope === 'profile').map(item => [item.profileName, item.account, item.title]), [
     ['Diana', '@diana.livina', 'Profil Diana (@diana.livina): 1 render gagal'],
-    ['ASIKO', '@lamonganasi', 'Profil ASIKO (@lamonganasi): 1 posting TikTok berhenti'],
-    ['Diana', '@diana.livina', 'Profil Diana (@diana.livina): 1 posting TikTok berhenti'],
+    ['ASIKO', '@lamonganasi', 'Profil ASIKO (@lamonganasi): 1 posting TikTok perlu keputusanmu'],
+    ['Diana', '@diana.livina', 'Profil Diana (@diana.livina): 1 posting TikTok dicoba lagi otomatis'],
     ['Lain', '@lain', 'Profil Lain (@lain): Autopilot menunggu profil bisnis'],
   ]);
   const shared = list.find(item => item.scope === 'shared')!;

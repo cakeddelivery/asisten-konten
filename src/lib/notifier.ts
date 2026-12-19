@@ -23,9 +23,9 @@ export function noticesFor(queue: QueueItem[], connector: { reportedAt: number }
       title: 'Video ditahan: tonton dulu', body: `${short(item.title)}: ${item.detail ?? 'karakter tidak konsisten'}. Buka Asiko lalu tekan Setujui & posting.`, url: '/dashboard?pc=1' });
     else if (item.state === 'post_failed' && (item.reason === 'cart_unavailable' || item.reason === 'shop_creator_disconnected')) notices.push({ key: `cart:${item.draftId}`,
       title: 'Video ditahan: keranjang kuning', body: `${short(item.title)} belum diposting karena keranjang kuning tidak bisa dipasang (${item.reason === 'cart_unavailable'
-        ? 'ID produk TikTok Shop tidak ditemukan' : 'akun TikTok Shop tidak tersambung'}). Perbaiki lalu tekan Coba posting lagi.`, url: '/dashboard?pc=1' });
-    else if (item.state === 'post_failed') notices.push({ key: `post:${item.draftId}:${item.reason}`,
-      title: 'Posting TikTok berhenti', body: `${short(item.title)} belum tayang. Cek di Asiko.`, url: '/dashboard?pc=1' });
+        ? 'ID produk TikTok Shop tidak ditemukan' : 'akun TikTok Shop tidak tersambung'}). Perbaiki; sesudah beres Asiko mempostingnya lagi otomatis.`, url: '/dashboard?pc=1' });
+    else if (item.state === 'post_failed' && item.autoRetry?.owner) notices.push({ key: `post:${item.draftId}:${item.reason}`,
+      title: 'Posting TikTok perlu keputusanmu', body: `${short(item.title)} belum tayang dan hasil postingnya tetap tidak pasti sesudah dicek ke TikTok. Periksa akunnya di Asiko.`, url: '/dashboard?pc=1' });
     else if (item.state === 'failed' && item.retry) notices.push({ key: `render:${item.draftId}`,
       title: 'Render video gagal', body: `${short(item.title)} gagal dibuat. Tekan Coba lagi di Asiko bila ingin merender ulang.`, url: '/dashboard?pc=1' });
   }

@@ -245,21 +245,27 @@ export function heldDraftIds() {
   } catch { return new Set<string>(); } finally { db.close(); }
 }
 function postStates(draftIds: string[]) {
-  const states = new Map<string, { state: string; error: string | null; detail: string | null; due: number; aiLabelAt?: number | null; contentCheckAt?: number | null; handedAt?: number | null }>();
+  const states = new Map<string, { state: string; error: string | null; detail: string | null; due: number; aiLabelAt?: number | null; contentCheckAt?: number | null; handedAt?: number | null;
+    attempts?: number | null; scheduleAttempts?: number | null; verifyAttempts?: number | null; nextCheck?: number | null }>();
   const path = process.env.ASKO_DB_PATH;
   if (!draftIds.length || !path || !isAbsolute(path)) return states;
   const db = new DatabaseSync(path);
   try {
     const cols = new Set((db.prepare('PRAGMA table_info(direct_job)').all() as { name: string }[]).map(item => item.name));
     const proof = cols.has('ai_label_at') ? ', j.ai_label_at, j.content_check_at, j.handed_at' : ', NULL AS ai_label_at, NULL AS content_check_at, NULL AS handed_at';
-    const rows = db.prepare(`SELECT j.draft_id, j.state, j.due, e.code, e.log_id${proof} FROM direct_job j LEFT JOIN direct_job_error e ON e.id=j.id
-      WHERE j.draft_id IN (${draftIds.map(() => '?').join(',')}) ORDER BY j.due`).all(...draftIds) as { draft_id: string; state: string; due: number; code: string | null; log_id: string | null; ai_label_at: number | null; content_check_at: number | null; handed_at: number | null }[];
+    const retryCols = cols.has('verify_attempts')
+      ? ', j.attempts, j.schedule_attempts, j.verify_attempts, j.next_check'
+      : ', NULL AS attempts, NULL AS schedule_attempts, NULL AS verify_attempts, NULL AS next_check';
+    const rows = db.prepare(`SELECT j.draft_id, j.state, j.due, e.code, e.log_id${proof}${retryCols} FROM direct_job j LEFT JOIN direct_job_error e ON e.id=j.id
+      WHERE j.draft_id IN (${draftIds.map(() => '?').join(',')}) ORDER BY j.due`).all(...draftIds) as { draft_id: string; state: string; due: number; code: string | null; log_id: string | null; ai_label_at: number | null; content_check_at: number | null; handed_at: number | null; attempts: number | null; schedule_attempts: number | null; verify_attempts: number | null; next_check: number | null }[];
     for (const row of rows) states.set(row.draft_id, { state: row.state, error: row.code, detail: row.code === 'qc_failed' || row.code === 'caption_not_set' ? row.log_id
         // The failing schedule step must be visible, or every fix guesses
         // (2026-12-18: 8 identical hand-over failures, step never shown).
         : ['schedule_retry','schedule_unavailable','ai_label_not_set','content_check_not_set'].includes(row.code ?? '') &&
           /^tahap [a-z0-9_]{1,40}$/.test(row.log_id ?? '') ? row.log_id : null, due: Number(row.due),
-      aiLabelAt: row.ai_label_at ?? null, contentCheckAt: row.content_check_at ?? null, handedAt: row.handed_at ?? null });
+      aiLabelAt: row.ai_label_at ?? null, contentCheckAt: row.content_check_at ?? null, handedAt: row.handed_at ?? null,
+      attempts: row.attempts ?? null, scheduleAttempts: row.schedule_attempts ?? null,
+      verifyAttempts: row.verify_attempts ?? null, nextCheck: row.next_check ?? null });
   } catch { /* no video posted yet */ } finally { db.close(); }
   return states;
 }
@@ -268,7 +274,13 @@ function postStates(draftIds: string[]) {
 // `suggest`: for a finished video that missed its time, the next free posting times of its profile (Asiko's advice
 // for "Jadwalkan ulang").
 export type RenderProvenanceView = { renderedAt?: number | null; machine?: string | null; release?: number | null; hash?: string | null; briefVersion?: string | null };
-export type QueueItem = { draftId: string; scheduledAt: string; state: QueueState; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; accountRef?: string; suggest?: string[]; render?: RenderProvenanceView; proof?: { aiLabelAt?: number | null; contentCheckAt?: number | null; handedAt?: number | null } };
+export type QueueItem = { draftId: string; scheduledAt: string; state: QueueState; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; accountRef?: string; suggest?: string[]; render?: RenderProvenanceView; proof?: { aiLabelAt?: number | null; contentCheckAt?: number | null; handedAt?: number | null };
+  // Auto-retry state (2026-12-19): the system retries posting/scheduling
+  // by itself; the dashboard shows the attempt, budget, and next try
+  // instead of asking the owner to press a button. `owner` is true only
+  // when escalation is real: QC hold, or an uncertain outcome whose
+  // TikTok verification budget is exhausted.
+  autoRetry?: { kind: 'post' | 'schedule' | 'verify'; attempt: number; budget: number; nextAt?: number | null; owner?: boolean } };
 // The next `count` free posting times of a profile after `now` (times already taken by other videos are skipped).
 export function suggestSlots(now: number, times: string[], taken: string[], count = 3) {
   const out: string[] = [];
@@ -302,7 +314,10 @@ export function productionQueue(now = Date.now(), profile?: string): QueueItem[]
   const timesOf = (draft: Draft) => profiles.find(item => item.accountId === draft.tiktokAccountId)?.recommendedTimes ?? profiles.find(item => item.enabled)?.recommendedTimes ?? ['19:00'];
   return upcoming.map(draft => withSuggestions(draft, itemOf(draft)));
   function withSuggestions(draft: Draft, item: QueueItem): QueueItem {
-    const missed = item.state === 'post_failed' && item.reason !== 'qc_failed' || item.state === 'ready' && Date.parse(item.scheduledAt) < now - LATE_GRACE_MS;
+    // Reschedule suggestions only where the owner really decides (QC
+    // hold, uncertain outcome past its verify budget). Everything else
+    // retries automatically and must not look like owner homework.
+    const missed = item.state === 'post_failed' && !!item.autoRetry?.owner;
     if (!missed) return item;
     // Each missed video is offered a different first time.
     const suggest = suggestSlots(now, timesOf(draft), taken);
@@ -332,9 +347,19 @@ export function productionQueue(now = Date.now(), profile?: string): QueueItem[]
         if (post.state === 'PUBLISH_COMPLETE') return { ...base, state: 'posted', reason: null } as QueueItem;
         // Handed to TikTok's own scheduler: TikTok publishes it at that time (shown as posted once the time has passed).
         if (post.state === 'TIKTOK_SCHEDULED') return { ...base, scheduledAt: new Date(post.due).toISOString(), ...(post.due > now ? { state: 'ready', reason: 'tiktok_scheduled' } : { state: 'posted', reason: 'tiktok_scheduled' }) } as QueueItem;
+        if (post.state === 'verifying') return { ...base, state: 'posting', reason: 'verifying_tiktok',
+          autoRetry: { kind: 'verify', attempt: post.verifyAttempts ?? 1, budget: 6, nextAt: post.nextCheck ?? null } } as QueueItem;
         if (post.state === 'posting' || post.state === 'sending' || post.state === 'processing') return { ...base, state: 'posting', reason: null } as QueueItem;
-        if (post.state === 'review' || post.state === 'FAILED') return { ...base, state: 'post_failed', reason: post.error ?? 'publication_uncertain', ...(post.detail ? { detail: post.detail } : {}) } as QueueItem;
-        if (post.error) return { ...base, state: 'ready', reason: post.error, ...(post.detail ? { detail: post.detail } : {}) } as QueueItem;
+        if (post.state === 'review' || post.state === 'FAILED') {
+          const reason = post.error ?? 'publication_uncertain';
+          const owner = reason === 'qc_failed' || (post.verifyAttempts ?? 0) >= 6;
+          return { ...base, state: 'post_failed', reason, ...(post.detail ? { detail: post.detail } : {}),
+            autoRetry: { kind: 'verify', attempt: post.verifyAttempts ?? 0, budget: 6, nextAt: post.nextCheck ?? null, owner } } as QueueItem;
+        }
+        if (post.error) return { ...base, state: 'ready', reason: post.error, ...(post.detail ? { detail: post.detail } : {}),
+          autoRetry: post.error === 'schedule_retry' || post.error === 'schedule_unavailable'
+            ? { kind: 'schedule' as const, attempt: post.scheduleAttempts ?? 0, budget: 8, nextAt: post.nextCheck ?? null }
+            : { kind: 'post' as const, attempt: post.attempts ?? 0, budget: 3, nextAt: post.nextCheck ?? null } } as QueueItem;
       }
       if (live) {
         // A queued render still locked by the storyboard gate must say so,

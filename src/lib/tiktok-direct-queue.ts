@@ -18,7 +18,7 @@ export function ensureDirectJobTables(db:DatabaseSync){
   // no_tiktok_schedule when TikTok Studio could not schedule it (it is then posted at its time, as before).
   // lease_token: the browser-post claim's ownership token (claim answer only).
   for(const column of ['draft_id TEXT','open_id TEXT','posted_at INTEGER','attempts INTEGER DEFAULT 0',
-    'sent_at INTEGER','handed_at INTEGER','no_tiktok_schedule INTEGER DEFAULT 0','lease_token TEXT','business_profile_id TEXT','ai_label_at INTEGER','content_check_at INTEGER','schedule_attempts INTEGER DEFAULT 0']){
+    'sent_at INTEGER','handed_at INTEGER','no_tiktok_schedule INTEGER DEFAULT 0','lease_token TEXT','business_profile_id TEXT','ai_label_at INTEGER','content_check_at INTEGER','schedule_attempts INTEGER DEFAULT 0','verify_attempts INTEGER DEFAULT 0']){
     if(columns.has(column.split(' ')[0]))continue;
     // Two processes migrating at once: the loser sees "duplicate column".
     try{db.exec('ALTER TABLE direct_job ADD COLUMN '+column);}
@@ -139,10 +139,10 @@ function unseal(bytes:Uint8Array){
 export function listDirectJobs(){
   // Error codes are sanitized on read too: a row written before the safe
   // code shape existed must not hand a stored secret back to the dashboard.
-  return dbWork(db=>(db.prepare(`SELECT j.id,j.due,j.state,j.publish_id,j.media IS NOT NULL AS has_media,j.account,j.draft_id,j.business_profile_id,
+  return dbWork(db=>(db.prepare(`SELECT j.id,j.due,j.state,j.publish_id,j.media IS NOT NULL AS has_media,j.account,j.draft_id,j.business_profile_id,j.attempts,j.schedule_attempts,j.verify_attempts,j.next_check,
     e.code AS error_code,e.log_id FROM direct_job j LEFT JOIN direct_job_error e ON e.id=j.id ORDER BY j.due DESC LIMIT 50`).all() as
     {id:string;due:number;state:string;publish_id:string|null;has_media:number;
-      account:string;draft_id:string|null;business_profile_id:string|null;error_code:string|null;log_id:string|null}[])
+      account:string;draft_id:string|null;business_profile_id:string|null;attempts:number|null;schedule_attempts:number|null;verify_attempts:number|null;next_check:number|null;error_code:string|null;log_id:string|null}[])
       .map(row=>({...row,
       // A publish_id written before URL validation (query token and all)
       // is reduced to origin+path on read, never handed back verbatim.
@@ -355,6 +355,33 @@ export const BROWSER_POST_ATTEMPTS = 3;
 export const SCHEDULE_HANDOVER_ATTEMPTS = 8;
 export const scheduleRetryDelayMs = (attempt: number) =>
   Math.min(60, 5 * 2 ** Math.max(0, attempt - 1)) * 60_000;
+// AUTO-RETRY (2026-12-19): a finished video must never wait for the owner
+// to press "Coba posting lagi"/"Jadwalkan ulang". Failures that certainly
+// happened BEFORE Post/Schedule was pressed retry by themselves with
+// backoff, however the connector labelled them (product steps used to
+// report retry:false and park in review). Outcomes that may already be
+// live on TikTok are NOT reposted blind: the connector first checks
+// TikTok Studio (verify claim below); only a check that stays inconclusive
+// for the whole verify budget escalates to the owner.
+export const PRE_POST_AUTO_RETRY_CODES = new Set([
+  'product_link_unavailable','product_not_found','product_not_attached','ui_changed_product_next',
+  'tiktok_login_required','captcha','caption_not_set','post_button_disabled','browser_step_failed',
+  'chrome_unreachable','cdp_unreachable','tiktok_window_missing','video_unavailable',
+  'ai_label_not_set','content_check_not_set']);
+export const UNCERTAIN_POST_CODES = new Set([
+  'browser_post_interrupted','publication_uncertain','captcha_after_post','rate_limited','post_status_unknown']);
+export const VERIFY_ATTEMPTS = 6;
+export const verifyRetryDelayMs = (attempt: number) =>
+  Math.min(60, 5 * 2 ** Math.max(0, attempt - 1)) * 60_000;
+export const postRetryDelayMs = (attempt: number) =>
+  Math.min(60, 5 * 2 ** Math.max(0, attempt - 1)) * 60_000;
+// Review codes that are a deliberate owner decision, never auto-verified
+// or auto-retried: visual QC hold, yellow-cart configuration, revoked or
+// deactivated TikTok slot. Everything else parked in review is checked
+// against TikTok first (verify), then retried by itself when absent.
+export const OWNER_ONLY_POST_CODES = new Set([
+  'qc_failed','cart_unavailable','shop_creator_disconnected',
+  'account_slot_revoked','tiktok_no_active_slot','tiktok_slot_revoked']);
 type BrowserJob = { id: string; account: string; due: number; duration: number; draft_id: string | null; media: Uint8Array; attempts: number };
 // TIKTOK SCHEDULES THE POST. A finished video is handed to TikTok Studio's own scheduler as soon as it is ready
 // (from SCHEDULE_MIN_LEAD_MS before its time), so the owner sees it in TikTok Studio
@@ -366,7 +393,7 @@ export const SCHEDULE_MAX_LEAD_MS = 9 * 86_400_000;
 export const TIKTOK_SCHEDULE_STEP_MS = 5 * 60_000;
 export const tiktokScheduleTime = (due: number) => Math.ceil(due / TIKTOK_SCHEDULE_STEP_MS) * TIKTOK_SCHEDULE_STEP_MS;
 export const tiktokSchedulingOn = () => process.env.ASIKO_TIKTOK_SCHEDULE !== '0';
-export function claimBrowserPost(accounts: string[], now = Date.now()) {
+export function claimBrowserPost(accounts: string[], now = Date.now(), options?: { verify?: boolean }) {
   const wantedAll = [...new Set(accounts.filter(id => id.startsWith('browser:')))].slice(0, 20);
   return dbWorkTx(db => {
     // A revoked account is never handed a post, even when the connector
@@ -376,8 +403,25 @@ export function claimBrowserPost(accounts: string[], now = Date.now()) {
     const wanted = slotState
       ? wantedAll.filter(account => !tiktokAccountRevoked(slotState, account))
       : [];
-    const lost = db.prepare(`UPDATE direct_job SET state='review' WHERE state='posting' AND next_check<=? AND account LIKE 'browser:%' RETURNING id`).all(now) as { id: string }[];
+    const lost = db.prepare(`UPDATE direct_job SET state='review', next_check=? WHERE state='posting' AND next_check<=? AND account LIKE 'browser:%' RETURNING id`).all(now + 2 * 60_000, now) as { id: string }[];
     for (const { id } of lost) db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'browser_post_interrupted', null);
+    // A verify check that never reported: back to review for the next
+    // verify attempt after backoff; the original uncertain reason stays.
+    db.prepare(`UPDATE direct_job SET state='review', lease_token=NULL, next_check=?
+      WHERE state='verifying' AND next_check<=? AND account LIKE 'browser:%'`)
+      .run(now + verifyRetryDelayMs(2), now);
+    // Videos parked in review by an older connector for a PRE-Post failure
+    // (product steps, login, captcha, UI change) go back to the queue by
+    // themselves: Post was never pressed, so nothing can double, and the
+    // owner must not have to press "Coba posting lagi" (2026-12-19).
+    if (wantedAll.length) {
+      const marksRevive = wantedAll.map(() => '?').join(',');
+      const codes = [...PRE_POST_AUTO_RETRY_CODES];
+      db.prepare(`UPDATE direct_job SET state='scheduled', attempts=0, next_check=?, due=CASE WHEN due<? THEN ? ELSE due END
+        WHERE state='review' AND media IS NOT NULL AND account IN (${marksRevive})
+        AND id IN (SELECT id FROM direct_job_error WHERE code IN (${codes.map(() => '?').join(',')}))`)
+        .run(now, now, now, ...wantedAll, ...codes);
+    }
     // A scheduled post whose target is held (slot revoked / deactivated /
     // emptied / deleted without an explicit legacy choice) or whose draft
     // was deleted or moved is parked in review with its reason, never
@@ -416,7 +460,7 @@ export function claimBrowserPost(accounts: string[], now = Date.now()) {
     const ready = wanted.filter(account => {
       // Every upload counts, a post or a hand-over to TikTok's scheduler: both are an upload in TikTok Studio.
       const recent = db.prepare(`SELECT COUNT(*) AS n, MAX(COALESCE(handed_at, posted_at)) AS last FROM direct_job WHERE account=? AND COALESCE(handed_at, posted_at)>?`).get(account, now - 86_400_000) as { n: number; last: number | null };
-      const busy = db.prepare(`SELECT 1 FROM direct_job WHERE account=? AND state='posting'`).get(account);
+      const busy = db.prepare(`SELECT 1 FROM direct_job WHERE account=? AND state IN ('posting','verifying')`).get(account);
       // A finished video is uploaded to TikTok's scheduler immediately,
       // back-to-back with the previous hand-over: no artificial gap waits
       // for the airtime. Daily cap + one-at-a-time lease still apply.
@@ -424,17 +468,53 @@ export function claimBrowserPost(accounts: string[], now = Date.now()) {
       // whose time has already come (2026-12-18 evening: due, unscheduled,
       // never claimed, no reason shown).
       const overdue = db.prepare(`SELECT 1 FROM direct_job WHERE account=? AND state='scheduled' AND due<=? AND COALESCE(next_check,0)<=?`).get(account, now, now);
-      return !busy && (recent.n < browserPostDailyMax() || !!overdue);
+      const verifyWaiting = options?.verify
+        ? db.prepare(`SELECT 1 FROM direct_job j LEFT JOIN direct_job_error e ON e.id=j.id
+            WHERE j.account=? AND j.state='review' AND j.media IS NOT NULL AND COALESCE(j.next_check,0)<=?
+            AND COALESCE(j.verify_attempts,0)<? AND COALESCE(e.code,'') NOT IN (${[...OWNER_ONLY_POST_CODES].map(() => '?').join(',')})`)
+            .get(account, now, VERIFY_ATTEMPTS, ...OWNER_ONLY_POST_CODES)
+        : undefined;
+      return !busy && (recent.n < browserPostDailyMax() || !!overdue || !!verifyWaiting);
     });
     if (!ready.length) return undefined;
     const marks = ready.map(() => '?').join(',');
-    // A video whose time has come first; then, earliest first, the videos TikTok can schedule.
-    const early = tiktokSchedulingOn() ? 1 : 0;
     const leaseToken = randomBytes(32).toString('base64url');
-    const job = db.prepare(`UPDATE direct_job SET state='posting', next_check=?, lease_token=?, attempts=COALESCE(attempts,0)+1 WHERE id=(SELECT id FROM direct_job
-      WHERE state='scheduled' AND account IN (${marks}) AND COALESCE(next_check,0)<=? AND (due<=? OR (?=1 AND COALESCE(no_tiktok_schedule,0)=0 AND due>=? AND due<=?))
-      ORDER BY (due<=?) DESC, due LIMIT 1) RETURNING id,account,due,duration,draft_id,media,attempts`)
-      .get(now + BROWSER_POST_LEASE_MS, leaseToken, ...ready, now, now, early, now + SCHEDULE_MIN_LEAD_MS + 10 * 60_000, now + SCHEDULE_MAX_LEAD_MS, now) as BrowserJob | undefined;
+    const claimScheduled = (where: string, params: (string | number)[]) => db.prepare(`UPDATE direct_job SET state='posting', next_check=?, lease_token=?, attempts=COALESCE(attempts,0)+1 WHERE id=(SELECT id FROM direct_job
+      WHERE state='scheduled' AND account IN (${marks}) AND COALESCE(next_check,0)<=? AND (${where})
+      ORDER BY due LIMIT 1) RETURNING id,account,due,duration,draft_id,media,attempts`)
+      .get(now + BROWSER_POST_LEASE_MS, leaseToken, ...ready, now, ...params) as BrowserJob | undefined;
+    // A video whose time has come first (a missed Sepatu posts as soon as
+    // its backoff ends, never waits for a reschedule click).
+    let job = claimScheduled('due<=?', [now]);
+    if (!job && options?.verify) {
+      // Uncertain outcome: check TikTok before any repost. Only a
+      // connector that declares verify capability is handed this; an old
+      // connector would download and post it again blind.
+      const candidate = db.prepare(`SELECT j.id,j.account,j.open_id,j.draft_id,j.business_profile_id
+        FROM direct_job j LEFT JOIN direct_job_error e ON e.id=j.id
+        WHERE j.state='review' AND j.account IN (${marks}) AND j.media IS NOT NULL
+        AND COALESCE(j.next_check,0)<=? AND COALESCE(j.verify_attempts,0)<?
+        AND COALESCE(e.code,'') NOT IN (${[...OWNER_ONLY_POST_CODES].map(() => '?').join(',')})
+        ORDER BY j.due LIMIT 1`).get(...ready, now, VERIFY_ATTEMPTS, ...OWNER_ONLY_POST_CODES) as
+        { id: string; account: string; open_id: string | null; draft_id: string | null; business_profile_id: string | null } | undefined;
+      if (candidate && !heldReasonForJob(db, candidate)) {
+        const verifyJob = db.prepare(`UPDATE direct_job SET state='verifying', next_check=?, lease_token=?,
+          verify_attempts=COALESCE(verify_attempts,0)+1 WHERE id=? AND state='review'
+          RETURNING id,account,due,duration,draft_id,media,verify_attempts`)
+          .get(now + BROWSER_POST_LEASE_MS, leaseToken, candidate.id) as
+          (BrowserJob & { verify_attempts: number }) | undefined;
+        if (verifyJob) {
+          const payload = JSON.parse(unseal(verifyJob.media).toString('utf8')) as { caption: string; video: string };
+          return { id: verifyJob.id, account: verifyJob.account, due: verifyJob.due, duration: verifyJob.duration,
+            draftId: verifyJob.draft_id, caption: payload.caption, attempt: verifyJob.verify_attempts, leaseToken,
+            bytes: 0, verify: true as const, scheduleAt: undefined };
+        }
+      }
+    }
+    // Then, earliest first, the videos TikTok can schedule ahead.
+    if (!job && tiktokSchedulingOn())
+      job = claimScheduled('COALESCE(no_tiktok_schedule,0)=0 AND due>=? AND due<=?',
+        [now + SCHEDULE_MIN_LEAD_MS + 10 * 60_000, now + SCHEDULE_MAX_LEAD_MS]);
     if (!job) return undefined;
     // A transient-unreadable deferral reason is cleared once the job is
     // really claimed; it must not linger as a stale error while posting.
@@ -461,7 +541,7 @@ export function extendBrowserPostLease(id: string, leaseToken?: string | null, n
   if (typeof leaseToken !== 'string' || !leaseToken) return false;
   return dbWorkTx(db => {
     const row = db.prepare(`SELECT account,open_id,draft_id,business_profile_id FROM direct_job
-      WHERE id=? AND state='posting' AND account LIKE 'browser:%'
+      WHERE id=? AND state IN ('posting','verifying') AND account LIKE 'browser:%'
         AND lease_token IS NOT NULL AND lease_token=? AND next_check>?`)
       .get(id, leaseToken, now) as { account: string; open_id: string | null; draft_id: string | null; business_profile_id: string | null } | undefined;
     if (!row) return false;
@@ -470,12 +550,12 @@ export function extendBrowserPostLease(id: string, leaseToken?: string | null, n
     // is refused instead of counted posted.
     const held = revokedForJob(db, row);
     if (held) {
-      db.prepare(`UPDATE direct_job SET state='review', lease_token=NULL WHERE id=? AND state='posting'`).run(id);
+      db.prepare(`UPDATE direct_job SET state='review', lease_token=NULL WHERE id=? AND state IN ('posting','verifying')`).run(id);
       db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, held, null);
       return false;
     }
     return db.prepare(`UPDATE direct_job SET next_check=?
-      WHERE id=? AND state='posting' AND account LIKE 'browser:%'
+      WHERE id=? AND state IN ('posting','verifying') AND account LIKE 'browser:%'
         AND lease_token IS NOT NULL AND lease_token=? AND next_check>?`)
       .run(now + BROWSER_POST_LEASE_MS, id, leaseToken, now).changes === 1;
   });
@@ -589,10 +669,15 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
       : result.step && /^[a-z0-9_]{1,40}$/.test(result.step) ? `tahap ${result.step}` : null;
     db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)')
       .run(id, safeFailCode(result.code, 'browser_post_failed'), detail);
+    // Pre-Post failures retry by themselves even when an older connector
+    // labelled them retry:false (product steps did): Post was never
+    // pressed, so a retry cannot double-post.
+    const effectiveRetry = !!result.retry || PRE_POST_AUTO_RETRY_CODES.has(result.code)
+      || result.code.startsWith('ui_changed_');
     // A hand-over that fails before the Schedule step (label AI, product,
     // processing) keeps its native-schedule chance while lead time and
     // hand-over budget remain; only then is it posted at its time instead.
-    if (result.retry && job.due > now + SCHEDULE_MIN_LEAD_MS) {
+    if (effectiveRetry && job.due > now + SCHEDULE_MIN_LEAD_MS) {
       const attempts = (job.schedule_attempts ?? 0) + 1;
       if (attempts < SCHEDULE_HANDOVER_ATTEMPTS) {
         const retryAt = Math.min(now + scheduleRetryDelayMs(attempts), job.due - SCHEDULE_MIN_LEAD_MS);
@@ -603,7 +688,7 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
       db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=1, schedule_attempts=?, attempts=0, next_check=0 WHERE id=?`).run(attempts, id);
       return true;
     }
-    if (result.retry && job.due > now && (job.attempts ?? 1) >= BROWSER_POST_ATTEMPTS) {
+    if (effectiveRetry && job.due > now && (job.attempts ?? 1) >= BROWSER_POST_ATTEMPTS) {
       db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=1, attempts=0, next_check=0 WHERE id=?`).run(id);
       return true;
     }
@@ -612,12 +697,81 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
     // next try in 5 minutes (15 after the attempt budget, forever, with
     // the error row naming the step) — a 20.00 slot must not drift to
     // 20.40 then die in review (2026-12-18).
-    if (result.retry) {
+    if (effectiveRetry) {
+      // Budget: BROWSER_POST_ATTEMPTS tries with 5/10/20-minute backoff,
+      // then a fresh cycle after an hour — forever, until it posts. The
+      // dashboard shows the attempt, the budget, and the next try time.
       const exhausted = (job.attempts ?? 1) >= BROWSER_POST_ATTEMPTS;
       db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=1, attempts=?, next_check=? WHERE id=?`)
-        .run(exhausted ? 0 : job.attempts ?? 1, now + (exhausted ? 15 : 5) * 60_000, id);
+        .run(exhausted ? 0 : job.attempts ?? 1,
+          now + (exhausted ? 60 * 60_000 : postRetryDelayMs(job.attempts ?? 1)), id);
     }
-    else db.prepare(`UPDATE direct_job SET state='review' WHERE id=?`).run(id);
+    else {
+      // Uncertain (or unknown) outcome: park briefly, then the connector
+      // verifies against TikTok Studio before any repost (verify claim).
+      // Only an inconclusive verify budget escalates to the owner.
+      db.prepare(`UPDATE direct_job SET state='review', verify_attempts=0, next_check=? WHERE id=?`)
+        .run(now + 2 * 60_000, id);
+    }
+    return true;
+  });
+}
+/**
+ * The connector checked TikTok Studio for a post whose outcome was
+ * uncertain (anti-double-post): found_posted / found_scheduled settle it
+ * without a repost, absent requeues it by itself, unknown backs off and
+ * checks again. Only the lease owner inside its lease may report.
+ */
+export type VerifyOutcome = 'found_posted' | 'found_scheduled' | 'absent' | 'unknown';
+export function finishBrowserVerify(id: string, outcome: VerifyOutcome, url?: string, now = Date.now(), leaseToken?: string | null) {
+  if (typeof leaseToken !== 'string' || !leaseToken) return false;
+  return dbWorkTx(db => {
+    const claimed = db.prepare(`SELECT account,open_id,draft_id,business_profile_id FROM direct_job
+      WHERE id=? AND state='verifying' AND account LIKE 'browser:%'
+        AND lease_token IS NOT NULL AND lease_token=? AND next_check>?`)
+      .get(id, leaseToken, now) as { account: string; open_id: string | null; draft_id: string | null; business_profile_id: string | null } | undefined;
+    if (!claimed) return false;
+    const held = revokedForJob(db, claimed);
+    if (held) {
+      db.prepare(`UPDATE direct_job SET state='review', lease_token=NULL WHERE id=? AND state='verifying'`).run(id);
+      db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, held, null);
+      return false;
+    }
+    const job = db.prepare(`UPDATE direct_job SET state='review', lease_token=NULL
+      WHERE id=? AND state='verifying' AND account LIKE 'browser:%'
+        AND lease_token IS NOT NULL AND lease_token=? AND next_check>?
+      RETURNING due, verify_attempts`).get(id, leaseToken, now) as
+      { due: number; verify_attempts: number | null } | undefined;
+    if (!job) return false;
+    if (outcome === 'found_posted') {
+      db.prepare(`UPDATE direct_job SET state='PUBLISH_COMPLETE', posted_at=?, publish_id=? WHERE id=?`)
+        .run(now, sanitizeTikTokPublishUrl(url) ?? 'browser', id);
+      db.prepare('DELETE FROM direct_job_error WHERE id=?').run(id);
+      return true;
+    }
+    if (outcome === 'found_scheduled') {
+      db.prepare(`UPDATE direct_job SET state='TIKTOK_SCHEDULED', handed_at=?, publish_id='tiktok-schedule', media=NULL WHERE id=?`)
+        .run(now, id);
+      db.prepare('DELETE FROM direct_job_error WHERE id=?').run(id);
+      return true;
+    }
+    if (outcome === 'absent') {
+      // Proven not on TikTok: post it again by itself. A future slot keeps
+      // its native-schedule chance; a missed slot posts as soon as possible.
+      const future = job.due > now + SCHEDULE_MIN_LEAD_MS + 5 * 60_000;
+      db.prepare(`UPDATE direct_job SET state='scheduled', attempts=0, verify_attempts=0,
+        no_tiktok_schedule=?, due=?, next_check=? WHERE id=?`)
+        .run(future ? 0 : 1, future ? job.due : now, now + 60_000, id);
+      db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)')
+        .run(id, 'verify_absent_retry', null);
+      return true;
+    }
+    // Unknown: back off (5/10/20/40/60 minutes) and check again; after
+    // VERIFY_ATTEMPTS inconclusive checks the job stays in review and the
+    // dashboard escalates it to the owner — the only owner escalation.
+    const attempts = job.verify_attempts ?? 1;
+    db.prepare(`UPDATE direct_job SET state='review', next_check=? WHERE id=?`)
+      .run(now + verifyRetryDelayMs(attempts), id);
     return true;
   });
 }

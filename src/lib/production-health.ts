@@ -9,7 +9,7 @@
 
 import { failCode, failName } from './fail-code';
 
-export type HealthQueueItem = { draftId: string; scheduledAt: string; state: string; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; accountRef?: string };
+export type HealthQueueItem = { draftId: string; scheduledAt: string; state: string; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; accountRef?: string; autoRetry?: { kind: string; attempt: number; budget: number; nextAt?: number | null; owner?: boolean } };
 export type HealthInput = {
   now: number;
   queue: HealthQueueItem[];
@@ -66,7 +66,7 @@ const list = (titles: (string | undefined)[]) => {
   return names.slice(0, 3).join(', ') + (names.length > 3 ? ` dan ${names.length - 3} lainnya` : '');
 };
 const PENDING = new Set(['queued', 'rendering']);
-type Scoped = { profileId?: string; profileName?: string; account?: string; accountRef?: string };
+type Scoped = { profileId?: string; profileName?: string; account?: string; accountRef?: string; autoRetry?: { kind: string; attempt: number; budget: number; nextAt?: number | null; owner?: boolean } };
 const scopeOf = (item: Scoped) => ({ scope: 'profile' as const, profileId: item.profileId, profileName: item.profileName, account: item.account, accountRef: item.accountRef });
 const profileLabel = (item: Scoped) => item.profileName ? `Profil ${item.profileName}${item.account ? ` (${item.account})` : ''}` : item.account ? `Akun ${item.account}` : 'Profil ini';
 const groupByProfile = <T extends Scoped>(items: T[]) => {
@@ -147,14 +147,20 @@ export function productionBlockers(input: HealthInput): Blocker[] {
     const disconnected = items.some(item => item.reason === 'shop_creator_disconnected');
     add({ key: 'cart-held:' + (items[0].profileId ?? items[0].profileName ?? 'profile'), level: 'urgent', push: false, ...scopeOf(items[0]),
       title: scopedTitle(items, `${items.length} video ditahan: keranjang kuning tidak bisa dipasang`),
-      body: disconnected ? `${list(items.map(item => item.title))} belum diposting karena akun TikTok Shop ${profileLabel(items[0])} tidak tersambung. Sambungkan ulang, lalu tekan Coba posting lagi.`
-        : `${list(items.map(item => item.title))} belum diposting karena ID produk TikTok Shop ${profileLabel(items[0])} tidak ditemukan. Isi ID produk (angka 17…) di menu Produk, lalu tekan Coba posting lagi.`,
+      body: disconnected ? `${list(items.map(item => item.title))} belum diposting karena akun TikTok Shop ${profileLabel(items[0])} tidak tersambung. Sambungkan ulang; sesudah tersambung Asiko mempostingnya lagi otomatis.`
+        : `${list(items.map(item => item.title))} belum diposting karena ID produk TikTok Shop ${profileLabel(items[0])} tidak ditemukan. Isi ID produk (angka 17…) di menu Produk; sesudah terisi Asiko mempostingnya lagi otomatis.`,
       href: disconnected ? '/dashboard/settings#tiktok-shop' : '/dashboard/catalog', action: disconnected ? 'Sambungkan TikTok Shop' : 'Buka Produk' });
   }
   const stopped = queue.filter(item => item.state === 'post_failed' && item.reason !== 'qc_failed' && !CART.has(item.reason ?? ''));
-  for (const items of groupByProfile(stopped)) add({ key: 'post-stopped:' + (items[0].profileId ?? items[0].profileName ?? 'profile') + (items[0].accountRef || items[0].account ? ':' + (items[0].accountRef ?? items[0].account) : ''), level: 'urgent', push: false, ...scopeOf(items[0]),
-    title: scopedTitle(items, `${items.length} posting TikTok berhenti`),
-    body: `${list(items.map(item => item.title))} sudah jadi tapi belum tayang di ${items[0].account ?? profileLabel(items[0])}. Sebabnya dan tombol “Coba posting lagi” ada di Beranda profil ini.`, href: '/dashboard', action: 'Buka Beranda' });
+  for (const items of groupByProfile(stopped)) {
+    const owner = items.some(item => item.autoRetry?.owner);
+    add({ key: 'post-stopped:' + (items[0].profileId ?? items[0].profileName ?? 'profile') + (items[0].accountRef || items[0].account ? ':' + (items[0].accountRef ?? items[0].account) : ''), level: owner ? 'urgent' : 'warn', push: false, ...scopeOf(items[0]),
+    title: scopedTitle(items, owner ? `${items.length} posting TikTok perlu keputusanmu` : `${items.length} posting TikTok dicoba lagi otomatis`),
+    body: owner
+      ? `${list(items.map(item => item.title))} sudah jadi tapi belum tayang di ${items[0].account ?? profileLabel(items[0])}, dan hasil postingnya tetap tidak pasti sesudah dicek ke TikTok. Periksa akunnya, lalu pakai tombol di Beranda profil ini.`
+      : `${list(items.map(item => item.title))} sudah jadi tapi belum tayang di ${items[0].account ?? profileLabel(items[0])}. Asiko mengeceknya ke TikTok agar tidak dobel lalu mencoba lagi otomatis; kamu tidak perlu menekan apa pun.`,
+    href: '/dashboard', action: 'Buka Beranda' });
+  }
   const held = queue.filter(item => item.state === 'post_failed' && item.reason === 'qc_failed');
   for (const items of groupByProfile(held)) add({ key: 'held:' + (items[0].profileId ?? items[0].profileName ?? 'profile'), level: 'warn', push: false, ...scopeOf(items[0]),
     title: scopedTitle(items, `${items.length} video ditahan cek visual`), body: `${list(items.map(item => item.title))}: tonton dulu, lalu tekan Setujui & posting.`, href: '/dashboard?pc=1', action: 'Tonton video' });
