@@ -14,7 +14,7 @@ import { directPostCreator } from './tiktok-direct-post';
 import { ensureDirectJobTables, insertDirectJobRow } from './tiktok-direct-queue';
 import { flowAccountRevoked, readWorkspaceSlotState, tiktokAccountRevoked } from './revoked-accounts';
 import { moveLateDraft } from './production-scheduler';
-import { workspaceSchema } from './workspace-data';
+import { parseWorkspacePayload, workspaceSchema } from './workspace-data';
 import { nextRecommendedSlot, type FlowDuration } from './domain';
 import { activeCharacter, characterImage } from './characters';
 import { checkFoodClips, checkProductClips, productQcNote, qcNote, type QcAsk, type QcResult, type QcSummary } from './food-qc';
@@ -53,7 +53,7 @@ function readWorkspace(draftId: string) {
     const bytes = Buffer.from(row.payload);
     const decipher = createDecipheriv('aes-256-gcm', Buffer.from(process.env.ASKO_STORAGE_KEY!, 'hex'), bytes.subarray(0, 12));
     decipher.setAuthTag(bytes.subarray(12, 28));
-    const data = workspaceSchema.parse(JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString('utf8')));
+    const data = parseWorkspacePayload(JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString('utf8')));
     const draft = data.drafts.find(item => item.id === draftId);
     // The draft's own business profile decides its voice and character, not the profile open in the dashboard.
     return { draft, profile: draft ? profileForDraft(data, draft) : data.profile,

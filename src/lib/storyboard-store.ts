@@ -231,7 +231,10 @@ export function storyboardGateForDraft(draftId: string) {
 export function autoRetryBlockingStoryboardScenes(draftId: string, now = Date.now()) {
   let count = 0;
   for (const scene of storyboardScenes(draftId)) {
-    if (scene.owner === 'approved') continue;
+    // A fallback composite approved by override is NOT a QC pass: keep
+    // redrawing it in Flow automatically (bounded by the QC budget)
+    // instead of letting the same product photo pass as every scene.
+    if (scene.owner === 'approved' && scene.source !== 'server-fallback') continue;
     // Dead states recover by themselves: a failed scene (fallback/photo
     // trouble) requeues after a cooldown, and a ready still whose QC never
     // ran (process died between store and QC) is QC'd again.
@@ -467,13 +470,12 @@ export async function runStoryboardQc(id: string, ask?: (request: {
 // --- Owner actions ---
 
 export function approveStoryboardScene(id: string, now = Date.now()) {
-  // A scene QC proved differs from the photo cannot be approved while the
-  // automatic regeneration budget remains — it is redrawn, not waved
-  // through. Only an exhausted scene (escalated) may be owner-approved
-  // after seeing it; pass/unverified scenes keep the owner override.
+  // Audit 20 Des / owner rule: a scene QC proved differs from the photo
+  // (fix), an unverified scene, and a server-fallback composite can NEVER
+  // be owner-approved into the render gate — regenerate, fix the product
+  // photo, or re-QC. Only a QC-pass scene may be approved.
   return table(db => Number(db.prepare(`UPDATE asiko_storyboard_scene SET owner='approved', updated_at=?
-    WHERE id=? AND state='ready'
-      AND NOT (qc='fix' AND COALESCE(qc_attempts,0) < ?)`).run(now, id, STORYBOARD_QC_MAX_REGENERATIONS).changes) > 0);
+    WHERE id=? AND state='ready' AND qc='pass' AND COALESCE(source,'')<>'server-fallback'`).run(now, id).changes) > 0);
 }
 
 /** Owner asks for a new take of one scene: variant bumps (new background /

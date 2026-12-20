@@ -16,7 +16,7 @@ import { VersionInfoPanel } from './version-info';
 import type { WebVersionInfo } from '@/lib/version-info';
 
 export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued'; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; suggest?: string[]; postingSince?: number | null; postingLeaseUntil?: number | null; autoRetry?: { kind: 'post' | 'schedule' | 'verify'; attempt: number; budget: number; nextAt?: number | null; owner?: boolean; waiting?: 'backoff' | 'due' | 'connector'; sinceAt?: number | null };
-  render?: { renderedAt?: number | null; machine?: string | null; release?: number | null; hash?: string | null; briefVersion?: string | null }; proof?: { aiLabelAt?: number | null; contentCheckAt?: number | null; handedAt?: number | null } };
+  render?: { renderedAt?: number | null; machine?: string | null; release?: number | null; hash?: string | null; briefVersion?: string | null }; proof?: { aiLabelAt?: number | null; contentCheckAt?: number | null; coverAt?: number | null; handedAt?: number | null } };
 export type FlowStatus = {
   code?: string; online?: boolean;
   production?: { requiresPcOn: boolean; message: string };
@@ -25,7 +25,7 @@ export type FlowStatus = {
   profiles?: { id: string; status: string; credits: number | null; account?: string | null; accounts?: FlowAccount[]; scanState?: string | null; scanReason?: string | null; scannedAt?: string | null; scanProgress?: ScanProgress | null; chromeDeadSince?: string | null; chromeDeadReason?: string | null; chromeReopenNextAt?: number | null; machine?: string; fresh?: boolean }[];
   queue?: QueueItem[];
   lastReportAt?: number | null;
-  machines?: { machine: string; profiles: number; renderer: boolean; busy: boolean; screen?: boolean; fresh?: boolean; reportedAt?: number; resources?: MachineResources; version?: string; release?: number; briefVersion?: string; flowReady?: boolean; scanProgress?: ScanProgress | null; update?: MachineUpdate; autoScan?: AutoScan | null; uiWatch?: { everyMs?: number; windows?: { profileId?: string; flow?: { hash?: string; at?: string; changedAt?: string | null } | null; tiktok?: { hash?: string; at?: string; changedAt?: string | null } | null }[] } | null }[];
+  machines?: { machine: string; profiles: number; renderer: boolean; busy: boolean; screen?: boolean; fresh?: boolean; reportedAt?: number; resources?: MachineResources; version?: string; release?: number; briefVersion?: string; flowReady?: boolean; scanProgress?: ScanProgress | null; update?: MachineUpdate; autoScan?: AutoScan | null; uiWatch?: { everyMs?: number; heartbeat?: { at?: string; state?: string; reason?: string | null }; windows?: { profileId?: string; flow?: { hash?: string; at?: string; changedAt?: string | null } | null; tiktok?: { hash?: string; at?: string; changedAt?: string | null } | null }[] } | null }[];
   connectorBundle?: { release?: number | null; hash?: string | null; briefVersion?: string };
   webVersion?: WebVersionInfo;
   resources?: MachineResources;
@@ -38,7 +38,7 @@ const autopilotProblems: Record<string, string> = {
   no_products: 'belum ada produk aktif di profil ini (menu Produk)', no_business_profile: 'akun TikTok ini belum terhubung ke profil bisnis',
   quota_full: 'kuota konten penuh; hapus konten lama yang sudah tayang',
 };
-export type AutoScan = { everyMs?: number; lastAt?: string | null; nextAt?: string | null; state?: string; reason?: string | null; oldestBalanceReadAt?: string | null };
+export type AutoScan = { everyMs?: number; lastAt?: string | null; nextAt?: string | null; state?: string; reason?: string | null; oldestBalanceReadAt?: string | null; batchSize?: number; paceMs?: number; totalMemGb?: number };
 export type MachineUpdate = { state?: string; at?: string; fromRelease?: number; toRelease?: number; note?: string };
 /** Self-update lane in owner words; empty when there is nothing to say. */
 export function machineUpdateText(update?: MachineUpdate | null, release?: number | null, briefRelease: number = CONNECTOR_BRIEF_RELEASE): string {
@@ -183,7 +183,8 @@ export function autoScanText(autoScan?: AutoScan | null, now = Date.now()) {
   const oldest = autoScan.oldestBalanceReadAt ? Date.parse(autoScan.oldestBalanceReadAt) : NaN;
   const staleNote = Number.isFinite(oldest) && now - oldest > 10 * 60_000
     ? ` · saldo tertua dibaca ${clock(autoScan.oldestBalanceReadAt)}` : '';
-  return `pindai akun Flow otomatis tiap ${every} menit` +
+  const ramProof = autoScan.batchSize ? ` · hemat RAM: akun aktif + ${autoScan.batchSize} bergilir, jeda ${Math.round((autoScan.paceMs ?? 3000) / 1000)} dtk${autoScan.totalMemGb ? ` (RAM ${autoScan.totalMemGb} GB)` : ''}, klik profil dulu` : '';
+  return `pindai akun Flow otomatis tiap ${every} menit` + ramProof +
     (autoScan.lastAt ? ` · terakhir ${clock(autoScan.lastAt)}` : '') +
     (autoScan.nextAt ? ` · berikutnya ${clock(autoScan.nextAt)}` : '') + staleNote;
 }
@@ -297,14 +298,17 @@ export function capabilitySummary(status: FlowStatus | undefined, now = Date.now
       text: accounts.length ? `${readyCredit} akun siap render${restingCredit ? ` · ${restingCredit} punya kredit tapi istirahat/bermasalah` : ''}${zeroCredit ? ` · ${zeroCredit} saldo habis` : ''}${unread ? ` · ${unread} belum terbaca` : ''}` : 'belum ada akun terbaca' },
     { key: 'schedule', label: 'Jadwal TikTok', tone: scheduleProblem ? 'warn' : 'ok',
       text: scheduleProblem ? `${scheduleProblem} video belum terjadwal di TikTok, dicoba lagi otomatis` : scheduledNative ? `${scheduledNative} video terjadwal di TikTok` : 'belum ada yang perlu dijadwalkan' },
-    ...(() => { const watches = (status.machines ?? []).filter(machine => machine.fresh !== false)
+    ...(() => { const machines = (status.machines ?? []).filter(machine => machine.fresh !== false); const watches = machines
         .flatMap(machine => (machine.uiWatch?.windows ?? []) as Array<{ flow?: { at?: string; changedAt?: string | null } | null; tiktok?: { at?: string; changedAt?: string | null } | null }>);
-      if (!watches.length) return [];
-      const last = Math.max(0, ...watches.flatMap(w => [Date.parse(w.flow?.at ?? ''), Date.parse(w.tiktok?.at ?? '')]).filter(Number.isFinite));
+      const heartbeats = machines.map(machine => machine.uiWatch?.heartbeat).filter(Boolean) as Array<{ at?: string; state?: string; reason?: string | null }>;
+      if (!watches.length && !heartbeats.length) return [];
+      const last = Math.max(0, ...watches.flatMap(w => [Date.parse(w.flow?.at ?? ''), Date.parse(w.tiktok?.at ?? '')]).filter(Number.isFinite),
+        ...heartbeats.map(h => Date.parse(h.at ?? '')).filter(Number.isFinite));
+      const deferred = heartbeats.find(h => h.state === 'deferred');
       const changed = watches.some(w => [w.flow?.changedAt, w.tiktok?.changedAt].some(at => at && Date.now() - Date.parse(at) < 3_600_000));
       const stale = !last || Date.now() - last > 180_000;
       return [{ key: 'uiwatch', label: 'Tampilan TikTok/Flow', tone: stale ? 'warn' as const : 'ok' as const,
-        text: stale ? 'pemantauan tiap menit belum melapor segar' : changed ? 'perubahan tampilan terdeteksi <1 jam lalu, adaptasi otomatis jalan' : 'dipantau tiap menit, belum ada perubahan tampilan' }];
+        text: stale ? 'pemantauan tiap menit belum melapor segar' : deferred ? `pemantauan tiap menit melapor segar, ditunda saat ${deferred.reason ?? 'mesin sibuk'} (halaman tidak disentuh)` : changed ? 'perubahan tampilan terdeteksi <1 jam lalu, adaptasi otomatis jalan' : 'dipantau tiap menit, belum ada perubahan tampilan' }];
     })(),
     ...(urgent ? [{ key: 'health', label: 'Produksi', tone: 'bad' as const, text: `${urgent} hal perlu tindakan (lihat peringatan di atas)` }] : []),
   ];
@@ -469,7 +473,7 @@ export function autoRetryWaitingText(item: QueueItem | undefined): string {
 export function proofText(item: QueueItem | undefined): string {
   const proof = item?.proof;
   if (!proof) return '';
-  const parts = [proof.aiLabelAt ? 'label AI aktif' : '', proof.contentCheckAt ? 'pengecekan konten aktif' : '',
+  const parts = [proof.aiLabelAt ? 'label AI aktif' : '', proof.contentCheckAt ? 'pengecekan konten aktif' : '', proof.coverAt ? 'cover terpasang' : '',
     proof.handedAt ? 'diserahkan ke jadwal TikTok ' + wibTime(new Date(proof.handedAt).toISOString()) : ''].filter(Boolean);
   return parts.length ? ' · ' + parts.join(' · ') : '';
 }

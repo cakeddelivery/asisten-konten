@@ -105,7 +105,7 @@ test('qc-regen: Sepatu macet lama hidup lagi, budget QC terpisah, eskalasi hanya
   const gate2 = store.storyboardGateForDraft(draftId);
   assert.match(gate2.ok ? '' : gate2.detail, /perlu keputusan pemilik/);
   assert.equal(store.approveStoryboardDraft(draftId), false, 'approve-all tidak meloloskan QC fix');
-  assert.equal(store.approveStoryboardScene(hookOf().id), true, 'eskalasi: pemilik boleh setujui sesudah melihat');
+  assert.equal(store.approveStoryboardScene(hookOf().id), false, 'audit 20 Des: produk beda foto tidak pernah disetujui, walau budget habis');
 
   // Legacy stuck row (shared counter exhausted, fallback composite):
   // revives automatically on the next gate poll.
@@ -131,8 +131,8 @@ test('qc-regen: Sepatu macet lama hidup lagi, budget QC terpisah, eskalasi hanya
 });
 
 test('qc-regen: rilis connector dan brief naik bersama', () => {
-  assert.equal(read('connector/VERSION').trim(), '2026121910');
-  assert.match(read('connector/brief-version.mjs'), /schedule-retry-19des-v31/);
-  assert.match(read('src/lib/connector-brief.ts'), /schedule-retry-19des-v31/);
-  assert.match(read('src/lib/connector-brief.ts'), /2026121910/);
+  assert.equal(read('connector/VERSION').trim(), '2026122001');
+  assert.match(read('connector/brief-version.mjs'), /audit-20des-v32/);
+  assert.match(read('src/lib/connector-brief.ts'), /audit-20des-v32/);
+  assert.match(read('src/lib/connector-brief.ts'), /2026122001/);
 });

@@ -454,10 +454,12 @@ export function createWorker(options = {}) {
         signal: AbortSignal.timeout(60_000), redirect: "error" })
         .then(async reply => reply.ok ? { bytes: Buffer.from(await reply.arrayBuffer()), mime: reply.headers.get("content-type") ?? "" } : undefined)
         .catch(() => undefined) : undefined;
+      if (job.cover && !cover?.bytes?.length)
+        throw Object.assign(new Error("cover_not_set"), { retry: true, step: "cover" });
       const result = await config.postVideo(job, bytes, cover?.bytes?.length ? cover : undefined);
       const finish = await callVerified("/api/connector/jobs", { action: "finish_post", id: job.id,
         ...(job.leaseToken ? { leaseToken: job.leaseToken } : {}),
-        ok: true, ...(result?.url ? { url: result.url } : {}), ...(result?.scheduled ? { scheduled: true } : {}), ...(result?.aiLabel ? { aiLabel: true } : {}), ...(result?.contentCheck ? { contentCheck: true } : {}) });
+        ok: true, ...(result?.url ? { url: result.url } : {}), ...(result?.scheduled ? { scheduled: true } : {}), ...(result?.aiLabel ? { aiLabel: true } : {}), ...(result?.contentCheck ? { contentCheck: true } : {}), ...(result?.coverVerified ? { coverVerified: true } : {}) });
       // The post may already be live: an unconfirmed finish is surfaced,
       // never silently counted as posted (the server may ask for a repost).
       if (!finish.ok || finish.body?.ok !== true)

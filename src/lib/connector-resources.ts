@@ -387,7 +387,7 @@ export const KNOWN_FAIL_CODES = new Set([
   'browser_post_failed', 'browser_post_interrupted', 'browser_step_failed', 'verify_absent_retry', 'post_timeout',
   // TikTok Studio step failures from connector/tiktok-poster.mjs
   // (PostError "ui_changed_" + step): the step name is the diagnosis.
-  'ui_changed_add_link', 'ui_changed_ai_label', 'ui_changed_caption', 'ui_changed_confirm', 'ui_changed_open', 'ui_changed_post', 'ui_changed_privacy', 'ui_changed_privacy_option', 'ui_changed_processing', 'ui_changed_product_add', 'ui_changed_product_next', 'ui_changed_product_pick', 'ui_changed_product_search', 'ui_changed_product_verify', 'ui_changed_schedule_button', 'ui_changed_upload',
+  'ui_changed_add_link', 'ui_changed_ai_label', 'ui_changed_caption', 'ui_changed_confirm', 'ui_changed_content_check', 'ui_changed_cover', 'ui_changed_open', 'ui_changed_post', 'ui_changed_privacy', 'ui_changed_privacy_option', 'ui_changed_processing', 'ui_changed_product_add', 'ui_changed_product_next', 'ui_changed_product_pick', 'ui_changed_product_search', 'ui_changed_product_verify', 'ui_changed_schedule_button', 'ui_changed_schedule_calendar', 'ui_changed_schedule_check', 'ui_changed_schedule_date', 'ui_changed_schedule_hour', 'ui_changed_schedule_minute', 'ui_changed_schedule_option', 'ui_changed_schedule_time', 'ui_changed_upload',
   'caption_not_set', 'schedule_unavailable', 'publication_uncertain',
   'post_status_unknown', 'shop_post_failed', 'cart_unavailable',
   'shop_creator_disconnected', 'tiktok_login_required',

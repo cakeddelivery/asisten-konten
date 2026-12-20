@@ -621,6 +621,7 @@ export function mergeScannedAccounts(previous, scanned, { keepUnvisited = false 
     // A remembered balance keeps its original read time: only a balance
     // actually read in this scan carries a new creditsReadAt.
     merged.creditsReadAt = account?.creditsReadAt ?? kept.creditsReadAt;
+    merged.scanAttemptedAt = account?.scanAttemptedAt ?? kept.scanAttemptedAt;
     if (!merged.creditsReadAt) delete merged.creditsReadAt;
     if (account?.gate ?? kept.gate) merged.gate = account?.gate ?? kept.gate;
     if (account?.problem ?? kept.problem) merged.problem = account?.problem ?? kept.problem;
@@ -672,7 +673,7 @@ export async function discoverAccounts(port, { limit = 30, balance, onProgress, 
   for (const authUser of order) {
     // Paced, never rushed: Chrome releases the previous account's Flow
     // app before the next navigation loads it again (4 GB VPS swap).
-    if (paceMs > 0 && found.length) await sleep(paceMs);
+    if (paceMs > 0 && order.indexOf(authUser) > 0) await sleep(paceMs); // pace after every attempt, failures included
     if (shouldStop?.()) { onProgress?.({ state: 'cancelled', authUser, done: found.length, total: limit, reason: 'scan_cancelled' }); break; }
     let deadline = Math.min(Date.now() + accountTimeoutMs, deadlineAt);
     onProgress?.({ state: 'scanning', authUser, done: found.length, total: limit });
@@ -737,7 +738,7 @@ export async function discoverAccounts(port, { limit = 30, balance, onProgress, 
     found.push({ authUser, ...state,
       scanState: state.state === 'AGE_RESTRICTED' ? 'age_restricted' : read ? 'ready' : projectState === 'scan_timeout' ? 'scan_timeout' : projectState === 'no_project' ? 'no_project' : 'credits_unreadable',
       scanReason: read ? null : state.state === 'AGE_RESTRICTED' ? 'age_restricted' : projectState === 'scan_timeout' ? 'scan_timeout' : projectState === 'no_project' ? 'no_project' : projectState === 'project_open_failed' ? 'project_open_failed' : 'credits_not_shown',
-      scannedAt: new Date().toISOString(),
+      scannedAt: new Date().toISOString(), scanAttemptedAt: new Date().toISOString(),
       // Only a balance read in THIS scan is stamped now; a remembered
       // one keeps the time it was really read.
       ...(read ? { creditsReadAt: rememberedReadAt ?? new Date().toISOString() } : {}) });

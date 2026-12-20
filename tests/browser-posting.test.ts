@@ -249,7 +249,11 @@ test('only times TikTok can schedule are handed over; when TikTok Studio cannot,
     finishBrowserPost(again, { ok: false, code: 'ui_changed_processing', retry: true }, at);
     at += 61 * 60_000;
   }
-  assert.notEqual(claimBrowserPost([account], at)?.id, again, 'no more hand-overs (the far video is now within TikTok\'s 10 days)');
-  finishBrowserPost(far, { ok: false, code: 'schedule_unavailable' }, at);
-  assert.equal(claimBrowserPost([account], now + 4 * 86_400_000)?.scheduleAt, undefined, 'posted at its time');
+  const cycle = claimBrowserPost([account], at);
+  assert.equal(cycle?.id, again, 'audit 20 Des: budget habis memulai siklus hand-over baru, tidak parkir sampai jam tayang');
+  assert.ok(cycle?.scheduleAt, 'siklus baru tetap schedule native, bukan posting dini');
+  finishBrowserPost(again, { ok: false, code: 'schedule_unavailable' }, at);
+  const atDue = claimBrowserPost([account], now + 4 * 86_400_000);
+  assert.equal(atDue?.id, again, 'posted at its time');
+  assert.equal(atDue?.scheduleAt, undefined, 'posted, not scheduled, at due time');
 });

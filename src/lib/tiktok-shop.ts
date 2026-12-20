@@ -25,6 +25,15 @@ export class TikTokShopError extends Error {
   constructor(public code: string, public detail = '') { super(code); }
 }
 
+export function tiktokShopMissing(): string[] {
+  const missing: string[] = [];
+  if (!process.env.TIKTOK_SHOP_APP_KEY?.trim()) missing.push('TIKTOK_SHOP_APP_KEY');
+  if (!process.env.TIKTOK_SHOP_APP_SECRET?.trim()) missing.push('TIKTOK_SHOP_APP_SECRET');
+  const redirect = process.env.TIKTOK_SHOP_REDIRECT_URI?.trim();
+  if (!redirect) missing.push('TIKTOK_SHOP_REDIRECT_URI');
+  else if (!/^https:\/\//.test(redirect)) missing.push('TIKTOK_SHOP_REDIRECT_URI (harus https)');
+  return missing;
+}
 export function tiktokShopConfig() {
   const appKey = process.env.TIKTOK_SHOP_APP_KEY?.trim(), appSecret = process.env.TIKTOK_SHOP_APP_SECRET?.trim();
   const redirectUri = process.env.TIKTOK_SHOP_REDIRECT_URI?.trim();

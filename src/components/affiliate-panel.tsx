@@ -13,8 +13,17 @@ export function AffiliatePanel({ copy }: { copy: (text: string, label: string) =
   const [status, setStatus] = useState<Status>();
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
-  useEffect(() => { fetch('/api/affiliate', { cache: 'no-store' }).then(r => r.ok ? r.json() : undefined)
-    .then(value => value && setStatus(value)).catch(() => setNotice('Data affiliate belum bisa dimuat. Muat ulang halaman.')); }, []);
+  useEffect(() => { fetch('/api/affiliate', { cache: 'no-store' }).then(async r => {
+      if (!r.ok) throw Error('load');
+      const value = await r.json();
+      // Code is created automatically on first open (idempotent server-side):
+      // an empty affiliate page with a manual button read as broken.
+      if (!value.code) {
+        const made = await fetch('/api/affiliate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'code' }) });
+        if (made.ok) return made.json();
+      }
+      return value;
+    }).then(value => value && setStatus(value)).catch(() => setNotice('Data affiliate belum bisa dimuat. Muat ulang halaman.')); }, []);
   async function act(action: 'code' | 'payout') {
     setBusy(true); setNotice('');
     try {
@@ -35,7 +44,7 @@ export function AffiliatePanel({ copy }: { copy: (text: string, label: string) =
       <div className="aff-tile"><b>Rp100.000</b><span>Minimal pencairan</span></div>
     </div>
     {notice && <p className="work-notice" role="status">{notice}</p>}
-    {!status ? <p className="compact-help" role="status">Memuat…</p> : status.code ? <>
+    {!status ? <p className="compact-help" role="status">{notice ? 'Data affiliate belum terbaca — ini bukan berarti kode belum ada. Muat ulang halaman.' : 'Memuat…'}</p> : status.code ? <>
       <div className="aff-code"><div><span className="compact-help">Kode affiliate Anda</span><br/><strong>{status.code}</strong>
         <br/><span className="compact-help">{link}</span></div>
         <span className="btn-row">

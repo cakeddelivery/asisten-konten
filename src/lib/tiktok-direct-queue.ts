@@ -18,7 +18,7 @@ export function ensureDirectJobTables(db:DatabaseSync){
   // no_tiktok_schedule when TikTok Studio could not schedule it (it is then posted at its time, as before).
   // lease_token: the browser-post claim's ownership token (claim answer only).
   for(const column of ['draft_id TEXT','open_id TEXT','posted_at INTEGER','attempts INTEGER DEFAULT 0',
-    'sent_at INTEGER','handed_at INTEGER','no_tiktok_schedule INTEGER DEFAULT 0','lease_token TEXT','business_profile_id TEXT','ai_label_at INTEGER','content_check_at INTEGER','schedule_attempts INTEGER DEFAULT 0','verify_attempts INTEGER DEFAULT 0','lease_started_at INTEGER','schedule_revive_release INTEGER DEFAULT 0']){
+    'sent_at INTEGER','handed_at INTEGER','no_tiktok_schedule INTEGER DEFAULT 0','lease_token TEXT','business_profile_id TEXT','ai_label_at INTEGER','content_check_at INTEGER','cover_at INTEGER','schedule_attempts INTEGER DEFAULT 0','verify_attempts INTEGER DEFAULT 0','lease_started_at INTEGER','schedule_revive_release INTEGER DEFAULT 0']){
     if(columns.has(column.split(' ')[0]))continue;
     // Two processes migrating at once: the loser sees "duplicate column".
     try{db.exec('ALTER TABLE direct_job ADD COLUMN '+column);}
@@ -138,6 +138,29 @@ export function ensureDirectJobTables(db:DatabaseSync){
       AND id IN (SELECT id FROM direct_job_error WHERE code IN
         ('schedule_retry','schedule_unavailable','ai_label_not_set','content_check_not_set')
         OR code LIKE 'ui_changed_schedule%')`).run(Date.now(), Date.now());}catch{/* fresh DB */}
+  }
+  // One-time revive v32 (2026-12-20 audit): schedule_date stopped at
+  // Sat 23.22 because (a) ui_changed_schedule_date was not a known fail
+  // code, so it was stored as browser_post_failed and no revive/clamp
+  // matched it, and (b) the 8-attempt hand-over budget then parked the
+  // video in no_tiktok_schedule until its airtime. Fresh budget at once
+  // for future slots, overdue posts claimable now; uncertain outcomes
+  // are never revived (anti-double-post unchanged).
+  if(!columns.has('schedule_revive_v32')){
+    try{db.exec('ALTER TABLE direct_job ADD COLUMN schedule_revive_v32 INTEGER DEFAULT 0');}catch{/* raced */}
+    try{db.prepare(`UPDATE direct_job SET no_tiktok_schedule=0, schedule_attempts=0, attempts=0, next_check=0
+      WHERE state='scheduled' AND due>?
+      AND id IN (SELECT id FROM direct_job_error WHERE code IN
+        ('schedule_retry','schedule_unavailable','ai_label_not_set','content_check_not_set','browser_post_failed')
+        OR code LIKE 'ui_changed_schedule%' OR log_id LIKE 'tahap schedule%')`)
+      .run(Date.now()+25*60_000);}catch{/* fresh DB */}
+    try{db.prepare(`UPDATE direct_job SET attempts=0, next_check=0
+      WHERE state='scheduled' AND due<=? AND media IS NOT NULL`).run(Date.now());}catch{/* fresh DB */}
+    try{db.prepare(`UPDATE direct_job SET state='scheduled', attempts=0, next_check=0, due=CASE WHEN due<? THEN ? ELSE due END
+      WHERE state='review' AND media IS NOT NULL
+      AND id IN (SELECT id FROM direct_job_error WHERE code IN
+        ('schedule_retry','schedule_unavailable','ai_label_not_set','content_check_not_set')
+        OR code LIKE 'ui_changed_schedule%' OR log_id LIKE 'tahap schedule%')`).run(Date.now(), Date.now());}catch{/* fresh DB */}
   }
   if(!columns.has('schedule_attempts')){
     try{db.prepare(`UPDATE direct_job SET no_tiktok_schedule=0, schedule_attempts=0, next_check=0
@@ -622,14 +645,14 @@ export function claimBrowserPost(accounts: string[], now = Date.now(), options?:
     // deploy before the connector update cannot burn the fresh budget,
     // and an old connector never consumes it. Once per release per job.
     const connectorRelease = options?.connectorRelease ?? 0;
-    if (wanted.length && connectorRelease >= 2026121910) {
+    if (wanted.length && connectorRelease >= 2026122001) {
       const marksRelease = wanted.map(() => '?').join(',');
       db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=0, schedule_attempts=0,
         attempts=0, next_check=?, schedule_revive_release=?
         WHERE account IN (${marksRelease}) AND media IS NOT NULL AND state='scheduled'
         AND due>? AND COALESCE(schedule_revive_release,0)<?
         AND id IN (SELECT id FROM direct_job_error WHERE code IN ('schedule_retry','schedule_unavailable')
-          OR code LIKE 'ui_changed_schedule%')`)
+          OR code LIKE 'ui_changed_schedule%' OR log_id LIKE 'tahap schedule%')`)
         .run(now, connectorRelease, ...wanted, now + SCHEDULE_CLAIM_LEAD_MS, connectorRelease);
     }
     if (!wanted.length) return undefined;
@@ -655,7 +678,7 @@ export function claimBrowserPost(accounts: string[], now = Date.now(), options?:
     if (!ready.length) return undefined;
     const marks = ready.map(() => '?').join(',');
     const leaseToken = randomBytes(32).toString('base64url');
-    const claimScheduled = (where: string, params: (string | number)[]) => db.prepare(`UPDATE direct_job SET state='posting', next_check=?, lease_token=?, lease_started_at=?, attempts=COALESCE(attempts,0)+1 WHERE id=(SELECT id FROM direct_job
+    const claimScheduled = (where: string, params: (string | number)[]) => db.prepare(`UPDATE direct_job SET state='posting', next_check=?, lease_token=?, lease_started_at=?, attempts=COALESCE(attempts,0)+1, ai_label_at=NULL, content_check_at=NULL, cover_at=NULL WHERE id=(SELECT id FROM direct_job
       WHERE state='scheduled' AND account IN (${marks}) AND COALESCE(next_check,0)<=? AND (${where})
       ORDER BY due LIMIT 1) RETURNING id,account,due,duration,draft_id,media,attempts`)
       .get(now + BROWSER_POST_LEASE_MS, leaseToken, now, ...ready, now, ...params) as BrowserJob | undefined;
@@ -788,7 +811,7 @@ export function browserPostCover(id: string, leaseToken?: string | null, now = D
 // job is taken atomically (posting -> review under the token, token
 // cleared) before the outcome below is written, so no second finish can
 // also land.
-export function finishBrowserPost(id: string, result: { ok: true; url?: string; scheduled?: boolean; aiLabel?: boolean; contentCheck?: boolean } | { ok: false; code: string; retry?: boolean; step?: string; detail?: string; aiLabel?: boolean; contentCheck?: boolean }, now = Date.now(), leaseToken?: string | null) {
+export function finishBrowserPost(id: string, result: { ok: true; url?: string; scheduled?: boolean; aiLabel?: boolean; contentCheck?: boolean; coverVerified?: boolean } | { ok: false; code: string; retry?: boolean; step?: string; detail?: string; aiLabel?: boolean; contentCheck?: boolean; coverVerified?: boolean }, now = Date.now(), leaseToken?: string | null) {
   if (typeof leaseToken !== 'string' || !leaseToken) return false;
   return dbWorkTx(db => {
     const claimed = db.prepare(`SELECT account,open_id,draft_id,business_profile_id FROM direct_job
@@ -815,15 +838,16 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
     if (!job) return false;
     // Proof is kept on failure too (switches verified ON before a later
     // step failed); the dashboard shows it instead of claiming nothing.
-    if (!result.ok && (result.aiLabel || result.contentCheck))
+    if (!result.ok && (result.aiLabel || result.contentCheck || result.coverVerified))
       db.prepare(`UPDATE direct_job SET ai_label_at=CASE WHEN ? THEN ? ELSE ai_label_at END,
-        content_check_at=CASE WHEN ? THEN ? ELSE content_check_at END WHERE id=?`)
-        .run(result.aiLabel ? 1 : 0, now, result.contentCheck ? 1 : 0, now, id);
+        content_check_at=CASE WHEN ? THEN ? ELSE content_check_at END,
+        cover_at=CASE WHEN ? THEN ? ELSE cover_at END WHERE id=?`)
+        .run(result.aiLabel ? 1 : 0, now, result.contentCheck ? 1 : 0, now, result.coverVerified ? 1 : 0, now, id);
     // Scheduled in TikTok Studio: TikTok publishes it at that time. Asiko drops its copy of the video.
     if (result.ok && result.scheduled) {
       db.prepare(`UPDATE direct_job SET state='TIKTOK_SCHEDULED', handed_at=?, due=?, publish_id='tiktok-schedule', media=NULL,
-        ai_label_at=CASE WHEN ? THEN ? ELSE ai_label_at END, content_check_at=CASE WHEN ? THEN ? ELSE content_check_at END WHERE id=?`)
-        .run(now, tiktokScheduleTime(job.due), result.aiLabel ? 1 : 0, now, result.contentCheck ? 1 : 0, now, id);
+        ai_label_at=CASE WHEN ? THEN ? ELSE ai_label_at END, content_check_at=CASE WHEN ? THEN ? ELSE content_check_at END, cover_at=CASE WHEN ? THEN ? ELSE cover_at END WHERE id=?`)
+        .run(now, tiktokScheduleTime(job.due), result.aiLabel ? 1 : 0, now, result.contentCheck ? 1 : 0, now, result.coverVerified ? 1 : 0, now, id);
       db.prepare('DELETE FROM direct_job_error WHERE id=?').run(id);
       return true;
     }
@@ -842,6 +866,16 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
         db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'schedule_retry', step);
         return true;
       }
+      // Budget exhausted but lead time remains: do NOT park silently
+      // until airtime (schedule_date sat 23.22 -> 08.31). Start a fresh
+      // cycle after a longer pause; the finder/adapt may have learned
+      // by then, and the dashboard timestamp keeps moving honestly.
+      if (job.due > now + SCHEDULE_CLAIM_LEAD_MS + 15 * 60_000) {
+        db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=0, schedule_attempts=0, attempts=0, next_check=? WHERE id=?`)
+          .run(Math.min(now + 15 * 60_000, job.due - SCHEDULE_CLAIM_LEAD_MS), id);
+        db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'schedule_retry', step);
+        return true;
+      }
       db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=1, schedule_attempts=?, attempts=0, next_check=0 WHERE id=?`).run(attempts, id);
       db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'schedule_unavailable', step);
       return true;
@@ -850,8 +884,8 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
       // Only a strict TikTok post URL (origin+path, query/fragment
       // stripped) is stored; anything else keeps the generic marker.
       db.prepare(`UPDATE direct_job SET state='PUBLISH_COMPLETE', posted_at=?, publish_id=?,
-        ai_label_at=CASE WHEN ? THEN ? ELSE ai_label_at END, content_check_at=CASE WHEN ? THEN ? ELSE content_check_at END WHERE id=?`)
-        .run(now, sanitizeTikTokPublishUrl(result.url) ?? 'browser', result.aiLabel ? 1 : 0, now, result.contentCheck ? 1 : 0, now, id);
+        ai_label_at=CASE WHEN ? THEN ? ELSE ai_label_at END, content_check_at=CASE WHEN ? THEN ? ELSE content_check_at END, cover_at=CASE WHEN ? THEN ? ELSE cover_at END WHERE id=?`)
+        .run(now, sanitizeTikTokPublishUrl(result.url) ?? 'browser', result.aiLabel ? 1 : 0, now, result.contentCheck ? 1 : 0, now, result.coverVerified ? 1 : 0, now, id);
       db.prepare('DELETE FROM direct_job_error WHERE id=?').run(id);
       // Only the newest finished videos are kept, as for the API worker.
       db.exec(`UPDATE direct_job SET media=NULL WHERE id IN (SELECT id FROM direct_job WHERE state IN ('PUBLISH_COMPLETE','FAILED') AND media IS NOT NULL
@@ -890,6 +924,11 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
         const retryAt = Math.min(now + scheduleRetryDelayMs(attempts), job.due - SCHEDULE_CLAIM_LEAD_MS - 5 * 60_000);
         db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=0, schedule_attempts=?, attempts=0, next_check=? WHERE id=?`)
           .run(attempts, Math.min(Math.max(retryAt, now + 30_000), job.due - SCHEDULE_CLAIM_LEAD_MS), id);
+        return true;
+      }
+      if (job.due > now + SCHEDULE_CLAIM_LEAD_MS + 15 * 60_000) {
+        db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=0, schedule_attempts=0, attempts=0, next_check=? WHERE id=?`)
+          .run(Math.min(now + 15 * 60_000, job.due - SCHEDULE_CLAIM_LEAD_MS), id);
         return true;
       }
       db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=1, schedule_attempts=?, attempts=0, next_check=0 WHERE id=?`).run(attempts, id);

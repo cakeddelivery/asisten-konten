@@ -201,7 +201,7 @@ test('a video takes its profile\'s duration and resolution, unless it was change
       { id: b, caption: 'b', scheduledAt: new Date(Date.parse(when) + 60_000 * 5).toISOString(), tiktokAccountId: 'akun-b', brief },
       { id: c, caption: 'c', scheduledAt: new Date(Date.parse(when) + 60_000 * 10).toISOString(), tiktokAccountId: 'akun-a', brief: { ...brief, duration: '15' }, qualityOverride: true }] } }) }))).status, 200);
   assert.deepEqual([durationForDraft(a), resolutionForDraft(a)], [10, '360p'], 'profile A');
-  assert.deepEqual([durationForDraft(b), resolutionForDraft(b)], [20, '720p'], 'profile B has its own');
+  assert.deepEqual([durationForDraft(b), resolutionForDraft(b)], [20, '360p'], 'audit 20 Des: profil 720p lama dimigrasi sekali ke default terkunci 360p');
   assert.deepEqual([durationForDraft(c), resolutionForDraft(c)], [15, '720p'], 'changed for this video alone');
 });
 

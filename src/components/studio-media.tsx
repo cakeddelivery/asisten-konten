@@ -200,7 +200,11 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
         // shown as waiting, with the reason, and no "Coba lagi" that would only fail the same way again.
         const queued = flowStatus?.queue?.find(item => item.draftId === draft.id);
         const waits = job?.state === 'failed' && queued?.state === 'failed' && !queued.retry;
-        const state = waits ? 'waiting' : job?.state;
+        // Audit 20 Des: canonical queue status wins over the raw latest
+        // job, so Studio never says "render gagal" while Jadwal/Draft
+        // say the same video is ready/posted (Sepatu/Gamis inconsistency).
+        const state = queued?.state === 'ready' || queued?.state === 'posted' ? 'done'
+          : waits ? 'waiting' : job?.state;
         const note = waits || (state === 'queued' && queued?.state === 'queued') ? queueLabel(queued, 'ok', nextRefill(flowStatus as PcFlowStatus | undefined))?.text : undefined;
         return <article className="result" key={draft.id}>
           <VideoThumb draftId={draft.id} title={draft.brief.title} productId={draft.product?.id}

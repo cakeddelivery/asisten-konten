@@ -6,7 +6,7 @@ import { checkKeyInBrowser, forgetGeminiSettings, geminiErrorMessage, modelsInBr
 import { defaultModels } from '@/lib/gemini-core';
 
 export type GeminiModel = { id: string; label: string };
-export type GeminiState = { connected: false } | { connected: true; hint: string; textModel: string; imageModel: string; connectedAt: number; mode?: 'server' | 'browser'; models?: { text: GeminiModel[]; image: GeminiModel[] } };
+export type GeminiState = { connected: false; loadError?: boolean } | { connected: true; hint: string; textModel: string; imageModel: string; connectedAt: number; mode?: 'server' | 'browser'; models?: { text: GeminiModel[]; image: GeminiModel[] } };
 
 // Status of the account's Gemini key, shared by the pages that use it.
 export function useGemini(withModels = false) {
@@ -24,7 +24,7 @@ export function useGemini(withModels = false) {
         const plain = await fetch('/api/account/ai', { cache: 'no-store' }).then(r => r.json());
         setState(plain);
       }
-    } catch { setState({ connected: false }); }
+    } catch { setState(current => current?.connected ? current : { connected: false, loadError: true }); }
   }
   useEffect(() => { void reload(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   return { gemini: state, reload, setGemini: setState };
@@ -110,9 +110,9 @@ export function GeminiSettings() {
   return <section className="work-card" id="gemini" aria-labelledby="gemini-heading">
     <div className="section-title-row"><div><h2 id="gemini-heading"><Sparkles size={18} style={{ verticalAlign: '-3px' }}/> AI Gemini</h2>
       <p className="compact-help">Pakai API key Gemini dari akun Google Anda sendiri. Batas pemakaian dan biayanya mengikuti akun Google itu, bukan Asiko.</p></div>
-      {gemini && <span className={'pill ' + (gemini.connected ? 'pill-ok' : 'pill-plain')}>{gemini.connected ? 'Tersambung' : 'Belum tersambung'}</span>}</div>
+      {gemini && <span className={'pill ' + (gemini.connected ? 'pill-ok' : 'pill-plain')}>{gemini.connected ? gemini.mode === 'browser' ? 'Tersambung (browser saja)' : 'Tersambung' : gemini.loadError ? 'Status belum terbaca' : 'Belum tersambung'}</span>}</div>
     {message && <p className="work-notice" role="status">{message}</p>}
-    {!gemini ? <p className="compact-help" role="status">Memuat…</p> : !gemini.connected ? <>
+    {!gemini ? <p className="compact-help" role="status">Memuat…</p> : !gemini.connected && gemini.loadError ? <p className="work-notice" role="alert">Status Gemini belum terbaca (jaringan/server). Ini bukan berarti Gemini belum tersambung. <button type="button" className="btn btn-outline btn-small" onClick={() => void reload()}>Coba lagi</button></p> : !gemini.connected ? <>
       <ol className="char-steps">
         <li>Buka <a className="text-link" href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">Google AI Studio <ArrowUpRight size={14}/></a> dan login dengan akun Google Anda.</li>
         <li>Klik <b>Create API key</b>, lalu salin key-nya.</li>
