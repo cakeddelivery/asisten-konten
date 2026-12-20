@@ -3,8 +3,8 @@
 // makes auto-update take the bundle, the brief version is what a render
 // is attributed to. A machine/render without this exact brief version is
 // reported as not-yet-updated or unknown, never as using the new brief.
-export const CONNECTOR_BRIEF_VERSION = 'bukti-link-20des-v33';
-export const CONNECTOR_BRIEF_RELEASE = 2026122002;
+export const CONNECTOR_BRIEF_VERSION = 'perbaikan-1713-20des-v34';
+export const CONNECTOR_BRIEF_RELEASE = 2026122003;
 
 export type BriefState = 'active' | 'outdated' | 'unknown';
 

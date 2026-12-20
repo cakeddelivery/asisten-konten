@@ -34,6 +34,25 @@ const port = Number(process.env.ASKO_CONNECTOR_PORT || 8787);
 // ...; a window with many accounts needs more than the historical 30, while a larger number costs a longer scan.
 const FLOW_ACCOUNT_SCAN_LIMIT = Math.min(100, Math.max(1, Number(process.env.ASKO_FLOW_ACCOUNT_LIMIT || 30) || 30));
 const root = connectorHome();
+// Self-supervise on Windows (2026-12-20): however the connector was
+// started (old Startup shortcut, protocol link, manual node), hand over
+// to the supervisor script once so auto-update can restart it. The
+// supervisor sets ASKO_WINDOWS_SUPERVISED=1, so this never loops; if the
+// spawn fails the connector simply keeps running unsupervised. Chrome
+// profiles/worker.json/cookies are never touched.
+if (process.platform === "win32" && process.env.ASKO_WINDOWS_SUPERVISED !== "1"
+  && process.env.ASKO_NO_SELF_SUPERVISE !== "1") {
+  const script = join(dirname(fileURLToPath(import.meta.url)), "tools", "start-connector.ps1");
+  if (existsSync(script)) {
+    try {
+      const child = spawn("powershell.exe",
+        ["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", script, "-Supervise"],
+        { detached: true, stdio: "ignore", windowsHide: true });
+      child.on("spawn", () => { child.unref(); setTimeout(() => process.exit(0), 500); });
+      child.on("error", () => { /* keep running unsupervised */ });
+    } catch { /* keep running unsupervised */ }
+  }
+}
 const file = join(root, "profiles.json");
 mkdirSync(root, {recursive:true});
 let profiles = loadProfiles(file);
@@ -1437,7 +1456,7 @@ const updateLaneTick = () => {
   });
   if (decision.action === "restart") {
     setUpdateStatus("restarting", { fromRelease: bundleRelease(appDir) });
-    void worker.report().catch(() => {}).finally(() => setTimeout(() => process.exit(0), 1000));
+    void worker.report().catch(() => {}).finally(() => setTimeout(() => process.exit(windowsSupervised ? 75 : 0), 1000));
   } else if (decision.action === "run") {
     void runUpdateCheck().then(() => worker.report().catch(() => {}));
   } else if (decision.action === "wait_idle" && updateStatus.state !== "waiting_idle") {

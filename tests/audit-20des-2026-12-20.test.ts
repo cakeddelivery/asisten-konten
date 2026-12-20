@@ -109,9 +109,9 @@ test('audit 20 Des: heartbeat ui-watch, scan hemat RAM, affiliate auto, gemini j
   assert.match(read('src/components/branding-kit.tsx'), /model gambar tidak tersedia untuk key ini/);
   assert.match(read('src/lib/storyboard-store.ts'), /fallback composite approved by override is NOT a QC pass/);
   assert.match(read('src/lib/production-scheduler.ts'), /post\.hasMedia/, 'video siap menang atas job render gagal lama');
-  assert.equal(read('connector/VERSION').trim(), '2026122002');
-  assert.match(read('connector/brief-version.mjs'), /bukti-link-20des-v33/);
-  assert.match(read('src/lib/connector-brief.ts'), /2026122002/);
+  assert.equal(read('connector/VERSION').trim(), '2026122003');
+  assert.match(read('connector/brief-version.mjs'), /perbaikan-1713-20des-v34/);
+  assert.match(read('src/lib/connector-brief.ts'), /2026122003/);
 });
 
 test('scan rotasi tidak terkunci akun gagal permanen; approve storyboard fix/fallback ditolak; cover proof', async () => {

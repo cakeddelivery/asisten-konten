@@ -28,12 +28,17 @@ if ($Supervise) {
   if (-not $node) { Write-Log 'GAGAL supervisor: Node.js tidak ditemukan di PATH.'; exit 1 }
   $env:ASKO_WINDOWS_SUPERVISED = '1'
   $crashes = 0
+  # Self-supervise hand-over: the unsupervised connector that spawned us
+  # exits right after; wait for its port to free before starting Node.
+  for ($i = 0; $i -lt 30 -and (Test-Connector); $i++) { Start-Sleep -Seconds 1 }
   while ($true) {
     Write-Log "Supervisor menjalankan connector dari $connector."
     $proc = Start-Process -FilePath $node -ArgumentList 'connector.mjs' -WorkingDirectory $connector -WindowStyle Hidden -PassThru `
       -RedirectStandardOutput (Join-Path $data 'connector.out.log') -RedirectStandardError (Join-Path $data 'connector.err.log')
+    $startedAt = Get-Date
     $proc.WaitForExit()
     $code = $proc.ExitCode
+    if (((Get-Date) - $startedAt).TotalMinutes -gt 10) { $crashes = 0 }
     if ($code -eq 75) {
       Write-Log 'Connector keluar untuk pembaruan (75); supervisor memulai ulang versi baru.'
       $crashes = 0
@@ -42,6 +47,10 @@ if ($Supervise) {
     }
     if ($code -eq 0) { Write-Log 'Connector berhenti normal (0); supervisor selesai.'; exit 0 }
     $crashes++
+    if ($crashes -ge 10) {
+      Write-Log 'GAGAL supervisor: connector crash 10 kali berurutan; berhenti agar tidak loop selamanya. Lihat connector.err.log.'
+      exit 1
+    }
     $wait = [Math]::Min(300, 10 * [Math]::Pow(2, [Math]::Min(5, $crashes - 1)))
     Write-Log "Connector crash (kode $code, ke-$crashes); supervisor memulai ulang dalam $wait detik."
     Start-Sleep -Seconds $wait
