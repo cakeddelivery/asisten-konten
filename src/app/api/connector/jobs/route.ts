@@ -152,7 +152,7 @@ const actionSchema = z.discriminatedUnion('action', [
     step: z.string().regex(/^[a-z0-9_]{1,40}$/).optional(),
     detail: z.string().regex(/^tahap [a-z0-9_]{1,40}(: caption terbaca \d+ dari \d+ (?:huruf|karakter))?$/).max(120).optional(),
     // true: the video was scheduled in TikTok Studio for the time it was given (scheduleAt), not posted now.
-    scheduled: z.boolean().optional(), aiLabel: z.boolean().optional(), contentCheck: z.boolean().optional(),
+    scheduled: z.boolean().optional(), aiLabel: z.boolean().optional(), contentCheck: z.boolean().optional(), coverVerified: z.boolean().optional(),
     // Result of a verify claim (job.verify): what TikTok Studio showed.
     verified: z.enum(['found_posted', 'found_scheduled', 'absent', 'unknown']).optional() }),
   // Lease extension while a post/character job is still being worked on:
@@ -470,7 +470,7 @@ export async function POST(request: Request) {
         const ok = finishBrowserVerify(a.id, a.verified, sanitizeTikTokPublishUrl(a.url), Date.now(), a.leaseToken ?? null);
         return Response.json({ ok }, { status: ok ? 200 : 409, headers: privateHeaders });
       }
-      const ok = finishBrowserPost(a.id, a.ok ? { ok: true, url: sanitizeTikTokPublishUrl(a.url), scheduled: a.scheduled === true, aiLabel: a.aiLabel === true, contentCheck: a.contentCheck === true }
+      const ok = finishBrowserPost(a.id, a.ok ? { ok: true, url: sanitizeTikTokPublishUrl(a.url), scheduled: a.scheduled === true, aiLabel: a.aiLabel === true, contentCheck: a.contentCheck === true, coverVerified: a.coverVerified === true }
         : { ok: false, code: a.code ?? 'browser_post_failed', retry: a.retry, step: a.step, detail: a.detail, aiLabel: a.aiLabel === true, contentCheck: a.contentCheck === true },
         Date.now(), a.leaseToken ?? null);
       return Response.json({ ok }, { status: ok ? 200 : 409, headers: privateHeaders });

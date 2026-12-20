@@ -18,7 +18,7 @@ export function ensureDirectJobTables(db:DatabaseSync){
   // no_tiktok_schedule when TikTok Studio could not schedule it (it is then posted at its time, as before).
   // lease_token: the browser-post claim's ownership token (claim answer only).
   for(const column of ['draft_id TEXT','open_id TEXT','posted_at INTEGER','attempts INTEGER DEFAULT 0',
-    'sent_at INTEGER','handed_at INTEGER','no_tiktok_schedule INTEGER DEFAULT 0','lease_token TEXT','business_profile_id TEXT','ai_label_at INTEGER','content_check_at INTEGER','schedule_attempts INTEGER DEFAULT 0','verify_attempts INTEGER DEFAULT 0','lease_started_at INTEGER','schedule_revive_release INTEGER DEFAULT 0']){
+    'sent_at INTEGER','handed_at INTEGER','no_tiktok_schedule INTEGER DEFAULT 0','lease_token TEXT','business_profile_id TEXT','ai_label_at INTEGER','content_check_at INTEGER','cover_at INTEGER','schedule_attempts INTEGER DEFAULT 0','verify_attempts INTEGER DEFAULT 0','lease_started_at INTEGER','schedule_revive_release INTEGER DEFAULT 0']){
     if(columns.has(column.split(' ')[0]))continue;
     // Two processes migrating at once: the loser sees "duplicate column".
     try{db.exec('ALTER TABLE direct_job ADD COLUMN '+column);}
@@ -678,7 +678,7 @@ export function claimBrowserPost(accounts: string[], now = Date.now(), options?:
     if (!ready.length) return undefined;
     const marks = ready.map(() => '?').join(',');
     const leaseToken = randomBytes(32).toString('base64url');
-    const claimScheduled = (where: string, params: (string | number)[]) => db.prepare(`UPDATE direct_job SET state='posting', next_check=?, lease_token=?, lease_started_at=?, attempts=COALESCE(attempts,0)+1 WHERE id=(SELECT id FROM direct_job
+    const claimScheduled = (where: string, params: (string | number)[]) => db.prepare(`UPDATE direct_job SET state='posting', next_check=?, lease_token=?, lease_started_at=?, attempts=COALESCE(attempts,0)+1, ai_label_at=NULL, content_check_at=NULL, cover_at=NULL WHERE id=(SELECT id FROM direct_job
       WHERE state='scheduled' AND account IN (${marks}) AND COALESCE(next_check,0)<=? AND (${where})
       ORDER BY due LIMIT 1) RETURNING id,account,due,duration,draft_id,media,attempts`)
       .get(now + BROWSER_POST_LEASE_MS, leaseToken, now, ...ready, now, ...params) as BrowserJob | undefined;
@@ -811,7 +811,7 @@ export function browserPostCover(id: string, leaseToken?: string | null, now = D
 // job is taken atomically (posting -> review under the token, token
 // cleared) before the outcome below is written, so no second finish can
 // also land.
-export function finishBrowserPost(id: string, result: { ok: true; url?: string; scheduled?: boolean; aiLabel?: boolean; contentCheck?: boolean } | { ok: false; code: string; retry?: boolean; step?: string; detail?: string; aiLabel?: boolean; contentCheck?: boolean }, now = Date.now(), leaseToken?: string | null) {
+export function finishBrowserPost(id: string, result: { ok: true; url?: string; scheduled?: boolean; aiLabel?: boolean; contentCheck?: boolean; coverVerified?: boolean } | { ok: false; code: string; retry?: boolean; step?: string; detail?: string; aiLabel?: boolean; contentCheck?: boolean; coverVerified?: boolean }, now = Date.now(), leaseToken?: string | null) {
   if (typeof leaseToken !== 'string' || !leaseToken) return false;
   return dbWorkTx(db => {
     const claimed = db.prepare(`SELECT account,open_id,draft_id,business_profile_id FROM direct_job
@@ -838,15 +838,16 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
     if (!job) return false;
     // Proof is kept on failure too (switches verified ON before a later
     // step failed); the dashboard shows it instead of claiming nothing.
-    if (!result.ok && (result.aiLabel || result.contentCheck))
+    if (!result.ok && (result.aiLabel || result.contentCheck || result.coverVerified))
       db.prepare(`UPDATE direct_job SET ai_label_at=CASE WHEN ? THEN ? ELSE ai_label_at END,
-        content_check_at=CASE WHEN ? THEN ? ELSE content_check_at END WHERE id=?`)
-        .run(result.aiLabel ? 1 : 0, now, result.contentCheck ? 1 : 0, now, id);
+        content_check_at=CASE WHEN ? THEN ? ELSE content_check_at END,
+        cover_at=CASE WHEN ? THEN ? ELSE cover_at END WHERE id=?`)
+        .run(result.aiLabel ? 1 : 0, now, result.contentCheck ? 1 : 0, now, result.coverVerified ? 1 : 0, now, id);
     // Scheduled in TikTok Studio: TikTok publishes it at that time. Asiko drops its copy of the video.
     if (result.ok && result.scheduled) {
       db.prepare(`UPDATE direct_job SET state='TIKTOK_SCHEDULED', handed_at=?, due=?, publish_id='tiktok-schedule', media=NULL,
-        ai_label_at=CASE WHEN ? THEN ? ELSE ai_label_at END, content_check_at=CASE WHEN ? THEN ? ELSE content_check_at END WHERE id=?`)
-        .run(now, tiktokScheduleTime(job.due), result.aiLabel ? 1 : 0, now, result.contentCheck ? 1 : 0, now, id);
+        ai_label_at=CASE WHEN ? THEN ? ELSE ai_label_at END, content_check_at=CASE WHEN ? THEN ? ELSE content_check_at END, cover_at=CASE WHEN ? THEN ? ELSE cover_at END WHERE id=?`)
+        .run(now, tiktokScheduleTime(job.due), result.aiLabel ? 1 : 0, now, result.contentCheck ? 1 : 0, now, result.coverVerified ? 1 : 0, now, id);
       db.prepare('DELETE FROM direct_job_error WHERE id=?').run(id);
       return true;
     }
@@ -883,8 +884,8 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
       // Only a strict TikTok post URL (origin+path, query/fragment
       // stripped) is stored; anything else keeps the generic marker.
       db.prepare(`UPDATE direct_job SET state='PUBLISH_COMPLETE', posted_at=?, publish_id=?,
-        ai_label_at=CASE WHEN ? THEN ? ELSE ai_label_at END, content_check_at=CASE WHEN ? THEN ? ELSE content_check_at END WHERE id=?`)
-        .run(now, sanitizeTikTokPublishUrl(result.url) ?? 'browser', result.aiLabel ? 1 : 0, now, result.contentCheck ? 1 : 0, now, id);
+        ai_label_at=CASE WHEN ? THEN ? ELSE ai_label_at END, content_check_at=CASE WHEN ? THEN ? ELSE content_check_at END, cover_at=CASE WHEN ? THEN ? ELSE cover_at END WHERE id=?`)
+        .run(now, sanitizeTikTokPublishUrl(result.url) ?? 'browser', result.aiLabel ? 1 : 0, now, result.contentCheck ? 1 : 0, now, result.coverVerified ? 1 : 0, now, id);
       db.prepare('DELETE FROM direct_job_error WHERE id=?').run(id);
       // Only the newest finished videos are kept, as for the API worker.
       db.exec(`UPDATE direct_job SET media=NULL WHERE id IN (SELECT id FROM direct_job WHERE state IN ('PUBLISH_COMPLETE','FAILED') AND media IS NOT NULL

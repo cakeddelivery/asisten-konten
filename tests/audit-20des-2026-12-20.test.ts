@@ -113,3 +113,20 @@ test('audit 20 Des: heartbeat ui-watch, scan hemat RAM, affiliate auto, gemini j
   assert.match(read('connector/brief-version.mjs'), /audit-20des-v32/);
   assert.match(read('src/lib/connector-brief.ts'), /2026122001/);
 });
+
+test('scan rotasi tidak terkunci akun gagal permanen; approve storyboard fix/fallback ditolak; cover proof', async () => {
+  const { scanBatch } = await import('../connector/flow-scan-schedule.mjs') as unknown as { scanBatch: (a: unknown[], o: unknown) => number[] };
+  const accounts = [
+    { authUser: 1, account: 'a@x', creditsReadAt: null, scanAttemptedAt: '2026-12-20T01:00:00Z' },
+    { authUser: 2, account: 'b@x', creditsReadAt: null, scanAttemptedAt: '2026-12-20T01:00:00Z' },
+    { authUser: 3, account: 'c@x', creditsReadAt: '2026-12-19T01:00:00Z', scanAttemptedAt: '2026-12-19T01:00:00Z' }];
+  assert.deepEqual(scanBatch(accounts, { batchSize: 2 }), [3, 1], 'akun ketiga maju, gagal permanen tidak mengunci rotasi');
+  assert.match(read('src/lib/storyboard-store.ts'), /qc='pass' AND COALESCE\(source,''\)<>'server-fallback'/,
+    'approve hanya QC pass, bukan fix/unverified/fallback');
+  assert.match(read('connector/connector-worker.mjs'), /job\.cover && !cover\?\.bytes\?\.length/,
+    'cover wajib gagal fetch = retry pre-Post, bukan posting tanpa cover');
+  assert.match(read('connector/tiktok-poster.mjs'), /coverVerified/);
+  assert.match(read('src/lib/tiktok-direct-queue.ts'), /ai_label_at=NULL, content_check_at=NULL, cover_at=NULL/,
+    'proof lama dibersihkan saat claim baru');
+  assert.match(read('src/components/studio-media.tsx'), /canonical queue status wins/);
+});

@@ -470,13 +470,12 @@ export async function runStoryboardQc(id: string, ask?: (request: {
 // --- Owner actions ---
 
 export function approveStoryboardScene(id: string, now = Date.now()) {
-  // A scene QC proved differs from the photo cannot be approved while the
-  // automatic regeneration budget remains — it is redrawn, not waved
-  // through. Only an exhausted scene (escalated) may be owner-approved
-  // after seeing it; pass/unverified scenes keep the owner override.
+  // Audit 20 Des / owner rule: a scene QC proved differs from the photo
+  // (fix), an unverified scene, and a server-fallback composite can NEVER
+  // be owner-approved into the render gate — regenerate, fix the product
+  // photo, or re-QC. Only a QC-pass scene may be approved.
   return table(db => Number(db.prepare(`UPDATE asiko_storyboard_scene SET owner='approved', updated_at=?
-    WHERE id=? AND state='ready'
-      AND NOT (qc='fix' AND COALESCE(qc_attempts,0) < ?)`).run(now, id, STORYBOARD_QC_MAX_REGENERATIONS).changes) > 0);
+    WHERE id=? AND state='ready' AND qc='pass' AND COALESCE(source,'')<>'server-fallback'`).run(now, id).changes) > 0);
 }
 
 /** Owner asks for a new take of one scene: variant bumps (new background /

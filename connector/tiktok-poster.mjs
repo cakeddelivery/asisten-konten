@@ -1197,7 +1197,7 @@ async function closeCover(page, step) {
  */
 export async function runPost(page, { videoPath, caption, coverPath, onCover = () => {}, privacy = "public", product, scheduleAt, onStep = () => {}, deadlineMs = POST_DEADLINE_MS }) {
   let step = "open";
-  let aiVerified = false, checkVerified = false;
+  let aiVerified = false, checkVerified = false, coverVerified = false;
   let postPressed = false;
   if (!page.deadlineAt) page.deadlineAt = clock(page) + deadlineMs;
   const mark = async name => { step = name; checkPostDeadline(page, name); await onStep(name); };
@@ -1230,6 +1230,7 @@ export async function runPost(page, { videoPath, caption, coverPath, onCover = (
       // The locked cover is part of the brief: a failed cover retries
       // pre-Post instead of silently posting with TikTok's own frame.
       if (coverResult !== "set") throw new PostError("cover_not_set", { retry: true, step: "cover" });
+      coverVerified = true;
       await pause(page, 500, 1200);
     }
     await sweepPopups(page).catch(() => 0);
@@ -1318,10 +1319,10 @@ export async function runPost(page, { videoPath, caption, coverPath, onCover = (
     }
     // Proof for the dashboard: both switches were read back ON right before Post/Schedule.
     if (scheduleAt && !sawScheduled) throw new PostError("publication_uncertain", { step: "schedule_confirm" });
-    if (scheduleAt) return { scheduled: true, aiLabel: aiVerified, contentCheck: checkVerified };
+    if (scheduleAt) return { scheduled: true, aiLabel: aiVerified, contentCheck: checkVerified, coverVerified };
     await page.sleep(3000);
     const url = await page.evaluate(`(() => { const a = document.querySelector('a[href*="/video/"]'); return a ? a.href : null; })()`).catch(() => null);
-    return { aiLabel: aiVerified, contentCheck: checkVerified, url: typeof url === "string" && /^https:\/\/www\.tiktok\.com\/@[\w.]+\/video\/\d+/.test(url) ? url : undefined };
+    return { aiLabel: aiVerified, contentCheck: checkVerified, coverVerified, url: typeof url === "string" && /^https:\/\/www\.tiktok\.com\/@[\w.]+\/video\/\d+/.test(url) ? url : undefined };
   } catch (error) {
     if (error instanceof PostError) throw error;
     throw new PostError("publication_uncertain", { step: "confirm" });

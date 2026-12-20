@@ -121,6 +121,9 @@ export function scanBatch(accounts, { batchSize = 2, activeAccount = null } = {}
   const rows = (Array.isArray(accounts) ? accounts : [])
     .filter(account => account && Number.isInteger(account.authUser) && account.account
       && String(account.account).toLowerCase() !== String(activeAccount ?? '').toLowerCase());
-  rows.sort((a, b) => (Date.parse(a.creditsReadAt ?? '') || 0) - (Date.parse(b.creditsReadAt ?? '') || 0));
+  // Audit 20 Des: order by last ATTEMPT, not last successful read, or two
+  // permanently unreadable accounts head-of-line block the whole rotation.
+  const attempted = a => Date.parse(a.scanAttemptedAt ?? a.scannedAt ?? a.creditsReadAt ?? '') || 0;
+  rows.sort((a, b) => attempted(a) - attempted(b));
   return rows.slice(0, Math.max(0, batchSize)).map(account => account.authUser);
 }
