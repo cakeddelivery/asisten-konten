@@ -286,7 +286,7 @@ export function heldDraftIds() {
 function postStates(draftIds: string[]) {
   const states = new Map<string, { state: string; hasMedia?: boolean; error: string | null; detail: string | null; due: number; aiLabelAt?: number | null; contentCheckAt?: number | null; coverAt?: number | null; handedAt?: number | null;
     attempts?: number | null; scheduleAttempts?: number | null; verifyAttempts?: number | null; nextCheck?: number | null;
-    leaseStartedAt?: number | null }>();
+    leaseStartedAt?: number | null; url?: string | null; proofAt?: number | null; productAt?: number | null; captionAt?: number | null; accountAt?: number | null; expectedUsername?: string | null }>();
   const path = process.env.ASKO_DB_PATH;
   if (!draftIds.length || !path || !isAbsolute(path)) return states;
   const db = new DatabaseSync(path);
@@ -297,14 +297,16 @@ function postStates(draftIds: string[]) {
       ? ', j.attempts, j.schedule_attempts, j.verify_attempts, j.next_check'
       : ', NULL AS attempts, NULL AS schedule_attempts, NULL AS verify_attempts, NULL AS next_check';
     const leaseCol = cols.has('lease_started_at') ? ', j.lease_started_at' : ', NULL AS lease_started_at';
+    const linkCols = cols.has('tiktok_url') ? ', j.tiktok_url, j.proof_at, j.product_at, j.caption_at, j.account_at, j.expected_username'
+      : ', NULL AS tiktok_url, NULL AS proof_at, NULL AS product_at, NULL AS caption_at, NULL AS account_at, NULL AS expected_username';
     // A superseded post (QC regenerate: media cleared, error
     // qc_regenerated, attempts 0) can never post again and must never
     // drive the dashboard: with the same due as its replacement it won
     // the map below by row order and Sepatu sat at "percobaan 0 dari 3"
     // for half an hour while the real post's state stayed hidden
     // (2026-12-19). Only rows that can still post count.
-    const rows = db.prepare(`SELECT j.draft_id, j.state, j.due, j.media IS NOT NULL AS has_media, e.code, e.log_id${proof}${retryCols}${leaseCol} FROM direct_job j LEFT JOIN direct_job_error e ON e.id=j.id
-      WHERE j.draft_id IN (${draftIds.map(() => '?').join(',')}) AND j.state<>'superseded' ORDER BY j.due`).all(...draftIds) as { draft_id: string; state: string; due: number; has_media: number; code: string | null; log_id: string | null; ai_label_at: number | null; content_check_at: number | null; cover_at: number | null; handed_at: number | null; attempts: number | null; schedule_attempts: number | null; verify_attempts: number | null; next_check: number | null; lease_started_at: number | null }[];
+    const rows = db.prepare(`SELECT j.draft_id, j.state, j.due, j.media IS NOT NULL AS has_media, e.code, e.log_id${proof}${retryCols}${leaseCol}${linkCols} FROM direct_job j LEFT JOIN direct_job_error e ON e.id=j.id
+      WHERE j.draft_id IN (${draftIds.map(() => '?').join(',')}) AND j.state<>'superseded' ORDER BY j.due`).all(...draftIds) as { draft_id: string; state: string; due: number; has_media: number; code: string | null; log_id: string | null; ai_label_at: number | null; content_check_at: number | null; cover_at: number | null; handed_at: number | null; attempts: number | null; schedule_attempts: number | null; verify_attempts: number | null; next_check: number | null; lease_started_at: number | null; tiktok_url: string | null; proof_at: number | null; product_at: number | null; caption_at: number | null; account_at: number | null; expected_username: string | null }[];
     for (const row of rows) states.set(row.draft_id, { state: row.state, hasMedia: !!row.has_media, error: row.code, detail: row.code === 'qc_failed' || row.code === 'caption_not_set' ? row.log_id
         // The failing schedule step must be visible, or every fix guesses
         // (2026-12-18: 8 identical hand-over failures, step never shown).
@@ -313,7 +315,9 @@ function postStates(draftIds: string[]) {
       aiLabelAt: row.ai_label_at ?? null, contentCheckAt: row.content_check_at ?? null, coverAt: row.cover_at ?? null, handedAt: row.handed_at ?? null,
       attempts: row.attempts ?? null, scheduleAttempts: row.schedule_attempts ?? null,
       verifyAttempts: row.verify_attempts ?? null, nextCheck: row.next_check ?? null,
-      leaseStartedAt: row.lease_started_at ?? null });
+      leaseStartedAt: row.lease_started_at ?? null, url: row.tiktok_url ?? null, proofAt: row.proof_at ?? null,
+      productAt: row.product_at ?? null, captionAt: row.caption_at ?? null, accountAt: row.account_at ?? null,
+      expectedUsername: row.expected_username ?? null });
   } catch { /* no video posted yet */ } finally { db.close(); }
   return states;
 }
@@ -322,7 +326,7 @@ function postStates(draftIds: string[]) {
 // `suggest`: for a finished video that missed its time, the next free posting times of its profile (Asiko's advice
 // for "Jadwalkan ulang").
 export type RenderProvenanceView = { renderedAt?: number | null; machine?: string | null; release?: number | null; hash?: string | null; briefVersion?: string | null };
-export type QueueItem = { draftId: string; scheduledAt: string; state: QueueState; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; accountRef?: string; suggest?: string[]; render?: RenderProvenanceView; proof?: { aiLabelAt?: number | null; contentCheckAt?: number | null; coverAt?: number | null; handedAt?: number | null };
+export type QueueItem = { draftId: string; scheduledAt: string; state: QueueState; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; accountRef?: string; suggest?: string[]; render?: RenderProvenanceView; proof?: { aiLabelAt?: number | null; contentCheckAt?: number | null; coverAt?: number | null; handedAt?: number | null; url?: string | null; proofAt?: number | null; productAt?: number | null; captionAt?: number | null; accountAt?: number | null; account?: string | null };
   // Auto-retry state (2026-12-19): the system retries posting/scheduling
   // by itself; the dashboard shows the attempt, budget, and next try
   // instead of asking the owner to press a button. `owner` is true only
@@ -406,7 +410,7 @@ export function productionQueue(now = Date.now(), profile?: string): QueueItem[]
           release: renderJob.renderRelease ?? null, hash: renderJob.renderHash ?? null, briefVersion: renderJob.renderBrief ?? null } } : {}),
         profileName: business?.name, account: accountId && isBrowserAccount(accountId) ? '@' + browserUsername(accountId) : undefined, accountRef: accountId };
       const post = posts.get(draft.id);
-      if (post && (post.aiLabelAt || post.contentCheckAt || post.coverAt || post.handedAt)) (base as QueueItem).proof = { aiLabelAt: post.aiLabelAt ?? null, contentCheckAt: post.contentCheckAt ?? null, coverAt: post.coverAt ?? null, handedAt: post.handedAt ?? null };
+      if (post && (post.aiLabelAt || post.contentCheckAt || post.coverAt || post.handedAt || post.url || post.proofAt)) (base as QueueItem).proof = { aiLabelAt: post.aiLabelAt ?? null, contentCheckAt: post.contentCheckAt ?? null, coverAt: post.coverAt ?? null, handedAt: post.handedAt ?? null, url: post.url ?? null, proofAt: post.proofAt ?? null, productAt: post.productAt ?? null, captionAt: post.captionAt ?? null, accountAt: post.accountAt ?? null, account: post.expectedUsername ? '@' + post.expectedUsername : null };
       // A storyboard being remade after the render finished (QC regenerate)
       // means the video is NOT ready, however the old job/post rows look
       // (audit 2026-12-18: Tas Tote "Video siap" vs scenes not drawn).
@@ -414,10 +418,12 @@ export function productionQueue(now = Date.now(), profile?: string): QueueItem[]
         const gate = storyboardGateForDraft(draft.id);
         return { ...base, state: 'queued', reason: !gate.ok ? gate.code : 'storyboard_qc', ...(!gate.ok ? { detail: gate.detail } : {}) } as QueueItem;
       }
-      if (post && (live?.state === 'done' || post.hasMedia || post.state === 'TIKTOK_SCHEDULED' || post.state === 'PUBLISH_COMPLETE')) {
-        if (post.state === 'PUBLISH_COMPLETE') return { ...base, state: 'posted', reason: null } as QueueItem;
+      if (post && (live?.state === 'done' || post.hasMedia || post.state === 'TIKTOK_SCHEDULED' || post.state === 'PUBLISH_COMPLETE' || post.state === 'proof_pending')) {
+        if (post.state === 'PUBLISH_COMPLETE' && post.proofAt && post.url) return { ...base, state: 'posted', reason: null } as QueueItem;
+        if (post.state === 'PUBLISH_COMPLETE' || post.state === 'proof_pending') return { ...base, state: 'posting', reason: 'proof_pending',
+          autoRetry: autoRetryView('verify', post.verifyAttempts ?? 0, 6, post, now) } as QueueItem;
         // Handed to TikTok's own scheduler: TikTok publishes it at that time (shown as posted once the time has passed).
-        if (post.state === 'TIKTOK_SCHEDULED') return { ...base, scheduledAt: new Date(post.due).toISOString(), ...(post.due > now ? { state: 'ready', reason: 'tiktok_scheduled' } : { state: 'posted', reason: 'tiktok_scheduled' }) } as QueueItem;
+        if (post.state === 'TIKTOK_SCHEDULED') return { ...base, scheduledAt: new Date(post.due).toISOString(), ...(post.due > now ? { state: 'ready', reason: 'tiktok_scheduled' } : { state: 'posting', reason: 'proof_pending', autoRetry: autoRetryView('verify', post.verifyAttempts ?? 0, 6, post, now) }) } as QueueItem;
         if (post.state === 'verifying') return { ...base, state: 'posting', reason: 'verifying_tiktok',
           autoRetry: autoRetryView('verify', post.verifyAttempts ?? 1, 6, post, now) } as QueueItem;
         if (post.state === 'posting' || post.state === 'sending' || post.state === 'processing')
@@ -585,7 +591,7 @@ export async function browserPostPlan(draftId: string | null | undefined, fetche
   const coverProductId = (current ?? liveProduct(data, draft))?.id;
   // A video scheduled by hand without a draft (Pengaturan lanjutan) is a test: only the owner sees it.
   return { privacy: !draft ? 'private' as const : profile?.browserPrivacy ?? 'public', product, title: draft?.brief.title, coverProductId,
-    coverSeed: draft?.id ?? coverProductId ?? 'asiko', coverCaption: draft?.caption, coverGoal: draft?.brief.goal };
+    coverSeed: draft?.id ?? coverProductId ?? 'asiko', coverCaption: draft?.caption, caption: draft?.caption, coverGoal: draft?.brief.goal };
 }
 
 // WHERE THE OPEN PROFILE'S VIDEOS ARE POSTED, as the dashboard tells the owner. Posting goes through the TikTok

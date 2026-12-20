@@ -1,6 +1,7 @@
 export async function register() {
   if (process.env.NEXT_RUNTIME !== 'nodejs' || !process.env.ASKO_DB_PATH) return;
   const { autoEnqueueScheduledDrafts } = await import('./lib/production-scheduler');
+  const { sweepBlockingStoryboards } = await import('./lib/storyboard-store');
   // The TikTok publishing worker only runs when the owner has enabled scheduled Direct Post.
   const publishing = process.env.TIKTOK_SCHEDULE_WORKER === 'true' && process.env.TIKTOK_DIRECT_POST === 'true';
   const { runDirectWorker, sweepExpiredBrowserPosts } = publishing
@@ -18,6 +19,7 @@ export async function register() {
       try { sweepExpiredBrowserPosts(); } catch { /* next tick retries */ }
       if (runDirectWorker) await runDirectWorker();
       // Every scheduled brief is queued for rendering by itself; the user only sets profile, schedule and quality.
+      try { sweepBlockingStoryboards(); } catch { /* next tick */ }
       autoEnqueueScheduledDrafts();
       // Auto-enqueue is idempotent (a draft with a live job is left alone), so restarts never duplicate production.
       if (listConnectorJobs && tiktokAccountId?.()) listConnectorJobs(1);

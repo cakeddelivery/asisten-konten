@@ -17,7 +17,7 @@ import { foodPlan } from '@/lib/food-plan';
 import { claimCharacterJob, failCharacterJob, finishCharacterJob, heartbeatCharacterJob } from '@/lib/character-jobs';
 import { claimStoryboardScene, failStoryboardScene, finishStoryboardScene, heartbeatStoryboardScene, storyboardGateForDraft } from '@/lib/storyboard-store';
 import { browserAccountId, recordBrowserAccounts, validUsername } from '@/lib/browser-tiktok';
-import { browserPostCover, claimBrowserPost, extendBrowserPostLease, finishBrowserPost, finishBrowserVerify, sweepExpiredBrowserPosts } from '@/lib/tiktok-direct-queue';
+import { browserPostCover, claimBrowserPost, extendBrowserPostLease, finishBrowserPost, finishBrowserVerify, recordPostExpectation, sweepExpiredBrowserPosts } from '@/lib/tiktok-direct-queue';
 import { browserPostPlan } from '@/lib/production-scheduler';
 import { coverPhoto } from '@/lib/product-look';
 import { sanitizeMachineName, sanitizeTikTokPublishUrl } from '@/lib/connector-resources';
@@ -143,7 +143,7 @@ const actionSchema = z.discriminatedUnion('action', [
     machine: z.string().min(1).max(80).optional(), connectorRelease: z.number().int().min(0).max(9999999999).optional(),
     // verifyPost: this connector checks TikTok Studio before reposting an
     // uncertain outcome instead of posting blind (anti-double-post).
-    capabilities: z.strictObject({ accountSlots: z.literal(1), verifyPost: z.literal(1).optional() }).optional() }),
+    capabilities: z.strictObject({ accountSlots: z.literal(1), verifyPost: z.literal(1).optional(), proofPost: z.literal(1).optional() }).optional() }),
   z.strictObject({ action: z.literal('finish_post'), id: z.uuid(), leaseToken: z.string().min(1).max(200).optional(),
     ok: z.boolean(), code: z.string().regex(/^[a-z0-9_]{1,60}$/).optional(),
     retry: z.boolean().optional(), url: z.url().max(300).optional(),
@@ -153,6 +153,9 @@ const actionSchema = z.discriminatedUnion('action', [
     detail: z.string().regex(/^tahap [a-z0-9_]{1,40}(: caption terbaca \d+ dari \d+ (?:huruf|karakter))?$/).max(120).optional(),
     // true: the video was scheduled in TikTok Studio for the time it was given (scheduleAt), not posted now.
     scheduled: z.boolean().optional(), aiLabel: z.boolean().optional(), contentCheck: z.boolean().optional(), coverVerified: z.boolean().optional(),
+    productVerified: z.boolean().optional(),
+    proof: z.strictObject({ url: z.url().max(300).optional(), accountVerified: z.boolean().optional(),
+      captionVerified: z.boolean().optional(), productVerified: z.boolean().optional(), aiLabelVerified: z.boolean().optional() }).optional(),
     // Result of a verify claim (job.verify): what TikTok Studio showed.
     verified: z.enum(['found_posted', 'found_scheduled', 'absent', 'unknown']).optional() }),
   // Lease extension while a post/character job is still being worked on:
@@ -457,21 +460,29 @@ export async function POST(request: Request) {
       if (priority) return priority;
       const post = claimBrowserPost(usernames.map(browserAccountId), Date.now(), { verify: a.capabilities?.verifyPost === 1, connectorRelease: a.connectorRelease });
       if (!post) return Response.json({ code: 'no_job', ...(excluded ? { excludedAccounts: excluded } : {}) }, { headers: privateHeaders });
-      if ('verify' in post && post.verify)
-        return Response.json({ ...post, username: post.account.slice('browser:'.length), ...(excluded ? { excludedAccounts: excluded } : {}) }, { headers: privateHeaders });
+      if ('verify' in post && post.verify) {
+        const plan = await browserPostPlan(post.draftId);
+        recordPostExpectation(post.id, { username: post.account.slice('browser:'.length),
+          productId: plan.product?.id, productName: plan.product?.name });
+        return Response.json({ ...post, caption: post.caption || plan.caption || '',
+          product: post.expectedProduct ?? plan.product,
+          username: post.account.slice('browser:'.length), ...(excluded ? { excludedAccounts: excluded } : {}) }, { headers: privateHeaders });
+      }
       const plan = await browserPostPlan(post.draftId);
       // `cover`: the product has a photo in Menu Produk, fetched from /api/connector/post-cover for the video's cover.
+      recordPostExpectation(post.id, { username: post.account.slice('browser:'.length), productId: plan.product?.id, productName: plan.product?.name });
       const cover = !!browserPostCover(post.id, post.leaseToken)
         || (!!plan.coverProductId && !!coverPhoto(plan.coverProductId));
       return Response.json({ ...post, username: post.account.slice('browser:'.length), privacy: plan.privacy, product: plan.product, title: plan.title, cover, ...(excluded ? { excludedAccounts: excluded } : {}) }, { headers: privateHeaders });
     }
     if (a.action === 'finish_post') {
       if (a.verified) {
-        const ok = finishBrowserVerify(a.id, a.verified, sanitizeTikTokPublishUrl(a.url), Date.now(), a.leaseToken ?? null);
+        const ok = finishBrowserVerify(a.id, a.verified, sanitizeTikTokPublishUrl(a.url), Date.now(), a.leaseToken ?? null, a.proof ? { ...a.proof, url: sanitizeTikTokPublishUrl(a.proof.url ?? a.url) } : undefined);
         return Response.json({ ok }, { status: ok ? 200 : 409, headers: privateHeaders });
       }
-      const ok = finishBrowserPost(a.id, a.ok ? { ok: true, url: sanitizeTikTokPublishUrl(a.url), scheduled: a.scheduled === true, aiLabel: a.aiLabel === true, contentCheck: a.contentCheck === true, coverVerified: a.coverVerified === true }
-        : { ok: false, code: a.code ?? 'browser_post_failed', retry: a.retry, step: a.step, detail: a.detail, aiLabel: a.aiLabel === true, contentCheck: a.contentCheck === true },
+      const proof = a.proof ? { ...a.proof, url: sanitizeTikTokPublishUrl(a.proof.url ?? a.url) } : undefined;
+      const ok = finishBrowserPost(a.id, a.ok ? { ok: true, url: sanitizeTikTokPublishUrl(a.url), scheduled: a.scheduled === true, aiLabel: a.aiLabel === true, contentCheck: a.contentCheck === true, coverVerified: a.coverVerified === true, productVerified: a.productVerified === true, proof }
+        : { ok: false, code: a.code ?? 'browser_post_failed', retry: a.retry, step: a.step, detail: a.detail, aiLabel: a.aiLabel === true, contentCheck: a.contentCheck === true, coverVerified: a.coverVerified === true, productVerified: a.productVerified === true, proof },
         Date.now(), a.leaseToken ?? null);
       return Response.json({ ok }, { status: ok ? 200 : 409, headers: privateHeaders });
     }

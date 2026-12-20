@@ -16,8 +16,8 @@ import { seedWorkspaceRow } from './seed-workspace';
 // Lease tokens issued by claims in this file, presented on finish like
 // the real connector does (PR #59 lease ownership).
 const leases = new Map<string, string>();
-function claimBrowserPost(accounts: string[], now?: number) {
-  const claimed = claimRaw(accounts, now);
+function claimBrowserPost(accounts: string[], now?: number, options?: Parameters<typeof claimRaw>[2]) {
+  const claimed = claimRaw(accounts, now, options);
   if (claimed) leases.set(claimed.id, claimed.leaseToken);
   return claimed;
 }
@@ -78,7 +78,7 @@ test('a browser post is handed out immediately once ready, once, back-to-back, a
   assert.equal(first?.caption, 'Caption satu #mukena');
   assert.equal(claimBrowserPost([account], now + 120_000), undefined, 'one post at a time per account');
   assert.ok(finishBrowserPost(first!.id, { ok: true, url: 'https://www.tiktok.com/@diana.livina/video/123' }, now + 300_000));
-  assert.equal(stateOf(first!.id)?.state, 'PUBLISH_COMPLETE');
+  assert.equal(stateOf(first!.id)?.state, 'proof_pending'); // tanpa bukti link dibuka belum selesai
   const second = claimBrowserPost([account], now + 300_000 + 1000);
   assert.ok(second, 'next ready video uploads immediately, no artificial gap');
   assert.equal(second?.id, 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
@@ -143,7 +143,7 @@ test('the connector worker claims a due post, downloads the video, posts it and 
   assert.equal(seen[0].job.username, 'diana.livina');
   assert.equal(seen[0].job.caption, 'Mukena adem #mukena');
   assert.equal(seen[0].job.privacy, 'private', 'a video without a draft (scheduled by hand) is a private test');
-  assert.equal(stateOf('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee')?.state, 'PUBLISH_COMPLETE');
+  assert.equal(stateOf('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee')?.state, 'proof_pending'); // URL saja tanpa proof dibuka belum selesai
   assert.equal(worker.state.posted, 1);
 
   // A failure is reported with its code. Captcha before Post is retried
@@ -186,7 +186,7 @@ test('a finished video that missed its time is moved to a new time and posted th
   assert.equal(reschedulePost('99999999-9999-4999-8999-999999999999', later), false, 'no video for that draft');
 });
 
-test('a finished video is handed to TikTok\'s own scheduler for its time, and Asiko keeps no copy once TikTok has it', t => {
+test('a finished video is handed to TikTok\'s own scheduler; media kept until link proof lands', t => {
   env(t);
   const account = browserAccountId('diana.livina');
   const now = Date.parse('2026-12-06T05:00:00Z');
@@ -200,10 +200,12 @@ test('a finished video is handed to TikTok\'s own scheduler for its time, and As
   const row = (listDirectJobs() as unknown as { id: string }[]).find(job => job.id === id) as unknown as { state: string; due: number; has_media: number };
   assert.equal(row.state, 'TIKTOK_SCHEDULED');
   assert.equal(row.due, Date.parse('2026-12-07T12:05:00Z'), 'Asiko shows the time TikTok has');
-  assert.equal(row.has_media, 0, 'the video is not kept in Asiko');
-  assert.equal(directDraftVideo(DRAFT), undefined);
-  assert.equal(claimBrowserPost([account], due + 60_000), undefined, 'never posted a second time from the window');
-  assert.ok(!unpostedDraftIds(due + 3600_000).has(DRAFT), 'not listed as missed: TikTok publishes it');
+  assert.equal(row.has_media, 1, 'media kept until opened-link proof after airtime');
+  assert.ok(directDraftVideo(DRAFT), 'media retained for proof caption');
+  assert.equal(claimBrowserPost([account], due + 60_000), undefined, 'proof claim needs verify capability, never a second post');
+  const proofClaim = claimBrowserPost([account], due + 10 * 60_000, { verify: true }) as unknown as { verify?: boolean; proofOnly?: boolean };
+  assert.equal(proofClaim?.verify, true); assert.equal(proofClaim?.proofOnly, true);
+  assert.ok(unpostedDraftIds(due + 3600_000).has(DRAFT), 'listed until link proof lands');
 });
 
 test('only times TikTok can schedule are handed over; when TikTok Studio cannot, it is posted at its time as before', t => {

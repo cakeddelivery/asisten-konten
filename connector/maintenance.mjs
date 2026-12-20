@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { mkdir, readFile, readdir, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
 
 // THE MAINTENANCE AGENT of the connector. Every 30 minutes while nothing renders or posts, and soon after a step
@@ -233,8 +234,8 @@ export async function selfUpdate({ appDir, server, auth, expect, node = process.
     // Every module must at least parse; the modules that start nothing by themselves must also load.
     const modules = (await readdir(next, { recursive: true })).filter(name => /\.mjs$/.test(name) && !name.includes("node_modules"));
     for (const name of modules) await run(node, ["--check", join(next, name)]);
-    const loadable = modules.filter(name => !/(^|\/)connector\.mjs$/.test(name) && !name.startsWith("tools"));
-    await run(node, ["--input-type=module", "-e", loadable.map(name => `await import(${JSON.stringify("file://" + join(next, name))});`).join("\n")], { cwd: next });
+    const loadable = modules.filter(name => !/(^|[\\/])connector\.mjs$/.test(name) && !name.replaceAll("\\", "/").startsWith("tools/"));
+    await run(node, ["--input-type=module", "-e", loadable.map(name => `await import(${JSON.stringify(pathToFileURL(join(next, name)).href)});`).join("\n")], { cwd: next });
     const prev = appDir + ".prev";
     await rm(prev, { recursive: true, force: true });
     await rename(appDir, prev);

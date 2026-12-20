@@ -127,19 +127,19 @@ export function machineVersionRow(
         reason = 'versi connector berbeda dari server pada rilis yang sama; perlu pemasangan ulang.'; break;
       case 'off':
         reason = isDesktop(item.machine)
-          ? `PC Windows tidak auto-update: salin perintah update connector PC di bawah ini untuk naik${target}, tempel di PowerShell PC itu. Produksi tidak bergantung PC ini (VPS fallback).`
+          ? `PC Windows belum memakai supervisor auto-update: salin perintah update connector PC di bawah ini sekali untuk naik${target} dan memasang supervisor; sesudah itu PC naik sendiri. Produksi tidak bergantung PC ini (VPS fallback).`
           : 'pembaruan otomatis tidak aktif di mesin ini; pasang ulang connector untuk naik versi.'; break;
       case 'current':
         // Lane says current but the release lags the bundle: the lane last
         // checked before this deploy. Say so instead of claiming latest.
         reason = `cek pembaruan terakhir bilang versi terbaru, tetapi server kini menawarkan rilis ${latest}; `
           + (isDesktop(item.machine)
-            ? 'PC Windows naik manual: salin perintah update connector PC di bawah ini, tempel di PowerShell PC itu.'
+            ? 'PC Windows dengan supervisor mengambilnya pada cek pembaruan berikutnya; bila belum ada supervisor, salin perintah update connector PC sekali di bawah ini.'
             : 'VPS mengambilnya pada cek pembaruan berikutnya (tiap ±5 menit).');
         break;
       default:
         reason = isDesktop(item.machine)
-          ? `PC Windows tidak auto-update: salin perintah update connector PC di bawah ini untuk naik${target}, tempel di PowerShell PC itu. Produksi tidak bergantung PC ini (VPS fallback).`
+          ? `PC Windows belum memakai supervisor auto-update: salin perintah update connector PC di bawah ini sekali untuk naik${target} dan memasang supervisor; sesudah itu PC naik sendiri. Produksi tidak bergantung PC ini (VPS fallback).`
           : `pembaruan otomatis VPS menunggu perawatan/scan selesai${target} (jangan restart berulang).`;
     }
     if (stale) reason += ' Laporan mesin ini basi, jadi keadaan sekarang belum terbukti.';

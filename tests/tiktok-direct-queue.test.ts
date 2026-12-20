@@ -42,6 +42,6 @@ test('scheduled Direct Post waits, claims once, and records TikTok completion',a
   await Promise.all([runDirectWorker(),runDirectWorker()]);
   assert.equal(initialized,1);
   assert.equal(uploaded,1);
-  assert.equal(listDirectJobs().find(job=>job.id==='due')?.state,'PUBLISH_COMPLETE');
+  assert.equal(listDirectJobs().find(job=>job.id==='due')?.state,'proof_pending'); // API complete tanpa bukti link dibuka
   assert.equal(listDirectJobs().find(job=>job.id==='due')?.has_media,1);
 });

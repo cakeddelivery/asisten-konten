@@ -123,7 +123,7 @@ export function storyboardScenePlans(input: {
     const visual = key === 'thumbnail'
       ? `Thumbnail krem arch terkunci: frame hasil video menempati panel bawah, model/produk utuh tidak tertutup teks; ` +
         `panel krem arch di atas untuk teks nama produk responsif "${hook}". Background panel: ${activeBackground}. Do not draw the text yourself.`
-      : `${SCENE_SHOTS[key]}. Background: ${backgroundFor(key)}. ${row?.visual ? `Scene action: ${row.visual}` : ''}`;
+      : `${SCENE_SHOTS[key]}. Pose: ${look.pose}. Composition: ${look.composition}. Background: ${backgroundFor(key)}. ${row?.visual ? `Scene action: ${row.visual}` : ''}`;
     return {
       key, part: SCENE_PARTS[key], sort, visual, line: row?.line ?? '',
       ...(key === 'thumbnail' ? { hook } : {}),

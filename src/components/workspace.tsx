@@ -31,7 +31,7 @@ import { captionInBrowser, geminiErrorMessage } from '@/lib/gemini-browser';
 import { AccountMenu } from './account-menu';
 import { AffiliatePanel } from './affiliate-panel';
 import { TikTokShopSettings } from './tiktok-shop-settings';
-import { ConnectorStart, FixButton, PcStatus, autoRetryWaitingText, RescheduleButton, RetryButton, StatusIcon, capabilitySummary, fixable, flowAccountsOf, nextRefill, pcStateOf, proofText, queueIconOf, queueLabel, renderProvenanceText, type FlowStatus, type QueueItem } from './pc-status';
+import { ConnectorStart, FixButton, PcStatus, autoRetryWaitingText, RescheduleButton, RetryButton, StatusIcon, capabilitySummary, fixable, flowAccountsOf, nextRefill, pcStateOf, proofText, ProofLink, queueIconOf, queueLabel, renderProvenanceText, type FlowStatus, type QueueItem } from './pc-status';
 import { SubmitButton, SubmitFeedback, busyFeedback, errorFeedback, focusField, okFeedback, type SubmitFeedbackState } from './submit-feedback';
 import { BackgroundLibrary } from './background-library';
 import { moveBrowserPhotos } from '@/lib/media-client';
@@ -890,7 +890,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           {ops&&(()=>{const queued=queueOf.get(calendarDraft.id);const label=queueLabel(queued,pcState,nextRefill(flowStatus));if(!queued||!label)return null;
             const render=queued.state==='failed',post=queued.state==='post_failed'&&queued.reason!=='qc_failed';
             return <><p className="vcard-state" data-tone={label.tone}>{label.text}</p>
-              <p className="compact-help">{calendarDraft.product && ['8','10'].includes(calendarDraft.brief.duration) ? 'Thumbnail krem arch dari frame hasil video tampil 0,1 detik di awal video dan dipakai sebagai cover TikTok. ' : ''}{queued.proof?.aiLabelAt||queued.proof?.contentCheckAt ? 'Bukti posting TikTok:'+proofText(queued)+'.' : 'Label AI dan pengecekan konten wajib diaktifkan dan diverifikasi saat upload ke TikTok; buktinya tampil di sini sesudah video diserahkan.'}</p>
+              <p className="compact-help">{calendarDraft.product && ['8','10'].includes(calendarDraft.brief.duration) ? 'Thumbnail krem arch dari frame hasil video tampil 0,1 detik di awal video dan dipakai sebagai cover TikTok. ' : ''}{queued.proof?.aiLabelAt||queued.proof?.contentCheckAt ? 'Bukti posting TikTok:'+proofText(queued)+'.' : 'Label AI dan pengecekan konten wajib diaktifkan dan diverifikasi saat upload ke TikTok; bukti link video tampil di sini sesudah dibuka dan dicocokkan.'}</p><ProofLink item={queued}/>
               {(render||post)&&<p><RetryButton id={calendarDraft.id} title={calendarDraft.brief.title} post={post} strong/></p>}</>;})()}
         {(()=>{const queued=queueOf.get(calendarDraft.id);const locked=['rendering','ready','posting','posted','post_failed'].includes(queued?.state??'');return <form className="draft-quality" onSubmit={async event=>{event.preventDefault();const form=new FormData(event.currentTarget);const duration=String(form.get('duration'));const resolution=form.get('resolution')==='720p'?'720p':'360p';const next={...calendarDraft,brief:{...calendarDraft.brief,duration,resolution},qualityOverride:true} as Draft;setQualityFeedback(busyFeedback('Menyimpan kualitas…'));if(demo&&await save({...demo,drafts:demo.drafts.map(item=>item.id===next.id?next:item)})){setCalendarDraft(next);setNotice('Durasi dan resolusi diperbarui. Video dibuat dengan pengaturan ini.');setQualityFeedback(okFeedback('Kualitas tersimpan.'));setTimeout(()=>setCalendarDraft(undefined),900);}else setQualityFeedback(errorFeedback('Kualitas belum tersimpan. Coba lagi.'));}}>
           <strong>Kualitas video</strong>
@@ -1005,7 +1005,7 @@ function Agenda({items,queue,open}:{items:Draft[];queue?:Map<string,QueueItem>;o
           <span className="schedule-badge" data-tone={label.tone}>{label.status}</span>
         </span></span>
       <span className="row-when"><b>{time.format(new Date(item.scheduledAt!))}</b><small>{day.format(new Date(item.scheduledAt!))}</small></span>
-    </button></li>;})}</ul>}{items.length>12&&<p className="compact-help">+{items.length-12} video lain ada di kalender di bawah.</p>}
+    </button><ProofLink item={queue?.get(item.id)}/></li>;})}</ul>}{items.length>12&&<p className="compact-help">+{items.length-12} video lain ada di kalender di bawah.</p>}
   </section>;
 }
 function ContentCalendar({items,queue,month,setMonth,open}:{items:Draft[];queue?:Map<string,QueueItem>;month:Date;setMonth:(date:Date)=>void;open:(draft:Draft)=>void}) {

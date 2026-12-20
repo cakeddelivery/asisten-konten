@@ -16,7 +16,7 @@ import { VersionInfoPanel } from './version-info';
 import type { WebVersionInfo } from '@/lib/version-info';
 
 export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued'; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; suggest?: string[]; postingSince?: number | null; postingLeaseUntil?: number | null; autoRetry?: { kind: 'post' | 'schedule' | 'verify'; attempt: number; budget: number; nextAt?: number | null; owner?: boolean; waiting?: 'backoff' | 'due' | 'connector'; sinceAt?: number | null };
-  render?: { renderedAt?: number | null; machine?: string | null; release?: number | null; hash?: string | null; briefVersion?: string | null }; proof?: { aiLabelAt?: number | null; contentCheckAt?: number | null; coverAt?: number | null; handedAt?: number | null } };
+  render?: { renderedAt?: number | null; machine?: string | null; release?: number | null; hash?: string | null; briefVersion?: string | null }; proof?: { aiLabelAt?: number | null; contentCheckAt?: number | null; coverAt?: number | null; handedAt?: number | null; url?: string | null; proofAt?: number | null; productAt?: number | null; captionAt?: number | null; accountAt?: number | null; account?: string | null } };
 export type FlowStatus = {
   code?: string; online?: boolean;
   production?: { requiresPcOn: boolean; message: string };
@@ -473,9 +473,23 @@ export function autoRetryWaitingText(item: QueueItem | undefined): string {
 export function proofText(item: QueueItem | undefined): string {
   const proof = item?.proof;
   if (!proof) return '';
-  const parts = [proof.aiLabelAt ? 'label AI aktif' : '', proof.contentCheckAt ? 'pengecekan konten aktif' : '', proof.coverAt ? 'cover terpasang' : '',
+  const parts = [proof.proofAt && proof.url ? 'bukti link TikTok terverifikasi dibuka' : '',
+    proof.accountAt ? 'akun cocok' + (proof.account ? ' ' + proof.account : '') : '',
+    proof.captionAt ? 'caption cocok' : '', proof.productAt ? 'keranjang kuning terpasang' : '',
+    proof.aiLabelAt ? 'label AI aktif' : '', proof.contentCheckAt ? 'pengecekan konten aktif' : '', proof.coverAt ? 'cover terpasang' : '',
     proof.handedAt ? 'diserahkan ke jadwal TikTok ' + wibTime(new Date(proof.handedAt).toISOString()) : ''].filter(Boolean);
   return parts.length ? ' · ' + parts.join(' · ') : '';
+}
+/** Clickable opened-video proof; a status label alone is never proof. */
+export function ProofLink({ item }: { item: QueueItem | undefined }) {
+  const proof = item?.proof;
+  if (proof?.url && proof.proofAt)
+    return <p className="compact-help">Bukti TikTok: <a href={proof.url} target="_blank" rel="noopener noreferrer">Buka video ↗</a>
+      {proof.account ? ' · ' + proof.account : ''}{proof.captionAt ? ' · caption cocok' : ''}{proof.productAt ? ' · keranjang kuning' : ''}
+      {proof.aiLabelAt ? ' · label AI' : ''}{proof.contentCheckAt ? ' · pengecekan konten' : ''}</p>;
+  if (item?.reason === 'proof_pending' || item?.state === 'posted')
+    return <p className="compact-help" data-tone="warn">Bukti link TikTok belum terverifikasi — Asiko membuka video di TikTok dan mencocokkan akun, caption, keranjang kuning, dan label AI otomatis; tidak diposting ulang.</p>;
+  return null;
 }
 export function queueLabel(item: QueueItem | undefined, pc: PcState, refill = '') {
   if (!item) return undefined;
@@ -484,12 +498,12 @@ export function queueLabel(item: QueueItem | undefined, pc: PcState, refill = ''
     return { tone: 'warn', text: waitingFor[failCode(item.reason)] + (credits && refill ? ` · terisi ulang ${refill}` : '') };
   }
   // Handed to TikTok's own scheduler (lib/tiktok-direct-queue): it is in TikTok Studio, not in Asiko any more.
-  if (item.state === 'posted' && item.reason === 'tiktok_scheduled') return { tone: 'ok', text: 'Dijadwalkan lewat TikTok · jamnya sudah lewat, cek di akun TikTok' };
+  if (item.reason === 'proof_pending') return { tone: 'warn', text: 'Bukti link TikTok belum terverifikasi · dibuka dan dicocokkan otomatis (akun, caption, keranjang kuning, label AI), tidak diposting ulang' + autoRetryWaitingText(item) };
   if (item.state === 'ready' && item.reason === 'tiktok_scheduled') return { tone: 'ok', text: 'Terjadwal di TikTok ' + wibTime(item.scheduledAt) + proofText(item) + ' · lihat di TikTok Studio › Postingan › Terjadwal' };
   if (item.state === 'ready' && item.reason === 'schedule_retry') return { tone: 'busy', text: 'Video siap · penjadwalan TikTok dicoba lagi otomatis' + (item.detail ? ' (' + item.detail + ')' : '') + autoRetryWaitingText(item) + ' · tayang tetap ' + wibTime(item.scheduledAt) + ' · label AI + pengecekan konten diverifikasi saat upload' };
   if (item.state === 'ready' && item.reason === 'schedule_unavailable') return { tone: 'warn', text: 'Video siap · penjadwalan TikTok belum berhasil sesudah dicoba otomatis' + (item.detail ? ' (' + item.detail + ')' : '') + '; tetap diposting tepat pada jamnya' };
   if (item.state === 'ready' && item.reason === 'qc_regenerated') return { tone: 'busy', text: 'QC sistem membuat ulang video · posting otomatis dilanjutkan' };
-  if (item.state === 'posted') return { tone: 'ok', text: 'Sudah diposting' + proofText(item) };
+  if (item.state === 'posted') return item.proof?.url && item.proof?.proofAt ? { tone: 'ok', text: 'Sudah diposting · bukti link TikTok terverifikasi' + proofText(item) } : { tone: 'warn', text: 'Bukti link TikTok belum terverifikasi' };
   if (item.state === 'posting' && item.reason === 'verifying_tiktok') return { tone: 'busy', text: 'Memeriksa TikTok Studio agar tidak dobel · percobaan ' + (item.autoRetry?.attempt ?? 1) + ' dari ' + (item.autoRetry?.budget ?? 6) };
   if (item.state === 'posting') {
     const mins = item.postingSince ? Math.max(0, Math.round((Date.now() - item.postingSince) / 60_000)) : null;

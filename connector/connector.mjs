@@ -313,6 +313,7 @@ async function takeAccount(credits, job) {
 // is asked of the pilot instead: at most once every 20 minutes per account, never during a render or a post.
 const pilotReads = new Map();
 const PILOT_READ_MS = 20 * 60_000;
+const PILOT_UNREADABLE_RETRY_MS = 3 * 60_000; // active balance unreadable: retry soon, bounded
 async function pilotBalance(profile) {
   try {
     if (!renderer.settings.pilot || isRendering() || isPosting()) return undefined;
@@ -386,6 +387,7 @@ async function inspect(profile, { forceScan = false, generation = scanGeneration
     // below, profile clicked, realtime) + the stalest few others, sized
     // and paced for this machine's RAM — scanning every account every
     // 5 minutes kept the 4 GB VPS in swap and starved renders.
+    const activeAccountBeforeScan = profile.account;
     const batchAuthUsers = forceScan === 'batch' && Array.isArray(profile.accounts) && profile.accounts.length
       ? scanBatch(profile.accounts, { batchSize: scanBatchSize(totalmem()), activeAccount: profile.account }) : null;
     if (forceScan === true || (batchAuthUsers?.length) || !Array.isArray(profile.accounts) || !profile.accounts.length) {
@@ -425,11 +427,18 @@ async function inspect(profile, { forceScan = false, generation = scanGeneration
       // batch never visited the others.
       if (profile.scanProgress?.state === 'done' && !batchAuthUsers) noteFlowAccounts(profile);
       if (!profile.accounts.length) { profile.status = "NO_ACCOUNT_BUTTON"; profile.scanState = "scan_failed"; profile.scanReason = "no_account_button"; profile.scannedAt = new Date().toISOString(); return; }
-      profile.account = profile.accounts[0].account;
+      // Batch scan navigated the tab through other accounts: return to
+      // the previously active account before reading its balance, or the
+      // active balance stays unreadable (VPS 2026-12-20). Never stamp
+      // accounts[0] as active.
+      if (activeAccountBeforeScan) profile.account = activeAccountBeforeScan;
+      const restore = (profile.accounts ?? []).find(a => a.account === activeAccountBeforeScan);
+      if (restore && Number.isInteger(restore.authUser) && !isRendering() && !isPosting() && !isControlling())
+        await switchAccount(port, restore.authUser, restore.account).catch(() => {});
     }
     const active = await readActiveAccount(port);
     const s = active ?? {};
-    if (s.account && !Number.isFinite(s.credits) && (pilotReads.get(profile.id + "|" + s.account) ?? 0) < Date.now() - PILOT_READ_MS) {
+    if (s.account && !Number.isFinite(s.credits) && (pilotReads.get(profile.id + "|" + s.account) ?? 0) < Date.now() - PILOT_UNREADABLE_RETRY_MS) {
       pilotReads.set(profile.id + "|" + s.account, Date.now());
       const credits = await pilotBalance(profile);
       if (Number.isFinite(credits)) s.credits = credits;
@@ -443,7 +452,7 @@ async function inspect(profile, { forceScan = false, generation = scanGeneration
     if (s.account) profile.account = s.account;
     // Refresh the balance of whichever account the window is on.
     if (s.account && Array.isArray(profile.accounts)) {
-      const known = profile.accounts.find(a => a.account === s.account);
+      const known = profile.accounts.find(a => String(a.account).toLowerCase() === String(s.account).toLowerCase());
       if (known) {
         Object.assign(known, { credits: s.credits ?? known.credits, refresh: s.refresh ?? known.refresh, refreshKind: s.refreshKind ?? known.refreshKind,
           scanState: Number.isFinite(s.credits) ? "ready" : profile.status === "NO_CREDIT_LINK" ? "credits_unreadable" : known.scanState ?? "credits_unreadable",
@@ -454,7 +463,7 @@ async function inspect(profile, { forceScan = false, generation = scanGeneration
         // The window is on this account and Flow answers READY: an old
         // transient problem (or an age gate the owner has since passed)
         // is over and must not lock affinity forever.
-        if (profile.status === "READY") { delete known.problem; delete known.problemAt; delete known.restingUntil; delete known.gate; resting.delete(restKey(profile, known)); }
+        if (profile.status === "READY" && Number.isFinite(s.credits)) { delete known.problem; delete known.problemAt; delete known.restingUntil; delete known.gate; resting.delete(restKey(profile, known)); }
       }
     }
     profile.scanState = profile.status === "READY" && Number.isFinite(profile.credits) ? "ready"
@@ -670,7 +679,7 @@ async function postVideo(job, bytes, cover) {
   const scheduleAt = Number.isFinite(job.scheduleAt) && job.scheduleAt > Date.now() ? job.scheduleAt : undefined;
   console.log(`${scheduleAt ? "Menjadwalkan di TikTok" : "Memposting ke TikTok"} @${profile.tiktok.username}: ${job.title ?? job.id}${scheduleAt ? " untuk " + new Date(scheduleAt).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" }) + " WIB" : ""}`);
   try {
-    const result = await postToTikTok({ port: profile.cdpPort, videoPath, caption: job.caption, privacy: job.privacy, product: job.product, scheduleAt, coverPath,
+    const result = await postToTikTok({ port: profile.cdpPort, videoPath, caption: job.caption, privacy: job.privacy, product: job.product, scheduleAt, username: profile.tiktok.username, coverPath,
       jobId: job.id, debugDir: join(root, "post-debug"), log: line => console.log(line), locate, learned: learnedSteps, onAdapt: adaptNote });
     // Whatever TikTok changed is handled now: earlier failures of its steps are over.
     maintenance.resolve("tiktok:");
@@ -699,7 +708,7 @@ async function verifyPost(job) {
   if (!profile) return { outcome: "unknown" };
   console.log(`Memeriksa TikTok Studio @${profile.tiktok.username}: video uncertain sudah tayang/terjadwal atau belum`);
   try {
-    return await checkTikTokPresence({ port: profile.cdpPort, caption: job.caption, log: line => console.log(line) });
+    return await checkTikTokPresence({ port: profile.cdpPort, caption: job.caption, username: profile.tiktok.username, product: job.product, proofOnly: !!job.proofOnly, log: line => console.log(line) });
   } finally {
     await activateFlow(profile.cdpPort);
   }
@@ -1024,8 +1033,13 @@ const setUpdateStatus = (state, extra = {}) => {
 const settle = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function waitAnswer(port, ms = 45_000) { for (const until = Date.now() + ms; Date.now() < until; await settle(3000)) if (await answers(port)) return true; return false; }
 const serverAuth = () => String(screenSettings.password ?? "").startsWith("asikoc_") ? "Bearer " + screenSettings.password : "Basic " + Buffer.from("owner:" + (screenSettings.password ?? "")).toString("base64");
-// Only the Linux service updates itself: systemd starts the new version after the old one exits.
-const autoUpdate = process.platform === "linux" && !!process.env.INVOCATION_ID && process.env.ASKO_AUTO_UPDATE !== "0";
+// Linux systemd and the Windows supervisor (start-connector.ps1) restart
+// the connector after it exits for an update. Windows without the
+// supervisor marker never self-updates (nothing would restart it).
+const windowsSupervised = process.platform === "win32" && process.env.ASKO_WINDOWS_SUPERVISED === "1";
+const autoUpdate = ((process.platform === "linux" && !!process.env.INVOCATION_ID) || windowsSupervised)
+  && process.env.ASKO_AUTO_UPDATE !== "0";
+export const UPDATE_EXIT_CODE = 75;
 let lastTikTokProbe = 0, lastFlowCheck = 0, flowFailed = false;
 // Steps of a TikTok post as the owner knows them.
 const STEP_NAMES = { open: "halaman TikTok Studio", upload: "kolom unggah video", processing: "tanda video selesai diproses", caption: "kolom caption",
@@ -1105,7 +1119,7 @@ async function runUpdateCheck() {
     try {
       if (await freeBytes(root).catch(() => Infinity) < 100_000_000) throw new Error("ruang disk hampir habis");
       setUpdateStatus("downloading", { fromRelease: bundleRelease(appDir), toRelease: answer.release });
-      const version = await selfUpdate({ appDir, server, auth: serverAuth(), log: line => console.log(line) });
+      const version = await selfUpdate({ appDir, server, auth: serverAuth(), expect: answer.version, log: line => console.log(line) });
       await writeFile(join(root, "update.json"), JSON.stringify({ from: mine, to: version, at: new Date().toISOString() }));
       restartAfterUpdate = true;
       setUpdateStatus("restarting", { fromRelease: bundleRelease(appDir), toRelease: answer.release });
@@ -1266,7 +1280,7 @@ async function runMaintenance() {
   catch (error) { console.error("Perawatan berhenti: " + error?.message); }
   finally { maintenanceBusy = false; }
   // The new version starts as soon as this one exits (systemd: Restart=always).
-  if (restartAfterUpdate && !isRendering() && !isPosting() && !isControlling()) setTimeout(() => process.exit(0), 3000);
+  if (restartAfterUpdate && !isRendering() && !isPosting() && !isControlling()) setTimeout(() => process.exit(windowsSupervised ? 75 : 0), 3000);
 }
 if (process.env.ASKO_MAINTENANCE !== "0") setInterval(() => {
   // A step that failed because a page changed or a window stopped answering: checked soon, not in 30 minutes.
@@ -1351,7 +1365,10 @@ async function chromeWatchdog() {
 setTimeout(() => { void chromeWatchdog(); }, 20_000).unref();
 setInterval(() => { void chromeWatchdog(); },
   Number(process.env.ASKO_CHROME_WATCHDOG_MS || 60_000)).unref();
-const canClaim = () => !!renderer.settings.pilot && profiles.length > 0 && !isPosting() && !isControlling() && !maintenanceBusy && !restartAfterUpdate && !resourceHeld();
+const canClaim = () => !!renderer.settings.pilot && profiles.length > 0 && !isPosting() && !isControlling() && !maintenanceBusy && !restartAfterUpdate && !updateInFlight && !resourceHeld();
+// 0-credit storyboard stills: render balance/resource hold must not strand
+// Mukena storyboard/QC; only window conflicts stop drawing.
+const canStoryboard = () => !!renderer.settings.pilot && profiles.length > 0 && !isPosting() && !isControlling() && !maintenanceBusy && !restartAfterUpdate;
 const worker = createWorker({ machine: machineName,
   connectorInfo: () => ({ release: connectorVersionInfo().release, hash: connectorVersionInfo().version, briefVersion: CONNECTOR_BRIEF_VERSION }),
   // Only accounts that could actually render right now are claimed for: a
@@ -1376,7 +1393,7 @@ const worker = createWorker({ machine: machineName,
       ...(restingUntil > Date.now() ? { restingUntil } : {}),
       status: a.profile.status };
   }); },
-  pendingDir: join(root, "pending-deliveries"), drawCharacter, drawStoryboard, canClaim, pickProfile: (credits, job) => takeAccount(credits, job), retake: (job, profile, shots) => renderer.retake(job, profile, shots), limit: Number(process.env.ASKO_WORKER_LIMIT || 0), report: () => statusPayload(),
+  pendingDir: join(root, "pending-deliveries"), drawCharacter, drawStoryboard, canClaim, canStoryboard, pickProfile: (credits, job) => takeAccount(credits, job), retake: (job, profile, shots) => renderer.retake(job, profile, shots), limit: Number(process.env.ASKO_WORKER_LIMIT || 0), report: () => statusPayload(),
   // Posting is NEVER held by the resource guard or a maintenance run:
   // a due video is light work in an already-open window, while render/
   // storyboard/scan (the load) stay held. Holding postAccounts on a
@@ -1386,7 +1403,7 @@ const worker = createWorker({ machine: machineName,
   // Flow scan already yields at the next account boundary. Only the
   // owner in the window (Layar, max 3 min after last input) and a
   // pending self-update restart still defer a claim.
-  postAccounts: () => isControlling() || restartAfterUpdate ? [] : tiktokWindows().map(p => p.tiktok.username), postVideo, verifyPost,
+  postAccounts: () => isControlling() || restartAfterUpdate || updateInFlight ? [] : tiktokWindows().map(p => p.tiktok.username), postVideo, verifyPost,
   // The server's authoritative revoked-account list may ride on any claim or
   // report answer, not only on a job: the worker forwards those payloads here.
   onServerPayload: payload => updateExcludedAccounts(payload),
