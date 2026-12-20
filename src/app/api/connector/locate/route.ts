@@ -14,7 +14,8 @@ export async function POST(request: Request) {
   const parsed = parseLocateRequest(await request.json().catch(() => null));
   if (!parsed) return reply({ found: false, reason: 'invalid_request' }, 422);
   // Browser mode: only the dashboard in a browser can reach Gemini, the server cannot.
-  if (!geminiConnected(ADMIN_SPACE) || browserMode(ADMIN_SPACE)) return reply({ found: false, reason: 'gemini_not_connected' });
+  if (!geminiConnected(ADMIN_SPACE)) return reply({ found: false, reason: 'gemini_not_connected' });
+  if (browserMode(ADMIN_SPACE)) return reply({ found: false, reason: 'gemini_browser_mode' });
   try {
     const answer = await geminiText(ADMIN_SPACE, { prompt: locatePrompt(parsed), images: [{ mimeType: 'image/png', data: parsed.image }], json: true, temperature: 0 });
     return reply(parseLocateAnswer(answer.text));

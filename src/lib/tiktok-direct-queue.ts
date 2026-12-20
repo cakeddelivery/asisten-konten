@@ -139,6 +139,29 @@ export function ensureDirectJobTables(db:DatabaseSync){
         ('schedule_retry','schedule_unavailable','ai_label_not_set','content_check_not_set')
         OR code LIKE 'ui_changed_schedule%')`).run(Date.now(), Date.now());}catch{/* fresh DB */}
   }
+  // One-time revive v32 (2026-12-20 audit): schedule_date stopped at
+  // Sat 23.22 because (a) ui_changed_schedule_date was not a known fail
+  // code, so it was stored as browser_post_failed and no revive/clamp
+  // matched it, and (b) the 8-attempt hand-over budget then parked the
+  // video in no_tiktok_schedule until its airtime. Fresh budget at once
+  // for future slots, overdue posts claimable now; uncertain outcomes
+  // are never revived (anti-double-post unchanged).
+  if(!columns.has('schedule_revive_v32')){
+    try{db.exec('ALTER TABLE direct_job ADD COLUMN schedule_revive_v32 INTEGER DEFAULT 0');}catch{/* raced */}
+    try{db.prepare(`UPDATE direct_job SET no_tiktok_schedule=0, schedule_attempts=0, attempts=0, next_check=0
+      WHERE state='scheduled' AND due>?
+      AND id IN (SELECT id FROM direct_job_error WHERE code IN
+        ('schedule_retry','schedule_unavailable','ai_label_not_set','content_check_not_set','browser_post_failed')
+        OR code LIKE 'ui_changed_schedule%' OR log_id LIKE 'tahap schedule%')`)
+      .run(Date.now()+25*60_000);}catch{/* fresh DB */}
+    try{db.prepare(`UPDATE direct_job SET attempts=0, next_check=0
+      WHERE state='scheduled' AND due<=? AND media IS NOT NULL`).run(Date.now());}catch{/* fresh DB */}
+    try{db.prepare(`UPDATE direct_job SET state='scheduled', attempts=0, next_check=0, due=CASE WHEN due<? THEN ? ELSE due END
+      WHERE state='review' AND media IS NOT NULL
+      AND id IN (SELECT id FROM direct_job_error WHERE code IN
+        ('schedule_retry','schedule_unavailable','ai_label_not_set','content_check_not_set')
+        OR code LIKE 'ui_changed_schedule%' OR log_id LIKE 'tahap schedule%')`).run(Date.now(), Date.now());}catch{/* fresh DB */}
+  }
   if(!columns.has('schedule_attempts')){
     try{db.prepare(`UPDATE direct_job SET no_tiktok_schedule=0, schedule_attempts=0, next_check=0
       WHERE state='scheduled' AND COALESCE(no_tiktok_schedule,0)=1 AND due>?
@@ -622,14 +645,14 @@ export function claimBrowserPost(accounts: string[], now = Date.now(), options?:
     // deploy before the connector update cannot burn the fresh budget,
     // and an old connector never consumes it. Once per release per job.
     const connectorRelease = options?.connectorRelease ?? 0;
-    if (wanted.length && connectorRelease >= 2026121910) {
+    if (wanted.length && connectorRelease >= 2026122001) {
       const marksRelease = wanted.map(() => '?').join(',');
       db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=0, schedule_attempts=0,
         attempts=0, next_check=?, schedule_revive_release=?
         WHERE account IN (${marksRelease}) AND media IS NOT NULL AND state='scheduled'
         AND due>? AND COALESCE(schedule_revive_release,0)<?
         AND id IN (SELECT id FROM direct_job_error WHERE code IN ('schedule_retry','schedule_unavailable')
-          OR code LIKE 'ui_changed_schedule%')`)
+          OR code LIKE 'ui_changed_schedule%' OR log_id LIKE 'tahap schedule%')`)
         .run(now, connectorRelease, ...wanted, now + SCHEDULE_CLAIM_LEAD_MS, connectorRelease);
     }
     if (!wanted.length) return undefined;
@@ -842,6 +865,16 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
         db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'schedule_retry', step);
         return true;
       }
+      // Budget exhausted but lead time remains: do NOT park silently
+      // until airtime (schedule_date sat 23.22 -> 08.31). Start a fresh
+      // cycle after a longer pause; the finder/adapt may have learned
+      // by then, and the dashboard timestamp keeps moving honestly.
+      if (job.due > now + SCHEDULE_CLAIM_LEAD_MS + 15 * 60_000) {
+        db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=0, schedule_attempts=0, attempts=0, next_check=? WHERE id=?`)
+          .run(Math.min(now + 15 * 60_000, job.due - SCHEDULE_CLAIM_LEAD_MS), id);
+        db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'schedule_retry', step);
+        return true;
+      }
       db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=1, schedule_attempts=?, attempts=0, next_check=0 WHERE id=?`).run(attempts, id);
       db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'schedule_unavailable', step);
       return true;
@@ -890,6 +923,11 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
         const retryAt = Math.min(now + scheduleRetryDelayMs(attempts), job.due - SCHEDULE_CLAIM_LEAD_MS - 5 * 60_000);
         db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=0, schedule_attempts=?, attempts=0, next_check=? WHERE id=?`)
           .run(attempts, Math.min(Math.max(retryAt, now + 30_000), job.due - SCHEDULE_CLAIM_LEAD_MS), id);
+        return true;
+      }
+      if (job.due > now + SCHEDULE_CLAIM_LEAD_MS + 15 * 60_000) {
+        db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=0, schedule_attempts=0, attempts=0, next_check=? WHERE id=?`)
+          .run(Math.min(now + 15 * 60_000, job.due - SCHEDULE_CLAIM_LEAD_MS), id);
         return true;
       }
       db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=1, schedule_attempts=?, attempts=0, next_check=0 WHERE id=?`).run(attempts, id);

@@ -70,8 +70,8 @@ test('poster finder adaptif + versi', () => {
   assert.match(poster, /cursor === 'pointer'/);
   assert.match(poster, /data-e2e/);
   assert.match(poster, /schedule-retry|schedule_date/);
-  assert.equal(read('connector/VERSION').trim(), '2026121910');
-  assert.match(read('connector/brief-version.mjs'), /schedule-retry-19des-v31/);
+  assert.equal(read('connector/VERSION').trim(), '2026122001');
+  assert.match(read('connector/brief-version.mjs'), /audit-20des-v32/);
   assert.match(read('src/lib/tiktok-direct-queue.ts'), /schedule_revive_v31/);
 });
 
@@ -85,6 +85,6 @@ test('revive terikat release connector: budget habis hidup sekali, release lama 
   db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id(1), 'schedule_unavailable', 'tahap schedule_date');
   db.close();
   assert.equal(claimBrowserPost([account], now, { verify: true, connectorRelease: 2026121909 }), undefined, 'release lama tidak mengonsumsi revive');
-  const claimed = claimBrowserPost([account], now, { verify: true, connectorRelease: 2026121910 }) as unknown as { id: string; scheduleAt?: number };
+  const claimed = claimBrowserPost([account], now, { verify: true, connectorRelease: 2026122001 }) as unknown as { id: string; scheduleAt?: number };
   assert.ok(claimed && claimed.id === id(1) && claimed.scheduleAt, 'release baru revive + klaim hand-over');
 });

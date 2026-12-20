@@ -131,8 +131,8 @@ test('qc-regen: Sepatu macet lama hidup lagi, budget QC terpisah, eskalasi hanya
 });
 
 test('qc-regen: rilis connector dan brief naik bersama', () => {
-  assert.equal(read('connector/VERSION').trim(), '2026121910');
-  assert.match(read('connector/brief-version.mjs'), /schedule-retry-19des-v31/);
-  assert.match(read('src/lib/connector-brief.ts'), /schedule-retry-19des-v31/);
-  assert.match(read('src/lib/connector-brief.ts'), /2026121910/);
+  assert.equal(read('connector/VERSION').trim(), '2026122001');
+  assert.match(read('connector/brief-version.mjs'), /audit-20des-v32/);
+  assert.match(read('src/lib/connector-brief.ts'), /audit-20des-v32/);
+  assert.match(read('src/lib/connector-brief.ts'), /2026122001/);
 });

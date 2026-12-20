@@ -6,7 +6,7 @@ import { ensureScheduledConnectorJob, jobCreditsCharged, listConnectorJobsForDra
 import { reschedulePost, sweepExpiredBrowserPosts, unpostedDraftIds } from './tiktok-direct-queue';
 import { nextRecommendedSlot } from './domain';
 import type { z } from 'zod';
-import { workspaceSchema, type productionProfile } from './workspace-data';
+import { parseWorkspacePayload, workspaceSchema, type WorkspaceData, type productionProfile } from './workspace-data';
 import { activeTikTokAccountId, tiktokAccountIds } from './tiktok';
 import { browserAccount, browserUsername, isBrowserAccount } from './browser-tiktok';
 import { activeProfileId, profilesOf } from './profiles';
@@ -21,7 +21,7 @@ export { recommendedTimes } from './domain';
 
 
 // Reads the stored workspace (one encrypted row) without going through the browser.
-function readWorkspace(): z.infer<typeof workspaceSchema> | undefined {
+function readWorkspace(): WorkspaceData | undefined {
   const path = process.env.ASKO_DB_PATH;
   if (!path || !isAbsolute(path) || !process.env.ASKO_STORAGE_KEY) return undefined;
   const db = new DatabaseSync(path);
@@ -32,7 +32,7 @@ function readWorkspace(): z.infer<typeof workspaceSchema> | undefined {
     const bytes = Buffer.from(row.payload);
     const decipher = createDecipheriv('aes-256-gcm', Buffer.from(process.env.ASKO_STORAGE_KEY!, 'hex'), bytes.subarray(0, 12));
     decipher.setAuthTag(bytes.subarray(12, 28));
-    return workspaceSchema.parse(JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString('utf8')));
+    return parseWorkspacePayload(JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString('utf8')));
   } catch { return undefined; }
   finally { db.close(); }
 }
@@ -284,7 +284,7 @@ export function heldDraftIds() {
   } catch { return new Set<string>(); } finally { db.close(); }
 }
 function postStates(draftIds: string[]) {
-  const states = new Map<string, { state: string; error: string | null; detail: string | null; due: number; aiLabelAt?: number | null; contentCheckAt?: number | null; handedAt?: number | null;
+  const states = new Map<string, { state: string; hasMedia?: boolean; error: string | null; detail: string | null; due: number; aiLabelAt?: number | null; contentCheckAt?: number | null; handedAt?: number | null;
     attempts?: number | null; scheduleAttempts?: number | null; verifyAttempts?: number | null; nextCheck?: number | null;
     leaseStartedAt?: number | null }>();
   const path = process.env.ASKO_DB_PATH;
@@ -303,12 +303,12 @@ function postStates(draftIds: string[]) {
     // the map below by row order and Sepatu sat at "percobaan 0 dari 3"
     // for half an hour while the real post's state stayed hidden
     // (2026-12-19). Only rows that can still post count.
-    const rows = db.prepare(`SELECT j.draft_id, j.state, j.due, e.code, e.log_id${proof}${retryCols}${leaseCol} FROM direct_job j LEFT JOIN direct_job_error e ON e.id=j.id
-      WHERE j.draft_id IN (${draftIds.map(() => '?').join(',')}) AND j.state<>'superseded' ORDER BY j.due`).all(...draftIds) as { draft_id: string; state: string; due: number; code: string | null; log_id: string | null; ai_label_at: number | null; content_check_at: number | null; handed_at: number | null; attempts: number | null; schedule_attempts: number | null; verify_attempts: number | null; next_check: number | null; lease_started_at: number | null }[];
-    for (const row of rows) states.set(row.draft_id, { state: row.state, error: row.code, detail: row.code === 'qc_failed' || row.code === 'caption_not_set' ? row.log_id
+    const rows = db.prepare(`SELECT j.draft_id, j.state, j.due, j.media IS NOT NULL AS has_media, e.code, e.log_id${proof}${retryCols}${leaseCol} FROM direct_job j LEFT JOIN direct_job_error e ON e.id=j.id
+      WHERE j.draft_id IN (${draftIds.map(() => '?').join(',')}) AND j.state<>'superseded' ORDER BY j.due`).all(...draftIds) as { draft_id: string; state: string; due: number; has_media: number; code: string | null; log_id: string | null; ai_label_at: number | null; content_check_at: number | null; handed_at: number | null; attempts: number | null; schedule_attempts: number | null; verify_attempts: number | null; next_check: number | null; lease_started_at: number | null }[];
+    for (const row of rows) states.set(row.draft_id, { state: row.state, hasMedia: !!row.has_media, error: row.code, detail: row.code === 'qc_failed' || row.code === 'caption_not_set' ? row.log_id
         // The failing schedule step must be visible, or every fix guesses
         // (2026-12-18: 8 identical hand-over failures, step never shown).
-        : ['schedule_retry','schedule_unavailable','ai_label_not_set','content_check_not_set'].includes(row.code ?? '') &&
+        : (['schedule_retry','schedule_unavailable','ai_label_not_set','content_check_not_set'].includes(row.code ?? '') || (row.code ?? '').startsWith('ui_changed_schedule')) &&
           /^tahap [a-z0-9_]{1,40}$/.test(row.log_id ?? '') ? row.log_id : null, due: Number(row.due),
       aiLabelAt: row.ai_label_at ?? null, contentCheckAt: row.content_check_at ?? null, handedAt: row.handed_at ?? null,
       attempts: row.attempts ?? null, scheduleAttempts: row.schedule_attempts ?? null,
@@ -414,7 +414,7 @@ export function productionQueue(now = Date.now(), profile?: string): QueueItem[]
         const gate = storyboardGateForDraft(draft.id);
         return { ...base, state: 'queued', reason: !gate.ok ? gate.code : 'storyboard_qc', ...(!gate.ok ? { detail: gate.detail } : {}) } as QueueItem;
       }
-      if (live?.state === 'done' && post) {
+      if (post && (live?.state === 'done' || post.hasMedia || post.state === 'TIKTOK_SCHEDULED' || post.state === 'PUBLISH_COMPLETE')) {
         if (post.state === 'PUBLISH_COMPLETE') return { ...base, state: 'posted', reason: null } as QueueItem;
         // Handed to TikTok's own scheduler: TikTok publishes it at that time (shown as posted once the time has passed).
         if (post.state === 'TIKTOK_SCHEDULED') return { ...base, scheduledAt: new Date(post.due).toISOString(), ...(post.due > now ? { state: 'ready', reason: 'tiktok_scheduled' } : { state: 'posted', reason: 'tiktok_scheduled' }) } as QueueItem;
@@ -432,7 +432,7 @@ export function productionQueue(now = Date.now(), profile?: string): QueueItem[]
         if (post.state === 'scheduled' && !post.error) return { ...base, state: 'ready', reason: null,
           autoRetry: autoRetryView('post', post.attempts ?? 0, 3, post, now) } as QueueItem;
         if (post.error) return { ...base, state: 'ready', reason: post.error, ...(post.detail ? { detail: post.detail } : {}),
-          autoRetry: post.error === 'schedule_retry' || post.error === 'schedule_unavailable'
+          autoRetry: post.error === 'schedule_retry' || post.error === 'schedule_unavailable' || (post.error ?? '').startsWith('ui_changed_schedule')
             ? autoRetryView('schedule', post.scheduleAttempts ?? 0, 8, post, now)
             : autoRetryView('post', post.attempts ?? 0, 3, post, now) } as QueueItem;
       }
@@ -550,7 +550,7 @@ function rescheduleDraft(draftId: string, scheduledAt: string) {
     const bytes = Buffer.from(row.payload);
     const decipher = createDecipheriv('aes-256-gcm', Buffer.from(process.env.ASKO_STORAGE_KEY!, 'hex'), bytes.subarray(0, 12));
     decipher.setAuthTag(bytes.subarray(12, 28));
-    const data = workspaceSchema.parse(JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString('utf8')));
+    const data = parseWorkspacePayload(JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString('utf8')));
     const draft = data.drafts.find(item => item.id === draftId);
     if (!draft) { db.exec('ROLLBACK'); return false; }
     draft.scheduledAt = scheduledAt;

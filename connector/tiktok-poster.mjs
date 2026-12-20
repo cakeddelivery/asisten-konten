@@ -873,8 +873,8 @@ export const SCHEDULE_FIELD = `((kind) => {
   const dateLike = t => /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{1,2}\s+(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)[a-z]*|\b(jan|feb|mar|apr|may|mei|jun|jul|aug|agu|ags|sep|oct|okt|nov|dec|des)[a-z]*\s+\d{1,2}\b|yyyy|mm\/dd|dd\/mm|tanggal|\bdate\b|^\d{1,2}[-/.]\d{1,2}$|select|pilih/i.test(t);
   const timeLike = t => /\d{1,2}[:.]\d{2}|hh:mm|\bwaktu\b|\btime\b|jam/i.test(t);
   const want = kind === 'date' ? dateLike : timeLike;
-  const pool = [...document.querySelectorAll('input,[role=combobox],[role=textbox],div[role=button],div[tabindex],button,div,span')]
-    .filter(e => shown(e) && !e.closest('[role=dialog],[aria-modal=true]') && want(text(e)) && text(e).length <= 40
+  const pool = [...document.querySelectorAll('input,[role=combobox],[role=textbox],div[role=button],div[tabindex],button,div,span,[aria-haspopup]')]
+    .filter(e => shown(e) && !e.closest('[role=dialog],[aria-modal=true]') && (want(text(e)) || /calendar|clock|date|time/i.test(String(e.className || '') + ' ' + (e.getAttribute('aria-haspopup') || ''))) && text(e).length <= 40
       && (e.matches('input,[role=combobox],[role=textbox],div[role=button],div[tabindex],button')
         || /picker|input|select|field/i.test(String(e.className || '')) || getComputedStyle(e).cursor === 'pointer'));
   // Prefer fields in a schedule/when-to-post section, then the smallest.
@@ -909,13 +909,13 @@ export const SCHEDULE_FIELDS = `(() => {
       && /schedule|jadwal/i.test(e.innerText || ''))
     .sort((a, b) => (a.innerText || '').length - (b.innerText || '').length);
   for (const section of sections) {
-    let fields = [...section.querySelectorAll('input,[role=combobox],[role=textbox],div[role=button],div[tabindex],button,div,span')]
+    let fields = [...section.querySelectorAll('input,[role=combobox],[role=textbox],div[role=button],div[tabindex],button,div,span,[aria-haspopup]')]
       .filter(e => shown(e) && !e.closest('[role=dialog],[aria-modal=true]')
         && !(e.matches('input') && /radio|checkbox|file|hidden/.test(e.type || ''))
         && !e.querySelector('input[type=radio],input[type=checkbox]')
         && text(e).length <= 40
         && (e.matches('input,[role=combobox],[role=textbox],div[role=button],div[tabindex],button')
-          || /picker|input|select|field|date|time/i.test(String(e.className || '')) || dateLike(text(e)) || timeLike(text(e))
+          || /picker|input|select|field|date|time|calendar|clock/i.test(String(e.className || '')) || e.hasAttribute('aria-haspopup') || dateLike(text(e)) || timeLike(text(e))
           || getComputedStyle(e).cursor === 'pointer')
         && !/^(schedule|jadwalkan|jadwal|now|sekarang|post|posting|publish)$/i.test(text(e)));
     // Drop ancestors of another field (the wrapper around the input).

@@ -126,14 +126,18 @@ function TeamPortraits() {
   const missing = aiTeam.filter(member => !times[member.name]).map(member => member.name);
   return <section className="work-card">
     <div className="section-title-row"><div><h2>Foto Tim AI</h2><p className="compact-help">Wajah Indonesia yang realistis untuk keenam agent, dibuat dengan Gemini. Tampil untuk semua pengguna.</p></div>
-      {gemini?.connected && <button type="button" className="btn btn-primary" disabled={!!working} onClick={() => make(missing.length ? missing : aiTeam.map(member => member.name))}>
-        <Sparkles size={16}/> {working ? `Membuat foto ${working}…` : missing.length ? `Buat ${missing.length} foto` : 'Buat ulang semua'}</button>}</div>
-    {gemini && !gemini.connected && <p className="work-notice">Foto tim belum dibuat. Sambungkan Gemini untuk membuatnya otomatis, atau unggah foto sendiri di bawah nama masing-masing. Sambungkan Gemini dulu. <Link className="text-link" href="/dashboard/settings#gemini">Akun &amp; koneksi → AI Gemini <ArrowUpRight size={14}/></Link></p>}
+      <button type="button" className="btn btn-primary" disabled={!!working || !gemini?.connected || !gemini.imageModel}
+        title={!gemini ? 'Status Gemini belum terbaca' : !gemini.connected ? 'Sambungkan Gemini dulu' : !gemini.imageModel ? 'Model gambar tidak tersedia untuk key ini' : undefined}
+        onClick={() => make(missing.length ? missing : aiTeam.map(member => member.name))}>
+        <Sparkles size={16}/> {working ? `Membuat foto ${working}…` : missing.length ? `Buat ${missing.length} foto` : 'Buat ulang semua'}</button></div>
+    {!gemini && <p className="work-notice">Status Gemini belum terbaca. Unggah foto sendiri tetap bisa di bawah nama masing-masing.</p>}
+    {gemini && !gemini.connected && <p className="work-notice">{gemini.loadError ? 'Status Gemini belum terbaca (jaringan/server), bukan berarti belum tersambung.' : 'Foto tim belum dibuat. Sambungkan Gemini untuk membuatnya otomatis, atau unggah foto sendiri di bawah nama masing-masing.'} <Link className="text-link" href="/dashboard/settings#gemini">Akun &amp; koneksi → AI Gemini <ArrowUpRight size={14}/></Link></p>}
+    {gemini?.connected && !gemini.imageModel && <p className="work-notice">Gemini tersambung, tetapi model gambar tidak tersedia untuk key ini. Unggah foto sendiri di bawah nama masing-masing.</p>}
     {message && <p className="work-notice" role="alert">{message}</p>}
     <ul className="team-portraits">{aiTeam.map(member => <li key={member.name} data-busy={working === member.name}>
       <AgentAvatar name={member.name} className="team-portrait"/>
       <strong>{member.name}</strong><small>{member.role}</small>
-      {gemini?.connected && <button type="button" className="btn btn-ghost btn-small" disabled={!!working} onClick={() => make([member.name])}>{times[member.name] ? 'Buat ulang' : 'Buat foto'}</button>}
+      <button type="button" className="btn btn-ghost btn-small" disabled={!!working || !gemini?.connected || !gemini.imageModel} onClick={() => make([member.name])}>{times[member.name] ? 'Buat ulang' : 'Buat foto'}</button>
       <label className={'btn btn-ghost btn-small' + (working ? ' is-disabled' : '')}>Unggah foto
         <input type="file" accept="image/jpeg,image/png,image/webp" hidden disabled={!!working}
           onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) void upload(member.name, file); }}/></label>

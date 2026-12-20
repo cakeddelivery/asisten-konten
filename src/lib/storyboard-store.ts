@@ -231,7 +231,10 @@ export function storyboardGateForDraft(draftId: string) {
 export function autoRetryBlockingStoryboardScenes(draftId: string, now = Date.now()) {
   let count = 0;
   for (const scene of storyboardScenes(draftId)) {
-    if (scene.owner === 'approved') continue;
+    // A fallback composite approved by override is NOT a QC pass: keep
+    // redrawing it in Flow automatically (bounded by the QC budget)
+    // instead of letting the same product photo pass as every scene.
+    if (scene.owner === 'approved' && scene.source !== 'server-fallback') continue;
     // Dead states recover by themselves: a failed scene (fallback/photo
     // trouble) requeues after a cooldown, and a ready still whose QC never
     // ran (process died between store and QC) is QC'd again.

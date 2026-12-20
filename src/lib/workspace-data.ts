@@ -121,6 +121,10 @@ export const workspaceSchema = z.object({
     enabled: z.boolean(),
   }).optional(),
   productionProfiles: z.array(productionProfile).max(20).optional(),
+  // One-time locked-default migration (2026-12-20): existing 720p
+  // production profiles move to the locked 360p default once; after
+  // that an explicit 720p choice is respected again.
+  resolutionDefault360Applied: z.boolean().optional(),
   flowAccounts: z.array(z.object({
     email: z.email().max(254).toLowerCase(),
     credits: z.number().int().min(0).max(1_000_000),
@@ -182,14 +186,20 @@ export function stripSlotFields<T extends Record<string, unknown>>(data: T): T {
  *   workspace becoming unreadable after a downgrade;
  * - genuinely corrupt core data: still rejected (throws / returns null).
  */
+export function migrateResolutionDefault360(data: WorkspaceData): WorkspaceData {
+  if (data.resolutionDefault360Applied) return data;
+  return { ...data, resolutionDefault360Applied: true,
+    productionProfiles: (data.productionProfiles ?? []).map(profile =>
+      profile.resolution === '720p' ? { ...profile, resolution: '360p' as const } : profile) };
+}
 export function parseWorkspacePayload(value: unknown): WorkspaceData {
   const parsed = workspaceSchema.safeParse(value);
-  if (parsed.success) return parsed.data;
+  if (parsed.success) return migrateResolutionDefault360(parsed.data);
   if (value && typeof value === 'object'
     && ('accountSlots' in value || 'accountSlotTombstones' in value)) {
     const stripped = workspaceSchema.safeParse(
       stripSlotFields(value as Record<string, unknown>));
-    if (stripped.success) return stripped.data;
+    if (stripped.success) return migrateResolutionDefault360(stripped.data);
   }
   throw parsed.error;
 }

@@ -334,6 +334,11 @@ const cleanUiWatch = (value: unknown) => {
   if (!isRecord(value)) return undefined;
   return pick([
     ['everyMs', cleanInt(value.everyMs, 3_600_000)],
+    ['heartbeat', isRecord(value.heartbeat) ? pick([
+      ['at', cleanIsoDate(value.heartbeat.at)],
+      ['state', typeof value.heartbeat.state === 'string' && ['scheduled','done','deferred'].includes(value.heartbeat.state) ? value.heartbeat.state : undefined],
+      ['reason', cleanScanReason(value.heartbeat.reason) ?? (value.heartbeat.reason === null ? null : undefined)],
+    ]) : undefined],
     ['windows', Array.isArray(value.windows) ? value.windows.slice(0, 12).flatMap(item => isRecord(item) ? [pick([
       ['profileId', cleanCode(item.profileId, 64)],
       ['flow', cleanUiWatchSide(item.flow)],
@@ -352,6 +357,9 @@ const cleanAutoScan = (value: unknown) => {
     ['state', state],
     ['reason', cleanScanReason(value.reason) ?? (value.reason === null ? null : undefined)],
     ['oldestBalanceReadAt', value.oldestBalanceReadAt === null ? null : cleanIsoDate(value.oldestBalanceReadAt)],
+    ['batchSize', cleanInt(value.batchSize, 64)],
+    ['paceMs', cleanInt(value.paceMs, 60_000)],
+    ['totalMemGb', typeof value.totalMemGb === 'number' && Number.isFinite(value.totalMemGb) && value.totalMemGb > 0 && value.totalMemGb <= 1024 ? Math.round(value.totalMemGb * 10) / 10 : undefined],
   ]);
 };
 const cleanBriefVersion = (value: unknown): string | undefined =>

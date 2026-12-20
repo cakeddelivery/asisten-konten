@@ -43,7 +43,7 @@ export function CharacterPage({ plan, voice, characterName, characterMode, chara
   const pro = plans.find(item => item.id === 'PRO')!;
   const unlocked = listing ? listing.unlocked : plan === 'PRO' || plan === 'BUSINESS';
   useEffect(() => {
-    fetch('/api/characters', { cache: 'no-store' }).then(r => r.ok ? r.json() : undefined).then(data => { if (!data) return; setListing(data); if (data.flow) setMode('flow'); }).catch(() => undefined);
+    fetch('/api/characters', { cache: 'no-store' }).then(r => r.ok ? r.json() : undefined).then(data => { if (!data) { setNotice('Daftar karakter belum bisa dimuat. Muat ulang halaman.'); return; } setListing(data); if (data.flow) setMode('flow'); }).catch(() => setNotice('Daftar karakter belum bisa dimuat. Muat ulang halaman.'));
   }, []);
   // While Google Flow is drawing on the PC, the list is checked every few seconds so the new character shows up.
   const drawing = (listing?.flowJobs ?? []).some(job => job.state === 'queued' || job.state === 'claimed');
@@ -130,7 +130,8 @@ export function CharacterPage({ plan, voice, characterName, characterMode, chara
           <option value="faceless">Tanpa Wajah — produk bintang utama</option>
           <option value="hands">Tangan Saja — tangan mencoba produk</option>
           <option value="model">Model In Frame — model berbicara</option></select></label>
-        <label className="full">Character Lock (ciri sama di semua scene)<input name="characterLock" defaultValue={characterLock} maxLength={300} placeholder="Contoh: hijab pastel, senyum hangat, blus krem"/></label>
+        <label className="full">Character Lock (ciri sama di semua scene)<input name="characterLock" defaultValue={characterLock} maxLength={300} placeholder="Contoh: hijab pastel, senyum hangat, blus krem"/>
+          <span className="compact-help">{characterLock ? 'Lock ini yang dipakai di semua scene.' : active?.look ? `Kosong = memakai ciri karakter aktif (${active.name}): ${active.look.slice(0, 300)}` : 'Kosong dan belum ada karakter aktif: isi ciri yang harus sama di semua scene.'}</span></label>
         <div className="full"><button className="btn btn-dark" type="submit">Simpan suara & karakter</button></div>
       </form>
     </section>

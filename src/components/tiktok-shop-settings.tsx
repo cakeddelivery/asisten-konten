@@ -15,11 +15,12 @@ const types: Record<string, string> = { TIKTOK_SHOP_CREATOR: 'Creator affiliate'
 
 // Akun & koneksi → TikTok Shop: connect creators for shoppable videos (yellow cart) and look up product IDs.
 export function TikTokShopSettings({ onChange }: { onChange?: (connections: Connection[]) => void }) {
-  const [state, setState] = useState<{ configured: boolean; connections: Connection[] }>();
+  const [state, setState] = useState<{ configured: boolean; missing?: string[]; connections: Connection[] }>();
+  const [loadError, setLoadError] = useState(false);
   const [products, setProducts] = useState<Record<string, Product[] | string>>({});
   const [copied, setCopied] = useState('');
   const [notice] = useState(() => typeof location === 'undefined' ? '' : results[new URLSearchParams(location.search).get('shop') ?? ''] ?? '');
-  const load = () => fetch('/api/integrations/tiktok-shop', { cache: 'no-store' }).then(r => r.ok ? r.json() : undefined).then(value => { if (value) { setState(value); onChange?.(value.connections); } }).catch(() => undefined);
+  const load = () => fetch('/api/integrations/tiktok-shop', { cache: 'no-store' }).then(r => r.ok ? r.json() : Promise.reject(new Error('load'))).then(value => { setLoadError(false); setState(value); onChange?.(value.connections); }).catch(() => setLoadError(true));
   useEffect(() => { void load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function remove(item: Connection) {
@@ -38,8 +39,8 @@ export function TikTokShopSettings({ onChange }: { onChange?: (connections: Conn
     <h2 id="tiktok-shop-heading"><ShoppingCart size={18}/> TikTok Shop · keranjang kuning</h2>
     <p className="compact-help">Sambungkan akun creator TikTok Shop (affiliate) atau akun marketing toko. Setelah itu, aktifkan keranjang kuning di <a className="text-link" href="#produksi">Produksi profil</a>: video yang produknya punya ID TikTok Shop diposting dengan keranjang kuning dan langsung tayang publik.</p>
     {notice && <p className="work-notice" role="status">{notice}</p>}
-    {!state ? <p className="compact-help" role="status">Memuat…</p> : !state.configured
-      ? <p className="work-notice">App TikTok Shop belum diatur di server. Daftarkan app di TikTok Shop Partner Center lalu simpan App key dan App secret di server (lihat <code>docs/tiktok-shop-setup.md</code>, langkah 4).</p>
+    {!state ? <p className="compact-help" role="status">{loadError ? 'Status TikTok Shop belum terbaca. Muat ulang halaman.' : 'Memuat…'}</p> : !state.configured
+      ? <p className="work-notice">App TikTok Shop belum diatur di server{state.missing?.length ? `: yang kurang ${state.missing.join(', ')}` : ''}. Daftarkan app di TikTok Shop Partner Center lalu simpan App key, App secret, dan redirect URI di server (lihat <code>docs/tiktok-shop-setup.md</code>, langkah 4). Secret jangan dikirim lewat chat.</p>
       : <>
         <p><a className="btn btn-primary" href="/api/integrations/tiktok-shop/connect"><ShoppingCart size={16}/> Sambungkan TikTok Shop</a></p>
         {!state.connections.length ? <p className="compact-help">Belum ada akun TikTok Shop tersambung.</p>

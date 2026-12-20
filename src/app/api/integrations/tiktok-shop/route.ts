@@ -1,5 +1,5 @@
 import { accessMode, authorizedHeaders, denied, privateHeaders } from '@/lib/private-access';
-import { TTS_POST_SCOPE, listShopConnections, removeShopConnection, tiktokShopConfig } from '@/lib/tiktok-shop';
+import { TTS_POST_SCOPE, listShopConnections, removeShopConnection, tiktokShopConfig, tiktokShopMissing } from '@/lib/tiktok-shop';
 
 // TikTok Shop connections (creators that authorized Asiko for shoppable videos). Owner / super admin only.
 export async function GET(request: Request) {
@@ -7,7 +7,7 @@ export async function GET(request: Request) {
   if (!authorizedHeaders(request.headers)) return denied(401);
   const connections = listShopConnections().map(item => ({ openId: item.openId, username: item.username, userType: item.userType,
     canPost: item.scopes.includes(TTS_POST_SCOPE), expired: item.refreshUntil <= Date.now() }));
-  return Response.json({ configured: !!tiktokShopConfig(), connections }, { headers: privateHeaders });
+  return Response.json({ configured: !!tiktokShopConfig(), missing: tiktokShopMissing(), connections }, { headers: privateHeaders });
 }
 
 export async function DELETE(request: Request) {

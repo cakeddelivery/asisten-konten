@@ -852,10 +852,10 @@ function statusPayload() {
     update: updateStatus,
     // Auto-scan cadence state (every 5 min per connector): last/next run
     // and the deferral reason, so stale balances always say why.
-    uiWatch: { everyMs: UI_WATCH_EVERY_MS, windows: profiles.filter(p => p.uiWatch).map(p => ({ profileId: p.id,
+    uiWatch: { everyMs: UI_WATCH_EVERY_MS, heartbeat: uiWatchState, windows: profiles.filter(p => p.uiWatch).map(p => ({ profileId: p.id,
       flow: p.uiWatch.flow ? { hash: p.uiWatch.flow.hash, at: p.uiWatch.flow.at, changedAt: p.uiWatch.flow.changedAt ?? null } : null,
       tiktok: p.uiWatch.tiktok ? { hash: p.uiWatch.tiktok.hash, at: p.uiWatch.tiktok.at, changedAt: p.uiWatch.tiktok.changedAt ?? null } : null })) },
-    autoScan: { ...autoScanState, oldestBalanceReadAt: (() => { const at = oldestBalanceReadAt(profiles.flatMap(p => p.accounts ?? [])); return at ? new Date(at).toISOString() : null; })() },
+    autoScan: { ...autoScanState, batchSize: scanBatchSize(totalmem()), paceMs: scanPaceMs(totalmem()), totalMemGb: Math.round(totalmem() / 1024 ** 3 * 10) / 10, oldestBalanceReadAt: (() => { const at = oldestBalanceReadAt(profiles.flatMap(p => p.accounts ?? [])); return at ? new Date(at).toISOString() : null; })() },
     worker: { running: worker.state.running, configured: !!startupWorkerSettings.server, renderer: !!renderer.settings.pilot,
       busy: isRendering() || isPosting(), posting: isPosting(), controlling: isControlling(), maintenance: maintenanceBusy, lastError: worker.state.lastError, handled: worker.state.handled, failed: worker.state.failed, posted: worker.state.posted } };
 }
@@ -1031,7 +1031,7 @@ let lastTikTokProbe = 0, lastFlowCheck = 0, flowFailed = false;
 const STEP_NAMES = { open: "halaman TikTok Studio", upload: "kolom unggah video", processing: "tanda video selesai diproses", caption: "kolom caption",
   privacy: "pilihan siapa yang bisa menonton", privacy_option: "pilihan siapa yang bisa menonton", add_link: "tombol Add link (keranjang kuning)",
   product_search: "kolom cari produk", product_next: "tombol Next di daftar produk", product_add: "tombol Add produk", schedule_option: "pilihan Schedule",
-  ai_label: "tombol AI-generated content", post: "tombol Post" };
+  ai_label: "tombol AI-generated content", content_check: "pengecekan konten", schedule_date: "kolom tanggal Schedule", schedule_time: "kolom jam Schedule", schedule_calendar: "kalender Schedule", schedule_hour: "pilihan jam Schedule", schedule_minute: "pilihan menit Schedule", post: "tombol Post" };
 const stepName = step => STEP_NAMES[step] ?? `langkah “${step ?? "?"}”`;
 // Elements of TikTok Studio found again after a change (tiktok-poster.mjs ADAPT), kept for the next posts.
 const learnedFile = join(root, "tiktok-learned.json");
@@ -1053,7 +1053,8 @@ async function adaptNote(result) {
       note: `TikTok mengubah tampilan ${stepName(result.step)}. Asiko menemukannya lagi (tulisan “${String(result.text ?? "").slice(0, 40)}”) dan memakainya mulai sekarang. Tidak perlu tindakan.` });
   } else maintenance.note({ id: "tiktok:" + result.step, label: "Tampilan TikTok Studio", state: "failed",
     note: `TikTok mengubah tampilan ${stepName(result.step)} dan Asiko belum bisa menemukannya, jadi posting berhenti di langkah ini. Video dicoba lagi otomatis; bila tetap gagal, connector perlu diperbarui (laporkan ke pengembang Asiko).` +
-      (/gemini/.test(String(result.reason)) ? " Gemini belum tersambung di Asiko, jadi pencarian otomatis tidak bisa dipakai." : "") });
+      (result.reason === "gemini_browser_mode" ? " Gemini tersambung mode browser saja, jadi pencarian otomatis server tidak bisa dipakai."
+        : /gemini/.test(String(result.reason)) ? " Gemini belum tersambung di Asiko, jadi pencarian otomatis tidak bisa dipakai." : "") });
 }
 // THE SELF-UPDATE LANE (update-lane.mjs): runs on its own timer, never
 // behind maintenance, the account scan, or the resource guard. A held VPS
@@ -1518,8 +1519,16 @@ const server=http.createServer(async(req,res)=>{const url=new URL(req.url,"http:
 // while rendering/posting/controlling — the job in flight owns the window
 // and its own popup sweep + adapt handle changes mid-flight.
 let uiWatchRunning = false;
+let uiWatchState = { at: null, state: "scheduled", reason: null };
 async function uiWatchTick() {
-  if (uiWatchRunning || isRendering() || isPosting() || isControlling() || maintenanceBusy || cycle || loadHeld()) return;
+  const busyReason = uiWatchRunning ? "scanning" : isRendering() ? "rendering" : isPosting() ? "posting"
+    : isControlling() ? "controlling" : maintenanceBusy ? "maintenance" : cycle ? "scanning" : loadHeld() ? "resource_held" : null;
+  if (busyReason) {
+    // Heartbeat even while deferred: silence read as "pemantauan belum
+    // melapor segar" all morning (audit 2026-12-20). No page is touched.
+    uiWatchState = { at: new Date().toISOString(), state: "deferred", reason: busyReason };
+    return;
+  }
   uiWatchRunning = true;
   try {
     for (const profile of profiles) {
@@ -1545,6 +1554,7 @@ async function uiWatchTick() {
       }
     }
     save();
+    uiWatchState = { at: new Date().toISOString(), state: "done", reason: null };
   } finally { uiWatchRunning = false; }
 }
 setInterval(() => { void uiWatchTick(); }, UI_WATCH_EVERY_MS).unref();
