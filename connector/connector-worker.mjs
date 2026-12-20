@@ -114,7 +114,7 @@ export function createWorker(options = {}) {
     "browser_post_failed", "caption_not_set", "schedule_unavailable",
     "publication_uncertain", "tiktok_login_required", "captcha",
     "rate_limited", "character_failed", "busy", "invalid_account",
-    "video_unavailable", "finish_post_not_confirmed", "wait_not_confirmed", "machine_name_invalid",
+    "video_unavailable", "product_reference_unavailable", "finish_post_not_confirmed", "wait_not_confirmed", "machine_name_invalid",
     "workspace_unreadable", "bundle_same_release_diverged",
   ]);
   const failCodeOf = (value, fallback = "render_failed") => {
@@ -386,6 +386,7 @@ export function createWorker(options = {}) {
     let reference;
     try {
       reference = await productReference(scene, "storyboard");
+      if (!reference) throw new Error("product_reference_unavailable"); // never draw blind without the real product photo
       const made = await config.drawStoryboard(scene.prompt, reference);
       const info = config.connectorInfo?.() ?? {};
       const saved = await call("/api/connector/jobs", { action: "finish_storyboard", id: scene.id,
@@ -418,7 +419,7 @@ export function createWorker(options = {}) {
     if (!usernames.length) return undefined;
     const claimed = await callClaim({ action: "claim_post", usernames,
       machine: config.machine?.(), connectorRelease: config.connectorInfo?.().release,
-      capabilities: { accountSlots: 1, ...(config.verifyPost ? { verifyPost: 1 } : {}) } }, validPostJob,
+      capabilities: { accountSlots: 1, ...(config.verifyPost ? { verifyPost: 1, proofPost: 1 } : {}) } }, validPostJob,
       false, { action: "claim_post", usernames });
     if (claimed.error) return claimed.error;
     if (claimed.empty) return undefined;
@@ -436,7 +437,7 @@ export function createWorker(options = {}) {
           ? checked.outcome : "unknown";
         const finish = await callVerified("/api/connector/jobs", { action: "finish_post", id: job.id,
           ...(job.leaseToken ? { leaseToken: job.leaseToken } : {}),
-          ok: true, verified, ...(checked?.url ? { url: checked.url } : {}) });
+          ok: true, verified, ...(checked?.url ? { url: checked.url } : {}), ...(checked?.proof ? { proof: checked.proof } : {}) });
         if (!finish.ok || finish.body?.ok !== true)
           throw Object.assign(new Error("finish_post_not_confirmed"), { unconfirmed: true });
         state.lastError = null;
@@ -459,7 +460,7 @@ export function createWorker(options = {}) {
       const result = await config.postVideo(job, bytes, cover?.bytes?.length ? cover : undefined);
       const finish = await callVerified("/api/connector/jobs", { action: "finish_post", id: job.id,
         ...(job.leaseToken ? { leaseToken: job.leaseToken } : {}),
-        ok: true, ...(result?.url ? { url: result.url } : {}), ...(result?.scheduled ? { scheduled: true } : {}), ...(result?.aiLabel ? { aiLabel: true } : {}), ...(result?.contentCheck ? { contentCheck: true } : {}), ...(result?.coverVerified ? { coverVerified: true } : {}) });
+        ok: true, ...(result?.url ? { url: result.url } : {}), ...(result?.scheduled ? { scheduled: true } : {}), ...(result?.aiLabel ? { aiLabel: true } : {}), ...(result?.contentCheck ? { contentCheck: true } : {}), ...(result?.coverVerified ? { coverVerified: true } : {}), ...(result?.productVerified ? { productVerified: true } : {}), ...(result?.proof ? { proof: result.proof } : {}) });
       // The post may already be live: an unconfirmed finish is surfaced,
       // never silently counted as posted (the server may ask for a repost).
       if (!finish.ok || finish.body?.ok !== true)
@@ -492,7 +493,7 @@ export function createWorker(options = {}) {
       await call("/api/connector/jobs", { action: "finish_post", id: job.id,
         ...(job.leaseToken ? { leaseToken: job.leaseToken } : {}), ok: false, code, retry: !!error?.retry,
         ...(step ? { step } : {}), ...(detail ? { detail } : {}),
-        ...(error?.aiLabel ? { aiLabel: true } : {}), ...(error?.contentCheck ? { contentCheck: true } : {}) }).catch(() => {});
+         ...(error?.aiLabel ? { aiLabel: true } : {}), ...(error?.contentCheck ? { contentCheck: true } : {}), ...(error?.coverVerified ? { coverVerified: true } : {}), ...(error?.productVerified ? { productVerified: true } : {}), ...(error?.proof ? { proof: error.proof } : {}) }).catch(() => {});
       state.lastError = "posting: " + code;
       return { outcome: "post_failed", id: job.id, error: code };
     } finally { stopLease(); posting--; }
@@ -694,7 +695,10 @@ export function createWorker(options = {}) {
       if (late) return late;
       // Storyboard stills/thumbnail first: 0 credits, and the video render
       // gate stays locked until they pass QC.
-      if (!config.canClaim || config.canClaim()) {
+      // Storyboard stills are 0-credit: they must keep moving even when
+      // the render balance/resource gate is closed (4 Mukena stranded
+      // 2026-12-20), as long as the window is free for drawing.
+      if (config.canStoryboard ? config.canStoryboard() : (!config.canClaim || config.canClaim())) {
         const drawn = await drawNextStoryboard();
         if (drawn) return drawn;
       }

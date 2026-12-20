@@ -167,7 +167,7 @@ function scheduling(options: { option?: 'missing' | 'disabled'; shows?: { date: 
 test('a video is scheduled in TikTok Studio for the time Asiko gave: Schedule, the day, the hour, the minute', async () => {
   const run = scheduling({ months: 1 });
   const result = await runPost(run.page, { videoPath: '/tmp/v.mp4', caption: CAPTION, scheduleAt: run.at });
-  assert.deepEqual(result, { scheduled: true, aiLabel: true, contentCheck: true });
+  assert.deepEqual(result, { scheduled: true, aiLabel: true, contentCheck: true, coverVerified: false });
   assert.deepEqual(run.picked, ['datePicker', 'next-month', 'day', 'timePicker', 'hour:19', 'minute:5', 'post']);
 });
 

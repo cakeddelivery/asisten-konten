@@ -90,7 +90,7 @@ test('a creator connects, and at the posting time the video goes out through Tik
   assert.ok(!calls.some(call => call.url.includes('open.tiktokapis.com')), 'not through the ordinary (private) Content Posting API');
   await runDirectWorker();
   const job = (listDirectJobs() as { id: string; state: string }[]).find(item => item.id === 'd1d1d1d1-d1d1-4d1d-8d1d-d1d1d1d1d1d1');
-  assert.equal(job?.state, 'PUBLISH_COMPLETE');
+  assert.equal(job?.state, 'proof_pending'); // Shop SUCCESS tanpa bukti link dibuka
 
   // 4. The link-only product: held with a notice, never posted privately without its cart.
   const heldId = 'd2d2d2d2-d2d2-4d2d-8d2d-d2d2d2d2d2d2';

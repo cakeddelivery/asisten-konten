@@ -1,6 +1,16 @@
-# Starts the AsKO connector in the background (unless it is already running) and opens the Flow Chrome window of
-# every profile, so renders can start without anyone clicking. Run at Windows sign-in from a shortcut in the
-# Startup folder; see docs/flow-renderer-setup.md ("Menyalakan connector otomatis"). Windows PowerShell 5.1.
+# Starts the AsKO connector under a supervisor (unless already running) and
+# opens the Flow Chrome window of every profile. Run at Windows sign-in
+# from a shortcut in the Startup folder. Windows PowerShell 5.1.
+#
+# Supervisor mode (2026-12-20): this script re-launches itself hidden as a
+# supervisor that runs Node in a loop and restarts it after a self-update
+# (exit code 75) or a crash (bounded backoff). The connector only enables
+# Windows auto-update when ASKO_WINDOWS_SUPERVISED=1 is set by this
+# supervisor, so an unsupervised connector never exits into nothing.
+# Updates only replace connector files from the server bundle (version/hash
+# checked, never a downgrade); Chrome profiles, worker.json, cookies and
+# sessions are never touched or stored by the supervisor.
+param([switch]$Supervise)
 $ErrorActionPreference = 'Stop'
 $connector = Split-Path -Parent $PSScriptRoot
 $data = Join-Path $env:LOCALAPPDATA 'AsKO\connector'
@@ -13,20 +23,41 @@ if ($env:ASKO_CONNECTOR_PORT) { $port = [int]$env:ASKO_CONNECTOR_PORT }
 $base = "http://127.0.0.1:$port"
 function Test-Connector { try { Invoke-RestMethod "$base/health" -TimeoutSec 3 | Out-Null; return $true } catch { return $false } }
 
+if ($Supervise) {
+  $node = (Get-Command node -ErrorAction SilentlyContinue).Source
+  if (-not $node) { Write-Log 'GAGAL supervisor: Node.js tidak ditemukan di PATH.'; exit 1 }
+  $env:ASKO_WINDOWS_SUPERVISED = '1'
+  $crashes = 0
+  while ($true) {
+    Write-Log "Supervisor menjalankan connector dari $connector."
+    $proc = Start-Process -FilePath $node -ArgumentList 'connector.mjs' -WorkingDirectory $connector -WindowStyle Hidden -PassThru `
+      -RedirectStandardOutput (Join-Path $data 'connector.out.log') -RedirectStandardError (Join-Path $data 'connector.err.log')
+    $proc.WaitForExit()
+    $code = $proc.ExitCode
+    if ($code -eq 75) {
+      Write-Log 'Connector keluar untuk pembaruan (75); supervisor memulai ulang versi baru.'
+      $crashes = 0
+      Start-Sleep -Seconds 2
+      continue
+    }
+    if ($code -eq 0) { Write-Log 'Connector berhenti normal (0); supervisor selesai.'; exit 0 }
+    $crashes++
+    $wait = [Math]::Min(300, 10 * [Math]::Pow(2, [Math]::Min(5, $crashes - 1)))
+    Write-Log "Connector crash (kode $code, ke-$crashes); supervisor memulai ulang dalam $wait detik."
+    Start-Sleep -Seconds $wait
+  }
+}
+
 if (Test-Connector) {
   Write-Log 'Connector sudah berjalan.'
 } else {
-  $node = (Get-Command node -ErrorAction SilentlyContinue).Source
-  if (-not $node) { Write-Log 'GAGAL: Node.js tidak ditemukan di PATH.'; exit 1 }
-  # Output goes to files next to the connector's settings; each start replaces the previous run's files.
-  Start-Process -FilePath $node -ArgumentList 'connector.mjs' -WorkingDirectory $connector -WindowStyle Hidden `
-    -RedirectStandardOutput (Join-Path $data 'connector.out.log') -RedirectStandardError (Join-Path $data 'connector.err.log')
-  Write-Log "Connector dinyalakan dari $connector."
+  Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList @(
+    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Supervise')
+  Write-Log 'Supervisor connector dinyalakan (auto-update Windows aktif).'
   for ($i = 0; $i -lt 60 -and -not (Test-Connector); $i++) { Start-Sleep -Seconds 1 }
   if (-not (Test-Connector)) { Write-Log 'GAGAL: connector tidak menjawab dalam 60 detik. Lihat connector.err.log.'; exit 1 }
 }
 
-# Open (or attach to, when it is already running) the Chrome window of every Flow profile.
 $profiles = Invoke-RestMethod "$base/profiles"
 foreach ($item in $profiles) {
   if (-not $item.id) { continue }

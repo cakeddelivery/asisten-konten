@@ -54,6 +54,8 @@ function table<T>(work: (db: DatabaseSync) => T) {
     // a scene stuck "perlu keputusan pemilik" revives automatically.
     if (!cols.some(col => col.name === 'qc_attempts'))
       db.exec('ALTER TABLE asiko_storyboard_scene ADD COLUMN qc_attempts INTEGER NOT NULL DEFAULT 0');
+    if (!cols.some(col => col.name === 'due_at'))
+      db.exec('ALTER TABLE asiko_storyboard_scene ADD COLUMN due_at INTEGER');
     return work(db);
   });
 }
@@ -153,12 +155,14 @@ export function ensureStoryboard(draftId: string, now = Date.now()): StoryboardS
   return table(db => {
     // Insert-only: re-ensuring on every scheduler/claim poll must not churn
     // rows, timestamps or a ready scene's prompt. Regenerate is explicit.
+    const dueAt = draft.scheduledAt ? Date.parse(draft.scheduledAt) : null;
     const insert = db.prepare(`INSERT OR IGNORE INTO asiko_storyboard_scene
-      (id, draft_id, profile_id, scene_key, part, sort, visual, line, hook, prompt, created_at, updated_at)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`);
+      (id, draft_id, profile_id, scene_key, part, sort, visual, line, hook, prompt, created_at, updated_at, due_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`);
     for (const scene of plans)
       insert.run(randomUUID(), draftId, profileId, scene.key, scene.part, scene.sort,
-        scene.visual, scene.line, scene.hook ?? null, scene.prompt, now, now);
+        scene.visual, scene.line, scene.hook ?? null, scene.prompt, now, now, dueAt);
+    if (dueAt) db.prepare('UPDATE asiko_storyboard_scene SET due_at=? WHERE draft_id=?').run(dueAt, draftId);
     return (db.prepare(`SELECT ${COLUMNS} FROM asiko_storyboard_scene WHERE draft_id=? ORDER BY sort`)
       .all(draftId) as Row[]).map(toScene);
   });
@@ -218,6 +222,25 @@ export function storyboardGateForDraft(draftId: string) {
   return storyboardGate(storyboardScenes(draftId), mode);
 }
 
+/** Independent storyboard sweep (2026-12-20): QC/retry must move even
+ * when no dashboard is read and the draft already has a render job.
+ * Bounded per call; never approves a differing product. */
+export function sweepBlockingStoryboards(limit = 4, now = Date.now()): number {
+  let drafts: string[] = [];
+  try {
+    drafts = table(db => (db.prepare(`SELECT draft_id, MIN(updated_at) AS oldest FROM asiko_storyboard_scene
+      WHERE state='failed' OR (state='ready' AND qc IN ('pending','fix','unverified')
+        AND NOT (owner='approved' AND COALESCE(source,'')<>'server-fallback'))
+      GROUP BY draft_id ORDER BY oldest LIMIT ?`).all(limit) as { draft_id: string }[])
+      .map(row => String(row.draft_id)));
+  } catch { return 0; }
+  let moved = 0;
+  for (const draftId of drafts) {
+    try { moved += autoRetryBlockingStoryboardScenes(draftId, now); } catch { /* next sweep */ }
+  }
+  return moved;
+}
+
 /** System QC loop: a ready scene QC proved wrong (product differs from the
  * photo / glitch) is regenerated automatically with the QC reason in the
  * prompt, bounded by STORYBOARD_QC_MAX_REGENERATIONS regenerations — a
@@ -239,7 +262,7 @@ export function autoRetryBlockingStoryboardScenes(draftId: string, now = Date.no
     // trouble) requeues after a cooldown, and a ready still whose QC never
     // ran (process died between store and QC) is QC'd again.
     if (scene.state === 'failed') {
-      if (now - scene.updatedAt < 30 * 60_000) continue;
+      if (now - scene.updatedAt < 5 * 60_000) continue; // 2026-12-20: 30m stranded 4 Mukena; 5m still bounds Flow hammering
       if (regenerateStoryboardScene(scene.id, now, true,
         scene.qcReason ?? 'gambar scene sebelumnya gagal dibuat; buat ulang persis foto produk')) count++;
       continue;
@@ -290,7 +313,7 @@ export function claimStoryboardScene(machine?: string, now = Date.now()) {
       WHERE id=(SELECT id FROM asiko_storyboard_scene
         WHERE (state='queued' AND (claim_expires IS NULL OR claim_expires<?))
         OR (state='claimed' AND claim_expires<?)
-        ORDER BY attempts, created_at LIMIT 1)
+        ORDER BY COALESCE(due_at, 9223372036854775807), sort, attempts, created_at LIMIT 1)
       RETURNING id, draft_id, scene_key, prompt, hook, lease_token`).get(
       machine ?? null, now + 10 * 60_000, randomUUID(), now, now, now) as Row | undefined;
     return row ? { id: String(row.id), draftId: String(row.draft_id), key: String(row.scene_key),
@@ -390,7 +413,7 @@ export const STORYBOARD_INFRA_CODES = new Set(['no_profile', 'flow_balance_wait'
   // failure. These requeue with a delay instead of burning the drawing
   // budget toward a terminal fallback.
   'flow_usage_limit', 'flow_ui_changed', 'flow_page_changed', 'flow_host_unavailable',
-  'flow_render_timeout', 'flow_queue_failed', 'disk_free_low', 'storyboard_failed',
+  'flow_render_timeout', 'flow_queue_failed', 'disk_free_low', 'storyboard_failed', 'product_reference_unavailable',
   'chrome_not_found', 'cdp_unreachable', 'rate_limited', 'busy']);
 export async function failStoryboardScene(id: string, code: string, leaseToken: string | null | undefined) {
   const scene = table(db => db.prepare(`SELECT ${COLUMNS} FROM asiko_storyboard_scene
@@ -497,7 +520,7 @@ export function regenerateStoryboardScene(id: string, now = Date.now(), resetAtt
   }).find(item => item.key === scene.scene_key);
   if (!plan) return false;
   const prompt = fixReason
-    ? `${plan.prompt} QC FIX REQUIRED — the previous still was rejected: ${fixReason}. Correct exactly that: ` +
+    ? `QC FIX REQUIRED — previous still rejected: ${fixReason}. Correct exactly that. ` + plan.prompt + ' ' +
       'product identical to the reference photo (shape, dimensions, colour, pattern, logo), correct distinct shot for this scene, ' +
       'no glitch (nothing floating/spinning/duplicated/clipping, intact hands/face), thumbnail text only in the safe zone.'
     : plan.prompt;

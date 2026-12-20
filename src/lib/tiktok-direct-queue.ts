@@ -18,11 +18,24 @@ export function ensureDirectJobTables(db:DatabaseSync){
   // no_tiktok_schedule when TikTok Studio could not schedule it (it is then posted at its time, as before).
   // lease_token: the browser-post claim's ownership token (claim answer only).
   for(const column of ['draft_id TEXT','open_id TEXT','posted_at INTEGER','attempts INTEGER DEFAULT 0',
-    'sent_at INTEGER','handed_at INTEGER','no_tiktok_schedule INTEGER DEFAULT 0','lease_token TEXT','business_profile_id TEXT','ai_label_at INTEGER','content_check_at INTEGER','cover_at INTEGER','schedule_attempts INTEGER DEFAULT 0','verify_attempts INTEGER DEFAULT 0','lease_started_at INTEGER','schedule_revive_release INTEGER DEFAULT 0']){
+    'sent_at INTEGER','handed_at INTEGER','no_tiktok_schedule INTEGER DEFAULT 0','lease_token TEXT','business_profile_id TEXT','ai_label_at INTEGER','content_check_at INTEGER','cover_at INTEGER','schedule_attempts INTEGER DEFAULT 0','verify_attempts INTEGER DEFAULT 0','lease_started_at INTEGER','schedule_revive_release INTEGER DEFAULT 0','tiktok_url TEXT','proof_at INTEGER','product_at INTEGER','caption_at INTEGER','account_at INTEGER','expected_username TEXT','expected_product_id TEXT','expected_product_name TEXT','proof_only INTEGER DEFAULT 0']){
     if(columns.has(column.split(' ')[0]))continue;
     // Two processes migrating at once: the loser sees "duplicate column".
     try{db.exec('ALTER TABLE direct_job ADD COLUMN '+column);}
     catch(error){if(!/duplicate column/i.test(String((error as Error)?.message??error)))throw error;}
+  }
+  // Proof migration (2026-12-20): a status label is not proof. Posts that
+  // finished without an opened-video link proof (Jas Hujan scheduled then
+  // "posted" by the clock, direct posts with publish_id='browser') become
+  // proof_pending: a connector opens the matching TikTok video and reads
+  // back account/caption/product/AI label. Never a repost from here.
+  if(!columns.has('proof_at')){
+    try{db.exec(`UPDATE direct_job SET tiktok_url=publish_id
+      WHERE publish_id LIKE 'https://www.tiktok.com/@%/video/%'`);}catch{/* fresh DB */}
+    try{db.prepare(`UPDATE direct_job SET state='proof_pending', proof_only=1, next_check=0, verify_attempts=0
+      WHERE state='PUBLISH_COMPLETE' AND proof_at IS NULL`).run();
+      db.exec(`INSERT OR REPLACE INTO direct_job_error(id,code,log_id)
+        SELECT id,'proof_pending',NULL FROM direct_job WHERE state='proof_pending'`);}catch{/* fresh DB */}
   }
   // One-time revive (2026-12-18): videos whose TikTok hand-over gave up
   // under the old shared 3-attempt budget (schedule_unavailable, posted at
@@ -418,9 +431,9 @@ export async function runDirectWorker(){
       return;
     }
     dbWork(db=>{
-      const changed=db.prepare(`UPDATE direct_job SET state=? WHERE id=? AND state IN ('processing','sending')
+      const changed=db.prepare(`UPDATE direct_job SET state=?, proof_only=CASE WHEN ?='proof_pending' THEN 1 ELSE proof_only END, next_check=CASE WHEN ?='proof_pending' THEN 0 ELSE next_check END WHERE id=? AND state IN ('processing','sending')
         OR (id=? AND state='review' AND NOT EXISTS (SELECT 1 FROM direct_job_error WHERE id=? AND code IN ('account_slot_revoked','tiktok_no_active_slot','tiktok_slot_revoked')))`)
-        .run(state,pending.id,pending.id,pending.id).changes===1;
+        .run(state,state,state,pending.id,pending.id,pending.id).changes===1;
       if(!changed)return;
       if(code)db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(pending.id,safeFailCode(code,'publication_uncertain'),detail);
       else db.prepare('DELETE FROM direct_job_error WHERE id=?').run(pending.id);
@@ -434,7 +447,7 @@ export async function runDirectWorker(){
   if(pending.publish_id?.startsWith('tts:')){
     const [,creator,videoId]=pending.publish_id.split(':');
     const status=await shoppableVideoStatus(creator,videoId).catch(()=>'PROCESSING');
-    if(status==='SUCCESS')resolvePending('PUBLISH_COMPLETE',null,null);
+    if(status==='SUCCESS')resolvePending('proof_pending','proof_pending',null);
     else if(status==='FAIL')resolvePending('FAILED','shop_post_failed',null);
     return;
   }
@@ -446,7 +459,7 @@ export async function runDirectWorker(){
     if(data.status==='FAILED'){
       const failure = new DirectPostError('tiktok_publication_failed',{code:data.fail_reason,log_id:error.log_id});
       resolvePending('FAILED',failure.code,failure.logId);
-    }else resolvePending('PUBLISH_COMPLETE',null,null);
+    }else resolvePending('proof_pending','proof_pending',null);
   }
 }
 
@@ -655,6 +668,17 @@ export function claimBrowserPost(accounts: string[], now = Date.now(), options?:
           OR code LIKE 'ui_changed_schedule%' OR log_id LIKE 'tahap schedule%')`)
         .run(now, connectorRelease, ...wanted, now + SCHEDULE_CLAIM_LEAD_MS, connectorRelease);
     }
+    // A TikTok-scheduled post past airtime is NOT posted by the clock: it
+    // becomes proof_pending until the public video link is opened and
+    // account/caption/product/AI label are read back (2026-12-20).
+    if (wanted.length) {
+      const marksProof = wanted.map(() => '?').join(',');
+      const dueScheduled = db.prepare(`UPDATE direct_job SET state='proof_pending', proof_only=1, verify_attempts=0, next_check=?
+        WHERE state='TIKTOK_SCHEDULED' AND account IN (${marksProof}) AND due<=? RETURNING id`)
+        .all(now, ...wanted, now - 2 * 60_000) as { id: string }[];
+      for (const { id } of dueScheduled)
+        db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'proof_pending', null);
+    }
     if (!wanted.length) return undefined;
     const ready = wanted.filter(account => {
       // Every upload counts, a post or a hand-over to TikTok's scheduler: both are an upload in TikTok Studio.
@@ -669,7 +693,7 @@ export function claimBrowserPost(accounts: string[], now = Date.now(), options?:
       const overdue = db.prepare(`SELECT 1 FROM direct_job WHERE account=? AND state='scheduled' AND due<=? AND COALESCE(next_check,0)<=?`).get(account, now, now);
       const verifyWaiting = options?.verify
         ? db.prepare(`SELECT 1 FROM direct_job j LEFT JOIN direct_job_error e ON e.id=j.id
-            WHERE j.account=? AND j.state='review' AND j.media IS NOT NULL AND COALESCE(j.next_check,0)<=?
+            WHERE j.account=? AND ((j.state='review' AND j.media IS NOT NULL) OR j.state='proof_pending') AND COALESCE(j.next_check,0)<=?
             AND COALESCE(j.verify_attempts,0)<? AND COALESCE(e.code,'') NOT IN (${[...OWNER_ONLY_POST_CODES].map(() => '?').join(',')})`)
             .get(account, now, VERIFY_ATTEMPTS, ...OWNER_ONLY_POST_CODES)
         : undefined;
@@ -678,7 +702,7 @@ export function claimBrowserPost(accounts: string[], now = Date.now(), options?:
     if (!ready.length) return undefined;
     const marks = ready.map(() => '?').join(',');
     const leaseToken = randomBytes(32).toString('base64url');
-    const claimScheduled = (where: string, params: (string | number)[]) => db.prepare(`UPDATE direct_job SET state='posting', next_check=?, lease_token=?, lease_started_at=?, attempts=COALESCE(attempts,0)+1, ai_label_at=NULL, content_check_at=NULL, cover_at=NULL WHERE id=(SELECT id FROM direct_job
+    const claimScheduled = (where: string, params: (string | number)[]) => db.prepare(`UPDATE direct_job SET state='posting', next_check=?, lease_token=?, lease_started_at=?, attempts=COALESCE(attempts,0)+1, ai_label_at=NULL, content_check_at=NULL, cover_at=NULL, proof_at=NULL, proof_only=0 WHERE id=(SELECT id FROM direct_job
       WHERE state='scheduled' AND account IN (${marks}) AND COALESCE(next_check,0)<=? AND (${where})
       ORDER BY due LIMIT 1) RETURNING id,account,due,duration,draft_id,media,attempts`)
       .get(now + BROWSER_POST_LEASE_MS, leaseToken, now, ...ready, now, ...params) as BrowserJob | undefined;
@@ -697,24 +721,30 @@ export function claimBrowserPost(accounts: string[], now = Date.now(), options?:
       // Uncertain outcome: check TikTok before any repost. Only a
       // connector that declares verify capability is handed this; an old
       // connector would download and post it again blind.
-      const candidate = db.prepare(`SELECT j.id,j.account,j.open_id,j.draft_id,j.business_profile_id
+      const candidate = db.prepare(`SELECT j.id,j.account,j.open_id,j.draft_id,j.business_profile_id,j.state,j.proof_only,
+          j.expected_username,j.expected_product_id,j.expected_product_name
         FROM direct_job j LEFT JOIN direct_job_error e ON e.id=j.id
-        WHERE j.state='review' AND j.account IN (${marks}) AND j.media IS NOT NULL
+        WHERE ((j.state='review' AND j.media IS NOT NULL) OR j.state='proof_pending') AND j.account IN (${marks})
         AND COALESCE(j.next_check,0)<=? AND COALESCE(j.verify_attempts,0)<?
         AND COALESCE(e.code,'') NOT IN (${[...OWNER_ONLY_POST_CODES].map(() => '?').join(',')})
-        ORDER BY j.due LIMIT 1`).get(...ready, now, VERIFY_ATTEMPTS, ...OWNER_ONLY_POST_CODES) as
-        { id: string; account: string; open_id: string | null; draft_id: string | null; business_profile_id: string | null } | undefined;
+        ORDER BY CASE WHEN j.state='proof_pending' THEN 0 ELSE 1 END, j.due LIMIT 1`).get(...ready, now, VERIFY_ATTEMPTS, ...OWNER_ONLY_POST_CODES) as
+        { id: string; account: string; open_id: string | null; draft_id: string | null; business_profile_id: string | null;
+          state: string; proof_only: number | null; expected_username: string | null; expected_product_id: string | null; expected_product_name: string | null } | undefined;
       if (candidate && !heldReasonForJob(db, candidate)) {
         const verifyJob = db.prepare(`UPDATE direct_job SET state='verifying', next_check=?, lease_token=?, lease_started_at=?,
-          verify_attempts=COALESCE(verify_attempts,0)+1 WHERE id=? AND state='review'
+          verify_attempts=COALESCE(verify_attempts,0)+1 WHERE id=? AND state IN ('review','proof_pending')
           RETURNING id,account,due,duration,draft_id,media,verify_attempts`)
           .get(now + BROWSER_POST_LEASE_MS, leaseToken, now, candidate.id) as
           (BrowserJob & { verify_attempts: number }) | undefined;
         if (verifyJob) {
-          const payload = JSON.parse(unseal(verifyJob.media).toString('utf8')) as { caption: string; video: string };
+          const payload = verifyJob.media ? JSON.parse(unseal(verifyJob.media).toString('utf8')) as { caption: string; video: string } : { caption: '' };
           return { id: verifyJob.id, account: verifyJob.account, due: verifyJob.due, duration: verifyJob.duration,
             draftId: verifyJob.draft_id, caption: payload.caption, attempt: verifyJob.verify_attempts, leaseToken,
-            bytes: 0, verify: true as const, scheduleAt: undefined };
+            bytes: 0, verify: true as const, proofOnly: !!candidate.proof_only || candidate.state === 'proof_pending',
+            expectedUsername: candidate.expected_username ?? undefined,
+            expectedProduct: candidate.expected_product_id || candidate.expected_product_name
+              ? { id: candidate.expected_product_id ?? undefined, name: candidate.expected_product_name ?? undefined } : undefined,
+            scheduleAt: undefined };
         }
       }
     }
@@ -811,7 +841,7 @@ export function browserPostCover(id: string, leaseToken?: string | null, now = D
 // job is taken atomically (posting -> review under the token, token
 // cleared) before the outcome below is written, so no second finish can
 // also land.
-export function finishBrowserPost(id: string, result: { ok: true; url?: string; scheduled?: boolean; aiLabel?: boolean; contentCheck?: boolean; coverVerified?: boolean } | { ok: false; code: string; retry?: boolean; step?: string; detail?: string; aiLabel?: boolean; contentCheck?: boolean; coverVerified?: boolean }, now = Date.now(), leaseToken?: string | null) {
+export function finishBrowserPost(id: string, result: { ok: true; url?: string; scheduled?: boolean; aiLabel?: boolean; contentCheck?: boolean; coverVerified?: boolean; productVerified?: boolean; proof?: PostProof } | { ok: false; code: string; retry?: boolean; step?: string; detail?: string; aiLabel?: boolean; contentCheck?: boolean; coverVerified?: boolean; productVerified?: boolean; proof?: PostProof }, now = Date.now(), leaseToken?: string | null) {
   if (typeof leaseToken !== 'string' || !leaseToken) return false;
   return dbWorkTx(db => {
     const claimed = db.prepare(`SELECT account,open_id,draft_id,business_profile_id FROM direct_job
@@ -834,20 +864,27 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
     const job = db.prepare(`UPDATE direct_job SET state='review', lease_token=NULL
       WHERE id=? AND state='posting' AND account LIKE 'browser:%'
         AND lease_token IS NOT NULL AND lease_token=? AND next_check>?
-      RETURNING attempts, due, schedule_attempts`).get(id, leaseToken, now) as { attempts: number | null; due: number; schedule_attempts: number | null } | undefined;
+      RETURNING attempts, due, schedule_attempts, expected_username, expected_product_id, expected_product_name`).get(id, leaseToken, now) as { attempts: number | null; due: number; schedule_attempts: number | null; expected_username: string | null; expected_product_id: string | null; expected_product_name: string | null } | undefined;
     if (!job) return false;
     // Proof is kept on failure too (switches verified ON before a later
     // step failed); the dashboard shows it instead of claiming nothing.
+    if (!result.ok && result.proof) storeProof(db, id, result.proof, now);
     if (!result.ok && (result.aiLabel || result.contentCheck || result.coverVerified))
       db.prepare(`UPDATE direct_job SET ai_label_at=CASE WHEN ? THEN ? ELSE ai_label_at END,
         content_check_at=CASE WHEN ? THEN ? ELSE content_check_at END,
         cover_at=CASE WHEN ? THEN ? ELSE cover_at END WHERE id=?`)
         .run(result.aiLabel ? 1 : 0, now, result.contentCheck ? 1 : 0, now, result.coverVerified ? 1 : 0, now, id);
-    // Scheduled in TikTok Studio: TikTok publishes it at that time. Asiko drops its copy of the video.
+    // Scheduled in TikTok Studio: TikTok publishes it at that time. The
+    // media copy is KEPT until the opened-video link proof lands after
+    // airtime (proof_pending claim), so an absent proof can be decided
+    // safely and the caption expectation survives.
     if (result.ok && result.scheduled) {
-      db.prepare(`UPDATE direct_job SET state='TIKTOK_SCHEDULED', handed_at=?, due=?, publish_id='tiktok-schedule', media=NULL,
-        ai_label_at=CASE WHEN ? THEN ? ELSE ai_label_at END, content_check_at=CASE WHEN ? THEN ? ELSE content_check_at END, cover_at=CASE WHEN ? THEN ? ELSE cover_at END WHERE id=?`)
-        .run(now, tiktokScheduleTime(job.due), result.aiLabel ? 1 : 0, now, result.contentCheck ? 1 : 0, now, result.coverVerified ? 1 : 0, now, id);
+      if (result.proof) storeProof(db, id, result.proof, now);
+      db.prepare(`UPDATE direct_job SET state='TIKTOK_SCHEDULED', handed_at=?, due=?, publish_id='tiktok-schedule',
+        ai_label_at=CASE WHEN ? THEN ? ELSE ai_label_at END, content_check_at=CASE WHEN ? THEN ? ELSE content_check_at END, cover_at=CASE WHEN ? THEN ? ELSE cover_at END,
+        product_at=CASE WHEN ? THEN ? ELSE product_at END WHERE id=?`)
+        .run(now, tiktokScheduleTime(job.due), result.aiLabel ? 1 : 0, now, result.contentCheck ? 1 : 0, now, result.coverVerified ? 1 : 0, now,
+          result.productVerified || result.proof?.productVerified ? 1 : 0, now, id);
       db.prepare('DELETE FROM direct_job_error WHERE id=?').run(id);
       return true;
     }
@@ -881,11 +918,26 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
       return true;
     }
     if (result.ok) {
-      // Only a strict TikTok post URL (origin+path, query/fragment
-      // stripped) is stored; anything else keeps the generic marker.
-      db.prepare(`UPDATE direct_job SET state='PUBLISH_COMPLETE', posted_at=?, publish_id=?,
+      // Posted is only complete with opened-video proof: link on the
+      // expected account, caption/product/AI label read back. Without it
+      // (old connector, proof step unreadable) the job is proof_pending —
+      // a connector opens the video and proves it; never a repost.
+      const proof = { ...result.proof, url: result.proof?.url ?? result.url,
+        productVerified: result.proof?.productVerified ?? result.productVerified };
+      const url = storeProof(db, id, proof, now);
+      const expected = { username: job.expected_username ?? (claimed.account.startsWith('browser:') ? claimed.account.slice(8) : null),
+        productId: job.expected_product_id, productName: job.expected_product_name };
+      if (!result.aiLabel || !result.contentCheck || !postProofComplete(proof, expected)) {
+        db.prepare(`UPDATE direct_job SET state='proof_pending', proof_only=1, posted_at=COALESCE(posted_at,?), publish_id=COALESCE(?,publish_id),
+          verify_attempts=0, next_check=?,
+          ai_label_at=CASE WHEN ? THEN ? ELSE ai_label_at END, content_check_at=CASE WHEN ? THEN ? ELSE content_check_at END, cover_at=CASE WHEN ? THEN ? ELSE cover_at END WHERE id=?`)
+          .run(now, url ?? null, now + 2 * 60_000, result.aiLabel ? 1 : 0, now, result.contentCheck ? 1 : 0, now, result.coverVerified ? 1 : 0, now, id);
+        db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'proof_pending', null);
+        return true;
+      }
+      db.prepare(`UPDATE direct_job SET state='PUBLISH_COMPLETE', posted_at=?, publish_id=?, tiktok_url=?, proof_at=?, proof_only=0,
         ai_label_at=CASE WHEN ? THEN ? ELSE ai_label_at END, content_check_at=CASE WHEN ? THEN ? ELSE content_check_at END, cover_at=CASE WHEN ? THEN ? ELSE cover_at END WHERE id=?`)
-        .run(now, sanitizeTikTokPublishUrl(result.url) ?? 'browser', result.aiLabel ? 1 : 0, now, result.contentCheck ? 1 : 0, now, result.coverVerified ? 1 : 0, now, id);
+        .run(now, url!, url!, now, result.aiLabel ? 1 : 0, now, result.contentCheck ? 1 : 0, now, result.coverVerified ? 1 : 0, now, id);
       db.prepare('DELETE FROM direct_job_error WHERE id=?').run(id);
       // Only the newest finished videos are kept, as for the API worker.
       db.exec(`UPDATE direct_job SET media=NULL WHERE id IN (SELECT id FROM direct_job WHERE state IN ('PUBLISH_COMPLETE','FAILED') AND media IS NOT NULL
@@ -962,6 +1014,37 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
     return true;
   });
 }
+export type PostProof = { url?: string; accountVerified?: boolean; captionVerified?: boolean;
+  productVerified?: boolean; aiLabelVerified?: boolean };
+/** Server-side proof gate: opened-video link on the expected account with
+ * caption, product/yellow basket (when expected) and AI label read back. */
+export function postProofComplete(proof: PostProof | undefined, expected: { username?: string | null; productId?: string | null; productName?: string | null }) {
+  const url = sanitizeTikTokPublishUrl(proof?.url);
+  if (!url || !proof?.accountVerified || !proof.captionVerified || !proof.aiLabelVerified) return false;
+  const account = /^https:\/\/www\.tiktok\.com\/@([\w.]+)\/video\/\d+$/.exec(url)?.[1];
+  if (!account) return false;
+  if (expected.username && account.toLowerCase() !== expected.username.toLowerCase()) return false;
+  if ((expected.productId || expected.productName) && !proof.productVerified) return false;
+  return true;
+}
+/** Snapshot what this post must prove, recorded at claim time from the
+ * posting plan (account + yellow-cart product), so proof is judged against
+ * what was actually posted, not a later workspace edit. */
+export function recordPostExpectation(id: string, expected: { username?: string; productId?: string; productName?: string }) {
+  return dbWork(db => db.prepare(`UPDATE direct_job SET expected_username=COALESCE(?,expected_username),
+    expected_product_id=COALESCE(?,expected_product_id), expected_product_name=COALESCE(?,expected_product_name)
+    WHERE id=?`).run(expected.username ?? null, expected.productId ?? null, expected.productName ?? null, id).changes === 1);
+}
+function storeProof(db: DatabaseSync, id: string, proof: PostProof | undefined, now: number) {
+  const url = sanitizeTikTokPublishUrl(proof?.url);
+  db.prepare(`UPDATE direct_job SET tiktok_url=COALESCE(?,tiktok_url),
+    account_at=CASE WHEN ? THEN ? ELSE account_at END,
+    caption_at=CASE WHEN ? THEN ? ELSE caption_at END,
+    product_at=CASE WHEN ? THEN ? ELSE product_at END WHERE id=?`)
+    .run(url ?? null, proof?.accountVerified ? 1 : 0, now, proof?.captionVerified ? 1 : 0, now,
+      proof?.productVerified ? 1 : 0, now, id);
+  return url;
+}
 /**
  * The connector checked TikTok Studio for a post whose outcome was
  * uncertain (anti-double-post): found_posted / found_scheduled settle it
@@ -969,7 +1052,7 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
  * checks again. Only the lease owner inside its lease may report.
  */
 export type VerifyOutcome = 'found_posted' | 'found_scheduled' | 'absent' | 'unknown';
-export function finishBrowserVerify(id: string, outcome: VerifyOutcome, url?: string, now = Date.now(), leaseToken?: string | null) {
+export function finishBrowserVerify(id: string, outcome: VerifyOutcome, url?: string, now = Date.now(), leaseToken?: string | null, proof?: PostProof) {
   if (typeof leaseToken !== 'string' || !leaseToken) return false;
   return dbWorkTx(db => {
     const claimed = db.prepare(`SELECT account,open_id,draft_id,business_profile_id FROM direct_job
@@ -986,19 +1069,47 @@ export function finishBrowserVerify(id: string, outcome: VerifyOutcome, url?: st
     const job = db.prepare(`UPDATE direct_job SET state='review', lease_token=NULL
       WHERE id=? AND state='verifying' AND account LIKE 'browser:%'
         AND lease_token IS NOT NULL AND lease_token=? AND next_check>?
-      RETURNING due, verify_attempts`).get(id, leaseToken, now) as
-      { due: number; verify_attempts: number | null } | undefined;
+      RETURNING due, verify_attempts, proof_only, expected_username, expected_product_id, expected_product_name, ai_label_at, content_check_at`).get(id, leaseToken, now) as
+      { due: number; verify_attempts: number | null; proof_only: number | null; expected_username: string | null; expected_product_id: string | null; expected_product_name: string | null; ai_label_at: number | null; content_check_at: number | null } | undefined;
     if (!job) return false;
+    const proofOnly = !!job.proof_only;
+    if (proof) storeProof(db, id, { ...proof, url: proof.url ?? url }, now);
     if (outcome === 'found_posted') {
-      db.prepare(`UPDATE direct_job SET state='PUBLISH_COMPLETE', posted_at=?, publish_id=? WHERE id=?`)
-        .run(now, sanitizeTikTokPublishUrl(url) ?? 'browser', id);
+      const fullProof = { ...proof, url: proof?.url ?? url };
+      const expected = { username: job.expected_username ?? (claimed.account.startsWith('browser:') ? claimed.account.slice(8) : null),
+        productId: job.expected_product_id, productName: job.expected_product_name };
+      if (!job.ai_label_at || !job.content_check_at || !postProofComplete(fullProof, expected)) {
+        // Found in a list is not proof: keep resolving the opened link,
+        // never repost and never call it complete.
+        db.prepare(`UPDATE direct_job SET state='proof_pending', proof_only=1, next_check=? WHERE id=?`)
+          .run(now + verifyRetryDelayMs(job.verify_attempts ?? 1), id);
+        db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'proof_pending', null);
+        return true;
+      }
+      const clean = sanitizeTikTokPublishUrl(fullProof.url)!;
+      db.prepare(`UPDATE direct_job SET state='PUBLISH_COMPLETE', posted_at=COALESCE(posted_at,?), publish_id=?, tiktok_url=?, proof_at=?, proof_only=0 WHERE id=?`)
+        .run(now, clean, clean, now, id);
       db.prepare('DELETE FROM direct_job_error WHERE id=?').run(id);
       return true;
     }
     if (outcome === 'found_scheduled') {
-      db.prepare(`UPDATE direct_job SET state='TIKTOK_SCHEDULED', handed_at=?, publish_id='tiktok-schedule', media=NULL WHERE id=?`)
+      if (proofOnly) {
+        db.prepare(`UPDATE direct_job SET state='proof_pending', next_check=? WHERE id=?`)
+          .run(now + verifyRetryDelayMs(job.verify_attempts ?? 1), id);
+        db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'proof_pending', null);
+        return true;
+      }
+      db.prepare(`UPDATE direct_job SET state='TIKTOK_SCHEDULED', handed_at=?, publish_id='tiktok-schedule' WHERE id=?`)
         .run(now, id);
       db.prepare('DELETE FROM direct_job_error WHERE id=?').run(id);
+      return true;
+    }
+    if (outcome === 'absent' && proofOnly) {
+      // A proof-only job may already be live (media may be gone): absent
+      // from one list read never authorizes a repost.
+      db.prepare(`UPDATE direct_job SET state='proof_pending', verify_attempts=0, next_check=? WHERE id=?`)
+        .run(now + 60 * 60_000, id);
+      db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'proof_missing', null);
       return true;
     }
     if (outcome === 'absent') {
@@ -1016,6 +1127,12 @@ export function finishBrowserVerify(id: string, outcome: VerifyOutcome, url?: st
     // VERIFY_ATTEMPTS inconclusive checks the job stays in review and the
     // dashboard escalates it to the owner — the only owner escalation.
     const attempts = job.verify_attempts ?? 1;
+    if (proofOnly) {
+      db.prepare(`UPDATE direct_job SET state='proof_pending', verify_attempts=CASE WHEN ? THEN 0 ELSE verify_attempts END, next_check=? WHERE id=?`)
+        .run(attempts >= VERIFY_ATTEMPTS ? 1 : 0, now + (attempts >= VERIFY_ATTEMPTS ? 60 * 60_000 : verifyRetryDelayMs(attempts)), id);
+      db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'proof_pending', null);
+      return true;
+    }
     db.prepare(`UPDATE direct_job SET state='review', next_check=? WHERE id=?`)
       .run(now + verifyRetryDelayMs(attempts), id);
     return true;
@@ -1106,7 +1223,9 @@ export function reschedulePost(draftId: string, due: number) {
 // Drafts whose video is finished but not posted (stopped, or still waiting after its time), however old.
 export function unpostedDraftIds(now = Date.now()) {
   try {
-    return new Set(dbWork(db => (db.prepare(`SELECT draft_id FROM direct_job WHERE draft_id IS NOT NULL AND media IS NOT NULL
-      AND (state IN ('review','FAILED') OR (state='scheduled' AND due < ?))`).all(now) as { draft_id: string }[]).map(row => row.draft_id)));
+    return new Set(dbWork(db => (db.prepare(`SELECT draft_id FROM direct_job WHERE draft_id IS NOT NULL
+      AND ((media IS NOT NULL AND (state IN ('review','FAILED') OR (state='scheduled' AND due < ?)))
+        OR state='proof_pending' OR (state='verifying' AND COALESCE(proof_only,0)=1) OR (state='TIKTOK_SCHEDULED' AND due < ?)
+        OR (state='PUBLISH_COMPLETE' AND proof_at IS NOT NULL))`).all(now, now) as { draft_id: string }[]).map(row => row.draft_id)));
   } catch { return new Set<string>(); }
 }
