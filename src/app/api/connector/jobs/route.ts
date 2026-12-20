@@ -21,7 +21,8 @@ import { browserPostCover, claimBrowserPost, extendBrowserPostLease, finishBrows
 import { browserPostPlan } from '@/lib/production-scheduler';
 import { coverPhoto } from '@/lib/product-look';
 import { sanitizeMachineName, sanitizeTikTokPublishUrl } from '@/lib/connector-resources';
-import { higherPriorityMachine, machineReadyForPost, machineReadyForRender, priorityWaitDecision, type ConnectorMachineReport } from '@/lib/connector-machine-priority';
+import { higherPriorityMachine, machineBriefActive, machineReadyForPost, machineReadyForRender, priorityWaitDecision, type ConnectorMachineReport } from '@/lib/connector-machine-priority';
+import { CONNECTOR_BRIEF_RELEASE } from '@/lib/connector-brief';
 
 // PC-first machine priority: a lower-priority claimant waits while a
 // higher-priority machine reports fresh and ready for this kind of work.
@@ -41,6 +42,26 @@ function priorityWait(claimant: string | undefined, kind: string, ready: (r: Con
     // on-paper PC starving the VPS forever.
     return priorityWaitDecision(priorityWaits, `${kind}:${claimant ?? 'unknown'}`, higher)
       ? Response.json({ code: 'no_job', waiting: 'higher_priority_machine_available' }, { headers: privateHeaders })
+      : undefined;
+  } catch { return undefined; }
+}
+
+// A claimant on an old brief is deferred only while a brief-active
+// machine is fresh and ready for this kind of work: degraded old-machine
+// production beats a total stop when every machine is old, but an old
+// Desktop must not steal storyboard/post/proof work from the updated
+// VPS (2026-12-20). The job is not parked or failed, just not handed out.
+function outdatedClaimantWait(claimant: string | undefined, declaredRelease: number | undefined,
+  ready: (r: ConnectorMachineReport) => boolean) {
+  try {
+    const reports = readConnectorMachineStatuses();
+    const mine = reports.find(r => claimant && r.machine.toLowerCase() === claimant.toLowerCase());
+    const release = declaredRelease ?? mine?.release ?? 0;
+    if (release >= CONNECTOR_BRIEF_RELEASE) return undefined;
+    const active = reports.some(r => r.fresh && machineBriefActive(r)
+      && (!claimant || r.machine.toLowerCase() !== claimant.toLowerCase()) && ready(r));
+    return active
+      ? Response.json({ code: 'no_job', waiting: 'connector_outdated' }, { headers: privateHeaders })
       : undefined;
   } catch { return undefined; }
 }
@@ -132,7 +153,7 @@ const actionSchema = z.discriminatedUnion('action', [
   // control is handed neither (it could move a window off the active
   // account or post without the slot checks).
   z.strictObject({ action: z.literal('claim_character'),
-    machine: z.string().min(1).max(80).optional(),
+    machine: z.string().min(1).max(80).optional(), connectorRelease: z.number().int().min(0).max(9999999999).optional(),
     capabilities: z.strictObject({ accountSlots: z.literal(1) }).optional() }),
   z.strictObject({ action: z.literal('finish_character'), id: z.uuid(), image: z.string().min(40).max(17_000_000),
     leaseToken: z.string().min(1).max(200).optional() }),
@@ -155,7 +176,7 @@ const actionSchema = z.discriminatedUnion('action', [
     scheduled: z.boolean().optional(), aiLabel: z.boolean().optional(), contentCheck: z.boolean().optional(), coverVerified: z.boolean().optional(),
     productVerified: z.boolean().optional(),
     proof: z.strictObject({ url: z.url().max(300).optional(), accountVerified: z.boolean().optional(),
-      captionVerified: z.boolean().optional(), productVerified: z.boolean().optional(), aiLabelVerified: z.boolean().optional() }).optional(),
+      captionVerified: z.boolean().optional(), productVerified: z.boolean().optional(), aiLabelVerified: z.boolean().optional(), contentCheckVerified: z.boolean().optional() }).optional(),
     // Result of a verify claim (job.verify): what TikTok Studio showed.
     verified: z.enum(['found_posted', 'found_scheduled', 'absent', 'unknown']).optional() }),
   // Lease extension while a post/character job is still being worked on:
@@ -167,7 +188,7 @@ const actionSchema = z.discriminatedUnion('action', [
   // Storyboard scene stills + Flow thumbnail (0 image credits), drawn from
   // the real product photo and QC'd before any video credit is spent.
   z.strictObject({ action: z.literal('claim_storyboard'),
-    machine: z.string().min(1).max(80).optional(),
+    machine: z.string().min(1).max(80).optional(), connectorRelease: z.number().int().min(0).max(9999999999).optional(),
     capabilities: z.strictObject({ accountSlots: z.literal(1) }).optional() }),
   z.strictObject({ action: z.literal('finish_storyboard'), id: z.uuid(), image: z.string().min(40).max(17_000_000),
     leaseToken: z.string().min(1).max(200).optional(),
@@ -239,6 +260,8 @@ export async function POST(request: Request) {
       // running even if every connector then dies.
       ensureQueueReconcileTimer();
       try { reconcileWaitingSlotJobs(); } catch { /* claim still proceeds */ }
+      const outdatedRender = outdatedClaimantWait(a.machine, a.connectorRelease, machineReadyForRender);
+      if (outdatedRender) return outdatedRender;
       let slotJob: ReturnType<typeof getConnectorJob>;
       let waitingCode: string | undefined;
       // Everything a connector would refuse is validated BEFORE claiming:
@@ -408,6 +431,8 @@ export async function POST(request: Request) {
       if (accountSlotsEnabled() && a.capabilities?.accountSlots !== 1) {
         return Response.json({ code: 'no_job', ...excludedField() }, { headers: privateHeaders });
       }
+      const outdated = outdatedClaimantWait(a.machine, a.connectorRelease, machineReadyForRender);
+      if (outdated) return outdated;
       const priority = priorityWait(a.machine, 'character', machineReadyForRender);
       if (priority) return priority;
       const picture = claimCharacterJob();
@@ -456,9 +481,11 @@ export async function POST(request: Request) {
       const usernames = a.usernames.filter(validUsername).filter(username =>
         !profileIds.some(profileId => revoked.has(
           revokedAccountTombstone('tiktok', profileId, browserAccountId(username)))));
+      const outdated = outdatedClaimantWait(a.machine, a.connectorRelease, report => machineReadyForPost(report, usernames));
+      if (outdated) return outdated;
       const priority = priorityWait(a.machine, 'post', report => machineReadyForPost(report, usernames));
       if (priority) return priority;
-      const post = claimBrowserPost(usernames.map(browserAccountId), Date.now(), { verify: a.capabilities?.verifyPost === 1, connectorRelease: a.connectorRelease });
+      const post = claimBrowserPost(usernames.map(browserAccountId), Date.now(), { verify: a.capabilities?.verifyPost === 1, connectorRelease: a.connectorRelease, machine: a.machine });
       if (!post) return Response.json({ code: 'no_job', ...(excluded ? { excludedAccounts: excluded } : {}) }, { headers: privateHeaders });
       if ('verify' in post && post.verify) {
         const plan = await browserPostPlan(post.draftId);
@@ -496,6 +523,8 @@ export async function POST(request: Request) {
       }
       // Own wait clock per claim kind: storyboard ticks must not reset
       // the render priority wait and starve the fallback machine.
+      const outdated = outdatedClaimantWait(a.machine, a.connectorRelease, machineReadyForRender);
+      if (outdated) return outdated;
       const priority = priorityWait(a.machine, 'storyboard', machineReadyForRender);
       if (priority) return priority;
       const scene = claimStoryboardScene(a.machine);

@@ -346,7 +346,8 @@ export function createWorker(options = {}) {
   async function drawNextCharacter() {
     if (!config.drawCharacter) return undefined;
     const claimed = await callClaim({ action: "claim_character",
-      machine: config.machine?.(), capabilities: { accountSlots: 1 } }, validCharacterJob,
+      machine: config.machine?.(), connectorRelease: config.connectorInfo?.().release,
+      capabilities: { accountSlots: 1 } }, validCharacterJob,
       false, { action: "claim_character" });
     if (claimed.error) return claimed.error;
     if (claimed.empty) return undefined;
@@ -376,7 +377,8 @@ export function createWorker(options = {}) {
   async function drawNextStoryboard() {
     if (!config.drawStoryboard) return undefined;
     const claimed = await callClaim({ action: "claim_storyboard",
-      machine: config.machine?.(), capabilities: { accountSlots: 1 } }, validStoryboardJob,
+      machine: config.machine?.(), connectorRelease: config.connectorInfo?.().release,
+      capabilities: { accountSlots: 1 } }, validStoryboardJob,
       false, { action: "claim_storyboard" });
     if (claimed.error) return claimed.error;
     if (claimed.empty) return undefined;
@@ -669,6 +671,10 @@ export function createWorker(options = {}) {
       await forget(entry.id);
     }
     if (!pending.size) return undefined;
+    // Entries whose retry time has not come must not block storyboard/
+    // render ticks until then (4 Mukena starved behind a pending
+    // delivery that was not even due, 2026-12-20).
+    if ([...pending.values()].every(entry => entry.nextAt > Date.now())) return undefined;
     state.lastError = "delivery_pending";
     return { outcome: "delivery_pending", id: undefined, error: undefined, waiting: pending.size };
   }
@@ -689,19 +695,28 @@ export function createWorker(options = {}) {
         if (late) return late;
         return { outcome: "claim_backoff", error: state.lastError, id: undefined, retryAt: state.claimBackoffUntil };
       }
+      const canDrawStoryboard = () => config.canStoryboard ? config.canStoryboard() : (!config.canClaim || config.canClaim());
       const posted = await postNext();
-      if (posted) return posted;
-      const late = await deliverPending();
-      if (late) return late;
-      // Storyboard stills/thumbnail first: 0 credits, and the video render
-      // gate stays locked until they pass QC.
-      // Storyboard stills are 0-credit: they must keep moving even when
-      // the render balance/resource gate is closed (4 Mukena stranded
-      // 2026-12-20), as long as the window is free for drawing.
-      if (config.canStoryboard ? config.canStoryboard() : (!config.canClaim || config.canClaim())) {
+      if (posted) {
+        // A failed/uncertain post must not monopolise every tick: the
+        // storyboard queue still gets this tick (posting retries are
+        // server-backoffed, storyboard is 0 credits).
+        if (["post_failed", "post_unconfirmed", "verified_unknown"].includes(posted.outcome) && canDrawStoryboard()) {
+          const drawn = await drawNextStoryboard();
+          if (drawn) return drawn;
+        }
+        return posted;
+      }
+      // Storyboard stills before pending delivery/render: 0 credits, and
+      // the video render gate stays locked until they pass QC. They must
+      // keep moving even when the render balance/resource gate is closed
+      // (4 Mukena stranded 2026-12-20), as long as the window is free.
+      if (canDrawStoryboard()) {
         const drawn = await drawNextStoryboard();
         if (drawn) return drawn;
       }
+      const late = await deliverPending();
+      if (late) return late;
       if (config.canClaim && !config.canClaim()) { state.lastError = "not_ready_to_render"; return { outcome: "not_ready", error: undefined, id: undefined }; }
       const claim = await callClaim({ action: "claim",
         // Slot capability + affinity: this connector understands account-slot

@@ -44,6 +44,10 @@ test('orphaned posting lease expires on the server clock without any claim (Muke
   assert.equal(claim.id, id(2));
   // No connector can claim (held/maintenance/Layar): only the server
   // sweep runs. Before the lease ends nothing changes.
+  // Connector still heartbeating: lease stays alive before the cap.
+  const dbHb = new DatabaseSync(process.env.ASKO_DB_PATH!);
+  dbHb.prepare('UPDATE direct_job SET last_heartbeat_at=? WHERE id=?').run(now + 9 * 60_000, id(2));
+  dbHb.close();
   assert.equal(sweepExpiredBrowserPosts(now + 10 * 60_000), 0);
   // Past the total lease cap the orphan expires even though heartbeats
   // kept pushing next_check forward.
@@ -80,7 +84,7 @@ test('schedule hand-over claims in the gaps: due post, verify, then native sched
 
 test('posting is not held by resource guard or maintenance; scan/maintenance yield', () => {
   const connector = read('connector/connector.mjs');
-  assert.match(connector, /postAccounts: \(\) => isControlling\(\) \|\| restartAfterUpdate \? \[\]/,
+  assert.match(connector, /postAccounts: \(\) => isControlling\(\) \|\| restartAfterUpdate \|\| updateInFlight \? \[\]/,
     'postAccounts ignores resourceHeld/maintenanceBusy');
   assert.match(connector, /shouldStop: \(\) => isPosting\(\) \|\| isRendering\(\)/,
     'maintenance yields between checks');
@@ -107,7 +111,7 @@ test('sweep runs on scheduler tick, connector report, and dashboard read; releas
   assert.match(read('src/lib/production-scheduler.ts'), /sweepExpiredBrowserPosts\(now\)/);
   assert.match(read('src/components/pc-status.tsx'), /sudah ' \+ mins \+ ' menit/,
     'posting label says how long and what happens next');
-  assert.equal(read('connector/VERSION').trim(), '2026122002');
-  assert.match(read('connector/brief-version.mjs'), /bukti-link-20des-v33/);
-  assert.match(read('src/lib/connector-brief.ts'), /2026122002/);
+  assert.equal(read('connector/VERSION').trim(), '2026122003');
+  assert.match(read('connector/brief-version.mjs'), /perbaikan-1713-20des-v34/);
+  assert.match(read('src/lib/connector-brief.ts'), /2026122003/);
 });

@@ -1,4 +1,5 @@
 import { sanitizeMachineName, type ConnectorResources } from './connector-resources';
+import { CONNECTOR_BRIEF_RELEASE, CONNECTOR_BRIEF_VERSION } from './connector-brief';
 
 // Optional machine preference for connector claims. Example:
 // ASIKO_CONNECTOR_MACHINE_PRIORITY=DESKTOP-TU2JAL8,VM-18-187-ubuntu
@@ -26,6 +27,8 @@ export function connectorMachinePriority(
 export type ConnectorMachineReport = {
   machine: string;
   fresh: boolean;
+  release?: number;
+  briefVersion?: string;
   profiles?: Record<string, unknown>[];
   tiktok?: { username?: unknown }[];
   worker?: {
@@ -38,6 +41,15 @@ export type ConnectorMachineReport = {
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown> : {};
+
+/** A machine on an old brief must never block or steal work from a
+ * brief-active machine (Desktop 2026121910 vs VPS 2026122002,
+ * 2026-12-20): its report may look ready, but it cannot do proof/QC
+ * the current brief requires. Unknown release = not brief-active. */
+export function machineBriefActive(report: ConnectorMachineReport): boolean {
+  return report.briefVersion === CONNECTOR_BRIEF_VERSION
+    || (typeof report.release === 'number' && report.release >= CONNECTOR_BRIEF_RELEASE);
+}
 
 function baseReady(report: ConnectorMachineReport): boolean {
   const worker = report.worker;
@@ -114,7 +126,7 @@ export function higherPriorityReports(
   const claimantRank = rank(claimant ? sanitizeMachineName(claimant) : undefined);
   if (claimantRank === 0) return [];
   return reports
-    .filter(report => rank(report.machine) < claimantRank && ready(report))
+    .filter(report => rank(report.machine) < claimantRank && machineBriefActive(report) && ready(report))
     .sort((a, b) => rank(a.machine) - rank(b.machine));
 }
 

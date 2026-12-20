@@ -30,7 +30,7 @@ export type StoryboardScene = {
   owner: 'pending' | 'approved' | 'regenerate';
   source: 'flow' | 'server-fallback' | null;
   machine: string | null; release: number | null; briefVersion: string | null;
-  error: string | null; attempts: number; qcAttempts: number; updatedAt: number; hasImage: boolean;
+  error: string | null; attempts: number; qcAttempts: number; unverifiedAttempts: number; updatedAt: number; hasImage: boolean;
 };
 
 function table<T>(work: (db: DatabaseSync) => T) {
@@ -56,6 +56,8 @@ function table<T>(work: (db: DatabaseSync) => T) {
       db.exec('ALTER TABLE asiko_storyboard_scene ADD COLUMN qc_attempts INTEGER NOT NULL DEFAULT 0');
     if (!cols.some(col => col.name === 'due_at'))
       db.exec('ALTER TABLE asiko_storyboard_scene ADD COLUMN due_at INTEGER');
+    if (!cols.some(col => col.name === 'unverified_attempts'))
+      db.exec('ALTER TABLE asiko_storyboard_scene ADD COLUMN unverified_attempts INTEGER NOT NULL DEFAULT 0');
     return work(db);
   });
 }
@@ -74,11 +76,11 @@ const toScene = (row: Row): StoryboardScene => ({
   release: row.release === null || row.release === undefined ? null : Number(row.release),
   briefVersion: row.brief_version ? String(row.brief_version) : null,
   error: row.error ? String(row.error) : null, attempts: Number(row.attempts ?? 0),
-  qcAttempts: Number(row.qc_attempts ?? 0), updatedAt: Number(row.updated_at),
+  qcAttempts: Number(row.qc_attempts ?? 0), unverifiedAttempts: Number(row.unverified_attempts ?? 0), updatedAt: Number(row.updated_at),
   hasImage: !!row.has_image,
 });
 const COLUMNS = `id, draft_id, profile_id, scene_key, part, sort, visual, line, hook, variant, state, qc,
-  qc_reason, owner, source, machine, release, brief_version, error, attempts, qc_attempts, updated_at, (image IS NOT NULL) AS has_image`;
+  qc_reason, owner, source, machine, release, brief_version, error, attempts, qc_attempts, unverified_attempts, updated_at, (image IS NOT NULL) AS has_image`;
 
 // The stored workspace draft + its production profile, read directly (the
 // scheduler and claim route need this without importing the deliver module).
@@ -222,21 +224,36 @@ export function storyboardGateForDraft(draftId: string) {
   return storyboardGate(storyboardScenes(draftId), mode);
 }
 
+export const STORYBOARD_UNVERIFIED_MAX = 6;
 /** Independent storyboard sweep (2026-12-20): QC/retry must move even
  * when no dashboard is read and the draft already has a render job.
  * Bounded per call; never approves a differing product. */
-export function sweepBlockingStoryboards(limit = 4, now = Date.now()): number {
+export function sweepBlockingStoryboards(limit = 8, now = Date.now()): number {
   let drafts: string[] = [];
   try {
+    // Anti-poison: a draft whose only blocking scenes are QC-fix with the
+    // regeneration budget exhausted is an owner escalation, not sweep
+    // work — it must not occupy the oldest slots forever and starve
+    // every later draft (4 Mukena never entered the sweep, 2026-12-20).
     drafts = table(db => (db.prepare(`SELECT draft_id, MIN(updated_at) AS oldest FROM asiko_storyboard_scene
-      WHERE state='failed' OR (state='ready' AND qc IN ('pending','fix','unverified')
+      WHERE state='failed' OR owner='regenerate'
+        OR (state='ready' AND (qc IN ('pending','unverified')
+          OR (qc='fix' AND COALESCE(qc_attempts,0) < ${STORYBOARD_QC_MAX_REGENERATIONS}))
         AND NOT (owner='approved' AND COALESCE(source,'')<>'server-fallback'))
       GROUP BY draft_id ORDER BY oldest LIMIT ?`).all(limit) as { draft_id: string }[])
       .map(row => String(row.draft_id)));
-  } catch { return 0; }
+  } catch (error) {
+    console.error('AsKO storyboard sweep gagal membaca antrean', error instanceof Error ? error.message : error);
+    return 0;
+  }
   let moved = 0;
   for (const draftId of drafts) {
-    try { moved += autoRetryBlockingStoryboardScenes(draftId, now); } catch { /* next sweep */ }
+    try {
+      ensureStoryboard(draftId, now);
+      moved += autoRetryBlockingStoryboardScenes(draftId, now);
+    } catch (error) {
+      console.error('AsKO storyboard sweep gagal untuk draft', draftId, error instanceof Error ? error.message : error);
+    }
   }
   return moved;
 }
@@ -267,6 +284,10 @@ export function autoRetryBlockingStoryboardScenes(draftId: string, now = Date.no
         scene.qcReason ?? 'gambar scene sebelumnya gagal dibuat; buat ulang persis foto produk')) count++;
       continue;
     }
+    if (scene.owner === 'regenerate' && scene.state === 'ready') {
+      if (regenerateStoryboardScene(scene.id, now, true, scene.qcReason ?? undefined)) count++;
+      continue;
+    }
     if (scene.state !== 'ready') continue;
     if (scene.qc === 'pending') {
       if (now - scene.updatedAt < 2 * 60_000) continue;
@@ -284,9 +305,23 @@ export function autoRetryBlockingStoryboardScenes(draftId: string, now = Date.no
     }
     if (scene.qc === 'unverified') {
       // Re-QC the same still, throttled so gate polls cannot spin Gemini;
-      // touching updated_at first claims this round.
+      // touching updated_at first claims this round. Bounded: after
+      // STORYBOARD_UNVERIFIED_MAX re-QCs the still is redrawn with a QC
+      // fix prompt (bounded by the QC budget) instead of looping
+      // unverified forever when Gemini is in browser mode/unavailable —
+      // a differing product is still never approved.
       if (now - scene.updatedAt < 2 * 60_000) continue;
-      table(db => db.prepare('UPDATE asiko_storyboard_scene SET updated_at=? WHERE id=?').run(now, scene.id));
+      if (scene.unverifiedAttempts >= STORYBOARD_UNVERIFIED_MAX
+        && scene.qcAttempts < STORYBOARD_QC_MAX_REGENERATIONS) {
+        if (regenerateStoryboardScene(scene.id, now, scene.source === 'server-fallback',
+          'QC tidak bisa memverifikasi still sebelumnya; buat ulang persis foto produk')) {
+          table(db => db.prepare('UPDATE asiko_storyboard_scene SET qc_attempts=?, unverified_attempts=0, error=? WHERE id=?')
+            .run(scene.qcAttempts + 1, 'qc:unverified_redraw', scene.id));
+          count++;
+        }
+        continue;
+      }
+      table(db => db.prepare('UPDATE asiko_storyboard_scene SET updated_at=?, unverified_attempts=COALESCE(unverified_attempts,0)+1 WHERE id=?').run(now, scene.id));
       void runStoryboardQc(scene.id).catch(() => undefined);
       count++;
       continue;
@@ -476,7 +511,7 @@ export async function runStoryboardQc(id: string, ask?: (request: {
       images: [{ mimeType: photo.mime, data: photo.bytes }, { mimeType: image.mime, data: image.bytes }],
     });
     const verdict = classifyStoryboardVerdict(parseStoryboardVerdict(answer));
-    table(db => db.prepare(`UPDATE asiko_storyboard_scene SET qc=?, qc_reason=?, updated_at=? WHERE id=?`)
+    table(db => db.prepare(`UPDATE asiko_storyboard_scene SET qc=?, qc_reason=?, unverified_attempts=0, updated_at=? WHERE id=?`)
       .run(verdict.qc, verdict.qc === 'pass' ? null : verdict.problems.join(', ').slice(0, 300), Date.now(), id));
     // Proven mismatch/glitch: redraw automatically with the reason in the
     // prompt (owner mode included — approval comes after QC passes).

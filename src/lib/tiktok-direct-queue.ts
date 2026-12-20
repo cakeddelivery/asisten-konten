@@ -18,7 +18,7 @@ export function ensureDirectJobTables(db:DatabaseSync){
   // no_tiktok_schedule when TikTok Studio could not schedule it (it is then posted at its time, as before).
   // lease_token: the browser-post claim's ownership token (claim answer only).
   for(const column of ['draft_id TEXT','open_id TEXT','posted_at INTEGER','attempts INTEGER DEFAULT 0',
-    'sent_at INTEGER','handed_at INTEGER','no_tiktok_schedule INTEGER DEFAULT 0','lease_token TEXT','business_profile_id TEXT','ai_label_at INTEGER','content_check_at INTEGER','cover_at INTEGER','schedule_attempts INTEGER DEFAULT 0','verify_attempts INTEGER DEFAULT 0','lease_started_at INTEGER','schedule_revive_release INTEGER DEFAULT 0','tiktok_url TEXT','proof_at INTEGER','product_at INTEGER','caption_at INTEGER','account_at INTEGER','expected_username TEXT','expected_product_id TEXT','expected_product_name TEXT','proof_only INTEGER DEFAULT 0']){
+    'sent_at INTEGER','handed_at INTEGER','no_tiktok_schedule INTEGER DEFAULT 0','lease_token TEXT','business_profile_id TEXT','ai_label_at INTEGER','content_check_at INTEGER','cover_at INTEGER','schedule_attempts INTEGER DEFAULT 0','verify_attempts INTEGER DEFAULT 0','lease_started_at INTEGER','schedule_revive_release INTEGER DEFAULT 0','tiktok_url TEXT','proof_at INTEGER','product_at INTEGER','caption_at INTEGER','account_at INTEGER','expected_username TEXT','expected_product_id TEXT','expected_product_name TEXT','proof_only INTEGER DEFAULT 0','lease_machine TEXT','last_heartbeat_at INTEGER','cooldown_machine TEXT','cooldown_until INTEGER DEFAULT 0']){
     if(columns.has(column.split(' ')[0]))continue;
     // Two processes migrating at once: the loser sees "duplicate column".
     try{db.exec('ALTER TABLE direct_job ADD COLUMN '+column);}
@@ -476,6 +476,14 @@ export const BROWSER_POST_LEASE_MS = 25 * 60_000;
 // the post goes to review, and TikTok is verified before any repost.
 export const BROWSER_POST_LEASE_MAX_MS = 45 * 60_000;
 export const VERIFY_LEASE_MAX_MS = 15 * 60_000;
+// A claim whose connector stopped heartbeating (restart, self-update,
+// hung process) must not hold the account until the lease cap: heartbeat
+// every 30 s, so 3 silent minutes = the machine is gone. Expiry goes to
+// review + verify (never a blind repost), and that machine is cooled
+// down for this job so the other machine gets the verify/retry first
+// (2026-12-20 Gamis/Sepatu: Desktop lama memenangkan claim berulang).
+export const LEASE_HEARTBEAT_STALE_MS = 3 * 60_000;
+export const LEASE_MACHINE_COOLDOWN_MS = 10 * 60_000;
 // Spacing between two posts of one account, and the most posts a day, so the account never posts like a machine.
 export const BROWSER_POST_GAP_MS = 15 * 60_000;
 export const browserPostDailyMax = () => { const value = Number(process.env.ASIKO_BROWSER_POST_DAILY_MAX); return Number.isInteger(value) && value > 0 ? value : 12; };
@@ -529,7 +537,10 @@ export const SCHEDULE_MIN_LEAD_MS = 15 * 60_000;
 // labels + the schedule fields must finish inside TikTok's 15-minute
 // minimum), so a retry must be due by due-SCHEDULE_CLAIM_LEAD_MS or it
 // can never be claimed as a hand-over at all.
-export const SCHEDULE_CLAIM_LEAD_MS = SCHEDULE_MIN_LEAD_MS + 10 * 60_000;
+// Aligned with the scheduleAt threshold (due-20m): a 25-minute claim
+// lead left a dead gap (due-25m..due) where a slot was claimable neither
+// as native hand-over nor as post-now (2026-12-20 Gamis 15.00 at 14.41).
+export const SCHEDULE_CLAIM_LEAD_MS = SCHEDULE_MIN_LEAD_MS + 5 * 60_000;
 export const SCHEDULE_MAX_LEAD_MS = 9 * 86_400_000;
 export const TIKTOK_SCHEDULE_STEP_MS = 5 * 60_000;
 export const tiktokScheduleTime = (due: number) => Math.ceil(due / TIKTOK_SCHEDULE_STEP_MS) * TIKTOK_SCHEDULE_STEP_MS;
@@ -548,22 +559,38 @@ export const tiktokSchedulingOn = () => process.env.ASIKO_TIKTOK_SCHEDULE !== '0
  * An expired post goes to review as interrupted and is verified against
  * TikTok before any repost (anti-double-post unchanged).
  */
+const leaseExpiredSql = (state: string, capMs: number) => `UPDATE direct_job
+  SET state='review', lease_token=NULL, next_check=?,
+    cooldown_machine=lease_machine,
+    cooldown_until=CASE WHEN lease_machine IS NOT NULL THEN ? ELSE COALESCE(cooldown_until,0) END,
+    lease_machine=NULL
+  WHERE state='${state}' AND account LIKE 'browser:%'
+    AND (next_check<=? OR (lease_started_at IS NOT NULL AND lease_started_at+${capMs}<=?)
+      OR (last_heartbeat_at IS NOT NULL AND last_heartbeat_at+${LEASE_HEARTBEAT_STALE_MS}<=?))
+  RETURNING id`;
 export function sweepExpiredBrowserPosts(now = Date.now()): number {
   return dbWorkTx(db => {
-    const lost = db.prepare(`UPDATE direct_job SET state='review', lease_token=NULL, next_check=?
-      WHERE state='posting' AND account LIKE 'browser:%'
-        AND (next_check<=? OR (lease_started_at IS NOT NULL AND lease_started_at+?<=?))
-      RETURNING id`).all(now + 2 * 60_000, now, BROWSER_POST_LEASE_MAX_MS, now) as { id: string }[];
+    const lost = db.prepare(leaseExpiredSql('posting', BROWSER_POST_LEASE_MAX_MS))
+      .all(now + 2 * 60_000, now + LEASE_MACHINE_COOLDOWN_MS, now, now, now) as { id: string }[];
     for (const { id } of lost)
       db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'browser_post_interrupted', null);
-    const verifying = db.prepare(`UPDATE direct_job SET state='review', lease_token=NULL, next_check=?
+    // An expired VERIFY returns to proof_pending when it was proof-only:
+    // review would re-enter the uncertain path and could requeue a live
+    // video; proof-only must never repost.
+    const verifying = db.prepare(`UPDATE direct_job
+      SET state=CASE WHEN COALESCE(proof_only,0)=1 THEN 'proof_pending' ELSE 'review' END,
+        lease_token=NULL, next_check=?,
+        cooldown_machine=lease_machine,
+        cooldown_until=CASE WHEN lease_machine IS NOT NULL THEN ? ELSE COALESCE(cooldown_until,0) END,
+        lease_machine=NULL
       WHERE state='verifying' AND account LIKE 'browser:%'
-        AND (next_check<=? OR (lease_started_at IS NOT NULL AND lease_started_at+?<=?))
-      RETURNING id`).all(now + verifyRetryDelayMs(2), now, VERIFY_LEASE_MAX_MS, now) as { id: string }[];
+        AND (next_check<=? OR (lease_started_at IS NOT NULL AND lease_started_at+${VERIFY_LEASE_MAX_MS}<=?)
+          OR (last_heartbeat_at IS NOT NULL AND last_heartbeat_at+${LEASE_HEARTBEAT_STALE_MS}<=?))
+      RETURNING id`).all(now + verifyRetryDelayMs(2), now + LEASE_MACHINE_COOLDOWN_MS, now, now, now) as { id: string }[];
     return lost.length + verifying.length;
   });
 }
-export function claimBrowserPost(accounts: string[], now = Date.now(), options?: { verify?: boolean; connectorRelease?: number }) {
+export function claimBrowserPost(accounts: string[], now = Date.now(), options?: { verify?: boolean; connectorRelease?: number; machine?: string }) {
   const wantedAll = [...new Set(accounts.filter(id => id.startsWith('browser:')))].slice(0, 20);
   return dbWorkTx(db => {
     // A revoked account is never handed a post, even when the connector
@@ -574,16 +601,20 @@ export function claimBrowserPost(accounts: string[], now = Date.now(), options?:
       ? wantedAll.filter(account => !tiktokAccountRevoked(slotState, account))
       : [];
     // Same sweep as sweepExpiredBrowserPosts (inlined: already in a
-    // transaction), including the total lease cap.
-    const lost = db.prepare(`UPDATE direct_job SET state='review', lease_token=NULL, next_check=?
-      WHERE state='posting' AND account LIKE 'browser:%'
-        AND (next_check<=? OR (lease_started_at IS NOT NULL AND lease_started_at+?<=?))
-      RETURNING id`).all(now + 2 * 60_000, now, BROWSER_POST_LEASE_MAX_MS, now) as { id: string }[];
+    // transaction), including heartbeat-stale expiry and machine cooldown.
+    const lost = db.prepare(leaseExpiredSql('posting', BROWSER_POST_LEASE_MAX_MS))
+      .all(now + 2 * 60_000, now + LEASE_MACHINE_COOLDOWN_MS, now, now, now) as { id: string }[];
     for (const { id } of lost) db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'browser_post_interrupted', null);
-    db.prepare(`UPDATE direct_job SET state='review', lease_token=NULL, next_check=?
+    db.prepare(`UPDATE direct_job
+      SET state=CASE WHEN COALESCE(proof_only,0)=1 THEN 'proof_pending' ELSE 'review' END,
+        lease_token=NULL, next_check=?,
+        cooldown_machine=lease_machine,
+        cooldown_until=CASE WHEN lease_machine IS NOT NULL THEN ? ELSE COALESCE(cooldown_until,0) END,
+        lease_machine=NULL
       WHERE state='verifying' AND account LIKE 'browser:%'
-        AND (next_check<=? OR (lease_started_at IS NOT NULL AND lease_started_at+?<=?))`)
-      .run(now + verifyRetryDelayMs(2), now, VERIFY_LEASE_MAX_MS, now);
+        AND (next_check<=? OR (lease_started_at IS NOT NULL AND lease_started_at+${VERIFY_LEASE_MAX_MS}<=?)
+          OR (last_heartbeat_at IS NOT NULL AND last_heartbeat_at+${LEASE_HEARTBEAT_STALE_MS}<=?))`)
+      .run(now + verifyRetryDelayMs(2), now + LEASE_MACHINE_COOLDOWN_MS, now, now, now);
     // Videos parked in review by an older connector for a PRE-Post failure
     // (product steps, login, captcha, UI change) go back to the queue by
     // themselves: Post was never pressed, so nothing can double, and the
@@ -691,63 +722,85 @@ export function claimBrowserPost(accounts: string[], now = Date.now(), options?:
       // whose time has already come (2026-12-18 evening: due, unscheduled,
       // never claimed, no reason shown).
       const overdue = db.prepare(`SELECT 1 FROM direct_job WHERE account=? AND state='scheduled' AND due<=? AND COALESCE(next_check,0)<=?`).get(account, now, now);
+      // Proof resolution is not an upload: the daily cap must never block
+      // it, and proof_pending has no attempt hard-stop (a live video's
+      // link proof retries hourly until it lands, never reposts).
       const verifyWaiting = options?.verify
         ? db.prepare(`SELECT 1 FROM direct_job j LEFT JOIN direct_job_error e ON e.id=j.id
-            WHERE j.account=? AND ((j.state='review' AND j.media IS NOT NULL) OR j.state='proof_pending') AND COALESCE(j.next_check,0)<=?
-            AND COALESCE(j.verify_attempts,0)<? AND COALESCE(e.code,'') NOT IN (${[...OWNER_ONLY_POST_CODES].map(() => '?').join(',')})`)
-            .get(account, now, VERIFY_ATTEMPTS, ...OWNER_ONLY_POST_CODES)
+            WHERE j.account=? AND ((j.state='review' AND j.media IS NOT NULL AND COALESCE(j.verify_attempts,0)<?) OR j.state='proof_pending') AND COALESCE(j.next_check,0)<=?
+            AND COALESCE(e.code,'') NOT IN (${[...OWNER_ONLY_POST_CODES].map(() => '?').join(',')})`)
+            .get(account, VERIFY_ATTEMPTS, now, ...OWNER_ONLY_POST_CODES)
         : undefined;
-      return !busy && (recent.n < browserPostDailyMax() || !!overdue || !!verifyWaiting);
+      // A hand-over due within the hour also outranks the pacing cap:
+      // missing its native-schedule lead strands the slot entirely.
+      const handoverSoon = db.prepare(`SELECT 1 FROM direct_job WHERE account=? AND state='scheduled'
+        AND COALESCE(no_tiktok_schedule,0)=0 AND due>? AND due<=? AND COALESCE(next_check,0)<=?`)
+        .get(account, now, now + 60 * 60_000, now);
+      return !busy && (recent.n < browserPostDailyMax() || !!overdue || !!verifyWaiting || !!handoverSoon);
     });
     if (!ready.length) return undefined;
     const marks = ready.map(() => '?').join(',');
     const leaseToken = randomBytes(32).toString('base64url');
-    const claimScheduled = (where: string, params: (string | number)[]) => db.prepare(`UPDATE direct_job SET state='posting', next_check=?, lease_token=?, lease_started_at=?, attempts=COALESCE(attempts,0)+1, ai_label_at=NULL, content_check_at=NULL, cover_at=NULL, proof_at=NULL, proof_only=0 WHERE id=(SELECT id FROM direct_job
-      WHERE state='scheduled' AND account IN (${marks}) AND COALESCE(next_check,0)<=? AND (${where})
-      ORDER BY due LIMIT 1) RETURNING id,account,due,duration,draft_id,media,attempts`)
-      .get(now + BROWSER_POST_LEASE_MS, leaseToken, now, ...ready, now, ...params) as BrowserJob | undefined;
-    // A video whose time has come first (a missed Sepatu posts as soon as
-    // its backoff ends, never waits for a reschedule click).
-    let job = claimScheduled('due<=?', [now]);
-    // Then, earliest first, the videos TikTok can schedule ahead.
-    // Hand-over before verify: an uncertain review job must not starve
-    // a schedule_date retry whose lead time is ticking (21.14 -> 21.30
-    // silent); verify still runs whenever no hand-over is claimable,
-    // and overdue posts above still come first.
-    if (!job && tiktokSchedulingOn())
-      job = claimScheduled('COALESCE(no_tiktok_schedule,0)=0 AND due>=? AND due<=?',
-        [now + SCHEDULE_CLAIM_LEAD_MS, now + SCHEDULE_MAX_LEAD_MS]);
-    if (!job && options?.verify) {
-      // Uncertain outcome: check TikTok before any repost. Only a
-      // connector that declares verify capability is handed this; an old
-      // connector would download and post it again blind.
+    const machine = typeof options?.machine === 'string' && options.machine ? options.machine : null;
+    const notCooled = machine
+      ? `AND NOT (cooldown_machine=? AND COALESCE(cooldown_until,0)>?)` : '';
+    const coolParams = machine ? [machine, now] : [];
+    const claimScheduled = (where: string, params: (string | number)[]) => db.prepare(`UPDATE direct_job SET state='posting', next_check=?, lease_token=?, lease_started_at=?, lease_machine=?, last_heartbeat_at=?, attempts=COALESCE(attempts,0)+1, ai_label_at=NULL, content_check_at=NULL, cover_at=NULL, proof_at=NULL, proof_only=0 WHERE id=(SELECT id FROM direct_job
+      WHERE state='scheduled' AND account IN (${marks}) AND COALESCE(next_check,0)<=? ${notCooled} AND (${where})
+      ORDER BY COALESCE(next_check,0), due LIMIT 1) RETURNING id,account,due,duration,draft_id,media,attempts`)
+      .get(now + BROWSER_POST_LEASE_MS, leaseToken, now, machine, now, ...ready, now, ...coolParams, ...params) as BrowserJob | undefined;
+    // Verify/proof claim, shared by the proof-first and review passes.
+    // Only a connector that declares verify capability is handed this; an
+    // old connector would download and post it again blind. Proof jobs
+    // additionally require a proof-capable release (>=2026122002): an old
+    // connector cannot open-verify the link and would only burn attempts.
+    const proofReleaseOk = (options?.connectorRelease ?? 0) >= 2026122002;
+    const claimVerify = (proofPass: boolean) => {
+      if (!options?.verify) return undefined;
+      if (proofPass && !proofReleaseOk) return undefined;
       const candidate = db.prepare(`SELECT j.id,j.account,j.open_id,j.draft_id,j.business_profile_id,j.state,j.proof_only,
           j.expected_username,j.expected_product_id,j.expected_product_name
         FROM direct_job j LEFT JOIN direct_job_error e ON e.id=j.id
-        WHERE ((j.state='review' AND j.media IS NOT NULL) OR j.state='proof_pending') AND j.account IN (${marks})
-        AND COALESCE(j.next_check,0)<=? AND COALESCE(j.verify_attempts,0)<?
+        WHERE ${proofPass
+          ? `j.state='proof_pending'`
+          : `(j.state='review' AND j.media IS NOT NULL AND COALESCE(j.verify_attempts,0)<${VERIFY_ATTEMPTS})`}
+        AND j.account IN (${marks})
+        AND COALESCE(j.next_check,0)<=? ${notCooled.replaceAll('cooldown_machine','j.cooldown_machine').replaceAll('cooldown_until','j.cooldown_until')}
         AND COALESCE(e.code,'') NOT IN (${[...OWNER_ONLY_POST_CODES].map(() => '?').join(',')})
-        ORDER BY CASE WHEN j.state='proof_pending' THEN 0 ELSE 1 END, j.due LIMIT 1`).get(...ready, now, VERIFY_ATTEMPTS, ...OWNER_ONLY_POST_CODES) as
+        ORDER BY j.due LIMIT 1`).get(...ready, now, ...coolParams, ...OWNER_ONLY_POST_CODES) as
         { id: string; account: string; open_id: string | null; draft_id: string | null; business_profile_id: string | null;
           state: string; proof_only: number | null; expected_username: string | null; expected_product_id: string | null; expected_product_name: string | null } | undefined;
-      if (candidate && !heldReasonForJob(db, candidate)) {
-        const verifyJob = db.prepare(`UPDATE direct_job SET state='verifying', next_check=?, lease_token=?, lease_started_at=?,
-          verify_attempts=COALESCE(verify_attempts,0)+1 WHERE id=? AND state IN ('review','proof_pending')
-          RETURNING id,account,due,duration,draft_id,media,verify_attempts`)
-          .get(now + BROWSER_POST_LEASE_MS, leaseToken, now, candidate.id) as
-          (BrowserJob & { verify_attempts: number }) | undefined;
-        if (verifyJob) {
-          const payload = verifyJob.media ? JSON.parse(unseal(verifyJob.media).toString('utf8')) as { caption: string; video: string } : { caption: '' };
-          return { id: verifyJob.id, account: verifyJob.account, due: verifyJob.due, duration: verifyJob.duration,
-            draftId: verifyJob.draft_id, caption: payload.caption, attempt: verifyJob.verify_attempts, leaseToken,
-            bytes: 0, verify: true as const, proofOnly: !!candidate.proof_only || candidate.state === 'proof_pending',
-            expectedUsername: candidate.expected_username ?? undefined,
-            expectedProduct: candidate.expected_product_id || candidate.expected_product_name
-              ? { id: candidate.expected_product_id ?? undefined, name: candidate.expected_product_name ?? undefined } : undefined,
-            scheduleAt: undefined };
-        }
-      }
-    }
+      if (!candidate || heldReasonForJob(db, candidate)) return undefined;
+      const verifyJob = db.prepare(`UPDATE direct_job SET state='verifying', next_check=?, lease_token=?, lease_started_at=?,
+        lease_machine=?, last_heartbeat_at=?,
+        verify_attempts=COALESCE(verify_attempts,0)+1 WHERE id=? AND state IN ('review','proof_pending')
+        RETURNING id,account,due,duration,draft_id,media,verify_attempts`)
+        .get(now + BROWSER_POST_LEASE_MS, leaseToken, now, machine, now, candidate.id) as
+        (BrowserJob & { verify_attempts: number }) | undefined;
+      if (!verifyJob) return undefined;
+      const payload = verifyJob.media ? JSON.parse(unseal(verifyJob.media).toString('utf8')) as { caption: string; video: string } : { caption: '' };
+      return { id: verifyJob.id, account: verifyJob.account, due: verifyJob.due, duration: verifyJob.duration,
+        draftId: verifyJob.draft_id, caption: payload.caption, attempt: verifyJob.verify_attempts, leaseToken,
+        bytes: 0, verify: true as const, proofOnly: !!candidate.proof_only || candidate.state === 'proof_pending',
+        expectedUsername: candidate.expected_username ?? undefined,
+        expectedProduct: candidate.expected_product_id || candidate.expected_product_name
+          ? { id: candidate.expected_product_id ?? undefined, name: candidate.expected_product_name ?? undefined } : undefined,
+        scheduleAt: undefined };
+    };
+    // A video whose time has come first (a missed Sepatu posts as soon as
+    // its backoff ends, never waits for a reschedule click).
+    let job = claimScheduled('due<=?', [now]);
+    // Then proof resolution for already-live videos: it is a quick Studio
+    // read, and hand-overs up to 9 days ahead must not starve it forever
+    // (Sepatu/Jas Hujan proof sat behind every future hand-over).
+    if (!job) { const proof = claimVerify(true); if (proof) return proof; }
+    // Then, earliest first, the videos TikTok can schedule ahead.
+    // Hand-over before review-verify: an uncertain review job must not
+    // starve a schedule_date retry whose lead time is ticking.
+    if (!job && tiktokSchedulingOn())
+      job = claimScheduled('COALESCE(no_tiktok_schedule,0)=0 AND due>=? AND due<=?',
+        [now + SCHEDULE_CLAIM_LEAD_MS, now + SCHEDULE_MAX_LEAD_MS]);
+    if (!job) { const verify = claimVerify(false); if (verify) return verify; }
     if (!job) return undefined;
     // A transient-unreadable deferral reason is cleared once the job is
     // really claimed; it must not linger as a stale error while posting.
@@ -792,10 +845,10 @@ export function extendBrowserPostLease(id: string, leaseToken?: string | null, n
       db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, held, null);
       return false;
     }
-    return db.prepare(`UPDATE direct_job SET next_check=?, lease_started_at=COALESCE(lease_started_at,?)
+    return db.prepare(`UPDATE direct_job SET next_check=?, last_heartbeat_at=?, lease_started_at=COALESCE(lease_started_at,?)
       WHERE id=? AND state IN ('posting','verifying') AND account LIKE 'browser:%'
         AND lease_token IS NOT NULL AND lease_token=? AND next_check>?`)
-      .run(Math.min(now + BROWSER_POST_LEASE_MS, deadline), startedAt, id, leaseToken, now).changes === 1;
+      .run(Math.min(now + BROWSER_POST_LEASE_MS, deadline), now, startedAt, id, leaseToken, now).changes === 1;
   });
 }
 // The video of a post the connector is working on (only while it holds the claim).
@@ -1015,7 +1068,7 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
   });
 }
 export type PostProof = { url?: string; accountVerified?: boolean; captionVerified?: boolean;
-  productVerified?: boolean; aiLabelVerified?: boolean };
+  productVerified?: boolean; aiLabelVerified?: boolean; contentCheckVerified?: boolean };
 /** Server-side proof gate: opened-video link on the expected account with
  * caption, product/yellow basket (when expected) and AI label read back. */
 export function postProofComplete(proof: PostProof | undefined, expected: { username?: string | null; productId?: string | null; productName?: string | null }) {
@@ -1037,12 +1090,19 @@ export function recordPostExpectation(id: string, expected: { username?: string;
 }
 function storeProof(db: DatabaseSync, id: string, proof: PostProof | undefined, now: number) {
   const url = sanitizeTikTokPublishUrl(proof?.url);
+  // Proof read back from the opened video also stamps the AI-label and
+  // content-check columns: legacy proof_pending rows had them NULL, and
+  // the finish gate required them, so even perfect proof could never
+  // complete (Sepatu/Jas Hujan, 2026-12-20).
   db.prepare(`UPDATE direct_job SET tiktok_url=COALESCE(?,tiktok_url),
     account_at=CASE WHEN ? THEN ? ELSE account_at END,
     caption_at=CASE WHEN ? THEN ? ELSE caption_at END,
-    product_at=CASE WHEN ? THEN ? ELSE product_at END WHERE id=?`)
+    product_at=CASE WHEN ? THEN ? ELSE product_at END,
+    ai_label_at=CASE WHEN ? THEN ? ELSE ai_label_at END,
+    content_check_at=CASE WHEN ? THEN ? ELSE content_check_at END WHERE id=?`)
     .run(url ?? null, proof?.accountVerified ? 1 : 0, now, proof?.captionVerified ? 1 : 0, now,
-      proof?.productVerified ? 1 : 0, now, id);
+      proof?.productVerified ? 1 : 0, now, proof?.aiLabelVerified ? 1 : 0, now,
+      proof?.contentCheckVerified ? 1 : 0, now, id);
   return url;
 }
 /**
@@ -1078,10 +1138,20 @@ export function finishBrowserVerify(id: string, outcome: VerifyOutcome, url?: st
       const fullProof = { ...proof, url: proof?.url ?? url };
       const expected = { username: job.expected_username ?? (claimed.account.startsWith('browser:') ? claimed.account.slice(8) : null),
         productId: job.expected_product_id, productName: job.expected_product_name };
-      if (!job.ai_label_at || !job.content_check_at || !postProofComplete(fullProof, expected)) {
+      // AI label may be proven by the opened page itself. Content check
+      // is an upload-time gate (the poster refuses Post/Schedule until
+      // the switch reads ON); it cannot be re-read from a live video, so
+      // for an already-live proof-only job the recorded stamp OR a
+      // Studio read-back counts — requiring the column alone made legacy
+      // proof impossible. New posts keep the strict finishBrowserPost
+      // gate (aiLabel + contentCheck + proof) unchanged.
+      const aiOk = !!job.ai_label_at || !!fullProof.aiLabelVerified;
+      const checkOk = !!job.content_check_at || !!fullProof.contentCheckVerified || proofOnly;
+      if (!aiOk || !checkOk || !postProofComplete(fullProof, expected)) {
         // Found in a list is not proof: keep resolving the opened link,
-        // never repost and never call it complete.
-        db.prepare(`UPDATE direct_job SET state='proof_pending', proof_only=1, next_check=? WHERE id=?`)
+        // never repost and never call it complete. Partial proof is
+        // progress: reset the attempt counter so proof never hard-stops.
+        db.prepare(`UPDATE direct_job SET state='proof_pending', proof_only=1, verify_attempts=0, next_check=? WHERE id=?`)
           .run(now + verifyRetryDelayMs(job.verify_attempts ?? 1), id);
         db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'proof_pending', null);
         return true;
@@ -1094,7 +1164,7 @@ export function finishBrowserVerify(id: string, outcome: VerifyOutcome, url?: st
     }
     if (outcome === 'found_scheduled') {
       if (proofOnly) {
-        db.prepare(`UPDATE direct_job SET state='proof_pending', next_check=? WHERE id=?`)
+        db.prepare(`UPDATE direct_job SET state='proof_pending', verify_attempts=0, next_check=? WHERE id=?`)
           .run(now + verifyRetryDelayMs(job.verify_attempts ?? 1), id);
         db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'proof_pending', null);
         return true;

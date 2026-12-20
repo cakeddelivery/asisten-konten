@@ -236,6 +236,10 @@ export function autoEnqueueScheduledDrafts(now = Date.now()) {
         created++; queued.add(draft.id); continue;
       }
     }
+    // Storyboard must move even when a render job already exists: the
+    // gate ensures scenes + auto-retries QC. Skipping it for queued
+    // drafts stranded 4 Mukena with no scenes/QC progress (2026-12-20).
+    if (Date.parse(draft.scheduledAt) <= now + 48 * 3600_000) storyboardGateForDraft(draft.id);
     if (queued.has(draft.id)) continue;
     // Storyboard gate: scene stills + thumbnail are drawn in Flow (0 image
     // credits) and QC'd against the real product photo BEFORE any video

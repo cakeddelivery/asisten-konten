@@ -16,11 +16,14 @@ export async function register() {
     try {
       // Orphaned browser-post leases expire on the server clock, whether
       // or not any connector can claim right now (2026-12-19 Mukena).
-      try { sweepExpiredBrowserPosts(); } catch { /* next tick retries */ }
+      try { sweepExpiredBrowserPosts(); } catch (error) { console.error('AsKO sweep lease posting gagal', error instanceof Error ? error.message : error); }
+      // Storyboard sweep + auto-enqueue run BEFORE the direct worker: a
+      // hung API publish must not stall storyboard/QC and scheduling
+      // behind its await (4 Mukena diam, 2026-12-20). Failures are
+      // logged, never swallowed silently.
+      try { sweepBlockingStoryboards(); } catch (error) { console.error('AsKO sweep storyboard gagal', error instanceof Error ? error.message : error); }
+      try { autoEnqueueScheduledDrafts(); } catch (error) { console.error('AsKO auto-enqueue gagal', error instanceof Error ? error.message : error); }
       if (runDirectWorker) await runDirectWorker();
-      // Every scheduled brief is queued for rendering by itself; the user only sets profile, schedule and quality.
-      try { sweepBlockingStoryboards(); } catch { /* next tick */ }
-      autoEnqueueScheduledDrafts();
       // Auto-enqueue is idempotent (a draft with a live job is left alone), so restarts never duplicate production.
       if (listConnectorJobs && tiktokAccountId?.()) listConnectorJobs(1);
     }
