@@ -35,8 +35,8 @@ test('orphaned posting lease expires on the server clock without any claim (Muke
   env(t);
   const account = browserAccountId('diana.livina');
   const now = Date.parse('2026-12-19T03:53:00Z'); // 10.53 WIB
-  enqueueDirectJob(id(1), account, 'Mukena Safwah Rayon Premium', now - 3600_000, 10, VIDEO, DRAFT, account, undefined, 'main');
-  enqueueDirectJob(id(2), account, 'Sepatu Flat Wanita Premium', now - 7200_000, 10, VIDEO, DRAFT, account, undefined, 'main');
+  enqueueDirectJob(id(1), account, 'Mukena Safwah Rayon Premium', now - 10 * 60_000, 10, VIDEO, DRAFT, account, undefined, 'main');
+  enqueueDirectJob(id(2), account, 'Sepatu Flat Wanita Premium', now - 20 * 60_000, 10, VIDEO, DRAFT, account, undefined, 'main');
   // Mukena claimed first (earliest due is Sepatu, so claim Sepatu's slot
   // by due order instead: claim takes Sepatu; simulate Mukena orphan by
   // claiming, then never reporting — connector restarted for update).
@@ -68,8 +68,9 @@ test('orphaned posting lease expires on the server clock without any claim (Muke
   assert.equal(verify.id, id(2));
   assert.equal('verify' in verify && verify.verify, true, 'orphan verified, never blind-reposted');
   finishBrowserVerify(id(2), 'absent', undefined, now + BROWSER_POST_LEASE_MAX_MS + 6 * 60_000, verify.leaseToken);
-  const repost = claimBrowserPost([account], now + BROWSER_POST_LEASE_MAX_MS + 8 * 60_000, { verify: true })!;
-  assert.equal(repost.id, id(2), 'proven absent: reposts by itself, no owner click');
+  const repost = claimBrowserPost([account], now + BROWSER_POST_LEASE_MAX_MS + 8 * 60_000, { verify: true });
+  assert.equal(repost, undefined, 'proven absent but overdue past grace: skipped, manual retry only');
+  assert.equal(listDirectJobs().find(job => job.id === id(2))!.state, 'skipped');
 });
 
 test('schedule hand-over claims in the gaps: due post, verify, then native schedule', t => {
@@ -111,7 +112,7 @@ test('sweep runs on scheduler tick, connector report, and dashboard read; releas
   assert.match(read('src/lib/production-scheduler.ts'), /sweepExpiredBrowserPosts\(now\)/);
   assert.match(read('src/components/pc-status.tsx'), /sudah ' \+ mins \+ ' menit/,
     'posting label says how long and what happens next');
-  assert.equal(read('connector/VERSION').trim(), '2026122003');
-  assert.match(read('connector/brief-version.mjs'), /perbaikan-1713-20des-v34/);
-  assert.match(read('src/lib/connector-brief.ts'), /2026122003/);
+  assert.equal(read('connector/VERSION').trim(), '2026122004');
+  assert.match(read('connector/brief-version.mjs'), /skip-overdue-20des-v35/);
+  assert.match(read('src/lib/connector-brief.ts'), /2026122004/);
 });

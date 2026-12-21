@@ -4,9 +4,10 @@ export async function register() {
   const { sweepBlockingStoryboards } = await import('./lib/storyboard-store');
   // The TikTok publishing worker only runs when the owner has enabled scheduled Direct Post.
   const publishing = process.env.TIKTOK_SCHEDULE_WORKER === 'true' && process.env.TIKTOK_DIRECT_POST === 'true';
-  const { runDirectWorker, sweepExpiredBrowserPosts } = publishing
+  const { runDirectWorker, sweepExpiredBrowserPosts, skipOverdueDirectJobs } = publishing
     ? await import('./lib/tiktok-direct-queue')
     : { ...(await import('./lib/tiktok-direct-queue')), runDirectWorker: undefined };
+  const { skipOverdueConnectorJobs } = await import('./lib/connector-jobs');
   const { tiktokAccountId } = publishing ? await import('./lib/tiktok') : { tiktokAccountId: undefined };
   const { listConnectorJobs } = publishing ? await import('./lib/connector-jobs') : { listConnectorJobs: undefined };
   let working = false;
@@ -21,6 +22,7 @@ export async function register() {
       // hung API publish must not stall storyboard/QC and scheduling
       // behind its await (4 Mukena diam, 2026-12-20). Failures are
       // logged, never swallowed silently.
+      try { skipOverdueDirectJobs(); skipOverdueConnectorJobs(); } catch (error) { console.error('AsKO sweep skip overdue gagal', error instanceof Error ? error.message : error); }
       try { sweepBlockingStoryboards(); } catch (error) { console.error('AsKO sweep storyboard gagal', error instanceof Error ? error.message : error); }
       try { autoEnqueueScheduledDrafts(); } catch (error) { console.error('AsKO auto-enqueue gagal', error instanceof Error ? error.message : error); }
       if (runDirectWorker) await runDirectWorker();

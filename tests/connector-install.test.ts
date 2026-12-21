@@ -205,7 +205,7 @@ test('a video takes its profile\'s duration and resolution, unless it was change
   assert.deepEqual([durationForDraft(c), resolutionForDraft(c)], [15, '720p'], 'changed for this video alone');
 });
 
-test('a video ready long after its time moves to the profile\'s next posting time instead of posting at any hour', async t => {
+test('a video ready long after its time is skipped, not moved (skip-overdue 2026-12-20)', async t => {
   const { origin, owner } = setup(t);
   const { PUT } = await import('../src/app/dashboard/workspace-data/route');
   const { moveLateDraft } = await import('../src/lib/production-scheduler');
@@ -220,7 +220,7 @@ test('a video ready long after its time moves to the profile\'s next posting tim
       { id: late, caption: 'a', scheduledAt: new Date('2026-11-29T19:00:00+07:00').toISOString(), tiktokAccountId: 'akun-a', brief },
       { id: onTime, caption: 'b', scheduledAt: new Date(now - 10 * 60_000).toISOString(), tiktokAccountId: 'akun-a', brief }] } }) }))).status, 200);
   assert.equal(moveLateDraft(onTime, now), undefined, 'a few minutes late still posts now');
-  assert.equal(moveLateDraft(late, now), new Date('2026-11-30T19:00:00+07:00').toISOString(), 'last night\'s video posts at tonight\'s 19:00');
+  assert.equal(moveLateDraft(late, now), undefined, 'overdue video is skipped, never moved automatically');
 });
 
 test('the VPS installer is one command with its own token, and the script it fetches is valid bash', async t => {

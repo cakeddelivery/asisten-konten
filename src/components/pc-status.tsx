@@ -15,7 +15,7 @@ import { FullscreenVideo } from './video-thumb';
 import { VersionInfoPanel } from './version-info';
 import type { WebVersionInfo } from '@/lib/version-info';
 
-export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued'; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; suggest?: string[]; postingSince?: number | null; postingLeaseUntil?: number | null; autoRetry?: { kind: 'post' | 'schedule' | 'verify'; attempt: number; budget: number; nextAt?: number | null; owner?: boolean; waiting?: 'backoff' | 'due' | 'connector'; sinceAt?: number | null };
+export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued' | 'skipped'; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; suggest?: string[]; postingSince?: number | null; postingLeaseUntil?: number | null; autoRetry?: { kind: 'post' | 'schedule' | 'verify'; attempt: number; budget: number; nextAt?: number | null; owner?: boolean; waiting?: 'backoff' | 'due' | 'connector'; sinceAt?: number | null };
   render?: { renderedAt?: number | null; machine?: string | null; release?: number | null; hash?: string | null; briefVersion?: string | null }; proof?: { aiLabelAt?: number | null; contentCheckAt?: number | null; coverAt?: number | null; handedAt?: number | null; url?: string | null; proofAt?: number | null; productAt?: number | null; captionAt?: number | null; accountAt?: number | null; account?: string | null } };
 export type FlowStatus = {
   code?: string; online?: boolean;
@@ -83,6 +83,9 @@ const postNames: Record<string, string> = {
   publication_uncertain: 'Post sudah ditekan tapi konfirmasi tidak terbaca; dicek dulu ke TikTok agar tidak dobel, lalu dicoba lagi otomatis', browser_post_interrupted: 'posting terputus (connector dinyalakan ulang); dicek dulu ke TikTok agar tidak dobel, lalu dicoba lagi otomatis', verifying_tiktok: 'memeriksa TikTok Studio agar tidak dobel', verify_absent_retry: 'tidak ditemukan di TikTok; diposting ulang otomatis',
   caption_not_set: 'caption tidak masuk', post_button_disabled: 'tombol Post tidak aktif', post_timeout: 'posting terlalu lama di TikTok Studio, dihentikan sebelum Post ditekan', video_unavailable: 'video tidak bisa diunduh dari server',
   qc_failed: 'ditahan cek visual (karakter tidak konsisten); tonton dulu',
+  skipped_overdue: 'terlewat — dilewati otomatis, tidak di-retry sistem; tekan Coba lagi bila mau diposting',
+  proof_unverified: 'terlewat — bukti link TikTok belum terverifikasi; tidak diposting ulang, tekan Coba lagi untuk memeriksa dulu',
+  verify_unverified: 'terlewat — hasil posting belum terverifikasi; tekan Coba lagi untuk memeriksa dulu agar tidak dobel',
   qc_regenerated: 'QC sistem membuat ulang video; posting otomatis dilanjutkan tanpa menunggu Anda',
   ai_label_not_set: 'label AI belum aktif; video tidak diposting, dicoba lagi otomatis',
   content_check_not_set: 'pengecekan konten belum aktif; video tidak diposting, dicoba lagi otomatis',
@@ -240,10 +243,10 @@ export function profileFlowReady(profile: NonNullable<FlowStatus['profiles']>[nu
   // dead/signed-out window is not ready (2026-12-18 chip said "Flow belum
   // siap" while CCTV said "siap merender" for the same window).
   if (['DISCONNECTED', 'NEEDS_LOGIN', 'NO_ACCOUNT_BUTTON'].includes(profile.status)) return false;
-  const pool = profile.accounts?.length ? profile.accounts : [{ credits: profile.credits, creditsReadAt: undefined }];
+  const pool = [...(profile.accounts ?? []), { credits: profile.credits, creditsReadAt: (profile as { creditsReadAt?: string }).creditsReadAt, scanState: profile.scanState }];
   return pool.some(item => typeof item.credits === 'number' && item.credits > 0 && !!item.creditsReadAt &&
     Math.abs(now - Date.parse(item.creditsReadAt)) <= 20 * 60_000 &&
-    (!item.scanState || item.scanState === 'ready') && !item.problem && !item.gate && !item.resting);
+    (!item.scanState || item.scanState === 'ready' || item.scanState === 'scanning') && !item.problem && !item.gate && !item.resting);
 }
 
 export function pcStateOf(status: FlowStatus | undefined): PcState {
@@ -503,6 +506,7 @@ export function queueLabel(item: QueueItem | undefined, pc: PcState, refill = ''
   if (item.state === 'ready' && item.reason === 'schedule_retry') return { tone: 'busy', text: 'Video siap · penjadwalan TikTok dicoba lagi otomatis' + (item.detail ? ' (' + item.detail + ')' : '') + autoRetryWaitingText(item) + ' · tayang tetap ' + wibTime(item.scheduledAt) + ' · label AI + pengecekan konten diverifikasi saat upload' };
   if (item.state === 'ready' && item.reason === 'schedule_unavailable') return { tone: 'warn', text: 'Video siap · penjadwalan TikTok belum berhasil sesudah dicoba otomatis' + (item.detail ? ' (' + item.detail + ')' : '') + '; tetap diposting tepat pada jamnya' };
   if (item.state === 'ready' && item.reason === 'qc_regenerated') return { tone: 'busy', text: 'QC sistem membuat ulang video · posting otomatis dilanjutkan' };
+  if (item.state === 'skipped') return { tone: 'warn', text: 'Dilewati (terlewat): ' + postName(item.reason) };
   if (item.state === 'posted') return item.proof?.url && item.proof?.proofAt ? { tone: 'ok', text: 'Sudah diposting · bukti link TikTok terverifikasi' + proofText(item) } : { tone: 'warn', text: 'Bukti link TikTok belum terverifikasi' };
   if (item.state === 'posting' && item.reason === 'verifying_tiktok') return { tone: 'busy', text: 'Memeriksa TikTok Studio agar tidak dobel · percobaan ' + (item.autoRetry?.attempt ?? 1) + ' dari ' + (item.autoRetry?.budget ?? 6) };
   if (item.state === 'posting') {

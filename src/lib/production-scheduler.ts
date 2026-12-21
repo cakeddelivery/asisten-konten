@@ -3,7 +3,9 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { ensureScheduledConnectorJob, jobCreditsCharged, listConnectorJobsForDrafts, regenerateHeldConnectorJob } from './connector-jobs';
-import { reschedulePost, sweepExpiredBrowserPosts, unpostedDraftIds } from './tiktok-direct-queue';
+import { reschedulePost, skipOverdueDirectJobs, sweepExpiredBrowserPosts, unpostedDraftIds } from './tiktok-direct-queue';
+import { isOverdue } from './overdue-skip';
+import { skipOverdueConnectorJobs } from './connector-jobs';
 import { nextRecommendedSlot } from './domain';
 import type { z } from 'zod';
 import { parseWorkspacePayload, workspaceSchema, type WorkspaceData, type productionProfile } from './workspace-data';
@@ -173,6 +175,7 @@ export function draftTikTokAccountId(
 
 export function autoEnqueueScheduledDrafts(now = Date.now()) {
   schedulerState.lastRun = now;
+  try { skipOverdueDirectJobs(now); skipOverdueConnectorJobs(now); } catch { /* claim guards still refuse overdue */ }
   const data = readWorkspace();
   if (!data) { schedulerState.error = 'workspace_unreadable'; return { created: 0 }; }
   schedulerState.error = null;
@@ -218,6 +221,10 @@ export function autoEnqueueScheduledDrafts(now = Date.now()) {
       : undefined;
     if (!profile) continue;
     if (!draft.scheduledAt) continue;
+    // SKIP OVERDUE (2026-12-20 19.30): slot terlewat dilewati, tidak
+    // digeser/dibuat ulang otomatis. Hanya retry manual owner; slot
+    // berikutnya diisi konten baru brief terkunci oleh Autopilot.
+    if (isOverdue(Date.parse(draft.scheduledAt), now)) continue;
     // Final-video QC proved a mismatch/glitch and held the post: the
     // system regenerates it by itself with the QC reason as repair note,
     // bounded to 2 automatic regenerations, instead of waiting for the
@@ -246,14 +253,7 @@ export function autoEnqueueScheduledDrafts(now = Date.now()) {
     // credit is spent. Until the gate passes the render is not queued.
     if (!storyboardGateForDraft(draft.id).ok) continue;
     if (retryAt(jobs, draft.id) > now) continue;
-    // A post whose time has passed without a video is moved to the next recommended slot, so a render that was
-    // late (PC off, Flow not ready) is made for the next slot instead of never being made at all.
-    if (Date.parse(draft.scheduledAt) <= now) {
-      const next = nextRecommendedSlot(now, profile.recommendedTimes, taken);
-      if (!rescheduleDraft(draft.id, next)) continue;
-      taken.push(next);
-      draft.scheduledAt = next;
-    }
+    // Due inside grace: render for this slot now; overdue was skipped above.
     ensureScheduledConnectorJob(draft.id, Number(profile.duration), profile.resolution, [], Date.parse(draft.scheduledAt));
     created++;
   }
@@ -261,7 +261,7 @@ export function autoEnqueueScheduledDrafts(now = Date.now()) {
 }
 
 // Where every upcoming video stands, so the dashboard can say why one has not been made yet.
-export type QueueState = 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued';
+export type QueueState = 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued' | 'skipped';
 // The posting state of each draft's newest finished video (table of lib/tiktok-direct-queue), read directly so this
 // module does not import the queue (which imports this one).
 // Drafts whose finished video is held by its visual check (Review kuliner): they stay on the list until the owner
@@ -377,7 +377,7 @@ export function autoRetryView(kind: AutoRetryView['kind'], attempt: number, budg
 export function productionQueue(now = Date.now(), profile?: string): QueueItem[] {
   // Dashboard reads also expire orphaned post leases, so "Sedang
   // diposting" can never outlive its lease cap on screen (2026-12-19).
-  try { sweepExpiredBrowserPosts(now); } catch { /* scheduler tick retries */ }
+  try { sweepExpiredBrowserPosts(now); skipOverdueDirectJobs(now); skipOverdueConnectorJobs(now); } catch { /* scheduler tick retries */ }
   const data = readWorkspace();
   if (!data) return [];
   const jobs = listConnectorJobsForDrafts(data.drafts.map(draft => draft.id));
@@ -386,7 +386,7 @@ export function productionQueue(now = Date.now(), profile?: string): QueueItem[]
   const held = heldDraftIds();
   // A finished video that was never posted stays listed however old it is: its credits were spent.
   const unposted = unpostedDraftIds(now);
-  const upcoming = data.drafts.filter(draft => (!profile || (draft.profileId ?? 'main') === profile) && draft.scheduledAt && (Date.parse(draft.scheduledAt) > now - 24 * 3600_000 || held.has(draft.id) || unposted.has(draft.id)))
+  const upcoming = data.drafts.filter(draft => (!profile || (draft.profileId ?? 'main') === profile) && draft.scheduledAt && (Date.parse(draft.scheduledAt) > now - 24 * 3600_000))
     .sort((a, b) => Date.parse(a.scheduledAt!) - Date.parse(b.scheduledAt!)).slice(0, 30);
   const posts = postStates(upcoming.map(draft => draft.id));
   const taken = data.drafts.flatMap(draft => draft.scheduledAt && Date.parse(draft.scheduledAt) > now ? [draft.scheduledAt] : []);
@@ -414,6 +414,8 @@ export function productionQueue(now = Date.now(), profile?: string): QueueItem[]
           release: renderJob.renderRelease ?? null, hash: renderJob.renderHash ?? null, briefVersion: renderJob.renderBrief ?? null } } : {}),
         profileName: business?.name, account: accountId && isBrowserAccount(accountId) ? '@' + browserUsername(accountId) : undefined, accountRef: accountId };
       const post = posts.get(draft.id);
+      if (post?.state === 'skipped') return { ...base, state: 'skipped', reason: post.error ?? 'skipped_overdue', retry: true } as QueueItem;
+      if (live?.state === 'skipped') return { ...base, state: 'skipped', reason: live.error ?? 'skipped_overdue', retry: true } as QueueItem;
       if (post && (post.aiLabelAt || post.contentCheckAt || post.coverAt || post.handedAt || post.url || post.proofAt)) (base as QueueItem).proof = { aiLabelAt: post.aiLabelAt ?? null, contentCheckAt: post.contentCheckAt ?? null, coverAt: post.coverAt ?? null, handedAt: post.handedAt ?? null, url: post.url ?? null, proofAt: post.proofAt ?? null, productAt: post.productAt ?? null, captionAt: post.captionAt ?? null, accountAt: post.accountAt ?? null, account: post.expectedUsername ? '@' + post.expectedUsername : null };
       // A storyboard being remade after the render finished (QC regenerate)
       // means the video is NOT ready, however the old job/post rows look
@@ -539,13 +541,12 @@ export async function shoppablePlan(draftId: string, connected: string[], fetche
 // undefined when it is still on time (or cannot be moved).
 export const LATE_GRACE_MS = 30 * 60_000;
 export function moveLateDraft(draftId: string, now = Date.now()) {
-  const data = readWorkspace();
-  const draft = data?.drafts.find(item => item.id === draftId);
-  if (!data || !draft?.scheduledAt || Date.parse(draft.scheduledAt) >= now - LATE_GRACE_MS) return undefined;
-  const profile = (data.productionProfiles ?? []).find(item => item.accountId === draft.tiktokAccountId);
-  const taken = data.drafts.filter(item => item.id !== draftId).flatMap(item => item.scheduledAt ? [item.scheduledAt] : []);
-  const next = nextRecommendedSlot(now, profile?.recommendedTimes ?? ['19:00'], taken);
-  return rescheduleDraft(draftId, next) ? next : undefined;
+  // SKIP OVERDUE: a video finished after its slot is NOT moved to the
+  // next slot automatically. Inside grace it posts for its own slot;
+  // overdue it is enqueued with its past due and the skip sweep
+  // terminals it — only manual owner retry revives it.
+  void draftId; void now;
+  return undefined;
 }
 
 // Moves a draft that has no video yet onto a new posting time, in the stored workspace (one encrypted row).

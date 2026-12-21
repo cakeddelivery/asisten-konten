@@ -36,7 +36,7 @@ test('superseded QC-regenerated post never masks the real post state (Sepatu 0 d
   env(t);
   const account = browserAccountId('diana.livina');
   const now = Date.now();
-  const due = now - 3600_000;
+  const due = now - 30 * 60_000;
   // Old QC-held video superseded by regenerate: media cleared, error
   // qc_regenerated, attempts 0, SAME due as its replacement.
   const oldId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -119,9 +119,9 @@ test('maintenance waiting for the Flow scan no longer blocks posting claims', ()
   const busyAt = connector.indexOf('maintenanceBusy = true;', waitAt);
   assert.ok(waitAt > 0 && busyAt > waitAt, 'busy set only after the scan wait');
   assert.match(connector, /!tabFreeSubset && \(isRendering\(\) \|\| isPosting\(\) \|\| isControlling\(\)\)/);
-  assert.equal(read('connector/VERSION').trim(), '2026122003');
-  assert.match(read('connector/brief-version.mjs'), /perbaikan-1713-20des-v34/);
-  assert.match(read('src/lib/connector-brief.ts'), /2026122003/);
+  assert.equal(read('connector/VERSION').trim(), '2026122004');
+  assert.match(read('connector/brief-version.mjs'), /skip-overdue-20des-v35/);
+  assert.match(read('src/lib/connector-brief.ts'), /2026122004/);
   const workspace = read('src/components/workspace.tsx');
   assert.match(workspace, /autoRetryWaitingText\(item\)/);
   const pcStatus = read('src/components/pc-status.tsx');
