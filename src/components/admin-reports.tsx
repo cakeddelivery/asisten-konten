@@ -11,11 +11,18 @@ const months = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', '
 const monthNames = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
 const short = (value: number) => value >= 1_000_000 ? (value / 1_000_000).toLocaleString('id-ID', { maximumFractionDigits: 1 }) + ' jt' : value >= 1000 ? Math.round(value / 1000).toLocaleString('id-ID') + ' rb' : String(value);
 const today = () => new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
+// Default period (audit 2026-12-21: Laporan 0 vs Affiliate 7): a whole
+// Jakarta year, not the browser's local current month, so recorded
+// transactions are not hidden behind an empty month while Affiliate
+// counts referrals all-time.
+export function reportDefaultPeriod(now = Date.now()): { year: number; month: number | null } {
+  return { year: Number(new Date(now + 7 * 3600_000).toISOString().slice(0, 4)), month: null };
+}
 
 // Laporan (super admin): Asiko's income and expenses, by month and by category, with an export for the accountant.
 export function AdminReports() {
-  const [year, setYear] = useState(new Date().getFullYear());
-  const [month, setMonth] = useState<number | null>(new Date().getMonth());
+  const [year, setYear] = useState(() => reportDefaultPeriod().year);
+  const [month, setMonth] = useState<number | null>(() => reportDefaultPeriod().month);
   const [data, setData] = useState<Data>();
   const [error, setError] = useState('');
   const [kind, setKind] = useState<'income' | 'expense'>('expense');
@@ -71,6 +78,10 @@ export function AdminReports() {
   if (!data) return <p className="compact-help" role="status">Memuat laporan…</p>;
   return <>
     {notice && <p className="work-notice" role="status">{notice}</p>}
+    <p className="compact-help">Laporan hanya menghitung transaksi yang tercatat pada periode terpilih
+      (bawaan: setahun penuh waktu Jakarta). Angka Affiliate berbeda makna: “Referral terdaftar” dihitung
+      sepanjang waktu, dan komisi affiliate baru masuk Pengeluaran Laporan saat pencairan ditandai lunas —
+      bukan saat referral mendaftar atau komisi masih ditahan/diminta.</p>
     <div className="report-filters">
       <label className="filter">Tahun<select value={year} onChange={event => setYear(Number(event.target.value))}>{Array.from({ length: 6 }, (_, index) => new Date().getFullYear() - index).map(value => <option key={value}>{value}</option>)}</select></label>
       <div className="seg" role="group" aria-label="Bulan"><button type="button" aria-pressed={month === null} onClick={() => setMonth(null)}>Setahun</button>

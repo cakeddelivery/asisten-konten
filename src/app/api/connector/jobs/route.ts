@@ -4,7 +4,7 @@ import { connectorAuthorized } from '@/lib/connector-token';
 import {
   attachSlotConstraint, claimConnectorJobById, clearSlotConstraint, completeConnectorJob,
   ensureConnectorJob, failConnectorJob, getConnectorJob, heartbeatConnectorJob,
-  listClaimableConnectorJobs, listConnectorJobs, readConnectorMachineStatuses, recordBilling,
+  listClaimableConnectorJobs, listConnectorJobs, listConnectorJobsForDrafts, readConnectorMachineStatuses, recordBilling,
   recordConnectorStatus, recordSlotUse, releaseConnectorJob, verifyConnectorLease, waitConnectorJob,
   waitOrFailChargedConnectorJob,
 } from '@/lib/connector-jobs';
@@ -21,7 +21,7 @@ import { browserPostCover, claimBrowserPost, extendBrowserPostLease, finishBrows
 import { browserPostPlan } from '@/lib/production-scheduler';
 import { coverPhoto } from '@/lib/product-look';
 import { sanitizeMachineName, sanitizeTikTokPublishUrl } from '@/lib/connector-resources';
-import { higherPriorityMachine, machineBriefActive, machineReadyForPost, machineReadyForRender, priorityWaitDecision, type ConnectorMachineReport } from '@/lib/connector-machine-priority';
+import { higherPriorityMachine, machineBriefActive, machineReadyForPost, machineReadyForRender, machineReadyForStoryboard, priorityWaitDecision, type ConnectorMachineReport } from '@/lib/connector-machine-priority';
 import { CONNECTOR_BRIEF_RELEASE } from '@/lib/connector-brief';
 
 // PC-first machine priority: a lower-priority claimant waits while a
@@ -527,9 +527,11 @@ export async function POST(request: Request) {
       }
       // Own wait clock per claim kind: storyboard ticks must not reset
       // the render priority wait and starve the fallback machine.
-      const outdated = outdatedClaimantWait(a.machine, a.connectorRelease, machineReadyForRender, 'storyboard');
+      // Storyboard stills cost 0 credits: priority is judged by
+      // storyboard readiness, not by a video balance (2026-12-21).
+      const outdated = outdatedClaimantWait(a.machine, a.connectorRelease, machineReadyForStoryboard, 'storyboard');
       if (outdated) return outdated;
-      const priority = priorityWait(a.machine, 'storyboard', machineReadyForRender);
+      const priority = priorityWait(a.machine, 'storyboard', machineReadyForStoryboard);
       if (priority) return priority;
       const scene = claimStoryboardScene(a.machine);
       return Response.json(scene ? { ...scene, ...excludedField() }
@@ -638,6 +640,15 @@ export async function GET(request: Request) {
   if (id) {
     const job = getConnectorJob(id);
     return job ? Response.json(job,{headers:privateHeaders}) : Response.json({code:'not_found'},{status:404,headers:privateHeaders});
+  }
+  // Per-draft jobs for CCTV/Draft (audit 2026-12-21): a global latest-50
+  // list let a draft's job fall out, so CCTV labelled it from nothing
+  // while Draft had the canonical queue row.
+  const drafts = new URL(request.url).searchParams.get('drafts');
+  if (drafts) {
+    const ids = drafts.split(',').map(value => value.trim())
+      .filter(value => /^[0-9a-f-]{36}$/i.test(value)).slice(0, 500);
+    return Response.json(listConnectorJobsForDrafts(ids),{headers:privateHeaders});
   }
   return Response.json(listConnectorJobs(),{headers:privateHeaders});
 }

@@ -447,7 +447,7 @@ export async function fallbackStoryboardScene(id: string, code: string) {
     // only the owner may approve it after seeing it, or regenerate.
     table(db => db.prepare(`UPDATE asiko_storyboard_scene SET error=?, qc='fix', qc_reason=? WHERE id=?`)
       .run(`flow:${code.slice(0, 40)}`,
-        `Fallback foto produk yang sama untuk semua scene, bukan shot ${String(scene.part)}; Flow gagal (${code.slice(0, 40)}) sesudah percobaan otomatis. Regenerate scene atau setujui sadar.`, id));
+        `Fallback foto produk yang sama untuk semua scene, bukan shot ${String(scene.part)}; Flow gagal (${code.slice(0, 40)}) sesudah percobaan otomatis. Regenerate scene; fallback/produk beda tidak pernah bisa disetujui masuk render.`, id));
     return { id, fallback: true as const };
   } catch {
     table(db => db.prepare(`UPDATE asiko_storyboard_scene SET state='failed', error=?, lease_token=NULL,
@@ -466,11 +466,18 @@ export const STORYBOARD_INFRA_CODES = new Set(['no_profile', 'flow_balance_wait'
   'flow_not_ready', 'insufficient_credits', 'resource_held', 'chrome_not_started',
   'chrome_unreachable', 'flow_unreachable', 'not_ready_to_render',
   // Platform/machine trouble says nothing about this scene either: usage
-  // limit, Flow UI changed, host/timeout/queue, disk, generic storyboard
-  // failure. These requeue with a delay instead of burning the drawing
-  // budget toward a terminal fallback.
+  // limit, Flow UI changed, host/timeout/queue, disk, a price quote above
+  // the 0-credit cap. These requeue with a delay instead of burning the
+  // drawing budget toward a terminal fallback.
+  // NOT here (audit 2026-12-21): the generic storyboard_failed and
+  // storyboard_finish_failed. Unknown drawing/finish failures consume
+  // attempts, so after STORYBOARD_MAX_ATTEMPTS the scene lands in the
+  // server-fallback composite marked QC fix — visible and bounded —
+  // instead of requeueing every 2 minutes forever (Mukena 20.00 loop).
+  // The fallback is never auto-approved (approveStoryboardScene/Draft).
   'flow_usage_limit', 'flow_ui_changed', 'flow_page_changed', 'flow_host_unavailable',
-  'flow_render_timeout', 'flow_queue_failed', 'disk_free_low', 'storyboard_failed', 'product_reference_unavailable',
+  'flow_render_timeout', 'flow_queue_failed', 'disk_free_low', 'flow_quote_exceeded',
+  'product_reference_unavailable',
   'chrome_not_found', 'cdp_unreachable', 'rate_limited', 'busy']);
 export async function failStoryboardScene(id: string, code: string, leaseToken: string | null | undefined) {
   const scene = table(db => db.prepare(`SELECT ${COLUMNS} FROM asiko_storyboard_scene
@@ -598,6 +605,7 @@ export function approveStoryboardDraft(draftId: string, now = Date.now()) {
   // Approve-all never waves a QC rejection through: every scene must have
   // passed QC (or already be owner-approved scene by scene).
   if (!scenes.length || scenes.some(scene => scene.state !== 'ready'
+    || scene.source === 'server-fallback'
     || (scene.qc !== 'pass' && scene.owner !== 'approved'))) return false;
   return table(db => Number(db.prepare(`UPDATE asiko_storyboard_scene SET owner='approved', updated_at=?
     WHERE draft_id=? AND state='ready'`).run(now, draftId).changes) > 0);

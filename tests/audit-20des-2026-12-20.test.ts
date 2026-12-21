@@ -109,9 +109,9 @@ test('audit 20 Des: heartbeat ui-watch, scan hemat RAM, affiliate auto, gemini j
   assert.match(read('src/components/branding-kit.tsx'), /model gambar tidak tersedia untuk key ini/);
   assert.match(read('src/lib/storyboard-store.ts'), /fallback composite approved by override is NOT a QC pass/);
   assert.match(read('src/lib/production-scheduler.ts'), /post\.hasMedia/, 'video siap menang atas job render gagal lama');
-  assert.equal(read('connector/VERSION').trim(), '2026122102');
-  assert.match(read('connector/brief-version.mjs'), /storyboard-window-21des-v37/);
-  assert.match(read('src/lib/connector-brief.ts'), /2026122102/);
+  assert.equal(read('connector/VERSION').trim(), '2026122103');
+  assert.match(read('connector/brief-version.mjs'), /audit-21des-v38/);
+  assert.match(read('src/lib/connector-brief.ts'), /2026122103/);
 });
 
 test('scan rotasi tidak terkunci akun gagal permanen; approve storyboard fix/fallback ditolak; cover proof', async () => {
@@ -128,5 +128,5 @@ test('scan rotasi tidak terkunci akun gagal permanen; approve storyboard fix/fal
   assert.match(read('connector/tiktok-poster.mjs'), /coverVerified/);
   assert.match(read('src/lib/tiktok-direct-queue.ts'), /ai_label_at=NULL, content_check_at=NULL, cover_at=NULL/,
     'proof lama dibersihkan saat claim baru');
-  assert.match(read('src/components/studio-media.tsx'), /canonical queue status wins/);
+  assert.match(read('src/components/studio-media.tsx'), /draftStatusOf\(queued, job/);
 });

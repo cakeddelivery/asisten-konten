@@ -49,8 +49,11 @@ export type MachineVersionRow = {
   reportedText: string;
   /** Why it has not risen yet (or that it already has). Never empty. */
   reason: string;
-  /** PC Windows: no self-update lane, rises via the copied PowerShell command. */
+  /** PC Windows: supervisor auto-update exists; an old Desktop without it
+   * needs the copied PowerShell command ONCE (bootstrap), then rises itself. */
   isDesktop: boolean;
+  /** Report is fresh (not stale), so fallback claims may rely on it. */
+  fresh: boolean;
   /** Show the "Salin perintah update connector PC" button for this row. */
   needsPcUpdate: boolean;
 };
@@ -162,6 +165,7 @@ export function machineVersionRow(
     reportedText: reportedAtText(item.reportedAt, now),
     reason,
     isDesktop: isDesktop(item.machine),
+    fresh: item.fresh !== false,
     needsPcUpdate: isDesktop(item.machine) && (state !== 'latest' || update?.state === 'off'),
   };
 }
@@ -246,4 +250,19 @@ $ok = $false
 for ($i = 0; $i -lt 30 -and -not $ok; $i++) { try { $h = Invoke-RestMethod 'http://127.0.0.1:8787/health' -TimeoutSec 2; $ok = ($h.release -eq $new) } catch { Start-Sleep -Seconds 1 } }
 if (-not $ok) { throw "Connector belum menjawab rilis $new sesudah update (yang menjawab: $($h.release)). Versi lama tersimpan di folder app.prev; lihat connector.err.log di folder data AsKO.' }
 Write-Host "Selesai: connector rilis $($h.release) menyala. Cek panel Versi & pembaruan di dashboard: Desktop harus badge Versi terbaru." -ForegroundColor Green`;
+}
+
+/**
+ * Honest Desktop/VPS-fallback line (audit 2026-12-21: Desktop still on
+ * 2026121910 read as if production waited on it). Fallback is only
+ * claimed when a VPS row is fresh AND on the latest release; otherwise
+ * the panel says fallback is unproven instead of dressing it up.
+ */
+export function desktopFallbackText(rows: readonly MachineVersionRow[]): string | null {
+  const desktop = rows.find(row => row.isDesktop);
+  if (!desktop || desktop.state === 'latest') return null;
+  const vpsReady = rows.some(row => !row.isDesktop && row.fresh && row.state === 'latest');
+  return vpsReady
+    ? 'Produksi tetap jalan lewat VPS fallback (VPS segar, versi terbaru) — Desktop yang belum naik tidak menahan produksi. Desktop lama cukup bootstrap manual sekali (salin perintah update di bawah); sesudah supervisor terpasang, PC naik sendiri.'
+    : 'Desktop belum naik dan VPS fallback belum terbukti segar/versi terbaru dari laporan terakhir — jangan anggap produksi aman di VPS sampai laporan VPS segar terlihat. Desktop lama cukup bootstrap manual sekali (salin perintah update di bawah); sesudah supervisor terpasang, PC naik sendiri.';
 }

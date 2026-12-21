@@ -2,6 +2,7 @@ import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { sanitizeMachineName } from "./machine-name.mjs";
+import { mapFlowFailCode } from "./fail-code.mjs";
 
 // Job loop for the AsKO server: claim -> pick a Flow profile -> render -> keep the claim alive -> deliver.
 // The render step is pluggable. Until a renderer is configured a job fails with a clear code instead of
@@ -113,12 +114,14 @@ export function createWorker(options = {}) {
     "account_slot_revoked", "tiktok_slot_revoked", "tiktok_no_active_slot",
     "browser_post_failed", "caption_not_set", "schedule_unavailable",
     "publication_uncertain", "tiktok_login_required", "captcha",
-    "rate_limited", "character_failed", "busy", "invalid_account",
+    "rate_limited", "character_failed", "character_not_saved", "busy", "invalid_account",
+    "storyboard_failed", "storyboard_finish_failed", "flow_quote_exceeded",
     "video_unavailable", "product_reference_unavailable", "finish_post_not_confirmed", "wait_not_confirmed", "machine_name_invalid",
     "workspace_unreadable", "bundle_same_release_diverged",
   ]);
   const failCodeOf = (value, fallback = "render_failed") => {
-    const code = typeof value === "string" ? value.trim().toLowerCase() : "";
+    const text = typeof value === "string" ? value.trim() : "";
+    const code = text.toLowerCase();
     if (KNOWN_FAIL_CODES.has(code)) return code;
     if (/^(?:upload_http|deliver_failed|http)_[1-5]\d\d$/.test(code)) return code;
     // "chrome_not_started: <tail>" / "resource_held: <reason>": the known
@@ -128,7 +131,13 @@ export function createWorker(options = {}) {
     // owner, although nothing was ever generated (2026-12-18).
     const prefix = code.split(":")[0].trim();
     if (KNOWN_FAIL_CODES.has(prefix)) return prefix;
-    if (/ruang disk hampir habis|no space left/.test(code)) return "disk_free_low";
+    // Raw Flow/pilot text (usage limit, policy, locator timeout, UI
+    // change, max_credits quote, finish_* answers) maps to its known
+    // code instead of collapsing into the generic fallback — the
+    // generic storyboard_failed looped Mukena scenes undiagnosed
+    // (audit 2026-12-21). Only the mapped code leaves the machine.
+    const mapped = mapFlowFailCode(text, "");
+    if (mapped && KNOWN_FAIL_CODES.has(mapped)) return mapped;
     return fallback;
   };
   let claimFailures = 0;
@@ -366,7 +375,7 @@ export function createWorker(options = {}) {
       await call("/api/connector/jobs", { action: "fail_character", id: picture.id,
         ...(picture.leaseToken ? { leaseToken: picture.leaseToken } : {}),
         code: failCodeOf(error?.message, "character_failed") }).catch(() => {});
-      state.lastError = "character: " + String(error?.message ?? "failed").slice(0, 80);
+      state.lastError = "character: " + failCodeOf(error?.message, "character_failed");
       return { outcome: "character_failed", id: picture.id, error: undefined };
     } finally { stopLease(); exitRender(); }
   }
@@ -404,7 +413,7 @@ export function createWorker(options = {}) {
       await call("/api/connector/jobs", { action: "fail_storyboard", id: scene.id,
         ...(scene.leaseToken ? { leaseToken: scene.leaseToken } : {}),
         code: failCodeOf(error?.message, "storyboard_failed") }).catch(() => {});
-      state.lastError = "storyboard: " + String(error?.message ?? "failed").slice(0, 80);
+      state.lastError = "storyboard: " + failCodeOf(error?.message, "storyboard_failed");
       return { outcome: "storyboard_failed", id: scene.id, error: undefined };
     } finally {
       stopLease(); exitRender();

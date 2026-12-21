@@ -136,10 +136,10 @@ test('kredit Flow: satu predikat untuk Beranda/CCTV/Settings/server', () => {
   // Beranda/CCTV pill text carries the same numbers.
   const credit = capabilitySummary({ profiles, machines: [], queue: [] } as never, now)
     .find(item => item.key === 'credit');
-  assert.match(credit?.text ?? '', /1 akun siap render/);
-  assert.match(credit?.text ?? '', /1 punya kredit tapi istirahat/);
-  assert.match(credit?.text ?? '', /1 saldo habis/);
-  assert.match(credit?.text ?? '', /2 belum terbaca/);
+  assert.match(credit?.text ?? '', /1 dari 5 akun di mesin segar siap render/);
+  assert.match(credit?.text ?? '', /1 punya kredit segar tapi istirahat/);
+  assert.match(credit?.text ?? '', /1 saldo segar habis/);
+  assert.match(credit?.text ?? '', /2 saldo belum terbaca segar/);
 
   // Settings list: one row per account (placeholder window still shown as
   // a window needing login, stale duplicate does not replace the fresh row).

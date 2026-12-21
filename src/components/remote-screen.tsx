@@ -113,6 +113,23 @@ export function screenInputAllowed(
 export const screenControlling = (held: boolean, frameControlling: boolean | undefined, released: boolean): boolean =>
   !released && (held || !!frameControlling);
 
+/** Busy gate from the frame, only while that frame is fresh (audit
+ * 2026-12-21): a stale frame's busy:'render' kept clicks locked and the
+ * label said "merender" long after the work ended. A frame older than
+ * the live window (15 s, same as the server) proves nothing. */
+export const SCREEN_FRAME_FRESH_MS = 15_000;
+export function screenBusyOf(
+  frame: { busy?: 'render' | 'post' | null; at?: number } | undefined,
+  now = Date.now(),
+): 'render' | 'post' | null {
+  if (!frame?.busy || typeof frame.at !== 'number') return null;
+  return now - frame.at <= SCREEN_FRAME_FRESH_MS ? frame.busy : null;
+}
+/** Machine-list busy label: worker.busy covers render/storyboard/post/
+ * maintenance, so it must not claim "merender" specifically. */
+export const screenMachineBusyLabel = (busy: boolean | undefined): string =>
+  busy ? ' · sibuk (render/storyboard/posting)' : '';
+
 const SPECIAL: Record<string, string> = { Enter: 'Enter', Backspace: 'Backspace', Tab: 'Tab', Escape: 'Escape', Delete: 'Delete',
   ArrowUp: 'ArrowUp', ArrowDown: 'ArrowDown', ArrowLeft: 'ArrowLeft', ArrowRight: 'ArrowRight' };
 const host = (url: string) => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } };
@@ -219,7 +236,7 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
     return () => { stop = true; controller?.abort(); };
   }, [machine, machineEligible]);
 
-  const busy = frame?.busy ?? null;
+  const busy = screenBusyOf(frame);
   const send = useCallback(async (input: Input) => {
     if (!screenInputAllowed(machines, machine, input.type)) {
       setMessage('Mesin ini tidak lagi melapor segar dengan fitur layar, jadi perintah tidak dikirim. Pilih mesin yang benar di atas.');
@@ -228,7 +245,7 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
     // Scan and TikTok-read move/inspect the same Chrome window a render
     // or post is using, so they wait like every other action; only
     // release (handing the window back) is always allowed.
-    if (busy && input.type !== 'release') { setMessage(`Sedang ${busy === 'post' ? 'memposting' : 'merender'}: tunggu sampai selesai untuk mengklik.`); return; }
+    if (busy && input.type !== 'release') { setMessage(`Sedang ${busy === 'post' ? 'memposting' : 'sibuk (render/storyboard)'}: tunggu sampai selesai untuk mengklik.`); return; }
     if (input.type !== 'release') { setHeld(true); setReleased(false); }
     const response = await fetch('/api/screen', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ machine, input }) }).catch(() => undefined);
     if (!response?.ok) setMessage('Perintah tidak terkirim. Coba lagi.');
@@ -277,7 +294,7 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
   const age = frame ? Math.round((Date.now() - frame.at) / 1000) : 0;
   const state = !machine ? '' : !seen ? 'Connector belum terhubung ke fitur layar. Perbarui connector di mesin ini (jalankan lagi perintah pasang).'
     : !frame ? 'Menghubungi connector… (sampai 30 detik)' : !live ? `Gambar terakhir ${age} detik lalu. Connector mungkin sibuk atau mati.`
-    : busy ? `Sedang ${busy === 'post' ? 'memposting ke TikTok' : 'merender video'}: Anda bisa melihat, tapi belum bisa mengklik.`
+    : busy ? `Sedang ${busy === 'post' ? 'memposting ke TikTok' : 'sibuk membuat video/storyboard'}: Anda bisa melihat, tapi belum bisa mengklik.`
     : controlling ? 'Anda sedang memakai jendela ini. Render dan posting baru ditahan sampai Anda menekan Selesai (atau 3 menit tanpa aktivitas).'
     : 'Langsung. Klik gambar untuk mengendalikan jendela.';
 
@@ -302,7 +319,7 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
         }} aria-label="Mesin connector">
           {!machine && <option value="">Pilih mesin…</option>}
           {dropdownMachines.map(item => <option key={item.machine} value={item.machine} disabled={!screenMachineEligible(item)}>
-            {item.machine}{item.busy ? ' · merender' : ''} · {machineFreshnessLabel(item)}
+            {item.machine}{screenMachineBusyLabel(item.busy)} · {machineFreshnessLabel(item)}
           </option>)}
         </select>}
     </div>
@@ -392,7 +409,7 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
       {!guide && <details className="work-card screen-help" open={!controlling}>
         <summary>Cara menambah akun Flow di mesin ini</summary>
         <ol>
-          <li>Pastikan tidak sedang merender (tulisan di atas tidak menyebut “merender”).</li>
+          <li>Pastikan mesin tidak sedang sibuk (tulisan di atas tidak menyebut “sibuk”).</li>
           <li>Tekan <b>Tambah akun Google (Flow)</b>. Halaman login Google tampil di gambar di bawah (tetap di halaman Asiko ini).</li>
           <li>Klik kolom email pada gambar, ketik emailnya (di komputer: ketik langsung; di HP: pakai kolom “Ketik di sini”), lalu lanjut ke kata sandi dan verifikasi.</li>
           <li>Setelah kembali ke Flow, tekan <b>Pindai akun Flow</b>. Akun baru muncul di popup status beserta kreditnya.</li>

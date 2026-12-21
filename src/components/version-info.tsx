@@ -1,13 +1,14 @@
 'use client';
 import { useState } from 'react';
 import {
-  machineVersionRows, webVersionText, windowsUpdateCommand,
+  desktopFallbackText, machineVersionRows, webVersionText, windowsUpdateCommand,
   type ConnectorBundleInfo, type MachineVersionInput, type MachineVersionRow, type WebVersionInfo,
 } from '@/lib/version-info';
 
 /**
- * "Salin perintah update connector PC" (2026-12-19): a PC Windows
- * connector has no self-update lane, so its row carries the PowerShell
+ * "Salin perintah update connector PC" (2026-12-19): the supervisor
+ * auto-update lane exists, but an old Desktop (e.g. 2026121910) has not
+ * got it yet, so its row carries the one-time bootstrap PowerShell
  * command to paste on that PC. The command contains no secret — it reads
  * the connector key from worker.json already on the PC — and the success
  * hint names exactly what must change in this same panel.
@@ -55,6 +56,7 @@ export function VersionInfoPanel({ webVersion, connectorBundle, machines, highli
   return <section className="version-info" aria-label="Versi dan pembaruan connector">
     <b>Versi &amp; pembaruan</b>
     <p className="version-info-web">{webVersionText(webVersion)}</p>
+    {desktopFallbackText(rows) && <p className="version-info-reason">{desktopFallbackText(rows)}</p>}
     {rows.length === 0
       ? <p className="version-info-empty">Belum ada mesin connector yang melapor, jadi versi VPS/Desktop belum bisa dicek di sini.</p>
       : rows.map(row => <div key={row.machine} className="version-info-row"

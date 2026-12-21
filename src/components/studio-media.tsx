@@ -3,10 +3,11 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { VirtualOffice } from './virtual-office';
 import type { OfficeStatus } from '@/lib/virtual-office';
 import { renderLocalVideo } from '@/lib/local-video';
-import { FullscreenVideo, VideoThumb, type ThumbTone } from './video-thumb';
-import { RetryButton, capabilitySummary, failName, nextRefill, pcStateOf, queueLabel, type FlowStatus as PcFlowStatus, type QueueItem } from './pc-status';
+import { FullscreenVideo, VideoThumb } from './video-thumb';
+import { RetryButton, capabilitySummary, failName, nextRefill, pcStateOf, type FlowStatus as PcFlowStatus, type QueueItem } from './pc-status';
+import { draftStatusOf } from '@/lib/draft-status';
 import { failDetail } from '@/lib/fail-code';
-import { flowCreditSummary, type FlowCreditProfileLike } from '@/lib/flow-credit-summary';
+import { flowCreditSummary, flowCreditSummaryText, type FlowCreditProfileLike } from '@/lib/flow-credit-summary';
 
 type Asset = { id: string; kind: 'product' | 'background' | 'video'; target: string; file: File; approved?: boolean };
 type Draft = { id: string; brief: {title: string; goal: string; cta: string; duration?:string; resolution?:'360p'|'720p'}; caption: string; scheduledAt?: string; product?: {id: string} };
@@ -18,8 +19,6 @@ type ProductionJob = { id: string; draftId: string; state: string; error: string
 const flowLink = (url?: string) => { try { const u = new URL(url ?? ''); return u.protocol === 'https:' && ['flow.google.com', 'labs.google'].includes(u.hostname) ? u.href : undefined; } catch { return undefined; } };
 const photoTypes = ['image/jpeg', 'image/png', 'image/webp'];
 const videoTypes = ['video/mp4', 'video/webm'];
-const jobLabels: Record<string,string> = { waiting: 'Menunggu, dicoba lagi otomatis', queued: 'Dalam antrean', claimed: 'Memulai', running: 'Sedang dirender', done: 'Video siap', failed: 'Render gagal', skipped: 'Dilewati (terlewat)' };
-const jobTones: Record<string,ThumbTone> = { waiting: 'warn', queued: 'plain', claimed: 'warn', running: 'warn', done: 'ok', failed: 'bad', skipped: 'plain' };
 const wib = new Intl.DateTimeFormat('id-ID', {dateStyle:'medium', timeStyle:'short', timeZone:'Asia/Jakarta'});
 
 async function mediaRequest<T>(privateMode: boolean, mode: IDBTransactionMode, run: (store: IDBObjectStore) => IDBRequest<T>) {
@@ -83,7 +82,9 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
     let active = true;
     const refresh = async () => {
       try {
-        const [flow, jobList] = await Promise.all([fetch('/api/flow/status', {cache:'no-store'}), fetch('/api/connector/jobs', {cache:'no-store'})]);
+        const draftIds = drafts.filter(draft => draft.scheduledAt).map(draft => draft.id).join(',');
+        const [flow, jobList] = await Promise.all([fetch('/api/flow/status', {cache:'no-store'}),
+          fetch('/api/connector/jobs' + (draftIds ? '?drafts=' + encodeURIComponent(draftIds) : ''), {cache:'no-store'})]);
         if (!active) return;
         // An offline PC answers 503 with the queue and what blocks production: the office shows that too.
         if (flow.ok || flow.status === 503) setFlowStatus(await flow.json().catch(() => undefined));
@@ -93,7 +94,8 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
     void refresh();
     const timer = setInterval(refresh, 7000);
     return () => { active = false; clearInterval(timer); };
-  }, [review, privateMode]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [review, privateMode, drafts.map(draft => draft.id).join(',')]);
 
   async function mutate(run: (store: IDBObjectStore) => IDBRequest, message: string) {
     setBusy(true);
@@ -174,11 +176,7 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
   // This line used to count every window row with any remembered balance,
   // contradicting the pills on the same page (audit 2026-12-19).
   const credit = flowCreditSummary(flowStatus?.profiles);
-  const accountLine = !credit.total ? 'Belum ada akun Flow terdeteksi'
-    : `${credit.total} akun Flow · ${credit.readyCredit} siap render`
-      + (credit.blockedCredit ? ` · ${credit.blockedCredit} punya kredit tapi istirahat/bermasalah` : '')
-      + (credit.zeroCredit ? ` · ${credit.zeroCredit} saldo habis` : '')
-      + (credit.unread ? ` · ${credit.unread} kreditnya belum terbaca` : '');
+  const accountLine = flowCreditSummaryText(credit);
 
   if (review && privateMode) return <>
     <section className="work-card">
@@ -199,29 +197,29 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
         // A failure that spent nothing (no account with enough credit yet, Flow not ready) is retried by itself: it is
         // shown as waiting, with the reason, and no "Coba lagi" that would only fail the same way again.
         const queued = flowStatus?.queue?.find(item => item.draftId === draft.id);
-        const waits = job?.state === 'failed' && queued?.state === 'failed' && !queued.retry;
-        // Audit 20 Des: canonical queue status wins over the raw latest
-        // job, so Studio never says "render gagal" while Jadwal/Draft
-        // say the same video is ready/posted (Sepatu/Gamis inconsistency).
-        const state = queued?.state === 'ready' || queued?.state === 'posted' ? 'done'
-          : waits ? 'waiting' : job?.state;
-        const note = waits || (state === 'queued' && queued?.state === 'queued') ? queueLabel(queued, 'ok', nextRefill(flowStatus as PcFlowStatus | undefined))?.text : undefined;
+        // Canonical label (lib/draft-status, same as Draft/Jadwal): the
+        // queue row wins; the raw job only supplies billing/error. No
+        // queue row and no job reads "Status belum terbaca".
+        const status = draftStatusOf(queued, job, pcState, nextRefill(flowStatus as PcFlowStatus | undefined));
+        const state = status.state;
+        const note = status.source === 'queue' ? status.text : undefined;
         return <article className="result" key={draft.id}>
           <VideoThumb draftId={draft.id} title={draft.brief.title} productId={draft.product?.id}
-            status={state ? jobLabels[state] ?? state : 'Menunggu antrean'} tone={state ? jobTones[state] ?? 'plain' : 'plain'}
-            rendering={state === 'running' || state === 'claimed'} playable={state === 'done'} video={videoUrls[draft.id]}
+            status={status.text} tone={status.tone === 'busy' ? 'warn' : status.tone}
+            rendering={state === 'rendering' || state === 'running' || state === 'claimed'}
+            playable={state === 'ready' || state === 'posted' || state === 'done'} video={videoUrls[draft.id]}
             onPlay={state === 'done' ? () => void previewVideo(draft.id) : undefined}/>
           <div className="result-body">
             <h3>{draft.brief.title}</h3>
-            <div className="btn-row"><span className={'pill '+(state==='done'?'pill-ok':state==='failed'?'pill-bad':state?'pill-warn':'')}>{state ? jobLabels[state] ?? state : 'Menunggu antrean'}</span><span className="pill pill-plain">{draft.brief.duration} detik · {draft.brief.resolution ?? '360p'}</span></div>
+            <div className="btn-row"><span className={'pill '+(status.tone==='ok'?'pill-ok':status.tone==='bad'?'pill-bad':'pill-warn')}>{status.text}</span><span className="pill pill-plain">{draft.brief.duration} detik · {draft.brief.resolution ?? '360p'}</span></div>
             <p className="compact-help">Tayang {wib.format(new Date(draft.scheduledAt!))} WIB</p>
             <p className="result-caption">{draft.caption}</p>
             {job?.billing?.account && <p className="compact-help">Kredit Flow dari <b>{job.billing.account}</b>{Number.isFinite(job.creditsCharged ?? job.billing.charged) ? ` · ${job.creditsCharged ?? job.billing.charged} kredit` : ''}{flowLink(job.billing.projectUrl) && <> · <a className="text-link" href={flowLink(job.billing.projectUrl)} target="_blank" rel="noopener noreferrer">Buka di Flow</a></>}</p>}
             {note && <p role="status" className="compact-help">{note}</p>}
-            {job?.error && !waits && <p role="alert" className="compact-help">{state === 'failed' ? 'Gagal: ' : 'Catatan: '}{failName(job.error)}</p>}
-            {job?.error && failDetail(job.error) && <details className="compact-help fail-detail"><summary>Detail teknis</summary><code>{failDetail(job.error)}</code></details>}
-            {(state === 'failed' || state === 'skipped') && <p><RetryButton id={draft.id} title={draft.brief.title} strong/></p>}
-            {state === 'done' && !videoUrls[draft.id] && <p><button type="button" className="btn btn-outline btn-small" onClick={() => void previewVideo(draft.id)}>Putar video</button></p>}
+            {status.jobError && <p role="alert" className="compact-help">Gagal: {failName(status.jobError)}</p>}
+            {status.jobError && failDetail(status.jobError) && <details className="compact-help fail-detail"><summary>Detail teknis</summary><code>{failDetail(status.jobError)}</code></details>}
+            {(state === 'failed' || state === 'skipped' || queued?.retry) && <p><RetryButton id={draft.id} title={draft.brief.title} strong/></p>}
+            {(state === 'ready' || state === 'posted' || state === 'done') && !videoUrls[draft.id] && <p><button type="button" className="btn btn-outline btn-small" onClick={() => void previewVideo(draft.id)}>Putar video</button></p>}
           </div>
         </article>;
       })}

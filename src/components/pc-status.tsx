@@ -5,9 +5,14 @@ import { Bell, BellOff, CalendarClock, CheckCircle2, Clapperboard, Cloud, Downlo
 import { disablePush, enablePush, pushDeviceList, pushState, sendTestPush, standalone, type PushDevice, type PushState } from '@/lib/push-client';
 import type { Blocker } from '@/lib/production-health';
 import { failCode, failName } from '@/lib/fail-code';
-import { RENDER_AHEAD_MS } from '@/lib/render-ahead';
 import { CONNECTOR_BRIEF_RELEASE, briefStateOf, briefStateText } from '@/lib/connector-brief';
-import { flowCreditSummary } from '@/lib/flow-credit-summary';
+import { flowCreditSummary, flowCreditSummaryText } from '@/lib/flow-credit-summary';
+import { autoRetryWaitingText, draftStatusOf, postName, proofText, queueLabel, queueWaitReason,
+  type PcStateLike, type QueueItem } from '@/lib/draft-status';
+// Canonical draft labels live in lib/draft-status; re-exported here so
+// existing callers (Draft, CCTV, Beranda) keep one import site.
+export { autoRetryWaitingText, draftStatusOf, proofText, queueLabel, queueWaitReason };
+export type { QueueItem };
 import { Modal } from './ui';
 import { Storyboard } from './storyboard';
 import { SubmitButton } from './submit-feedback';
@@ -15,8 +20,6 @@ import { FullscreenVideo } from './video-thumb';
 import { VersionInfoPanel } from './version-info';
 import type { WebVersionInfo } from '@/lib/version-info';
 
-export type QueueItem = { draftId: string; scheduledAt: string; state: 'queued' | 'rendering' | 'ready' | 'posting' | 'posted' | 'post_failed' | 'failed' | 'not_queued' | 'skipped'; reason: string | null; retry?: boolean; detail?: string; title?: string; profileId?: string; profileName?: string; account?: string; suggest?: string[]; postingSince?: number | null; postingLeaseUntil?: number | null; autoRetry?: { kind: 'post' | 'schedule' | 'verify'; attempt: number; budget: number; nextAt?: number | null; owner?: boolean; waiting?: 'backoff' | 'due' | 'connector'; sinceAt?: number | null };
-  render?: { renderedAt?: number | null; machine?: string | null; release?: number | null; hash?: string | null; briefVersion?: string | null }; proof?: { aiLabelAt?: number | null; contentCheckAt?: number | null; coverAt?: number | null; handedAt?: number | null; url?: string | null; proofAt?: number | null; productAt?: number | null; captionAt?: number | null; accountAt?: number | null; account?: string | null } };
 export type FlowStatus = {
   code?: string; online?: boolean;
   production?: { requiresPcOn: boolean; message: string };
@@ -72,36 +75,10 @@ export type ScanProgress = { state: 'scanning' | 'done' | 'timeout' | 'cancelled
   done?: number; total?: number | null; currentAuthUser?: number | null; currentAccount?: string | null; reason?: string | null;
   results?: { authUser?: number; account?: string | null; state?: string; reason?: string | null }[] };
 export type FlowAccount = { authUser?: number; account?: string; credits?: number | null; creditsReadAt?: string | null; problem?: string; gate?: string; resting?: boolean; restingUntil?: number; refresh?: string | null; refreshKind?: string | null; refreshAt?: string | null; scanState?: string | null; scanReason?: string | null; scannedAt?: string | null };
-export type PcState = 'wait' | 'off' | 'warn' | 'busy' | 'ok' | 'queue';
+export type PcState = PcStateLike;
 
 export { failName };
 // Why a post through the connector's Chrome window (TikTok Studio) stopped.
-const postNames: Record<string, string> = {
-  tiktok_login_required: 'TikTok minta login ulang di jendela Chrome connector', captcha: 'TikTok menampilkan captcha; selesaikan lewat VNC',
-  captcha_after_post: 'captcha muncul setelah Post; dicek dulu ke TikTok agar tidak dobel', product_link_unavailable: 'akun ini belum bisa menautkan produk (tombol Add link tidak ada); dicoba lagi otomatis',
-  product_not_found: 'produk tidak ditemukan di etalase akun; dicoba lagi otomatis', product_not_attached: 'produk gagal ditautkan; dicoba lagi otomatis', rate_limited: 'TikTok membatasi posting (terlalu sering)',
-  publication_uncertain: 'Post sudah ditekan tapi konfirmasi tidak terbaca; dicek dulu ke TikTok agar tidak dobel, lalu dicoba lagi otomatis', browser_post_interrupted: 'posting terputus (connector dinyalakan ulang); dicek dulu ke TikTok agar tidak dobel, lalu dicoba lagi otomatis', verifying_tiktok: 'memeriksa TikTok Studio agar tidak dobel', verify_absent_retry: 'tidak ditemukan di TikTok; diposting ulang otomatis',
-  caption_not_set: 'caption tidak masuk', post_button_disabled: 'tombol Post tidak aktif', post_timeout: 'posting terlalu lama di TikTok Studio, dihentikan sebelum Post ditekan', video_unavailable: 'video tidak bisa diunduh dari server',
-  qc_failed: 'ditahan cek visual (karakter tidak konsisten); tonton dulu',
-  skipped_overdue: 'terlewat — dilewati otomatis, tidak di-retry sistem; tekan Coba lagi bila mau diposting',
-  proof_unverified: 'terlewat — bukti link TikTok belum terverifikasi; tidak diposting ulang, tekan Coba lagi untuk memeriksa dulu',
-  verify_unverified: 'terlewat — hasil posting belum terverifikasi; tekan Coba lagi untuk memeriksa dulu agar tidak dobel',
-  qc_regenerated: 'QC sistem membuat ulang video; posting otomatis dilanjutkan tanpa menunggu Anda',
-  ai_label_not_set: 'label AI belum aktif; video tidak diposting, dicoba lagi otomatis',
-  content_check_not_set: 'pengecekan konten belum aktif; video tidak diposting, dicoba lagi otomatis',
-  schedule_retry: 'penjadwalan TikTok dicoba lagi otomatis',
-  schedule_unavailable: 'penjadwalan TikTok belum berhasil sesudah dicoba otomatis; video tetap tayang tepat pada jamnya',
-  post_status_unknown: 'TikTok tidak memberi kabar hasil posting; dicek dulu ke TikTok agar tidak dobel', shop_post_failed: 'TikTok Shop menolak posting',
-  cart_unavailable: 'ditahan: ID produk TikTok Shop tidak ditemukan, keranjang kuning tidak bisa dipasang. Isi ID di Produk lalu coba posting lagi',
-  shop_creator_disconnected: 'ditahan: akun TikTok Shop profil ini tidak tersambung, keranjang kuning tidak bisa dipasang',
-  tiktok_window_missing: 'jendela Chrome akun ini tidak menyala', chrome_unreachable: 'Chrome connector tidak menjawab', cdp_unreachable: 'Chrome connector tidak menjawab',
-};
-const postName = (code: string | null) => !code ? 'gagal' : postNames[code] ?? (code.startsWith('ui_changed_') ? 'halaman TikTok berubah (' + code.slice(11) + ')' : code);
-const waitNames: Record<string, string> = {
-  no_tiktok: 'belum ada akun TikTok untuk konten ini', tiktok_disconnected: 'akun TikTok konten ini sudah tidak tersambung', no_production: 'produksi akun TikTok ini belum diatur',
-  production_off: 'produksi otomatis akun ini dimatikan', waiting_scheduler: 'masuk antrean sebentar lagi',
-};
-
 const problemNames: Record<string, string> = {
   account_not_in_window: 'tidak login di jendela Flow connector', account_mismatch: 'jendela membuka akun lain',
   flow_not_ready: 'belum login atau belum ada proyek', account_age_restricted: 'perlu verifikasi umur di Google',
@@ -192,49 +169,81 @@ export function autoScanText(autoScan?: AutoScan | null, now = Date.now()) {
     (autoScan.nextAt ? ` · berikutnya ${clock(autoScan.nextAt)}` : '') + staleNote;
 }
 // Every Google account the connector found in its Flow windows, with its balance and what is wrong with it, if anything.
-export type FlowAccountView = { window: string; machine?: string; stale?: boolean; account: string; credits: number | null; active: boolean; reset: string; note: string; readAt?: string; readAtMs?: number };
-export function flowAccountsOf(status: FlowStatus | undefined): FlowAccountView[] {
+// Dedupe is the SAME as lib/flow-credit-summary (audit 2026-12-21:
+// header 8 vs list 11): candidates are accounts[] plus the profile-level
+// candidate inheriting problem/gate/resting/scanState; the winner order
+// is fresh machine, fresh balance, window not dead, not blocked, newest
+// read, active window. Stale-only accounts and login-placeholder windows
+// stay visible but carry counted:false / placeholder:true, so a list
+// length is never silently a different denominator than the header.
+export type FlowAccountView = { window: string; machine?: string; stale?: boolean; account: string; credits: number | null; active: boolean; reset: string; note: string; readAt?: string; readAtMs?: number;
+  counted: boolean; placeholder?: boolean; blocked?: boolean; windowDead?: boolean; scanState?: string | null; freshBalance?: boolean };
+export function flowAccountsOf(status: FlowStatus | undefined, now = Date.now()): FlowAccountView[] {
   const views: FlowAccountView[] = (status?.profiles ?? []).flatMap(profile => {
     // A window nobody is signed in to yet still shows, so it is clear a sign-in is waiting there.
     if (!profile.accounts?.length && !profile.account && ['NEEDS_LOGIN', 'NO_ACCOUNT_BUTTON', 'DISCONNECTED'].includes(profile.status))
       return [{ window: profile.id, machine: profile.machine, stale: profile.fresh === false, account: profile.id, credits: null, active: false, reset: '', readAt: '', readAtMs: undefined,
-        note: (profile.fresh === false ? 'laporan mesin basi · ' : '') + (scanReasonNames[profile.scanReason ?? ''] ?? (profile.status === 'NEEDS_LOGIN' ? 'perlu login Google di jendela Chrome (VNC)' : 'jendela Flow belum siap')) }];
-    const list = profile.accounts?.length ? profile.accounts : profile.account ? [{ account: profile.account, credits: profile.credits, scanState: profile.scanState, scanReason: profile.scanReason }] : [];
-    return list.map((item: FlowAccount) => ({ window: profile.id, machine: profile.machine, stale: profile.fresh === false, account: item.account ?? profile.id, credits: typeof item.credits === 'number' ? item.credits : null,
-      reset: resetText(item), readAt: creditsReadText(item), readAtMs: item.creditsReadAt ? Date.parse(item.creditsReadAt) : undefined,
-      active: item.account === profile.account,
-      note: [profile.fresh === false ? 'laporan mesin basi' : '',
-        item.gate === 'AGE_RESTRICTED' ? problemNames.account_age_restricted
-        : item.resting || (item.restingUntil && item.restingUntil > Date.now())
-          ? 'istirahat sampai ' + new Date(item.restingUntil ?? Date.now()).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', hour12: false }) + ' WIB' + (item.problem ? ' (' + (problemNames[item.problem] ?? item.problem) + ')' : '')
-        : item.problem ? (problemNames[item.problem] ?? item.problem)
-        : item.scanState && item.scanState !== 'ready' ? (scanReasonNames[item.scanReason ?? ''] ?? 'kredit belum terbaca')
-        : item.creditsReadAt && Date.now() - Date.parse(item.creditsReadAt) > 10 * 60_000 ? 'saldo belum segar; pindai otomatis tiap 5 menit' : '']
-        .filter(Boolean).join(' · ') }));
+        counted: false, placeholder: true, blocked: true, windowDead: profile.status === 'DISCONNECTED', scanState: profile.scanState ?? null, freshBalance: false,
+        note: (profile.fresh === false ? 'laporan mesin basi · ' : '') + 'jendela belum login (tidak dihitung sebagai akun) · ' + (scanReasonNames[profile.scanReason ?? ''] ?? (profile.status === 'NEEDS_LOGIN' ? 'perlu login Google di jendela Chrome (VNC)' : 'jendela Flow belum siap')) }];
+    const matching = profile.account
+      ? (profile.accounts ?? []).find(item => item.account?.trim().toLowerCase() === profile.account!.trim().toLowerCase())
+      : undefined;
+    const list: FlowAccount[] = [
+      ...(profile.accounts ?? []),
+      ...(profile.account ? [{ account: profile.account, credits: profile.credits,
+        creditsReadAt: (profile as { creditsReadAt?: string }).creditsReadAt,
+        scanState: profile.scanState,
+        scanReason: matching?.scanReason ?? profile.scanReason,
+        problem: matching?.problem, gate: matching?.gate,
+        resting: matching?.resting, restingUntil: matching?.restingUntil,
+        refresh: matching?.refresh, refreshKind: matching?.refreshKind, refreshAt: matching?.refreshAt }] : []),
+    ];
+    return list.filter(item => item.account?.trim()).map((item: FlowAccount) => {
+      const windowDead = profile.status === 'DISCONNECTED';
+      const blocked = windowDead || !!item.problem || item.gate === 'AGE_RESTRICTED' ||
+        item.resting === true || (typeof item.restingUntil === 'number' && item.restingUntil > now);
+      const readAtMs = item.creditsReadAt ? Date.parse(item.creditsReadAt) : undefined;
+      const freshBalance = typeof item.credits === 'number' && readAtMs !== undefined &&
+        Math.abs(now - readAtMs) <= 20 * 60_000 &&
+        (!item.scanState || item.scanState === 'ready' || item.scanState === 'scanning');
+      return { window: profile.id, machine: profile.machine, stale: profile.fresh === false,
+        account: item.account!, credits: typeof item.credits === 'number' ? item.credits : null,
+        reset: resetText(item), readAt: creditsReadText(item), readAtMs,
+        active: item.account!.toLowerCase() === (profile.account ?? '').toLowerCase(),
+        counted: profile.fresh !== false, blocked, windowDead,
+        scanState: item.scanState ?? null, freshBalance,
+        note: [profile.fresh === false ? 'laporan mesin basi (tidak dihitung)' : '',
+          windowDead ? 'jendela Flow terputus' : '',
+          item.gate === 'AGE_RESTRICTED' ? problemNames.account_age_restricted
+          : item.resting || (item.restingUntil && item.restingUntil > now)
+            ? 'istirahat sampai ' + new Date(item.restingUntil ?? now).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', hour12: false }) + ' WIB' + (item.problem ? ' (' + (problemNames[item.problem] ?? item.problem) + ')' : '')
+          : item.problem ? (problemNames[item.problem] ?? item.problem)
+          : item.scanState && item.scanState !== 'ready' ? (scanReasonNames[item.scanReason ?? ''] ?? 'kredit belum terbaca')
+          : item.creditsReadAt && now - Date.parse(item.creditsReadAt) > 10 * 60_000 ? 'saldo belum segar; pindai otomatis tiap 5 menit' : '']
+          .filter(Boolean).join(' · ') };
+    });
   });
-  // One row per account: the same Google account signed in on the VPS and
-  // remembered by a stale machine (or two windows) is ONE account. The
-  // fresh machine's row wins, then the newest balance read, then the
-  // active window — the stale duplicate used to sit under the live row
-  // with an old balance (2026-12-18 panel).
   const byAccount = new Map<string, FlowAccountView>();
-  // Same winner order as lib/flow-credit-summary, so the row shown here is
-  // the report the counts used: fresh machine, then a balance read fresh
-  // (<=20 min), then the newest read, then the active window.
-  const freshRead = (view: FlowAccountView) => view.credits !== null &&
-    view.readAtMs !== undefined && Math.abs(Date.now() - view.readAtMs) <= 20 * 60_000;
+  const placeholders: FlowAccountView[] = [];
   for (const view of views) {
+    if (view.placeholder) { placeholders.push(view); continue; }
     const key = view.account.toLowerCase();
     const seen = byAccount.get(key);
     if (!seen) { byAccount.set(key, view); continue; }
+    // Identical winner order to flowCreditSummary, plus fresh-machine
+    // first so a stale duplicate never hides the live row.
     const better = (a: FlowAccountView, b: FlowAccountView) =>
       (!a.stale && !!b.stale) ||
-      (!!a.stale === !!b.stale && freshRead(a) && !freshRead(b)) ||
-      (!!a.stale === !!b.stale && freshRead(a) === freshRead(b) && (a.readAtMs ?? 0) > (b.readAtMs ?? 0)) ||
-      (!!a.stale === !!b.stale && freshRead(a) === freshRead(b) && (a.readAtMs ?? 0) === (b.readAtMs ?? 0) && a.active && !b.active);
+      (!!a.stale === !!b.stale && !!a.freshBalance && !b.freshBalance) ||
+      (!!a.stale === !!b.stale && !!a.freshBalance === !!b.freshBalance && !a.windowDead && !!b.windowDead) ||
+      (!!a.stale === !!b.stale && !!a.freshBalance === !!b.freshBalance && !a.blocked && !!b.blocked) ||
+      (!!a.stale === !!b.stale && !!a.freshBalance === !!b.freshBalance && !!a.blocked === !!b.blocked &&
+        (a.readAtMs ?? 0) > (b.readAtMs ?? 0)) ||
+      (!!a.stale === !!b.stale && !!a.freshBalance === !!b.freshBalance && !!a.blocked === !!b.blocked &&
+        (a.readAtMs ?? 0) === (b.readAtMs ?? 0) && a.active && !b.active);
     if (better(view, seen)) byAccount.set(key, view);
   }
-  return [...byAccount.values()];
+  return [...byAccount.values(), ...placeholders];
 }
 // Siap render requires the ACTIVE account's balance actually read recently.
 export function profileFlowReady(profile: NonNullable<FlowStatus['profiles']>[number], now = Date.now()) {
@@ -243,10 +252,18 @@ export function profileFlowReady(profile: NonNullable<FlowStatus['profiles']>[nu
   // dead/signed-out window is not ready (2026-12-18 chip said "Flow belum
   // siap" while CCTV said "siap merender" for the same window).
   if (['DISCONNECTED', 'NEEDS_LOGIN', 'NO_ACCOUNT_BUTTON'].includes(profile.status)) return false;
-  const pool = [...(profile.accounts ?? []), { credits: profile.credits, creditsReadAt: (profile as { creditsReadAt?: string }).creditsReadAt, scanState: profile.scanState }];
+  const matching = profile.account
+    ? (profile.accounts ?? []).find(item => item.account?.trim().toLowerCase() === profile.account!.trim().toLowerCase())
+    : undefined;
+  const pool = [...(profile.accounts ?? []), { credits: profile.credits,
+    creditsReadAt: (profile as { creditsReadAt?: string }).creditsReadAt,
+    scanState: profile.scanState,
+    problem: matching?.problem, gate: matching?.gate,
+    resting: matching?.resting, restingUntil: matching?.restingUntil }];
   return pool.some(item => typeof item.credits === 'number' && item.credits > 0 && !!item.creditsReadAt &&
     Math.abs(now - Date.parse(item.creditsReadAt)) <= 20 * 60_000 &&
-    (!item.scanState || item.scanState === 'ready' || item.scanState === 'scanning') && !item.problem && !item.gate && !item.resting);
+    (!item.scanState || item.scanState === 'ready' || item.scanState === 'scanning') && !item.problem && !item.gate && !item.resting &&
+    !(typeof item.restingUntil === 'number' && item.restingUntil > now));
 }
 
 export function pcStateOf(status: FlowStatus | undefined): PcState {
@@ -283,7 +300,6 @@ export function capabilitySummary(status: FlowStatus | undefined, now = Date.now
   // not resting/problem/age-gated. Beranda, CCTV and Settings all count
   // through it, so their numbers cannot disagree (audit 2026-12-19).
   const summary = flowCreditSummary(status.profiles, now);
-  const accounts = summary.accounts;
   const readyCredit = summary.readyCredit;
   const restingCredit = summary.blockedCredit;
   const unread = summary.unread;
@@ -298,7 +314,7 @@ export function capabilitySummary(status: FlowStatus | undefined, now = Date.now
     { key: 'flow', label: 'Google Flow', tone: readyProfiles.length ? 'ok' : 'bad',
       text: readyProfiles.length ? 'siap merender' : 'belum siap (proyek/saldo akun aktif belum terbaca)' },
     { key: 'credit', label: 'Kredit Flow', tone: readyCredit && !unread && !restingCredit && !zeroCredit ? 'ok' : readyCredit ? 'warn' : 'bad',
-      text: accounts.length ? `${readyCredit} akun siap render${restingCredit ? ` · ${restingCredit} punya kredit tapi istirahat/bermasalah` : ''}${zeroCredit ? ` · ${zeroCredit} saldo habis` : ''}${unread ? ` · ${unread} belum terbaca` : ''}` : 'belum ada akun terbaca' },
+      text: flowCreditSummaryText(summary) },
     { key: 'schedule', label: 'Jadwal TikTok', tone: scheduleProblem ? 'warn' : 'ok',
       text: scheduleProblem ? `${scheduleProblem} video belum terjadwal di TikTok, dicoba lagi otomatis` : scheduledNative ? `${scheduledNative} video terjadwal di TikTok` : 'belum ada yang perlu dijadwalkan' },
     ...(() => { const machines = (status.machines ?? []).filter(machine => machine.fresh !== false); const watches = machines
@@ -395,20 +411,6 @@ export function renderProvenanceText(item: QueueItem) {
   return `Dirender ${when} · mesin ${render.machine ?? 'tidak tercatat'} · connector rilis ${render.release ?? 'tidak tercatat'}${render.hash ? ` · hash ${render.hash}` : ''} · brief ${render.briefVersion ?? 'tidak tercatat'} (${briefStateText(state)}).`;
 }
 const chipText: Record<PcState, string> = { wait: 'Memeriksa connector…', off: 'Connector mati', warn: 'Flow belum siap', busy: 'Merender video', ok: 'Connector siap', queue: 'Antrean tertahan' };
-/** Why a queued video cannot be taken by a ready machine yet, in plain words. */
-export function queueWaitReason(item: QueueItem): string | null {
-  const reason = item.reason ?? '';
-  // Ready videos waiting on TikTok scheduling are waiting work, not done:
-  // without this the panel said "0 antre" while 3 videos waited (2026-12-18).
-  if (item.state === 'ready' && reason === 'schedule_retry') return 'menunggu penjadwalan TikTok dicoba lagi otomatis';
-  if (item.state === 'ready' && reason === 'schedule_unavailable') return 'menunggu posting tepat pada jamnya (penjadwalan TikTok belum berhasil)';
-  if (reason.startsWith('storyboard_')) return 'menunggu storyboard/QC scene';
-  if (['insufficient_credits', 'no_profile'].includes(failCode(reason))) return 'menunggu saldo kredit Flow';
-  if (reason === 'higher_priority_machine_available') return 'menunggu mesin prioritas (PC)';
-  if (reason === 'active_flow_slot_on_other_machine' || reason.startsWith('active_flow_slot_')) return 'menunggu akun Flow aktif di mesinnya';
-  if (item.state === 'queued' && reason) return 'menunggu ' + failName(reason).toLowerCase();
-  return null;
-}
 export function chipLabelOf(status: FlowStatus | undefined): string {
   const state = pcStateOf(status);
   if (state === 'warn') {
@@ -443,46 +445,6 @@ export function nextRefill(status: FlowStatus | undefined, now = new Date()) {
   return `${day(at) === day(now) ? '' : 'besok '}${time} ${zoneName(timeZone)}`.trim();
 }
 
-// Failures before Flow spent anything are retried by themselves: shown as waiting, not as an error.
-const waitingFor: Record<string, string> = { no_profile: 'Menunggu kredit Flow', insufficient_credits: 'Menunggu kredit Flow', flow_balance_wait: 'Menunggu saldo kredit Flow terbaca/terisi', flow_not_ready: 'Menunggu Flow siap (login/proyek)',
-  flow_unreachable: 'Menunggu Chrome Flow menjawab (dicoba lagi otomatis)',
-  flow_ui_changed: 'Tertunda: tampilan Google Flow berubah (kredit tidak terpakai, dicoba lagi otomatis tiap beberapa menit)',
-  flow_usage_limit: 'Tertunda: akun Flow mencapai batas pemakaian Google (kredit tidak terpakai, dicoba di akun lain otomatis)',
-  render_failed: 'Render gagal di Flow; dicoba lagi otomatis tanpa menunggu pemilik',
-  flow_render_failed: 'Scene gagal dibuat Flow; dicoba lagi otomatis tanpa menunggu pemilik',
-  flow_queue_failed: 'Flow tidak menerima antrean scene; dicoba lagi otomatis',
-  flow_result_mismatch: 'Hasil Flow tidak lengkap; dicoba lagi otomatis',
-  flow_file_missing: 'File hasil Flow tidak ditemukan; dicoba lagi otomatis',
-  flow_file_empty: 'File hasil Flow kosong; dicoba lagi otomatis',
-  chrome_not_started: 'Chrome connector gagal mulai; watchdog membuka lagi otomatis',
-  chrome_not_found: 'Chrome tidak ditemukan di mesin connector; dicoba lagi otomatis',
-  resource_held: 'Mesin ditahan penjaga sumber daya; dicoba lagi otomatis begitu longgar',
-  disk_free_low: 'Ruang disk mesin connector hampir habis; ditahan sampai longgar' };
-const wibTime = (iso: string) => new Date(iso).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) + ' WIB';
-/** Why an auto-retry has not moved yet, in owner words: backoff until
- * nextAt, airtime at nextAt, or due+backoff passed and waiting for a
- * connector to claim it since sinceAt. Never a bare "percobaan 0". */
-export function autoRetryWaitingText(item: QueueItem | undefined): string {
-  const retry = item?.autoRetry;
-  if (!retry || retry.owner) return '';
-  if (retry.waiting === 'backoff' && retry.nextAt) return ' · berikutnya ' + wibTime(new Date(retry.nextAt).toISOString());
-  if (retry.waiting === 'due' && retry.nextAt) return ' · diposting pada jam tayang ' + wibTime(new Date(retry.nextAt).toISOString());
-  if (retry.waiting === 'connector') return ' · menunggu connector mengambil postingnya' +
-    (retry.sinceAt ? ' (seharusnya sudah jalan sejak ' + wibTime(new Date(retry.sinceAt).toISOString()) + ')' : '');
-  return retry.nextAt && retry.nextAt > Date.now() ? ' · berikutnya ' + wibTime(new Date(retry.nextAt).toISOString()) : '';
-}
-/** Posting proof recorded at upload: AI label + content checks were read
- * back ON in TikTok Studio, and when TikTok took the schedule. */
-export function proofText(item: QueueItem | undefined): string {
-  const proof = item?.proof;
-  if (!proof) return '';
-  const parts = [proof.proofAt && proof.url ? 'bukti link TikTok terverifikasi dibuka' : '',
-    proof.accountAt ? 'akun cocok' + (proof.account ? ' ' + proof.account : '') : '',
-    proof.captionAt ? 'caption cocok' : '', proof.productAt ? 'keranjang kuning terpasang' : '',
-    proof.aiLabelAt ? 'label AI aktif' : '', proof.contentCheckAt ? 'pengecekan konten aktif' : '', proof.coverAt ? 'cover terpasang' : '',
-    proof.handedAt ? 'diserahkan ke jadwal TikTok ' + wibTime(new Date(proof.handedAt).toISOString()) : ''].filter(Boolean);
-  return parts.length ? ' · ' + parts.join(' · ') : '';
-}
 /** Clickable opened-video proof; a status label alone is never proof. */
 export function ProofLink({ item }: { item: QueueItem | undefined }) {
   const proof = item?.proof;
@@ -494,46 +456,6 @@ export function ProofLink({ item }: { item: QueueItem | undefined }) {
     return <p className="compact-help" data-tone="warn">Bukti link TikTok belum terverifikasi — Asiko membuka video di TikTok dan mencocokkan akun, caption, keranjang kuning, dan label AI otomatis; tidak diposting ulang.</p>;
   return null;
 }
-export function queueLabel(item: QueueItem | undefined, pc: PcState, refill = '') {
-  if (!item) return undefined;
-  if (item.state === 'failed' && !item.retry && waitingFor[failCode(item.reason)]) {
-    const credits = ['no_profile', 'insufficient_credits'].includes(failCode(item.reason));
-    return { tone: 'warn', text: waitingFor[failCode(item.reason)] + (credits && refill ? ` · terisi ulang ${refill}` : '') };
-  }
-  // Handed to TikTok's own scheduler (lib/tiktok-direct-queue): it is in TikTok Studio, not in Asiko any more.
-  if (item.reason === 'proof_pending') return { tone: 'warn', text: 'Bukti link TikTok belum terverifikasi · dibuka dan dicocokkan otomatis (akun, caption, keranjang kuning, label AI), tidak diposting ulang' + autoRetryWaitingText(item) };
-  if (item.state === 'ready' && item.reason === 'tiktok_scheduled') return { tone: 'ok', text: 'Terjadwal di TikTok ' + wibTime(item.scheduledAt) + proofText(item) + ' · lihat di TikTok Studio › Postingan › Terjadwal' };
-  if (item.state === 'ready' && item.reason === 'schedule_retry') return { tone: 'busy', text: 'Video siap · penjadwalan TikTok dicoba lagi otomatis' + (item.detail ? ' (' + item.detail + ')' : '') + autoRetryWaitingText(item) + ' · tayang tetap ' + wibTime(item.scheduledAt) + ' · label AI + pengecekan konten diverifikasi saat upload' };
-  if (item.state === 'ready' && item.reason === 'schedule_unavailable') return { tone: 'warn', text: 'Video siap · penjadwalan TikTok belum berhasil sesudah dicoba otomatis' + (item.detail ? ' (' + item.detail + ')' : '') + '; tetap diposting tepat pada jamnya' };
-  if (item.state === 'ready' && item.reason === 'qc_regenerated') return { tone: 'busy', text: 'QC sistem membuat ulang video · posting otomatis dilanjutkan' };
-  if (item.state === 'skipped') return { tone: 'warn', text: 'Dilewati (terlewat): ' + postName(item.reason) };
-  if (item.state === 'posted') return item.proof?.url && item.proof?.proofAt ? { tone: 'ok', text: 'Sudah diposting · bukti link TikTok terverifikasi' + proofText(item) } : { tone: 'warn', text: 'Bukti link TikTok belum terverifikasi' };
-  if (item.state === 'posting' && item.reason === 'verifying_tiktok') return { tone: 'busy', text: 'Memeriksa TikTok Studio agar tidak dobel · percobaan ' + (item.autoRetry?.attempt ?? 1) + ' dari ' + (item.autoRetry?.budget ?? 6) };
-  if (item.state === 'posting') {
-    const mins = item.postingSince ? Math.max(0, Math.round((Date.now() - item.postingSince) / 60_000)) : null;
-    return { tone: 'busy', text: 'Sedang diposting' +
-      (mins !== null ? ' · sudah ' + mins + ' menit' : '') +
-      (item.postingLeaseUntil ? ' · bila belum selesai, dicek ke TikTok otomatis sesudah ' + wibTime(new Date(item.postingLeaseUntil).toISOString()) : '') };
-  }
-  if (item.state === 'post_failed' && item.reason === 'qc_failed') return { tone: 'warn', text: 'Ditahan cek visual' + (item.detail ? ': ' + item.detail : '') + ' · tonton lalu setujui' };
-  if (item.state === 'post_failed' && item.autoRetry && !item.autoRetry.owner)
-    return { tone: 'warn', text: 'Belum tayang: ' + postName(item.reason) + (item.detail ? ' · ' + item.detail : '') + ' · dicoba lagi otomatis (percobaan ' + item.autoRetry.attempt + ' dari ' + item.autoRetry.budget + ')' + autoRetryWaitingText(item) };
-  if (item.state === 'post_failed') return { tone: 'bad', text: 'Posting berhenti: ' + postName(item.reason) + (item.detail ? ' · ' + item.detail : '') + ' · perlu keputusanmu' };
-  if (item.state === 'ready' && item.reason) return { tone: 'warn', text: 'Posting diulang sebentar lagi: ' + postName(item.reason) + (item.detail ? ' · ' + item.detail : '') };
-  if (item.state === 'ready') return { tone: 'ok', text: 'Video siap · antre posting otomatis' + autoRetryWaitingText(item) + ' · label AI + pengecekan konten diverifikasi saat upload' };
-  if (item.state === 'rendering') return { tone: 'busy', text: 'Sedang dirender' };
-  // Rendering may start RENDER_AHEAD_MS before the post (a week); a post further away simply waits its turn.
-  const renderFrom = Date.parse(item.scheduledAt) - RENDER_AHEAD_MS;
-  if (item.state === 'queued' && renderFrom > Date.now()) return { tone: 'ok', text: 'Dirender mulai ' + new Date(renderFrom).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) + ' WIB' };
-  if ((item.reason ?? '').startsWith('storyboard_'))
-    return { tone: 'warn', text: 'Menunggu storyboard/QC scene' + (item.detail ? ': ' + item.detail : '') + ' — render belum jalan, kredit video belum dipakai' };
-  if (item.state === 'queued' && item.reason === 'higher_priority_machine_available')
-    return { tone: 'warn', text: 'Menunggu mesin prioritas (PC) mengambil render; VPS fallback bila PC tidak siap' };
-  if (item.state === 'queued') return pc === 'off' ? { tone: 'bad', text: 'Menunggu connector menyala' } : pc === 'warn' ? { tone: 'warn', text: 'Menunggu Flow siap' } : { tone: 'warn', text: 'Antre render' + (item.reason ? ': menunggu ' + failName(item.reason).toLowerCase() : '') };
-  if (item.state === 'failed') return { tone: 'bad', text: 'Gagal: ' + failName(item.reason) + (item.retry ? ' · tekan “Coba lagi”' : '') };
-  return { tone: 'warn', text: 'Belum diproduksi: ' + (waitNames[item.reason ?? ''] ?? queueWaitReason(item) ?? 'menunggu') };
-}
-
 // "Nyalakan connector" starts the connector on THIS Windows PC (an asiko-connector:// link set up by the installer).
 // From a phone or another computer that link does nothing, so the owner is told what to switch on instead.
 export function useWindowsPc() {
@@ -691,7 +613,7 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
         <p><span>{status.autopilot.lastCreatedAt ? 'Terakhir menulis konten ' + new Date(status.autopilot.lastCreatedAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', dateStyle: 'short', timeStyle: 'short' }) + ' WIB' : 'Belum ada konten baru yang perlu ditulis'}</span><small>{status.autopilot.created} konten sejak server menyala</small></p>
         {Object.entries(status.autopilot.problems ?? {}).map(([accountId, code]) => { const diagnostic = status.autopilot?.diagnostics?.[accountId]; return <p key={accountId}><span>{diagnostic?.profiles?.[0] ?? 'Profil bisnis'}{diagnostic?.account ? ` (${diagnostic.account})` : ''}</span><small data-tone="bad">{diagnostic?.detail ?? autopilotProblems[code] ?? code}</small></p>; })}
       </div>}
-      {flowAccountsOf(status).length > 0 && <div className="pc-pop-list"><b>Akun Flow (terdeteksi otomatis)</b>
+      {flowAccountsOf(status).length > 0 && <div className="pc-pop-list"><b>Akun Flow (terdeteksi otomatis) — {flowCreditSummaryText(flowCreditSummary(status?.profiles))}</b>
         {flowAccountsOf(status).map(item => <p key={item.window + item.account}><span>{item.account}</span><small data-tone={item.note ? 'bad' : undefined}>{item.machine ? item.machine + ' · ' : item.window.includes('/') ? item.window.split('/')[0] + ' · ' : ''}{item.credits !== null ? item.credits + ' kredit' : 'kredit belum terbaca'}{item.note ? ' · ' + item.note : ''}{item.readAt ? ' · ' + item.readAt : ''}{item.reset ? ' · ' + item.reset : ''}{item.active ? ' · aktif' : ''}</small></p>)}
       </div>}
       {waiting.some(fixable) && <FixButton ids={waiting.filter(fixable).map(item => item.draftId)}/>}

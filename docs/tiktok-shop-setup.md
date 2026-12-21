@@ -1,6 +1,10 @@
 # Daftar TikTok Shop Partner Center (video dengan keranjang kuning)
 
-Asiko memposting video dengan keranjang kuning (product anchor) lewat **Shoppable Content Posting API** milik
+**Opsional, bukan blocker browser.** Selama env Partner Center di bawah belum ada, panel TikTok Shop di Asiko
+menampilkan “belum diatur” — itu hanya berarti API TikTok Shop belum aktif. Posting biasa dan keranjang kuning
+lewat Chrome TikTok Studio (jalur connector) tetap jalan tanpa env ini.
+
+Asiko juga bisa memposting video dengan keranjang kuning (product anchor) lewat **Shoppable Content Posting API** milik
 TikTok Shop. API ini terpisah dari app TikTok for Developers yang sudah dipakai sekarang, jadi perlu app baru di
 **TikTok Shop Partner Center**. Panduan ini dirangkum dari dokumentasi resmi Partner Center (Desember 2026):
 *Create your app*, *Authorization overview*, *Creator authorization guide*, dan *Shoppable video Integration Solutions*.
@@ -50,19 +54,25 @@ TikTok Shop. API ini terpisah dari app TikTok for Developers yang sudah dipakai 
 3. Kalau scope berstatus beta atau perlu pengajuan (allowlist), ajukan dari halaman itu. Selama belum disetujui,
    Asiko tetap memposting video biasa tanpa keranjang.
 
-## Langkah 4: Simpan kunci app ke server Asiko
+## Langkah 4: Simpan kunci app ke server Asiko (ganti, bukan tambah)
 
 Di halaman detail app, bagian **Credentials**, ada **App key** dan **App secret**.
 
-- **Jangan kirim App secret lewat chat atau screenshot.**
-- Simpan di VPS, di file `.env.production.local` rilis yang aktif, dengan perintah yang tidak menampilkan isinya
-  (dijalankan di VPS):
+- **Jangan kirim App secret lewat chat atau screenshot.** App key boleh dikirim ke chat (bukan rahasia).
+- Simpan di server, di file `.env.production.local` rilis yang aktif. Perintah di bawah **mengganti** baris lama
+  ketiga key (replace, bukan append — append membuat key dobel dan nilai lama bisa menang), tidak menampilkan
+  secret, lalu me-restart service `asko` dan memverifikasi tanpa membocorkan nilai:
 
 ```bash
-R=$(systemctl show asko -p WorkingDirectory --value); read -p "App key: " k; read -s -p "App secret: " s; echo; printf 'TIKTOK_SHOP_APP_KEY=%s\nTIKTOK_SHOP_APP_SECRET=%s\nTIKTOK_SHOP_REDIRECT_URI=https://asistenkonten.my.id/api/integrations/tiktok-shop/callback\n' "$k" "$s" >> "$R/.env.production.local"; unset k s; echo "tersimpan di $R"
+R=$(systemctl show asko -p WorkingDirectory --value); F="$R/.env.production.local"; touch "$F"; read -p "App key: " k; read -s -p "App secret: " s; echo; T=$(mktemp); grep -v -E '^(TIKTOK_SHOP_APP_KEY|TIKTOK_SHOP_APP_SECRET|TIKTOK_SHOP_REDIRECT_URI)=' "$F" > "$T" || true; printf 'TIKTOK_SHOP_APP_KEY=%s\nTIKTOK_SHOP_APP_SECRET=%s\nTIKTOK_SHOP_REDIRECT_URI=https://asistenkonten.my.id/api/integrations/tiktok-shop/callback\n' "$k" "$s" >> "$T"; chmod 600 "$T"; mv "$T" "$F"; unset k s; echo "tersimpan di $F (nilai tidak ditampilkan)"
+sudo systemctl restart asko && systemctl is-active asko
+for key in TIKTOK_SHOP_APP_KEY TIKTOK_SHOP_APP_SECRET TIKTOK_SHOP_REDIRECT_URI; do printf '%s: %s baris\n' "$key" "$(grep -c "^$key=" "$F")"; done
 ```
 
-App key boleh dikirim ke chat (bukan rahasia), App secret tidak.
+Berhasil bila: `systemctl is-active asko` menjawab `active`, tiap key tepat **1 baris**, dan panel
+**Akun & koneksi → TikTok Shop** tidak lagi menampilkan “belum diatur” (API
+`GET /api/integrations/tiktok-shop` menjawab `configured: true` dan `missing: []`). Bila masih ada `missing`,
+nama env yang kurang tampil di panel — ulangi langkah ini, jangan menambah baris manual.
 
 ## Langkah 5: Uji dengan akun test (opsional tapi disarankan)
 

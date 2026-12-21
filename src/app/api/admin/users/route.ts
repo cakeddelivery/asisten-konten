@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
-import { effectivePlan, getAccount, listAccounts, planFor, setAccountPlan, setAccountStatus, type PlanId } from '@/lib/accounts';
-import { addEntry, jakartaDay } from '@/lib/ledger';
-import { recordAffiliateCommission } from '@/lib/affiliate';
+import { effectivePlan, getAccount, listAccounts, planFor, setAccountPlan, setAccountPlanIn, setAccountStatus, withDb, type PlanId } from '@/lib/accounts';
+import { addEntryIn, jakartaDay } from '@/lib/ledger';
+import { recordAffiliateCommissionIn } from '@/lib/affiliate';
 import { accessMode, authorizedHeaders, privateHeaders } from '@/lib/private-access';
 
 const reply = (data: unknown, status = 200) => NextResponse.json(data, { status, headers: privateHeaders });
@@ -50,11 +50,21 @@ export async function PATCH(request: Request) {
         // A paid month starts when the current paid period ends, so paying early does not lose days.
         const start = account.planSource === 'paid' && account.plan === plan && account.planUntil && account.planUntil > Date.now() ? account.planUntil : Date.now();
         const amount = typeof body.amount === 'number' && Number.isSafeInteger(body.amount) && body.amount >= 0 ? body.amount : planFor(plan).price * months;
-        setAccountPlan(id, plan, 'paid', addMonths(start, months));
-        if (amount > 0) { addEntry({ day: jakartaDay(), kind: 'income', category: 'Langganan ' + planFor(plan).name, amount,
-          note: `@${account.username ?? account.email} · ${months} bulan`, userId: id });
-          // First paid plan of a referred account earns its affiliate one commission (held 7 days).
-          recordAffiliateCommission({ userId: id, plan, amount }); }
+        // One transaction (audit 2026-12-21): plan, Laporan income, and
+        // the affiliate commission commit together or not at all.
+        withDb(db => {
+          db.exec('BEGIN IMMEDIATE');
+          try {
+            setAccountPlanIn(db, id, plan, 'paid', addMonths(start, months));
+            if (amount > 0) {
+              addEntryIn(db, { day: jakartaDay(), kind: 'income', category: 'Langganan ' + planFor(plan).name, amount,
+                note: `@${account.username ?? account.email} · ${months} bulan`, userId: id });
+              // First paid plan of a referred account earns its affiliate one commission (held 7 days).
+              recordAffiliateCommissionIn(db, { userId: id, plan, amount });
+            }
+            db.exec('COMMIT');
+          } catch (error) { db.exec('ROLLBACK'); throw error; }
+        });
         break;
       }
       default: return reply({ error: 'invalid' }, 422);

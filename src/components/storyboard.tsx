@@ -16,8 +16,8 @@ type StoryboardData = {
   gate?: { ok: boolean; code?: string; detail?: string }; scenes?: Scene[];
 };
 
-export const sceneQcLabel = (scene: Pick<Scene, 'state' | 'qc' | 'qcReason' | 'owner' | 'attempts' | 'qcAttempts' | 'error'>, gateOk = false) => scene.state !== 'ready'
-  ? `Menunggu gambar Flow${scene.attempts ? ` · percobaan otomatis ${scene.attempts + 1} dari 3` : ''}${scene.error ? ` · gagal sebelumnya: ${scene.error.replace(/^flow:/, '')}` : ''}…`
+export const sceneQcLabel = (scene: Pick<Scene, 'state' | 'qc' | 'qcReason' | 'owner' | 'attempts' | 'qcAttempts' | 'error' | 'machine'>, gateOk = false) => scene.state !== 'ready'
+  ? `Menunggu gambar Flow — dicoba lagi otomatis, akun bergilir${scene.attempts ? ` · percobaan gambar ${scene.attempts} dari 3` : ''}${scene.error ? ` · gagal terakhir: ${scene.error.replace(/^(infra|flow|qc):/, '')}` : ''}${scene.machine ? ` · mesin ${scene.machine}` : ''}…`
   : scene.qc === 'pass' ? 'QC lulus'
   : scene.owner === 'approved' ? `Disetujui pemilik — render boleh jalan${scene.qcReason ? ` (catatan QC sebelumnya: ${scene.qcReason})` : ''}`
   : gateOk ? `Tidak mengunci render video ini${scene.qcReason ? ` (catatan QC lama: ${scene.qcReason})` : ''}`
@@ -44,7 +44,7 @@ export function storyboardApproveState(
     return { visible: true, disabled: false, reason: '' };
   const detail = gate.detail ?? 'Storyboard belum lulus.';
   const reason = gate.code === 'storyboard_qc_fix'
-    ? `Belum bisa disetujui & render — render terkunci QC: ${detail} Pakai Regenerate agar scene digambar ulang, atau setujui scene-nya satu per satu di bawah bila produknya memang sudah benar.`
+    ? `Belum bisa disetujui & render — render terkunci QC: ${detail} Pakai Regenerate agar scene digambar ulang atau perbaiki foto produknya. Scene produk beda foto / fallback komposit tidak pernah bisa disetujui masuk render.`
     : gate.code === 'storyboard_qc_unverified' || gate.code === 'storyboard_qc_regenerate'
     ? `Belum bisa disetujui & render — sistem masih bekerja: ${detail}`
     : `Belum bisa disetujui & render: ${detail} Tombol aktif sesudah semua scene selesai digambar dan lulus QC.`;
@@ -156,7 +156,10 @@ export function Storyboard({ draftId, version, fallback, onDone }: { draftId: st
           <span>{sceneQcLabel(scene, !!state.gate?.ok)}</span>
           <small>{sourceLabel(scene)}{scene.owner === 'approved' ? ' · disetujui pemilik' : ''}</small>
           <span className="storyboard-actions">
-            {((state.mode === 'owner' && scene.qc !== 'fix') || (scene.state === 'ready' && scene.qc === 'fix' && (scene.qcAttempts ?? 0) >= 3)) &&
+            {/* Approve only ever for a QC-pass Flow still: a differing
+                product, an unverified still and a server-fallback
+                composite can never be approved into the render. */}
+            {(state.mode === 'owner' && scene.state === 'ready' && scene.qc === 'pass' && scene.source !== 'server-fallback') &&
             <SubmitButton className="btn btn-primary btn-small" busy={busy === scene.id + ':approve'} busyLabel="Menyetujui…" disabled={!!busy || scene.state !== 'ready' || scene.owner === 'approved'}
               onClick={() => void act('approve', scene.id)}>Setujui</SubmitButton>}
             <SubmitButton className="btn btn-small btn-outline" busy={busy === scene.id + ':regenerate'} busyLabel="Mengirim…" disabled={!!busy}

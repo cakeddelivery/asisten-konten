@@ -358,7 +358,7 @@ export const KNOWN_FAIL_CODES = new Set([
   'flow_page_changed', 'flow_usage_limit', 'flow_policy_refused',
   'flow_render_timeout', 'flow_render_failed', 'flow_queue_failed',
   'flow_result_mismatch', 'flow_file_missing', 'flow_file_empty', 'prompt_missing',
-  'flow_host_unavailable', 'insufficient_credits',
+  'flow_host_unavailable', 'insufficient_credits', 'flow_quote_exceeded',
   'pilot_not_configured', 'profile_port_missing', 'brief_missing',
   'brief_invalid', 'invalid_duration', 'invalid_clips', 'too_many_scenes',
   'draft_not_found', 'draft_not_scheduled', 'server_not_configured',
@@ -400,7 +400,8 @@ export const KNOWN_FAIL_CODES = new Set([
   'finish_post_not_confirmed', 'token_failed', 'api_failed',
   'skipped_overdue', 'proof_unverified', 'verify_unverified', 'proof_pending', 'proof_missing',
   // Character / misc
-  'character_failed', 'character_not_saved', 'busy', 'invalid_account',
+  'character_failed', 'character_not_saved', 'storyboard_failed',
+  'storyboard_finish_failed', 'busy', 'invalid_account',
   'invalid_profile', 'invalid_json', 'invalid_action', 'invalid_job',
   'not_found', 'too_large', 'quota', 'signed_out', 'unknown_account',
   'profile_changed', 'report_too_large', 'ffmpeg_unavailable',

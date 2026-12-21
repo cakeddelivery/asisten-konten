@@ -622,6 +622,7 @@ export function mergeScannedAccounts(previous, scanned, { keepUnvisited = false 
     // actually read in this scan carries a new creditsReadAt.
     merged.creditsReadAt = account?.creditsReadAt ?? kept.creditsReadAt;
     merged.scanAttemptedAt = account?.scanAttemptedAt ?? kept.scanAttemptedAt;
+    if (merged.scanAttemptedAt === undefined) delete merged.scanAttemptedAt;
     if (!merged.creditsReadAt) delete merged.creditsReadAt;
     if (account?.gate ?? kept.gate) merged.gate = account?.gate ?? kept.gate;
     if (account?.problem ?? kept.problem) merged.problem = account?.problem ?? kept.problem;

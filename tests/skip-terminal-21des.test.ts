@@ -48,10 +48,14 @@ test('Flow: satu jendela hidup lagi walau held, storyboard rest pendek, Desktop 
   assert.match(connector, /forceOne: answering\.size === 0/);
   assert.match(connector, /!profiles\.some\(windowReady\)/);
   assert.match(connector, /if \(cycle\) return \"scanning\"/);
-  assert.doesNotMatch(connector, /30 \* 60_000\); \/\/ 0-credit/);
-  assert.match(connector, /3 \* 60_000\); \/\/ 0-credit still/);
+  // Rest per mapped code lives in account-pick (audit 2026-12-21):
+  // flow_not_ready rests 3 minutes, usage limit 30, rotation bounded.
+  const pick = read('connector/account-pick.mjs');
+  assert.match(pick, /flow_not_ready: 3 \* 60_000/);
+  assert.match(pick, /flow_usage_limit: 30 \* 60_000/);
+  assert.match(connector, /drawStillWithRotation/);
   const route = read('src/app/api/connector/jobs/route.ts');
   assert.match(route, /outdated-storyboard:/);
-  assert.equal(read('connector/VERSION').trim(), '2026122102');
-  assert.match(read('src/lib/connector-brief.ts'), /storyboard-window-21des-v37/);
+  assert.equal(read('connector/VERSION').trim(), '2026122103');
+  assert.match(read('src/lib/connector-brief.ts'), /audit-21des-v38/);
 });

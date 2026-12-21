@@ -17,8 +17,8 @@ test('Desktop belum naik: tombol salin perintah update wajib tampil, alasan menu
   }, bundle, now);
   assert.equal(row.isDesktop, true);
   assert.equal(row.needsPcUpdate, true);
-  assert.match(row.reason, /salin perintah update connector PC di bawah ini untuk naik ke rilis 2026121902/);
-  assert.match(row.reason, /tempel di PowerShell PC itu/);
+  assert.match(row.reason, /salin perintah update connector PC di bawah ini sekali untuk naik ke rilis 2026121902 dan memasang supervisor/);
+  assert.match(row.reason, /bootstrap|memasang supervisor; sesudah itu PC naik sendiri/);
   assert.doesNotMatch(row.reason, /unduh pemasang/);
 });
 

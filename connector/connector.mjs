@@ -2,7 +2,8 @@ import http from "node:http";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { loadProfiles, saveProfiles } from "./profiles-store.mjs";
 import { refreshAtOf } from "./flow-refresh.mjs";
-import { candidateMatchesSlot, chooseAccount, chooseSlotAccount, isExcludedAccount, parseExcludedAccounts, recordAccountProblem, recoverProblemAccounts, slotConstraintOf } from "./account-pick.mjs";
+import { DRAW_MAX_ACCOUNTS, candidateMatchesSlot, chooseAccount, chooseSlotAccount, compareCandidatesForCredits, drawRotationFor, isExcludedAccount, parseExcludedAccounts, recordAccountProblem, recoverProblemAccounts, slotConstraintOf } from "./account-pick.mjs";
+import { mapFlowFailCode } from "./fail-code.mjs";
 import { machineNameOf } from "./machine-name.mjs";
 import { homedir, hostname, totalmem } from "node:os";
 import { dirname, join, isAbsolute } from "node:path";
@@ -252,7 +253,9 @@ function candidates(credits) {
   return allCandidates()
     .filter(accountReady)
     .filter(a => a.credits === null || a.credits === undefined || (typeof a.credits === "number" && a.credits >= credits))
-    .sort((a, b) => (typeof b.credits === "number" ? b.credits : -1) - (typeof a.credits === "number" ? a.credits : -1));
+    // Positive balance > unread > known 0 (audit 2026-12-21): a 0-credit
+    // still must not prefer a proven-empty account over an unread one.
+    .sort(compareCandidatesForCredits);
 }
 // Puts a window on an account and confirms that account is really showing, before a job is rendered there.
 async function useAccount(profile, account) {
@@ -1009,34 +1012,38 @@ async function renderJob(job, profile) {
     }
   }
 }
-// A character picture for the Karakter page: any ready account will do, since Flow charges 0 credits for images.
-async function drawCharacter(prompt) {
-  for (let tries = 0; tries < 4; tries++) {
+// One 0-credit still, rotating accounts on account-shaped failures
+// (audit 2026-12-21): usage limit, policy refusal, timeout, UI change,
+// a price quote above 0, unreachable host/queue all rest that account
+// briefly and try the next, at most DRAW_MAX_ACCOUNTS accounts. The
+// mapped known code of the LAST failure is what the server hears —
+// never a generic storyboard_failed that hides the diagnosis. A
+// non-account failure (prompt/reference/finish) does not rotate.
+async function drawStillWithRotation(draw) {
+  let lastCode = "no_profile";
+  for (let tries = 0; tries < DRAW_MAX_ACCOUNTS; tries++) {
     const profile = await takeAccount(0).catch(() => undefined);
-    if (!profile) throw Object.assign(new Error("no_profile"), { fail: true });
-    try { return await renderer.renderImage(prompt, profile); }
+    if (!profile) break;
+    try { return await draw(profile); }
     catch (error) {
-      if (error?.message !== "flow_not_ready") throw error;
-      setRest(profile, profile, Date.now() + 3 * 60_000); // 0-credit still: short rest, never strand Mukena 30m
+      lastCode = mapFlowFailCode(error?.message, "storyboard_failed");
+      const rotation = drawRotationFor(lastCode);
+      if (!rotation.rotate) throw Object.assign(new Error(lastCode), { fail: true });
+      setRest(profile, profile, Date.now() + rotation.restMs);
     }
   }
-  throw Object.assign(new Error("flow_not_ready"), { fail: true });
+  throw Object.assign(new Error(lastCode), { fail: true });
+}
+// A character picture for the Karakter page: any ready account will do, since Flow charges 0 credits for images.
+async function drawCharacter(prompt) {
+  return drawStillWithRotation(profile => renderer.renderImage(prompt, profile));
 }
 // A storyboard scene still / thumbnail: drawn in Flow (0 credits) from the
 // real product photo as reference, vertical 9:16.
 async function drawStoryboard(prompt, reference) {
-  for (let tries = 0; tries < 4; tries++) {
-    const profile = await takeAccount(0).catch(() => undefined);
-    if (!profile) throw Object.assign(new Error("no_profile"), { fail: true });
-    try {
-      return await renderer.renderImage(prompt, profile, { aspectRatio: "9:16", project: "AsKO-storyboard",
-        ...(reference ? { referenceImages: [reference] } : {}) });
-    } catch (error) {
-      if (error?.message !== "flow_not_ready") throw error;
-      setRest(profile, profile, Date.now() + 3 * 60_000); // 0-credit still: short rest, never strand Mukena 30m
-    }
-  }
-  throw Object.assign(new Error("flow_not_ready"), { fail: true });
+  return drawStillWithRotation(profile => renderer.renderImage(prompt, profile,
+    { aspectRatio: "9:16", project: "AsKO-storyboard",
+      ...(reference ? { referenceImages: [reference] } : {}) }));
 }
 // ---------- THE MAINTENANCE AGENT (maintenance.mjs) ----------
 // Checks and repairs while nothing renders or posts: every 30 minutes, and soon after a step failed because TikTok or
