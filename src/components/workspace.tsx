@@ -593,13 +593,14 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
   // missed slot stays visible with its overdue badge instead of dropping off
   // the Jadwal page an hour after its time.
   const agendaItems = [
+    ...upcoming,
     ...scheduled.filter(item => {
       const at = Date.parse(item.scheduledAt!);
       const queueItem = queueOf.get(item.id);
       return at <= Date.now() - 3_600_000 && at > Date.now() - 7 * 86_400_000
         && queueItem?.state !== 'posted' && queueItem?.reason !== 'tiktok_scheduled';
-    }).sort((a, b) => Date.parse(a.scheduledAt!) - Date.parse(b.scheduledAt!)).slice(-5),
-    ...upcoming,
+    }).sort((a, b) => Number(queueOf.get(a.id)?.state === 'skipped') - Number(queueOf.get(b.id)?.state === 'skipped')
+      || Date.parse(a.scheduledAt!) - Date.parse(b.scheduledAt!)).slice(-5),
   ];
   const draftTitles = Object.fromEntries((demo?.drafts ?? []).map(item => [item.id, item.brief.title]));
   const startConnector = () => setFastPoll(Date.now() + 90_000);
@@ -665,7 +666,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
             {failed.slice(0,3).map(item=>{const title=demo?.drafts.find(draft=>draft.id===item.draftId)?.brief.title??item.title??'Video';return <div key={item.draftId} className="pc-pop-item" data-failed><p className="compact-help"><b>{title}</b> · {queueLabel(item,pcState)?.text}</p><RetryButton id={item.draftId} title={title} strong/></div>;})}</section>:null;})()}
           {/* A finished video whose posting stopped: its time has usually passed, so it is no longer under "Akan tayang"; it is shown here with its reason and the button. */}
           {/* Also a finished video that is still waiting after its time (nothing could post it): its credits were spent, so it is offered a new time instead of being left behind. */}
-          {ops&&(()=>{const stopped=(flowStatus?.queue??[]).filter(item=>item.state==='post_failed'||item.state==='skipped'||item.state==='ready'&&!!item.suggest?.length||item.state==='ready'&&Date.parse(item.scheduledAt)<Date.now()-30*60_000&&!!item.autoRetry);return stopped.length?<section className="work-card compact-status failed-videos" role="alert"><span className="pill pill-bad">{stopped.length} video sudah jadi tapi belum tayang</span>
+          {ops&&(()=>{const stopped=(flowStatus?.queue??[]).filter(item=>item.state==='post_failed'||item.state==='ready'&&!!item.suggest?.length||item.state==='ready'&&Date.parse(item.scheduledAt)<Date.now()-30*60_000&&!!item.autoRetry);return stopped.length?<section className="work-card compact-status failed-videos" role="alert"><span className="pill pill-bad">{stopped.length} video sudah jadi tapi belum tayang</span>
             <p className="compact-help">Konten yang terlewat dilewati otomatis dan tidak di-retry sistem — fokus ke konten baru. Tekan Coba lagi hanya bila kamu sendiri mau mempostingnya. Video yang hasil postingnya tidak pasti dicek dulu ke TikTok Studio agar tidak tayang dua kali.</p>
             {stopped.slice(0,5).map(item=>{const title=demo?.drafts.find(draft=>draft.id===item.draftId)?.brief.title??item.title??'Video';const held=item.reason==='qc_failed';const failed=item.state==='post_failed'||item.state==='skipped';const owner=held||item.state==='skipped'||!!item.autoRetry?.owner;return <div key={item.draftId} className="pc-pop-item" data-failed><p className="compact-help"><b>{title}</b> · jadwal {wib.format(new Date(item.scheduledAt))} WIB · {failed?queueLabel(item,pcState)?.text:'Terlewat, belum terposting'+(item.reason?' · '+queueLabel(item,pcState)?.text:'')}</p>
               {!owner&&item.autoRetry&&<p className="compact-help">Dicoba lagi otomatis{item.autoRetry.kind==='verify'?' (dicek dulu ke TikTok agar tidak dobel)':''} · percobaan {item.autoRetry.attempt} dari {item.autoRetry.budget}{autoRetryWaitingText(item)}.</p>}
@@ -953,9 +954,10 @@ export function draftStatusLabel(item: { scheduledAt?: string }, queueItem?: Que
   const past = Date.parse(item.scheduledAt) < now;
   const handedToTikTok = queueItem?.reason === 'tiktok_scheduled'
     && (queueItem.state === 'ready' || queueItem.state === 'posted');
-  const overdue = past && queueItem?.state !== 'posted' && !handedToTikTok;
+  const overdue = past && queueItem?.state !== 'posted' && queueItem?.state !== 'skipped' && !handedToTikTok;
   const label = (status: string, short: string, tone: 'accent' | 'warn' | 'ok' | 'bad' | 'plain') =>
     ({ status, short, tone, overdue });
+  if (queueItem?.state === 'skipped') return label('Dilewati (terlewat) — tidak di-retry sistem', 'Dilewati', 'plain');
   if (queueItem?.state === 'posted') return label('Sudah tayang', 'Tayang', 'ok');
   if (handedToTikTok) return label('Terjadwal di TikTok', 'Di TikTok', 'ok');
   if (queueItem?.state === 'ready' && queueItem.reason === 'schedule_retry')
@@ -993,8 +995,9 @@ function Agenda({items,queue,open}:{items:Draft[];queue?:Map<string,QueueItem>;o
   const day = new Intl.DateTimeFormat('id-ID',{weekday:'short',day:'numeric',month:'short',timeZone:'Asia/Jakarta'});
   const time = new Intl.DateTimeFormat('id-ID',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Jakarta'});
   const overdueCount = items.filter(item => draftStatusLabel(item, queue?.get(item.id)).overdue).length;
+  const skippedCount = items.filter(item => queue?.get(item.id)?.state === 'skipped').length;
   return <section className="work-card"><div className="section-title-row"><div><h2>Agenda posting</h2><p>{items.length
-    ? `${items.length} video di agenda${overdueCount ? ` · ${overdueCount} lewat jadwal dan belum beres` : ' menunggu tayang'}.`
+    ? `${items.length} video di agenda${overdueCount ? ` · ${overdueCount} lewat jadwal dan belum beres` : ''}${skippedCount ? ` · ${skippedCount} dilewati (terlewat, tidak di-retry sistem)` : overdueCount ? '' : ' menunggu tayang'}.`
     : 'Belum ada video yang menunggu tayang.'}</p></div></div>
     {items.length>0&&<ul className="rows">{items.slice(0,12).map(item=>{const label=draftStatusLabel(item,queue?.get(item.id));return <li key={item.id}><button type="button" className="row row-btn" onClick={()=>open(item)}>
       <VideoThumb size="sm" draftId={item.id} title={item.brief.title} productId={item.product?.id}/>

@@ -52,7 +52,7 @@ function priorityWait(claimant: string | undefined, kind: string, ready: (r: Con
 // Desktop must not steal storyboard/post/proof work from the updated
 // VPS (2026-12-20). The job is not parked or failed, just not handed out.
 function outdatedClaimantWait(claimant: string | undefined, declaredRelease: number | undefined,
-  ready: (r: ConnectorMachineReport) => boolean) {
+  ready: (r: ConnectorMachineReport) => boolean, kind = 'render') {
   try {
     const reports = readConnectorMachineStatuses();
     const mine = reports.find(r => claimant && r.machine.toLowerCase() === claimant.toLowerCase());
@@ -60,9 +60,13 @@ function outdatedClaimantWait(claimant: string | undefined, declaredRelease: num
     if (release >= CONNECTOR_BRIEF_RELEASE) return undefined;
     const active = reports.some(r => r.fresh && machineBriefActive(r)
       && (!claimant || r.machine.toLowerCase() !== claimant.toLowerCase()) && ready(r));
-    return active
-      ? Response.json({ code: 'no_job', waiting: 'connector_outdated' }, { headers: privateHeaders })
-      : undefined;
+    if (!active) return undefined;
+    // Storyboard is 0-credit and atomic: if the updated machine reports
+    // ready but never claims, an old Desktop may draw after a bounded
+    // wait instead of Mukena starving forever (2026-12-21).
+    if (kind === 'storyboard' && !priorityWaitDecision(priorityWaits,
+      `outdated-storyboard:${claimant ?? 'unknown'}`, claimant ?? 'updated-machine')) return undefined;
+    return Response.json({ code: 'no_job', waiting: 'connector_outdated' }, { headers: privateHeaders });
   } catch { return undefined; }
 }
 
@@ -523,7 +527,7 @@ export async function POST(request: Request) {
       }
       // Own wait clock per claim kind: storyboard ticks must not reset
       // the render priority wait and starve the fallback machine.
-      const outdated = outdatedClaimantWait(a.machine, a.connectorRelease, machineReadyForRender);
+      const outdated = outdatedClaimantWait(a.machine, a.connectorRelease, machineReadyForRender, 'storyboard');
       if (outdated) return outdated;
       const priority = priorityWait(a.machine, 'storyboard', machineReadyForRender);
       if (priority) return priority;

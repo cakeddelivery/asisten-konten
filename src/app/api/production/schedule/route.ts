@@ -7,6 +7,7 @@ import { autoEnqueueScheduledDrafts } from '@/lib/production-scheduler';
 import { ensureScheduledConnectorJob, regenerateHeldConnectorJob, retrySkippedConnectorJob } from '@/lib/connector-jobs';
 import { durationForDraft, productionConfigForDraft, resolutionForDraft } from '@/lib/connector-deliver';
 import { approveHeldPost, retryPost } from '@/lib/tiktok-direct-queue';
+import { reviveSkippedStoryboardScenes } from '@/lib/storyboard-store';
 import { rescheduleMissedPost } from '@/lib/production-scheduler';
 
 function gate(request: Request) {
@@ -51,7 +52,16 @@ export async function POST(request: Request) {
     catch { return Response.json({code: 'production_schedule_unavailable'}, {status: 503, headers: privateHeaders}); }
   }
   if (body?.retryPost === true) {
-    try { return retryPost(draftId) ? Response.json({ ok: true }, {headers: privateHeaders}) : Response.json({code: 'post_not_retryable'}, {status: 409, headers: privateHeaders}); }
+    try {
+      if (retryPost(draftId)) return Response.json({ ok: true }, {headers: privateHeaders});
+      // Skipped at storyboard stage: no post/render job exists yet.
+      // Owner retry revives scenes and queues production due now.
+      const profile = context.productionProfiles.find(item => item.accountId === (context.draft.tiktokAccountId ?? '') && item.enabled);
+      if (!profile) return Response.json({code: 'post_not_retryable'}, {status: 409, headers: privateHeaders});
+      reviveSkippedStoryboardScenes(draftId, Date.now());
+      ensureScheduledConnectorJob(draftId, Number(profile.duration), profile.resolution, [], Date.now());
+      return Response.json({ ok: true, queued: 1 }, {headers: privateHeaders});
+    }
     catch { return Response.json({code: 'production_schedule_unavailable'}, {status: 503, headers: privateHeaders}); }
   }
   const profile = context.productionProfiles.find(item => item.accountId === (context.draft.tiktokAccountId ?? '') && item.enabled);
@@ -60,6 +70,7 @@ export async function POST(request: Request) {
     // "Coba lagi" after a render that failed once credits were spent: the scheduler does not retry those by itself.
     if (body?.retry === true) {
       // Manual owner retry is the ONLY way a skipped render revives.
+      reviveSkippedStoryboardScenes(draftId, Date.now());
       if (retrySkippedConnectorJob(draftId)) return Response.json({ ok: true, scheduledAt: context.draft.scheduledAt, queued: 1 }, {headers: privateHeaders});
       ensureScheduledConnectorJob(draftId, Number(profile.duration), profile.resolution, [], Math.max(Date.now(), Date.parse(context.draft.scheduledAt)));
       return Response.json({ ok: true, scheduledAt: context.draft.scheduledAt, queued: 1 }, {headers: privateHeaders});

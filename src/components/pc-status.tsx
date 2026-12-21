@@ -627,7 +627,8 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
     history.replaceState(history.state, '', url.pathname + url.search + url.hash);
   }, []);
 
-  const waiting = (status?.queue ?? []).filter(item => item.state !== 'ready' && item.state !== 'posted');
+  const waiting = (status?.queue ?? []).filter(item => !['ready','posted','skipped'].includes(item.state));
+  const skipped = (status?.queue ?? []).filter(item => item.state === 'skipped');
   const stopped = (status?.queue ?? []).filter(item => item.state === 'post_failed');
   // Videos held by the visual check wait for the owner: the chip says so until they are watched and approved.
   const heldCount = stopped.filter(item => item.reason === 'qc_failed').length;
@@ -701,6 +702,10 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
         <div className="pc-held-actions"><RetryButton id={item.draftId} title={titles[item.draftId] ?? item.title ?? 'video'} approve/><RetryButton id={item.draftId} title={titles[item.draftId] ?? item.title ?? 'video'} regenerate/></div>
       </div>)}
       {stopped.filter(item => item.reason !== 'qc_failed').slice(0, 3).map(item => <RetryButton key={'post-' + item.draftId} id={item.draftId} title={titles[item.draftId] ?? item.title ?? 'video'} post/>)}
+      {skipped.length > 0 && <div className="pc-pop-list"><b>Dilewati (terlewat)</b>
+        {skipped.slice(0, 5).map(item => <div key={'skip-' + item.draftId} className="pc-pop-item"><p><span>{titles[item.draftId] ?? item.title ?? 'Video'}</span><small>{new Date(item.scheduledAt).toLocaleString('id-ID', { weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false })} · dilewati otomatis, tidak di-retry sistem</small></p>
+          <RetryButton id={item.draftId} title={titles[item.draftId] ?? item.title ?? 'video'} strong/></div>)}
+      </div>}
       {waiting.length > 0 && <div className="pc-pop-list"><b>Video berikutnya</b>
         {/* A failed video always shows, with its "Coba lagi" button right under it, even when it is not among the next four. */}
         {[...waiting.slice(0, 4), ...waiting.slice(4).filter(item => item.retry)].map(item => { const label = queueLabel(item, state, nextRefill(status))!; const title = titles[item.draftId] ?? item.title ?? 'Video'; return <div key={item.draftId} className="pc-pop-item" data-failed={item.retry || undefined}><p><span>{item.profileName ? `Profil ${item.profileName}${item.account ? ` (${item.account})` : ''}: ` : ''}{title}</span><small data-tone={label.tone}>{new Date(item.scheduledAt).toLocaleString('id-ID', { weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false })} · {label.text}</small></p>
@@ -789,7 +794,7 @@ export function productionCheckSummary(status: FlowStatus | undefined) {
     autopilotLastRun: status?.autopilot?.lastRun ?? null,
     autopilotCreated: status?.autopilot?.created ?? 0,
     schedulerLastRun: status?.scheduler?.lastRun ?? null,
-    queued: count(['queued', 'not_queued']), running: count(['rendering', 'posting']),
+    queued: count(['queued', 'not_queued']), running: count(['rendering', 'posting']), skipped: count(['skipped']),
     done: count(['ready', 'posted']), failed: count(['failed', 'post_failed']),
     scheduleRetry,
     workingMachines: working, readyIdleMachines: readyIdle, heldMachines,
@@ -804,7 +809,7 @@ export function ProductionCheck({ status }: { status: FlowStatus | undefined }) 
   return <div className="pc-pop-list"><b>Cek produksi otomatis</b>
     <p><span>Autopilot terakhir jalan</span><small>{when(check.autopilotLastRun)} · {check.autopilotCreated} konten dibuat sejak server menyala</small></p>
     <p><span>Penjadwal antrean</span><small>terakhir {when(check.schedulerLastRun)}</small></p>
-    <p><span>Job</span><small>{check.queued} antre · {check.running} berjalan · {check.done} selesai/siap{check.scheduleRetry ? ` (${check.scheduleRetry} menunggu penjadwalan TikTok)` : ''} · {check.failed} gagal/ditahan</small></p>
+    <p><span>Job</span><small>{check.queued} antre · {check.running} berjalan · {check.done} selesai/siap{check.skipped ? ` · ${check.skipped} dilewati` : ''}{check.scheduleRetry ? ` (${check.scheduleRetry} menunggu penjadwalan TikTok)` : ''} · {check.failed} gagal/ditahan</small></p>
     <p><span>Mesin pekerja</span><small>{[
       check.workingMachines.length ? check.workingMachines.join(', ') + ' sedang bekerja' : '',
       check.readyIdleMachines.length ? check.readyIdleMachines.join(', ') + ' siap, menunggu pekerjaan berikutnya' : '',

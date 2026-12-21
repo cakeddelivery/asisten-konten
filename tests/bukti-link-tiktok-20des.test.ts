@@ -53,13 +53,13 @@ test('ok tanpa bukti link = proof_pending, bukan PUBLISH_COMPLETE; dengan bukti 
   env(t);
   const now = Date.parse('2026-12-20T05:00:00Z');
   enqueueDirectJob(id(1), account, caption, now - 60_000, 10, VIDEO, DRAFT);
-  const claimed = claimBrowserPost([account], now, { verify: true, connectorRelease: 2026122004 }) as unknown as { id: string; leaseToken: string };
+  const claimed = claimBrowserPost([account], now, { verify: true, connectorRelease: 2026122101 }) as unknown as { id: string; leaseToken: string };
   recordPostExpectation(id(1), { username: 'diana.livina', productName: 'Mukena Safwah Rayon Premium' });
   assert.equal(finishBrowserPost(id(1), { ok: true, aiLabel: true, contentCheck: true }, now, claimed.leaseToken), true);
   let row = (listDirectJobs() as unknown as { id: string; state: string }[]).find(r => r.id === id(1));
   assert.equal(row?.state, 'proof_pending');
   // Resolver claims it (proofOnly) and completes only with opened proof.
-  const verify = claimBrowserPost([account], now + 3 * 60_000, { verify: true, connectorRelease: 2026122004 }) as unknown as
+  const verify = claimBrowserPost([account], now + 3 * 60_000, { verify: true, connectorRelease: 2026122101 }) as unknown as
     { id: string; leaseToken: string; verify?: boolean; proofOnly?: boolean };
   assert.equal(verify?.verify, true); assert.equal(verify?.proofOnly, true);
   assert.equal(finishBrowserVerify(id(1), 'found_posted', proof.url, now + 4 * 60_000, verify.leaseToken, proof), true);
@@ -79,7 +79,7 @@ test('proof absent tidak pernah repost; scheduled lewat jam bukan posted', t => 
   db.prepare("UPDATE direct_job SET state='TIKTOK_SCHEDULED', publish_id='tiktok-schedule', ai_label_at=?, content_check_at=? WHERE id=?")
     .run(now - 7200_000, now - 7200_000, id(2));
   db.close();
-  const claimed = claimBrowserPost([account], now, { verify: true, connectorRelease: 2026122004 }) as unknown as
+  const claimed = claimBrowserPost([account], now, { verify: true, connectorRelease: 2026122101 }) as unknown as
     { id: string; leaseToken: string; verify?: boolean; proofOnly?: boolean };
   assert.equal(claimed?.verify, true, 'scheduled lewat jam diklaim sebagai proof, bukan posted');
   assert.equal(finishBrowserVerify(id(2), 'absent', undefined, now, claimed.leaseToken), true);
@@ -120,5 +120,5 @@ test('UI bukti link klikabel dan warn tanpa proof', () => {
   assert.match(pc, /Buka video/);
   assert.match(pc, /Bukti link TikTok belum terverifikasi/);
   assert.match(read('src/components/workspace.tsx'), /ProofLink/);
-  assert.equal(read('connector/VERSION').trim(), '2026122004');
+  assert.equal(read('connector/VERSION').trim(), '2026122101');
 });

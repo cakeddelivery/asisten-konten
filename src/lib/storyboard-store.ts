@@ -26,7 +26,7 @@ import { OVERDUE_GRACE_MS } from './overdue-skip';
 export type StoryboardScene = {
   id: string; draftId: string; profileId: string; key: SceneKey; part: string; sort: number;
   visual: string; line: string; hook: string | null; variant: number;
-  state: 'queued' | 'claimed' | 'ready' | 'failed';
+  state: 'queued' | 'claimed' | 'ready' | 'failed' | 'skipped';
   qc: 'pending' | 'pass' | 'fix' | 'unverified'; qcReason: string | null;
   owner: 'pending' | 'approved' | 'regenerate';
   source: 'flow' | 'server-fallback' | null;
@@ -210,7 +210,25 @@ export function storyboardFirstFrame(draftId: string) {
 
 /** Gate for spending Flow video credits on this draft. Ensures the scenes
  * exist first so a connector can start drawing them right away. */
+export function skipOverdueStoryboardScenes(now = Date.now()): number {
+  try { return table(db => Number(db.prepare(`UPDATE asiko_storyboard_scene
+    SET state='skipped', error='skipped_overdue', lease_token=<redacted>, claim_expires=NULL, updated_at=?
+    WHERE due_at IS NOT NULL AND due_at<? AND state IN ('queued','failed')`).run(now, now - OVERDUE_GRACE_MS).changes)); }
+  catch { return 0; }
+}
+export function reviveSkippedStoryboardScenes(draftId: string, dueAt: number, now = Date.now()): number {
+  try { return table(db => Number(db.prepare(`UPDATE asiko_storyboard_scene
+    SET state='queued', due_at=?, error=NULL, lease_token=<redacted>, claim_expires=NULL, updated_at=?
+    WHERE draft_id=? AND state='skipped'`).run(dueAt, now, draftId).changes)); }
+  catch { return 0; }
+}
 export function storyboardGateForDraft(draftId: string) {
+  const context = readDraftContext(draftId);
+  const due = context?.draft.scheduledAt ? Date.parse(context.draft.scheduledAt) : NaN;
+  if (Number.isFinite(due) && due < Date.now() - OVERDUE_GRACE_MS) {
+    skipOverdueStoryboardScenes();
+    return { ok: false as const, code: 'skipped_overdue', detail: 'slot terlewat dilewati otomatis; hanya retry manual owner yang menghidupkan lagi' };
+  }
   if (!storyboardApplies(draftId)) return { ok: true as const };
   const mode = storyboardModeForDraft(draftId);
   if (mode === 'off') return { ok: true as const };
@@ -229,7 +247,7 @@ export const STORYBOARD_UNVERIFIED_MAX = 6;
 /** Independent storyboard sweep (2026-12-20): QC/retry must move even
  * when no dashboard is read and the draft already has a render job.
  * Bounded per call; never approves a differing product. */
-export function sweepBlockingStoryboards(limit = 8, now = Date.now()): number {
+export function sweepBlockingStoryboards(limit = 32, now = Date.now()): number {
   let drafts: string[] = [];
   try {
     // Anti-poison: a draft whose only blocking scenes are QC-fix with the
@@ -237,11 +255,11 @@ export function sweepBlockingStoryboards(limit = 8, now = Date.now()): number {
     // work — it must not occupy the oldest slots forever and starve
     // every later draft (4 Mukena never entered the sweep, 2026-12-20).
     drafts = table(db => (db.prepare(`SELECT draft_id, MIN(updated_at) AS oldest FROM asiko_storyboard_scene
-      WHERE (due_at IS NULL OR due_at>=?) AND (state='failed' OR owner='regenerate'
-        OR (state='ready' AND (qc IN ('pending','unverified')
-          OR (qc='fix' AND COALESCE(qc_attempts,0) < ${STORYBOARD_QC_MAX_REGENERATIONS}))
-        AND NOT (owner='approved' AND COALESCE(source,'')<>'server-fallback'))
-      GROUP BY draft_id ORDER BY COALESCE(MIN(due_at), 9223372036854775807), oldest LIMIT ?`).all(now - OVERDUE_GRACE_MS, limit) as { draft_id: string }[])
+      WHERE (due_at IS NULL OR due_at>=?) AND NOT (owner='approved' AND COALESCE(source,'')<>'server-fallback')
+        AND ((state='failed' AND updated_at<=?) OR owner='regenerate'
+        OR (state='ready' AND updated_at<=? AND (qc IN ('pending','unverified')
+          OR (qc='fix' AND COALESCE(qc_attempts,0) < ${STORYBOARD_QC_MAX_REGENERATIONS}))))
+      GROUP BY draft_id ORDER BY COALESCE(MIN(due_at), 9223372036854775807), oldest LIMIT ?`).all(now - OVERDUE_GRACE_MS, now - 5 * 60_000, now - 2 * 60_000, limit) as { draft_id: string }[])
       .map(row => String(row.draft_id)));
   } catch (error) {
     console.error('AsKO storyboard sweep gagal membaca antrean', error instanceof Error ? error.message : error);
@@ -270,8 +288,10 @@ export function sweepBlockingStoryboards(limit = 8, now = Date.now()): number {
  * automatically (throttled), never redrawn and never escalated as a
  * product mismatch. Fallback composites are redrawn in Flow too. */
 export function autoRetryBlockingStoryboardScenes(draftId: string, now = Date.now()) {
+  skipOverdueStoryboardScenes(now);
   let count = 0;
   for (const scene of storyboardScenes(draftId)) {
+    if (scene.state === 'skipped') continue;
     // A fallback composite approved by override is NOT a QC pass: keep
     // redrawing it in Flow automatically (bounded by the QC budget)
     // instead of letting the same product photo pass as every scene.
@@ -343,6 +363,7 @@ export function autoRetryBlockingStoryboardScenes(draftId: string, now = Date.no
 // --- Connector queue (same lease shape as character pictures) ---
 
 export function claimStoryboardScene(machine?: string, now = Date.now()) {
+  skipOverdueStoryboardScenes(now);
   return table(db => {
     const row = db.prepare(`UPDATE asiko_storyboard_scene
       SET state='claimed', machine=?, claim_expires=?, lease_token=?, updated_at=?

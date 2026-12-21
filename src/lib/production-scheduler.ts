@@ -15,7 +15,7 @@ import { activeProfileId, profilesOf } from './profiles';
 import { activeTikTokSlotAccount, resolveTikTokDeliverTarget } from './account-slots';
 import { shopIdFrom } from './catalog';
 import { productShopId } from './shop-link';
-import { storyboardGateForDraft, storyboardRemakePending } from './storyboard-store';
+import { reviveSkippedStoryboardScenes, skipOverdueStoryboardScenes, storyboardGateForDraft, storyboardRemakePending } from './storyboard-store';
 
 type Profile = z.infer<typeof productionProfile>;
 
@@ -175,12 +175,12 @@ export function draftTikTokAccountId(
 
 export function autoEnqueueScheduledDrafts(now = Date.now()) {
   schedulerState.lastRun = now;
-  try { skipOverdueDirectJobs(now); skipOverdueConnectorJobs(now); } catch { /* claim guards still refuse overdue */ }
+  try { skipOverdueDirectJobs(now); skipOverdueConnectorJobs(now); skipOverdueStoryboardScenes(now); } catch { /* claim guards still refuse overdue */ }
   const data = readWorkspace();
   if (!data) { schedulerState.error = 'workspace_unreadable'; return { created: 0 }; }
   schedulerState.error = null;
   const jobs = listConnectorJobsForDrafts(data.drafts.map(draft => draft.id));
-  const queued = new Set(jobs.filter(job => job.state !== 'failed').map(job => job.draftId));
+  const queued = new Set(jobs.filter(job => !['failed','skipped'].includes(job.state)).map(job => job.draftId));
   // A video whose render failed AFTER Flow charged credits is not tried again by itself: every retry would cost the
   // same credits again. It waits for "Coba lagi" in the dashboard. Failures before anything was spent (no account
   // ready, not enough credits, Flow not signed in), failures attested charged 0, and transient Flow failures
@@ -192,6 +192,14 @@ export function autoEnqueueScheduledDrafts(now = Date.now()) {
   const taken = data.drafts.flatMap(draft => draft.scheduledAt ? [draft.scheduledAt] : []);
   let created = 0;
   for (const draft of data.drafts) {
+   try {
+    // Storyboard scenes must exist/move for the next slot even if the
+    // posting target/profile mapping is broken; otherwise Mukena Senin
+    // sat 'belum masuk antrean' with no scene rows (2026-12-21).
+    if (draft.scheduledAt && !isOverdue(Date.parse(draft.scheduledAt), now)
+      && Date.parse(draft.scheduledAt) <= now + 48 * 3600_000) {
+      try { storyboardGateForDraft(draft.id); } catch { /* reason surfaces in queue */ }
+    }
     // A revoked TikTok slot/target: no render is queued at all. Deliver
     // would refuse the finished video, so rendering it only burns credits.
     const target = resolveTikTokDeliverTarget({
@@ -256,6 +264,7 @@ export function autoEnqueueScheduledDrafts(now = Date.now()) {
     // Due inside grace: render for this slot now; overdue was skipped above.
     ensureScheduledConnectorJob(draft.id, Number(profile.duration), profile.resolution, [], Date.parse(draft.scheduledAt));
     created++;
+   } catch { /* one broken draft must not starve every later slot */ }
   }
   return { created };
 }
@@ -359,7 +368,11 @@ export function rescheduleMissedPost(draftId: string, at: string, now = Date.now
   if (!Number.isFinite(due) || due < now + 60_000 || due > now + 60 * 86_400_000) return false;
   const iso = new Date(due).toISOString();
   if (!rescheduleDraft(draftId, iso)) return false;
-  return move(draftId, due);
+  if (move(draftId, due)) return true;
+  // No finished post to move (skipped at storyboard/render stage):
+  // owner reschedule revives it for the new slot.
+  reviveSkippedStoryboardScenes(draftId, due, now);
+  return true;
 }
 // `profile`: only that business profile's videos (the dashboard); all of them otherwise (push, scheduler).
 type Draft = z.infer<typeof workspaceSchema>['drafts'][number];
@@ -377,7 +390,7 @@ export function autoRetryView(kind: AutoRetryView['kind'], attempt: number, budg
 export function productionQueue(now = Date.now(), profile?: string): QueueItem[] {
   // Dashboard reads also expire orphaned post leases, so "Sedang
   // diposting" can never outlive its lease cap on screen (2026-12-19).
-  try { sweepExpiredBrowserPosts(now); skipOverdueDirectJobs(now); skipOverdueConnectorJobs(now); } catch { /* scheduler tick retries */ }
+  try { sweepExpiredBrowserPosts(now); skipOverdueDirectJobs(now); skipOverdueConnectorJobs(now); skipOverdueStoryboardScenes(now); } catch { /* scheduler tick retries */ }
   const data = readWorkspace();
   if (!data) return [];
   const jobs = listConnectorJobsForDrafts(data.drafts.map(draft => draft.id));
@@ -391,7 +404,10 @@ export function productionQueue(now = Date.now(), profile?: string): QueueItem[]
   const posts = postStates(upcoming.map(draft => draft.id));
   const taken = data.drafts.flatMap(draft => draft.scheduledAt && Date.parse(draft.scheduledAt) > now ? [draft.scheduledAt] : []);
   const timesOf = (draft: Draft) => profiles.find(item => item.accountId === draft.tiktokAccountId)?.recommendedTimes ?? profiles.find(item => item.enabled)?.recommendedTimes ?? ['19:00'];
-  return upcoming.map(draft => withSuggestions(draft, itemOf(draft)));
+  const items = upcoming.map(draft => withSuggestions(draft, itemOf(draft)));
+  // Next slot first: terminal skipped overdue never heads the panel.
+  return items.sort((a, b) => Number(a.state === 'skipped') - Number(b.state === 'skipped')
+    || Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt));
   function withSuggestions(draft: Draft, item: QueueItem): QueueItem {
     // Reschedule suggestions only where the owner really decides (QC
     // hold, uncertain outcome past its verify budget). Everything else
@@ -414,6 +430,14 @@ export function productionQueue(now = Date.now(), profile?: string): QueueItem[]
           release: renderJob.renderRelease ?? null, hash: renderJob.renderHash ?? null, briefVersion: renderJob.renderBrief ?? null } } : {}),
         profileName: business?.name, account: accountId && isBrowserAccount(accountId) ? '@' + browserUsername(accountId) : undefined, accountRef: accountId };
       const post = posts.get(draft.id);
+      // Draft-level terminal skip: a storyboard-stage draft may have no
+      // render/post job at all, so job sweeps alone left it 'menunggu
+      // storyboard/QC' forever (Gamis Minggu, 2026-12-21). Posted/native/
+      // proof/uncertain keep their anti-double paths below.
+      const uncertain = post && ['proof_pending','verifying','posting','sending','processing','TIKTOK_SCHEDULED','PUBLISH_COMPLETE'].includes(post.state);
+      if (isOverdue(Date.parse(draft.scheduledAt!), now) && !uncertain
+        && !(post?.state === 'review' && post.error && post.error !== 'qc_failed'))
+        return { ...base, state: 'skipped', reason: 'skipped_overdue', retry: true } as QueueItem;
       if (post?.state === 'skipped') return { ...base, state: 'skipped', reason: post.error ?? 'skipped_overdue', retry: true } as QueueItem;
       if (live?.state === 'skipped') return { ...base, state: 'skipped', reason: live.error ?? 'skipped_overdue', retry: true } as QueueItem;
       if (post && (post.aiLabelAt || post.contentCheckAt || post.coverAt || post.handedAt || post.url || post.proofAt)) (base as QueueItem).proof = { aiLabelAt: post.aiLabelAt ?? null, contentCheckAt: post.contentCheckAt ?? null, coverAt: post.coverAt ?? null, handedAt: post.handedAt ?? null, url: post.url ?? null, proofAt: post.proofAt ?? null, productAt: post.productAt ?? null, captionAt: post.captionAt ?? null, accountAt: post.accountAt ?? null, account: post.expectedUsername ? '@' + post.expectedUsername : null };
