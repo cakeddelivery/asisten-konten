@@ -398,6 +398,7 @@ export const KNOWN_FAIL_CODES = new Set([
   'direct_post_disabled', 'direct_post_init_failed', 'account_changed',
   'publish_scope_required', 'qc_failed', 'qc_regenerated', 'video_unavailable',
   'finish_post_not_confirmed', 'token_failed', 'api_failed',
+  'skipped_overdue', 'proof_unverified', 'verify_unverified', 'proof_pending', 'proof_missing',
   // Character / misc
   'character_failed', 'character_not_saved', 'busy', 'invalid_account',
   'invalid_profile', 'invalid_json', 'invalid_action', 'invalid_job',

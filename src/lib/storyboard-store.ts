@@ -21,6 +21,7 @@ import {
   type SceneKey, type StoryboardMode,
 } from './storyboard-scenes';
 import { workspaceSchema } from './workspace-data';
+import { OVERDUE_GRACE_MS } from './overdue-skip';
 
 export type StoryboardScene = {
   id: string; draftId: string; profileId: string; key: SceneKey; part: string; sort: number;
@@ -236,11 +237,11 @@ export function sweepBlockingStoryboards(limit = 8, now = Date.now()): number {
     // work — it must not occupy the oldest slots forever and starve
     // every later draft (4 Mukena never entered the sweep, 2026-12-20).
     drafts = table(db => (db.prepare(`SELECT draft_id, MIN(updated_at) AS oldest FROM asiko_storyboard_scene
-      WHERE state='failed' OR owner='regenerate'
+      WHERE (due_at IS NULL OR due_at>=?) AND (state='failed' OR owner='regenerate'
         OR (state='ready' AND (qc IN ('pending','unverified')
           OR (qc='fix' AND COALESCE(qc_attempts,0) < ${STORYBOARD_QC_MAX_REGENERATIONS}))
         AND NOT (owner='approved' AND COALESCE(source,'')<>'server-fallback'))
-      GROUP BY draft_id ORDER BY oldest LIMIT ?`).all(limit) as { draft_id: string }[])
+      GROUP BY draft_id ORDER BY COALESCE(MIN(due_at), 9223372036854775807), oldest LIMIT ?`).all(now - OVERDUE_GRACE_MS, limit) as { draft_id: string }[])
       .map(row => String(row.draft_id)));
   } catch (error) {
     console.error('AsKO storyboard sweep gagal membaca antrean', error instanceof Error ? error.message : error);
@@ -346,11 +347,11 @@ export function claimStoryboardScene(machine?: string, now = Date.now()) {
     const row = db.prepare(`UPDATE asiko_storyboard_scene
       SET state='claimed', machine=?, claim_expires=?, lease_token=?, updated_at=?
       WHERE id=(SELECT id FROM asiko_storyboard_scene
-        WHERE (state='queued' AND (claim_expires IS NULL OR claim_expires<?))
-        OR (state='claimed' AND claim_expires<?)
+        WHERE (due_at IS NULL OR due_at>=?) AND ((state='queued' AND (claim_expires IS NULL OR claim_expires<?))
+        OR (state='claimed' AND claim_expires<?))
         ORDER BY COALESCE(due_at, 9223372036854775807), sort, attempts, created_at LIMIT 1)
       RETURNING id, draft_id, scene_key, prompt, hook, lease_token`).get(
-      machine ?? null, now + 10 * 60_000, randomUUID(), now, now, now) as Row | undefined;
+      machine ?? null, now + 10 * 60_000, randomUUID(), now, now - OVERDUE_GRACE_MS, now, now) as Row | undefined;
     return row ? { id: String(row.id), draftId: String(row.draft_id), key: String(row.scene_key),
       prompt: String(row.prompt), hook: row.hook ? String(row.hook) : undefined,
       leaseToken: String(row.lease_token) } : undefined;

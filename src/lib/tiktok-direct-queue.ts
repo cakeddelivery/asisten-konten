@@ -6,6 +6,8 @@ import { TikTokShopError, listShopConnections, postShoppableVideo, shoppableVide
 import { shoppablePlan } from './production-scheduler';
 import { safeFailCode, sanitizeTikTokPublishUrl } from './connector-resources';
 import { readWorkspaceSlotState, tiktokAccountRevoked, tiktokTargetHeldForJob } from './revoked-accounts';
+import { OVERDUE_GRACE_MS, PROOF_DEADLINE_MS, isOverdue, proofExpired } from './overdue-skip';
+export { OVERDUE_GRACE_MS, PROOF_DEADLINE_MS };
 
 type Job = { id:string; account:string; caption:string; due:number; duration:number; state:string; media:Uint8Array; publish_id:string|null; draft_id?:string|null; open_id?:string|null; business_profile_id?:string|null };
 /** Creates/migrates the direct-job tables on an open connection. */
@@ -18,7 +20,7 @@ export function ensureDirectJobTables(db:DatabaseSync){
   // no_tiktok_schedule when TikTok Studio could not schedule it (it is then posted at its time, as before).
   // lease_token: the browser-post claim's ownership token (claim answer only).
   for(const column of ['draft_id TEXT','open_id TEXT','posted_at INTEGER','attempts INTEGER DEFAULT 0',
-    'sent_at INTEGER','handed_at INTEGER','no_tiktok_schedule INTEGER DEFAULT 0','lease_token TEXT','business_profile_id TEXT','ai_label_at INTEGER','content_check_at INTEGER','cover_at INTEGER','schedule_attempts INTEGER DEFAULT 0','verify_attempts INTEGER DEFAULT 0','lease_started_at INTEGER','schedule_revive_release INTEGER DEFAULT 0','tiktok_url TEXT','proof_at INTEGER','product_at INTEGER','caption_at INTEGER','account_at INTEGER','expected_username TEXT','expected_product_id TEXT','expected_product_name TEXT','proof_only INTEGER DEFAULT 0','lease_machine TEXT','last_heartbeat_at INTEGER','cooldown_machine TEXT','cooldown_until INTEGER DEFAULT 0']){
+    'sent_at INTEGER','handed_at INTEGER','no_tiktok_schedule INTEGER DEFAULT 0','lease_token TEXT','business_profile_id TEXT','ai_label_at INTEGER','content_check_at INTEGER','cover_at INTEGER','schedule_attempts INTEGER DEFAULT 0','verify_attempts INTEGER DEFAULT 0','lease_started_at INTEGER','schedule_revive_release INTEGER DEFAULT 0','tiktok_url TEXT','proof_at INTEGER','product_at INTEGER','caption_at INTEGER','account_at INTEGER','expected_username TEXT','expected_product_id TEXT','expected_product_name TEXT','proof_only INTEGER DEFAULT 0','lease_machine TEXT','last_heartbeat_at INTEGER','cooldown_machine TEXT','cooldown_until INTEGER DEFAULT 0','skipped_at INTEGER']){
     if(columns.has(column.split(' ')[0]))continue;
     // Two processes migrating at once: the loser sees "duplicate column".
     try{db.exec('ALTER TABLE direct_job ADD COLUMN '+column);}
@@ -309,10 +311,10 @@ export function directJobCover(id:string){
 // "Setujui & posting" for a video held by its quality check: it is posted at its own time, or now when that has passed.
 export function approveHeldPost(draftId:string,now=Date.now()){
   return dbWorkTx(db=>{
-    const row=db.prepare(`SELECT j.id,j.due,j.account,j.open_id,j.draft_id,j.business_profile_id,e.code AS error_code FROM direct_job j JOIN direct_job_error e ON e.id=j.id WHERE j.draft_id=? AND j.state='review' AND e.code='qc_failed'
+    const row=db.prepare(`SELECT j.id,j.due,j.account,j.open_id,j.draft_id,j.business_profile_id,e.code AS error_code FROM direct_job j JOIN direct_job_error e ON e.id=j.id WHERE j.draft_id=? AND j.state IN ('review','skipped') AND e.code IN ('qc_failed','skipped_overdue')
       AND j.media IS NOT NULL ORDER BY j.due DESC LIMIT 1`).get(draftId) as {id:string;due:number;account:string;open_id:string|null;draft_id:string|null;business_profile_id:string|null;error_code:string}|undefined;
     if(!row||revokedForJob(db,row))return false;
-    db.prepare("UPDATE direct_job SET state='scheduled',due=?,attempts=0,next_check=0 WHERE id=? AND state='review'").run(Math.max(row.due,now),row.id);
+    db.prepare("UPDATE direct_job SET state='scheduled',due=?,attempts=0,next_check=0,skipped_at=NULL WHERE id=? AND state IN ('review','skipped')").run(Math.max(row.due,now),row.id);
     db.prepare('DELETE FROM direct_job_error WHERE id=?').run(row.id);
     return true;
   });
@@ -343,9 +345,10 @@ export function sweepStuckPosts(now = Date.now()) {
   });
 }
 export async function runDirectWorker(){
+  try { skipOverdueDirectJobs(); } catch { /* claim guard below */ }
   sweepStuckPosts();
   const queued=dbWork(db=>db.prepare(`UPDATE direct_job SET state='sending', sent_at=? WHERE id=(SELECT id FROM direct_job
-    WHERE state='scheduled' AND due<=? AND COALESCE(next_check,0)<=? AND account NOT LIKE 'browser:%' ORDER BY due LIMIT 1) RETURNING *`).get(Date.now(), Date.now(), Date.now()) as Job|undefined);
+    WHERE state='scheduled' AND due<=? AND due>=? AND COALESCE(next_check,0)<=? AND account NOT LIKE 'browser:%' ORDER BY due LIMIT 1) RETURNING *`).get(Date.now(), Date.now(), Date.now() - OVERDUE_GRACE_MS, Date.now()) as Job|undefined);
   const job=queued&&process.env.TIKTOK_SANDBOX==='true'?{...queued,due:Date.now()+30_000}:queued;
   if(job&&job!==queued)dbWork(db=>db.prepare("UPDATE direct_job SET due=?,state='scheduled' WHERE id=? AND state='sending'").run(job.due,job.id));
   // Every update after the claim is conditional on the state this worker
@@ -568,6 +571,45 @@ const leaseExpiredSql = (state: string, capMs: number) => `UPDATE direct_job
     AND (next_check<=? OR (lease_started_at IS NOT NULL AND lease_started_at+${capMs}<=?)
       OR (last_heartbeat_at IS NOT NULL AND last_heartbeat_at+${LEASE_HEARTBEAT_STALE_MS}<=?))
   RETURNING id`;
+
+/**
+ * SKIP OVERDUE (2026-12-20 19.30): a post whose airtime passed by more
+ * than the grace is terminal 'skipped' — the system never retries it
+ * again; only the owner's manual retry/reschedule revives it (media is
+ * kept for that). In-flight leases are not pulled. What may already be
+ * live (native-scheduled, proof_pending, uncertain review) is never
+ * skipped into a repost: proof/verify keeps resolving read-only until
+ * the 24h proof deadline, then terminal proof_unverified /
+ * verify_unverified — still never a blind repost.
+ */
+export function skipOverdueDirectJobs(now = Date.now()): number {
+  return dbWorkTx(db => {
+    const uncertain = [...UNCERTAIN_POST_CODES, 'browser_post_interrupted', 'ui_changed_post', 'ui_changed_confirm'];
+    const rows = db.prepare(`UPDATE direct_job SET state='skipped', skipped_at=?, lease_token=NULL, next_check=0
+      WHERE due<? AND (
+        (state IN ('scheduled','FAILED') AND handed_at IS NULL AND COALESCE(publish_id,'')<>'tiktok-schedule')
+        OR (state='review' AND handed_at IS NULL AND COALESCE(publish_id,'')<>'tiktok-schedule'
+          AND COALESCE(proof_only,0)=0
+          AND id NOT IN (SELECT id FROM direct_job_error WHERE code IN (${uncertain.map(() => '?').join(',')})))
+      ) RETURNING id`).all(now, now - OVERDUE_GRACE_MS, ...uncertain) as { id: string }[];
+    for (const { id } of rows)
+      // A QC hold keeps its reason (owner approve/regenerate decides);
+      // everything else is labelled skipped_overdue.
+      db.prepare(`INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)
+        ON CONFLICT(id) DO UPDATE SET code='skipped_overdue' WHERE direct_job_error.code<>'qc_failed'`).run(id, 'skipped_overdue', null);
+    const proof = db.prepare(`UPDATE direct_job SET state='skipped', skipped_at=?, lease_token=NULL, next_check=0
+      WHERE state='proof_pending' AND due<? RETURNING id`).all(now, now - PROOF_DEADLINE_MS) as { id: string }[];
+    for (const { id } of proof)
+      db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'proof_unverified', null);
+    const verify = db.prepare(`UPDATE direct_job SET state='skipped', skipped_at=?, lease_token=NULL, next_check=0
+      WHERE state='review' AND due<? AND id IN (SELECT id FROM direct_job_error WHERE code IN (${uncertain.map(() => '?').join(',')}))
+      RETURNING id`).all(now, now - PROOF_DEADLINE_MS, ...uncertain) as { id: string }[];
+    for (const { id } of verify)
+      db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'verify_unverified', null);
+    return rows.length + proof.length + verify.length;
+  });
+}
+
 export function sweepExpiredBrowserPosts(now = Date.now()): number {
   return dbWorkTx(db => {
     const lost = db.prepare(leaseExpiredSql('posting', BROWSER_POST_LEASE_MAX_MS))
@@ -592,6 +634,7 @@ export function sweepExpiredBrowserPosts(now = Date.now()): number {
 }
 export function claimBrowserPost(accounts: string[], now = Date.now(), options?: { verify?: boolean; connectorRelease?: number; machine?: string }) {
   const wantedAll = [...new Set(accounts.filter(id => id.startsWith('browser:')))].slice(0, 20);
+  try { skipOverdueDirectJobs(now); } catch { /* claim guards below still refuse overdue */ }
   return dbWorkTx(db => {
     // A revoked account is never handed a post, even when the connector
     // still offers its window (the route filters too; this is the lock at
@@ -789,17 +832,16 @@ export function claimBrowserPost(accounts: string[], now = Date.now(), options?:
     };
     // A video whose time has come first (a missed Sepatu posts as soon as
     // its backoff ends, never waits for a reschedule click).
-    let job = claimScheduled('due<=?', [now]);
-    // Then proof resolution for already-live videos: it is a quick Studio
-    // read, and hand-overs up to 9 days ahead must not starve it forever
-    // (Sepatu/Jas Hujan proof sat behind every future hand-over).
-    if (!job) { const proof = claimVerify(true); if (proof) return proof; }
+    let job = claimScheduled('due<=? AND due>=?', [now, now - OVERDUE_GRACE_MS]);
     // Then, earliest first, the videos TikTok can schedule ahead.
     // Hand-over before review-verify: an uncertain review job must not
     // starve a schedule_date retry whose lead time is ticking.
     if (!job && tiktokSchedulingOn())
       job = claimScheduled('COALESCE(no_tiktok_schedule,0)=0 AND due>=? AND due<=?',
         [now + SCHEDULE_CLAIM_LEAD_MS, now + SCHEDULE_MAX_LEAD_MS]);
+    // Proof/verify is read-only and never reposts, but new slots go
+    // first: backlog proof must not starve fresh content (2026-12-20).
+    if (!job) { const proof = claimVerify(true); if (proof) return proof; }
     if (!job) { const verify = claimVerify(false); if (verify) return verify; }
     if (!job) return undefined;
     // A transient-unreadable deferral reason is cleared once the job is
@@ -1048,10 +1090,15 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
     // next try in 5 minutes (15 after the attempt budget, forever, with
     // the error row naming the step) — a 20.00 slot must not drift to
     // 20.40 then die in review (2026-12-18).
-    if (effectiveRetry) {
-      // Budget: BROWSER_POST_ATTEMPTS tries with 5/10/20-minute backoff,
-      // then a fresh cycle after an hour — forever, until it posts. The
-      // dashboard shows the attempt, the budget, and the next try time.
+    if (effectiveRetry && isOverdue(job.due, now)) {
+      // Terlewat: di-skip, bukan retry selamanya. Hanya retry manual
+      // owner yang menghidupkan lagi (media dipertahankan).
+      db.prepare(`UPDATE direct_job SET state='skipped', skipped_at=?, next_check=0 WHERE id=?`).run(now, id);
+      db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'skipped_overdue', detail);
+    }
+    else if (effectiveRetry) {
+      // Inside the grace: bounded tries with backoff; the sweep above
+      // terminals it once the grace passes.
       const exhausted = (job.attempts ?? 1) >= BROWSER_POST_ATTEMPTS;
       db.prepare(`UPDATE direct_job SET state='scheduled', no_tiktok_schedule=1, attempts=?, next_check=? WHERE id=?`)
         .run(exhausted ? 0 : job.attempts ?? 1,
@@ -1174,6 +1221,11 @@ export function finishBrowserVerify(id: string, outcome: VerifyOutcome, url?: st
       db.prepare('DELETE FROM direct_job_error WHERE id=?').run(id);
       return true;
     }
+    if (outcome === 'absent' && proofOnly && proofExpired(job.due, now)) {
+      db.prepare(`UPDATE direct_job SET state='skipped', skipped_at=?, next_check=0 WHERE id=?`).run(now, id);
+      db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'proof_unverified', null);
+      return true;
+    }
     if (outcome === 'absent' && proofOnly) {
       // A proof-only job may already be live (media may be gone): absent
       // from one list read never authorizes a repost.
@@ -1182,9 +1234,16 @@ export function finishBrowserVerify(id: string, outcome: VerifyOutcome, url?: st
       db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'proof_missing', null);
       return true;
     }
+    if (outcome === 'absent' && isOverdue(job.due, now)) {
+      // Proven not on TikTok but the slot is missed: skip, do not repost.
+      // Manual owner retry revives it.
+      db.prepare(`UPDATE direct_job SET state='skipped', skipped_at=?, next_check=0 WHERE id=?`).run(now, id);
+      db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'skipped_overdue', null);
+      return true;
+    }
     if (outcome === 'absent') {
       // Proven not on TikTok: post it again by itself. A future slot keeps
-      // its native-schedule chance; a missed slot posts as soon as possible.
+      // its native-schedule chance; a slot inside grace posts at once.
       const future = job.due > now + SCHEDULE_MIN_LEAD_MS + 5 * 60_000;
       db.prepare(`UPDATE direct_job SET state='scheduled', attempts=0, verify_attempts=0,
         no_tiktok_schedule=?, due=?, next_check=? WHERE id=?`)
@@ -1197,6 +1256,11 @@ export function finishBrowserVerify(id: string, outcome: VerifyOutcome, url?: st
     // VERIFY_ATTEMPTS inconclusive checks the job stays in review and the
     // dashboard escalates it to the owner — the only owner escalation.
     const attempts = job.verify_attempts ?? 1;
+    if (proofOnly && proofExpired(job.due, now)) {
+      db.prepare(`UPDATE direct_job SET state='skipped', skipped_at=?, next_check=0 WHERE id=?`).run(now, id);
+      db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(id, 'proof_unverified', null);
+      return true;
+    }
     if (proofOnly) {
       db.prepare(`UPDATE direct_job SET state='proof_pending', verify_attempts=CASE WHEN ? THEN 0 ELSE verify_attempts END, next_check=? WHERE id=?`)
         .run(attempts >= VERIFY_ATTEMPTS ? 1 : 0, now + (attempts >= VERIFY_ATTEMPTS ? 60 * 60_000 : verifyRetryDelayMs(attempts)), id);
@@ -1263,12 +1327,19 @@ export function holdDirectJobsForProfile(
 export function retryPost(draftId: string, now = Date.now()) {
   return dbWorkTx(db => {
     const row = db.prepare(`SELECT j.id, j.account, j.open_id, j.draft_id, j.business_profile_id, e.code AS error_code FROM direct_job j
-      LEFT JOIN direct_job_error e ON e.id=j.id WHERE j.draft_id=? AND j.state IN ('review','FAILED') AND j.media IS NOT NULL
+      LEFT JOIN direct_job_error e ON e.id=j.id WHERE j.draft_id=? AND j.state IN ('review','FAILED','skipped') AND j.media IS NOT NULL
       ORDER BY j.due DESC LIMIT 1`).get(draftId) as { id: string; account: string; open_id: string | null; draft_id: string | null; business_profile_id: string | null; error_code: string | null } | undefined;
     if (!row || revokedForJob(db, row)) return false;
     const browser = row.account.startsWith('browser:');
+    // Manual retry of an unverified/uncertain skip verifies TikTok first:
+    // found -> complete with link, absent -> only then post. Never blind.
+    if (browser && (row.error_code === 'proof_unverified' || row.error_code === 'verify_unverified')) {
+      db.prepare(`UPDATE direct_job SET state='proof_pending', proof_only=1, skipped_at=NULL, verify_attempts=0, next_check=0 WHERE id=?`).run(row.id);
+      db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)').run(row.id, 'proof_pending', null);
+      return true;
+    }
     // An API post starts from scratch: the earlier publish id belongs to the attempt that stopped.
-    db.prepare(`UPDATE direct_job SET state='scheduled', due=?, attempts=0, next_check=0${browser ? '' : ', publish_id=NULL, sent_at=NULL'} WHERE id=? AND state IN ('review','FAILED')`).run(now, row.id);
+    db.prepare(`UPDATE direct_job SET state='scheduled', due=?, attempts=0, next_check=0, skipped_at=NULL${browser ? '' : ', publish_id=NULL, sent_at=NULL'} WHERE id=? AND state IN ('review','FAILED','skipped')`).run(now, row.id);
     if (!browser) db.prepare('DELETE FROM direct_job_error WHERE id=?').run(row.id);
     else db.prepare(`DELETE FROM direct_job_error WHERE id=? AND code IN ('cart_unavailable','shop_creator_disconnected')`).run(row.id);
     return true;
@@ -1282,10 +1353,10 @@ export const retryBrowserPost = retryPost;
 export function reschedulePost(draftId: string, due: number) {
   return dbWorkTx(db => {
     const row = db.prepare(`SELECT j.id, j.account, j.open_id, j.draft_id, j.business_profile_id, e.code AS error_code FROM direct_job j LEFT JOIN direct_job_error e ON e.id=j.id WHERE j.draft_id=?
-      AND j.state IN ('review','FAILED','scheduled') AND j.media IS NOT NULL AND COALESCE(e.code,'')<>'qc_failed' ORDER BY j.due DESC LIMIT 1`).get(draftId) as { id: string; account: string; open_id: string | null; draft_id: string | null; business_profile_id: string | null; error_code: string | null } | undefined;
+      AND j.state IN ('review','FAILED','scheduled','skipped') AND j.media IS NOT NULL AND COALESCE(e.code,'') NOT IN ('qc_failed','proof_unverified','verify_unverified') ORDER BY j.due DESC LIMIT 1`).get(draftId) as { id: string; account: string; open_id: string | null; draft_id: string | null; business_profile_id: string | null; error_code: string | null } | undefined;
     if (!row || revokedForJob(db, row)) return false;
     const browser = row.account.startsWith('browser:');
-    db.prepare(`UPDATE direct_job SET state='scheduled', due=?, attempts=0, next_check=0${browser ? '' : ', publish_id=NULL, sent_at=NULL'} WHERE id=? AND state IN ('review','FAILED','scheduled')`).run(due, row.id);
+    db.prepare(`UPDATE direct_job SET state='scheduled', due=?, attempts=0, next_check=0, skipped_at=NULL${browser ? '' : ', publish_id=NULL, sent_at=NULL'} WHERE id=? AND state IN ('review','FAILED','scheduled','skipped')`).run(due, row.id);
     db.prepare('DELETE FROM direct_job_error WHERE id=?').run(row.id);
     return true;
   });

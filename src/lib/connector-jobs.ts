@@ -1,6 +1,7 @@
 import { RENDER_AHEAD_MS } from './render-ahead';
 import { KNOWN_FAIL_CODES, normalizeConnectorResources, opaqueUsername, plausibleAccountEmail, safeFailCode, safeMachineName, sanitizeFlowProjectUrl, sanitizeFreeText, sanitizeSecretBearingValue } from './connector-resources';
 import { failCode } from './fail-code';
+import { OVERDUE_GRACE_MS } from './overdue-skip';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -8,7 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 // Flow render jobs for the local connector. Same persistence pattern as tiktok-direct-queue.ts (node:sqlite,
 // one connection per operation, CREATE TABLE IF NOT EXISTS), so jobs survive a server restart.
 // A claim goes stale after CLAIM_MS without a heartbeat, so a connector that dies mid-render never blocks the queue.
-export const connectorJobStates = ['queued', 'claimed', 'running', 'waiting', 'done', 'failed'] as const;
+export const connectorJobStates = ['queued', 'claimed', 'running', 'waiting', 'done', 'failed', 'skipped'] as const;
 export type ConnectorJobState = (typeof connectorJobStates)[number];
 export type ConnectorJob = {
   id: string; draftId: string; duration: number; resolution: string; profileIds: string[];
@@ -222,7 +223,23 @@ function failJobRow(db: DatabaseSync, id: string, code: string, now: number) {
  * A claimed/running job inside its heartbeat is left alone: billing may
  * legitimately be recorded while its delivery is still finishing.
  */
+/** SKIP OVERDUE render (2026-12-20 19.30): queued/waiting render yang
+ * jam tayangnya lewat grace terminal 'skipped' — kredit Flow tidak
+ * dibakar untuk slot terlewat, antrean fokus konten baru. In-flight
+ * claimed/running tidak ditarik. Manual owner retry yang menghidupkan. */
+export function skipOverdueConnectorJobs(now = Date.now()): number {
+  return dbWork(db => {
+    const rows = db.prepare(`UPDATE connector_job SET state='skipped', finished_at=?,
+      claim_expires=NULL, lease_token=NULL, lease_owner=NULL, delivery_started_at=NULL, slot_wait_since=NULL
+      WHERE state IN ('queued','waiting') AND due_at IS NOT NULL AND due_at<? RETURNING id`)
+      .all(now, now - OVERDUE_GRACE_MS) as { id: string }[];
+    for (const { id } of rows)
+      db.prepare('INSERT OR REPLACE INTO connector_job_error VALUES(?,?)').run(id, 'skipped_overdue');
+    return rows.length;
+  });
+}
 export function sweepExpiredConnectorJobs(now = Date.now()): number {
+  try { skipOverdueConnectorJobs(now); } catch { /* claim guards still refuse overdue */ }
   return dbWork(db => {
     const lost = db.prepare(`SELECT id FROM connector_job WHERE
       (state='running' AND claim_expires<=?)
@@ -746,7 +763,7 @@ export function ensureConnectorJob(draftId: string, duration: number, resolution
   return dbWork(db => {
     db.exec('BEGIN IMMEDIATE');
     try {
-      const existing = db.prepare("SELECT id FROM connector_job WHERE draft_id=? AND state IN ('queued','claimed','running','waiting','done') ORDER BY created_at LIMIT 1").get(draftId) as {id:string}|undefined;
+      const existing = db.prepare("SELECT id FROM connector_job WHERE draft_id=? AND state IN ('queued','claimed','running','waiting','done','skipped') ORDER BY created_at LIMIT 1").get(draftId) as {id:string}|undefined;
       if (existing) { db.exec('COMMIT'); return getConnectorJob(existing.id); }
       const job = {id:randomUUID(),draftId,duration,resolution,profileIds};
       db.prepare(`INSERT INTO connector_job(id,draft_id,duration,resolution,profile_ids,state,created_at) VALUES(?,?,?,?,?,'queued',?)`).run(job.id,draftId,duration,resolution,JSON.stringify(profileIds),Date.now());
@@ -760,7 +777,7 @@ export function ensureScheduledConnectorJob(draftId:string,duration:number,resol
   return dbWork(db=>{
     db.exec('BEGIN IMMEDIATE');
     try {
-      const existing=db.prepare("SELECT id FROM connector_job WHERE draft_id=? AND state IN ('queued','claimed','running','waiting','done') ORDER BY created_at LIMIT 1").get(draftId) as {id:string}|undefined;
+      const existing=db.prepare("SELECT id FROM connector_job WHERE draft_id=? AND state IN ('queued','claimed','running','waiting','done','skipped') ORDER BY created_at LIMIT 1").get(draftId) as {id:string}|undefined;
       if(existing){db.prepare('UPDATE connector_job SET due_at=? WHERE id=? AND state=\'queued\'').run(dueAt,existing.id);db.exec('COMMIT');return getConnectorJob(existing.id)}
       const job={id:randomUUID(),draftId,duration,resolution,profileIds};
       db.prepare(`INSERT INTO connector_job(id,draft_id,duration,resolution,profile_ids,state,created_at,due_at) VALUES(?,?,?,?,?,'queued',?,?)`).run(job.id,draftId,duration,resolution,JSON.stringify(profileIds),Date.now(),dueAt);
@@ -832,9 +849,9 @@ export function claimConnectorJob(now = Date.now(), owner?: string, provenance?:
   const row = dbWork(db => db.prepare(`UPDATE connector_job SET state='claimed', started_at=COALESCE(started_at,?), claim_expires=?,
       lease_token=?, lease_owner=?, render_machine=?, render_release=?, render_hash=?, render_brief=?, delivery_started_at=NULL
     WHERE id=(SELECT id FROM connector_job WHERE (state='queued' OR (state='claimed' AND claim_expires<=?))
-      AND (due_at IS NULL OR due_at<=?) AND NOT ${CHARGED_SQL}
+      AND (due_at IS NULL OR (due_at<=? AND due_at>=?)) AND NOT ${CHARGED_SQL}
     ORDER BY COALESCE(due_at, created_at), created_at LIMIT 1) RETURNING *`)
-    .get(now, now + CLAIM_MS, leaseToken, safeMachineName(owner) ?? null, ...provenanceValues(owner, provenance), now, now + RENDER_AHEAD_MS) as Row | undefined);
+    .get(now, now + CLAIM_MS, leaseToken, safeMachineName(owner) ?? null, ...provenanceValues(owner, provenance), now, now + RENDER_AHEAD_MS, now - OVERDUE_GRACE_MS) as Row | undefined);
   return row ? { ...toJob(row), leaseToken } : undefined;
 }
 
@@ -909,7 +926,7 @@ export function reviveInterruptedJob(id: string, now = Date.now(), guard?: Lease
       // here), a reclaimed job's old token does not.
       if (guard !== undefined && (typeof guard.leaseToken !== 'string' || !guard.leaseToken ||
           job?.lease_token !== guard.leaseToken)) { db.exec('ROLLBACK'); return false; }
-      const other = job && db.prepare(`SELECT 1 FROM connector_job WHERE draft_id=? AND id<>? AND state IN ('queued','claimed','running','waiting','done') LIMIT 1`)
+      const other = job && db.prepare(`SELECT 1 FROM connector_job WHERE draft_id=? AND id<>? AND state IN ('queued','claimed','running','waiting','done','skipped') LIMIT 1`)
         .get(job.draft_id, id);
       if (!job || other) { db.exec('ROLLBACK'); return false; }
       db.prepare(`UPDATE connector_job SET state='running', finished_at=NULL, claim_expires=?,
@@ -1165,9 +1182,9 @@ export function resumeWaitingSlotJobs(constraint: JobSlotConstraint, now = Date.
 export function listClaimableConnectorJobs(now = Date.now(), limit = 20): ConnectorJob[] {
   sweepExpiredConnectorJobs(now);
   return (dbWork(db => db.prepare(select + ` WHERE (j.state='queued' OR (j.state='claimed' AND j.claim_expires<=?))
-    AND (j.due_at IS NULL OR j.due_at<=?)
+    AND (j.due_at IS NULL OR (j.due_at<=? AND j.due_at>=?))
     AND NOT ${CHARGED_SQL}
-    ORDER BY COALESCE(j.due_at, j.created_at), j.created_at LIMIT ?`).all(now, now + RENDER_AHEAD_MS, limit)) as Row[]).map(toJob);
+    ORDER BY COALESCE(j.due_at, j.created_at), j.created_at LIMIT ?`).all(now, now + RENDER_AHEAD_MS, now - OVERDUE_GRACE_MS, limit)) as Row[]).map(toJob);
 }
 
 /** Atomically claims one specific job; false when another connector won it. */
@@ -1177,10 +1194,10 @@ export function claimConnectorJobById(id: string, now = Date.now(), owner?: stri
     started_at=COALESCE(started_at,?), claim_expires=?, lease_token=?, lease_owner=?, render_machine=?, render_release=?, render_hash=?, render_brief=?,
     delivery_started_at=NULL
     WHERE id=? AND (state='queued' OR (state='claimed' AND claim_expires<=?))
-    AND (due_at IS NULL OR due_at<=?)
+    AND (due_at IS NULL OR (due_at<=? AND due_at>=?))
     AND NOT ${CHARGED_SQL}
     RETURNING *`).get(now, now + CLAIM_MS, leaseToken, safeMachineName(owner) ?? null, ...provenanceValues(owner, provenance),
-      id, now, now + RENDER_AHEAD_MS) as Row | undefined);
+      id, now, now + RENDER_AHEAD_MS, now - OVERDUE_GRACE_MS) as Row | undefined);
   return row ? { ...toJob(row), leaseToken } : undefined;
 }
 
@@ -1434,10 +1451,10 @@ export function flowReadyOf(report: Report, now = Date.now()): boolean {
     // Ready when ANY account in the window can render (fresh balance > 0):
     // the active account being the unreadable one must not paint the whole
     // machine "Flow belum siap" while the pool has ready accounts.
-    const pool = accounts.length ? accounts : [{ credits: profile.credits, creditsReadAt: profile.creditsReadAt }];
+    const pool = [...accounts, { credits: profile.credits, creditsReadAt: profile.creditsReadAt, scanState: profile.scanState }];
     return pool.some(a => typeof a.credits === 'number' && Number.isFinite(a.credits) && (a.credits as number) > 0 &&
       typeof a.creditsReadAt === 'string' && Math.abs(now - Date.parse(a.creditsReadAt)) <= 20 * 60_000 &&
-      (a.scanState === undefined || a.scanState === 'ready') && !a.problem && !a.gate && !a.resting);
+      (a.scanState === undefined || a.scanState === 'ready' || a.scanState === 'scanning') && !a.problem && !a.gate && !a.resting);
   });
 }
 // Every machine's last report, fresh or stale, for per-machine status views: a dead connector must stay visible
@@ -1519,4 +1536,20 @@ export function readConnectorStatus(now = Date.now()) {
     } : undefined,
   };
   return { status: status as Record<string, unknown>, reportedAt: latest, fresh: true };
+}
+
+/** Manual owner retry of a skipped render: only an explicit owner action
+ * calls this; automatic paths never revive 'skipped'. Due moves to now
+ * (owner chose to make it anyway), error cleared. */
+export function retrySkippedConnectorJob(draftId: string, now = Date.now()): boolean {
+  return dbWork(db => {
+    const row = db.prepare(`SELECT id FROM connector_job WHERE draft_id=? AND state='skipped'
+      ORDER BY created_at DESC LIMIT 1`).get(draftId) as { id: string } | undefined;
+    if (!row) return false;
+    const changed = db.prepare(`UPDATE connector_job SET state='queued', due_at=?, finished_at=NULL,
+      claim_expires=NULL, lease_token=NULL, lease_owner=NULL WHERE id=? AND state='skipped'`)
+      .run(now, row.id).changes === 1;
+    if (changed) db.prepare('DELETE FROM connector_job_error WHERE id=?').run(row.id);
+    return changed;
+  });
 }

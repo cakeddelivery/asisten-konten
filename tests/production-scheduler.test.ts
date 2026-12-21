@@ -55,9 +55,9 @@ test('a brief without a posting time is never queued', async t => {
   assert.equal(listConnectorJobs().length, 0);
 });
 
-test('a brief whose posting time has passed is moved to the next slot and then rendered, not dropped', async t => {
+test('a brief inside grace is rendered for its own slot, not moved (skip-overdue 2026-12-20)', async t => {
   const { autoEnqueueScheduledDrafts, listConnectorJobs } = await setup(t, new Date(Date.now() - 60_000).toISOString());
-  assert.equal(autoEnqueueScheduledDrafts().created, 1, 'the late brief is still produced');
+  assert.equal(autoEnqueueScheduledDrafts().created, 1, 'inside grace still produced');
   assert.equal(listConnectorJobs().length, 1);
   // The stored draft now points at a future time, so the video is published at the next recommended slot.
   const { DatabaseSync } = await import('node:sqlite');
@@ -69,8 +69,7 @@ test('a brief whose posting time has passed is moved to the next slot and then r
   decipher.setAuthTag(bytes.subarray(12, 28));
   const stored = JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString('utf8')) as { drafts: { scheduledAt: string }[] };
   db.close();
-  assert.ok(Date.parse(stored.drafts[0].scheduledAt) > Date.now(), 'the posting time is in the future again');
-  assert.equal(row.version, 2, 'the move is one new workspace version');
+  assert.ok(Date.parse(stored.drafts[0].scheduledAt) <= Date.now(), 'not moved to next slot');
 });
 
 test('a disabled production profile keeps its briefs out of the queue', async t => {

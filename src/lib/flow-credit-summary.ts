@@ -81,12 +81,14 @@ export function flowCreditSummary(
     // predicate instead of being counted by one panel and ignored by
     // another. A nameless entry is attributed to the window's active
     // account; with neither, it cannot be deduplicated and is skipped.
-    const list: FlowCreditAccountLike[] = profile.accounts?.length
-      ? [...profile.accounts]
-      : profile.account
-        ? [{ account: profile.account, credits: profile.credits,
-            creditsReadAt: profile.creditsReadAt, scanState: profile.scanState }]
-        : [];
+    // Profile-level fresh balance is also a candidate (live 2026-12-20
+    // 19.34: saldo aktif 50 terbaca segar tapi panel 0 siap render karena
+    // daftar accounts basi menelan saldo profil). Dedupe picks the best.
+    const list: FlowCreditAccountLike[] = [
+      ...(profile.accounts ?? []),
+      ...(profile.account ? [{ account: profile.account, credits: profile.credits,
+        creditsReadAt: profile.creditsReadAt, scanState: profile.scanState }] : []),
+    ];
     for (const item of list) {
       const account = (item.account || profile.account || '').trim();
       if (!account) continue;
@@ -94,7 +96,7 @@ export function flowCreditSummary(
       const freshBalance = typeof item.credits === 'number' &&
         Number.isFinite(readAtMs) &&
         Math.abs(now - readAtMs) <= FLOW_BALANCE_FRESH_MS &&
-        (!item.scanState || item.scanState === 'ready');
+        (!item.scanState || item.scanState === 'ready' || item.scanState === 'scanning');
       const blocked = !!item.problem || item.gate === 'AGE_RESTRICTED' ||
         item.resting === true ||
         (typeof item.restingUntil === 'number' && item.restingUntil > now);

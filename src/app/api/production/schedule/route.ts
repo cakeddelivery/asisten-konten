@@ -4,7 +4,7 @@ import { profileForDraft } from '@/lib/profiles';
 import { activeTikTokAccountId, tiktokAccountIds } from '@/lib/tiktok';
 import { flowClipDurations } from '@/lib/domain';
 import { autoEnqueueScheduledDrafts } from '@/lib/production-scheduler';
-import { ensureScheduledConnectorJob, regenerateHeldConnectorJob } from '@/lib/connector-jobs';
+import { ensureScheduledConnectorJob, regenerateHeldConnectorJob, retrySkippedConnectorJob } from '@/lib/connector-jobs';
 import { durationForDraft, productionConfigForDraft, resolutionForDraft } from '@/lib/connector-deliver';
 import { approveHeldPost, retryPost } from '@/lib/tiktok-direct-queue';
 import { rescheduleMissedPost } from '@/lib/production-scheduler';
@@ -59,6 +59,8 @@ export async function POST(request: Request) {
   try {
     // "Coba lagi" after a render that failed once credits were spent: the scheduler does not retry those by itself.
     if (body?.retry === true) {
+      // Manual owner retry is the ONLY way a skipped render revives.
+      if (retrySkippedConnectorJob(draftId)) return Response.json({ ok: true, scheduledAt: context.draft.scheduledAt, queued: 1 }, {headers: privateHeaders});
       ensureScheduledConnectorJob(draftId, Number(profile.duration), profile.resolution, [], Math.max(Date.now(), Date.parse(context.draft.scheduledAt)));
       return Response.json({ ok: true, scheduledAt: context.draft.scheduledAt, queued: 1 }, {headers: privateHeaders});
     }

@@ -19,3 +19,15 @@ Artinya, setiap audit/cek ASIKO berikutnya:
      tidak dilonggarkan;
    - tidak menyimpan cookie/sesi, tidak ada rotasi akun diam-diam,
      login tetap manual oleh pemilik.
+
+## Konten terlewat di-skip (perintah Cak 2026-12-20 19.30 WIB)
+
+Konten yang jam tayangnya terlewat lebih dari grace 60 menit di-skip
+terminal (`skipped_overdue`): sistem tidak retry storyboard/render/
+posting/revive/sweep untuknya dan tidak menggesernya ke slot berikutnya.
+Hanya retry/reschedule manual owner yang menghidupkan lagi. Produksi
+fokus konten baru slot berikutnya dengan brief terkunci terbaru.
+Yang mungkin sudah tayang/terjadwal native tidak di-skip jadi repost:
+proof/verify read-only sampai deadline 24 jam, lalu terminal
+`proof_unverified`/`verify_unverified`; retry manual masuk verify dulu.
+Anti-dobel, label AI, pengecekan konten, keranjang kuning tetap wajib.

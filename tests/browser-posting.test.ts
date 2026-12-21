@@ -97,7 +97,8 @@ test('a browser post is handed out immediately once ready, once, back-to-back, a
   assert.equal(stateOf(second!.id)?.state, 'scheduled', 'budget spent: fresh auto-retry cycle, not owner review');
   assert.equal(stateOf(second!.id)?.error_code, 'ui_changed_processing');
   assert.equal(claimBrowserPost([account], at + 59 * 60_000), undefined, 'cycle backoff respected');
-  assert.equal(claimBrowserPost([account], at + 61 * 60_000)?.id, second!.id, 'retried by itself');
+  assert.equal(claimBrowserPost([account], at + 61 * 60_000), undefined, 'overdue past grace: skipped, only manual owner retry');
+  assert.equal(stateOf(second!.id)?.state, 'skipped');
 });
 
 test('a post that may already be on TikTok is never posted again by itself', t => {
@@ -203,7 +204,7 @@ test('a finished video is handed to TikTok\'s own scheduler; media kept until li
   assert.equal(row.has_media, 1, 'media kept until opened-link proof after airtime');
   assert.ok(directDraftVideo(DRAFT), 'media retained for proof caption');
   assert.equal(claimBrowserPost([account], due + 60_000), undefined, 'proof claim needs verify capability, never a second post');
-  const proofClaim = claimBrowserPost([account], due + 10 * 60_000, { verify: true }) as unknown as { verify?: boolean; proofOnly?: boolean };
+  const proofClaim = claimBrowserPost([account], due + 10 * 60_000, { verify: true, connectorRelease: 2026122004 }) as unknown as { verify?: boolean; proofOnly?: boolean };
   assert.equal(proofClaim?.verify, true); assert.equal(proofClaim?.proofOnly, true);
   assert.ok(unpostedDraftIds(due + 3600_000).has(DRAFT), 'listed until link proof lands');
 });
@@ -228,7 +229,12 @@ test('only times TikTok can schedule are handed over; when TikTok Studio cannot,
   assert.equal(close?.id, soon, 'due video first');
   assert.equal(close?.scheduleAt, undefined);
   finishBrowserPost(soon, { ok: true }, now + 3600_000);
-  // One schedule_unavailable hiccup retries the TikTok hand-over automatically.
+  // The far video has entered TikTok's 10-day window meanwhile and is
+  // handed over first (its due is the next hand-over); finish it, then
+  // one schedule_unavailable hiccup retries the TikTok hand-over.
+  const farClaim = claimBrowserPost([account], now + 3600_000 + 5 * 60_000);
+  assert.equal(farClaim?.id, far, 'far video enters the schedule window');
+  finishBrowserPost(far, { ok: true, scheduled: true }, now + 3600_000 + 5 * 60_000);
   const retry = claimBrowserPost([account], now + 3600_000 + 5 * 60_000);
   assert.equal(retry?.id, later, 'schedule hand-over retried automatically');
   assert.ok(retry?.scheduleAt, 'retried as a TikTok schedule, not posted early');
