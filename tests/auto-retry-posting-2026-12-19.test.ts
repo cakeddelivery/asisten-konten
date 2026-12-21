@@ -85,7 +85,7 @@ test('verify found settles without repost; unknown backs off and only escalates 
   const claim = claimBrowserPost([account], now, { verify: true })!;
   finishBrowserPost(found, { ok: false, code: 'publication_uncertain', retry: false }, now + 60_000, claim.leaseToken);
   assert.equal(rowOf(found)?.state, 'review');
-  const verify = claimBrowserPost([account], now + 3 * 60_000, { verify: true, connectorRelease: 2026122101 })!;
+  const verify = claimBrowserPost([account], now + 3 * 60_000, { verify: true, connectorRelease: 2026122102 })!;
   assert.ok(finishBrowserVerify(found, 'found_posted', 'https://www.tiktok.com/@diana.livina/video/1234567890', now + 4 * 60_000, verify.leaseToken,
     { url: 'https://www.tiktok.com/@diana.livina/video/1234567890', accountVerified: true, captionVerified: true, productVerified: true, aiLabelVerified: true, contentCheckVerified: true }));
   assert.equal(rowOf(found)?.state, 'PUBLISH_COMPLETE');
@@ -127,7 +127,7 @@ test('dashboard no longer asks the owner to execute auto-retry videos', () => {
   const health = read('src/lib/production-health.ts');
   assert.match(health, /dicoba lagi otomatis/);
   assert.doesNotMatch(health, /tombol “Coba posting lagi” ada di Beranda/);
-  assert.equal(read('connector/VERSION').trim(), '2026122101');
-  assert.match(read('connector/brief-version.mjs'), /skip-terminal-21des-v36/);
-  assert.match(read('src/lib/connector-brief.ts'), /2026122101/);
+  assert.equal(read('connector/VERSION').trim(), '2026122102');
+  assert.match(read('connector/brief-version.mjs'), /storyboard-window-21des-v37/);
+  assert.match(read('src/lib/connector-brief.ts'), /2026122102/);
 });

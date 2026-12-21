@@ -70,8 +70,8 @@ test('poster finder adaptif + versi', () => {
   assert.match(poster, /cursor === 'pointer'/);
   assert.match(poster, /data-e2e/);
   assert.match(poster, /schedule-retry|schedule_date/);
-  assert.equal(read('connector/VERSION').trim(), '2026122101');
-  assert.match(read('connector/brief-version.mjs'), /skip-terminal-21des-v36/);
+  assert.equal(read('connector/VERSION').trim(), '2026122102');
+  assert.match(read('connector/brief-version.mjs'), /storyboard-window-21des-v37/);
   assert.match(read('src/lib/tiktok-direct-queue.ts'), /schedule_revive_v31/);
 });
 

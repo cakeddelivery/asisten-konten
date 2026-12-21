@@ -32,11 +32,11 @@ test('post terlewat lewat grace di-skip, tidak diklaim lagi; retry manual owner 
   enqueueDirectJob(id(1), account, 'Sepatu caption', now - 10 * 3600_000, 10, VIDEO, DRAFT);
   assert.equal(skipOverdueDirectJobs(now), 1);
   assert.equal(stateOf(id(1)), 'skipped');
-  assert.equal(claimBrowserPost([account], now, { verify: true, connectorRelease: 2026122101 }), undefined);
+  assert.equal(claimBrowserPost([account], now, { verify: true, connectorRelease: 2026122102 }), undefined);
   // Manual owner retry saja yang menghidupkan.
   assert.equal(retryPost(DRAFT, now), true);
   assert.equal(stateOf(id(1)), 'scheduled');
-  const claimed = claimBrowserPost([account], now, { verify: true, connectorRelease: 2026122101 }) as unknown as { id: string };
+  const claimed = claimBrowserPost([account], now, { verify: true, connectorRelease: 2026122102 }) as unknown as { id: string };
   assert.equal(claimed?.id, id(1));
 });
 
@@ -45,7 +45,7 @@ test('post di dalam grace tetap diklaim tepat waktu', t => {
   const now = Date.parse('2026-12-20T12:30:00Z');
   enqueueDirectJob(id(2), account, 'Slot baru caption', now - 10 * 60_000, 10, VIDEO, DRAFT);
   assert.equal(isOverdue(now - OVERDUE_GRACE_MS + 1, now), false);
-  const claimed = claimBrowserPost([account], now, { verify: true, connectorRelease: 2026122101 }) as unknown as { id: string };
+  const claimed = claimBrowserPost([account], now, { verify: true, connectorRelease: 2026122102 }) as unknown as { id: string };
   assert.equal(claimed?.id, id(2));
 });
 
@@ -73,7 +73,7 @@ test('absent terbukti tapi terlewat: skipped, bukan repost', t => {
   db.prepare("UPDATE direct_job SET state='review', next_check=0 WHERE id=?").run(id(4));
   db.prepare("INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)").run(id(4), 'publication_uncertain', null);
   db.close();
-  const claimed = claimBrowserPost([account], now, { verify: true, connectorRelease: 2026122101 }) as unknown as
+  const claimed = claimBrowserPost([account], now, { verify: true, connectorRelease: 2026122102 }) as unknown as
     { id: string; leaseToken: string; verify?: boolean };
   assert.equal(claimed?.id, id(4)); assert.equal(claimed?.verify, true);
   assert.equal(finishBrowserVerify(id(4), 'absent', undefined, now + 60_000, claimed.leaseToken), true);
@@ -105,9 +105,9 @@ test('scheduler/storyboard/autopilot: terlewat tidak digeser, fokus konten baru 
   assert.doesNotMatch(queue, /forever, until it posts/);
   assert.match(queue, /skipOverdueDirectJobs/);
   // Brief terkunci konten baru tidak dilonggarkan.
-  assert.match(read('src/lib/connector-brief.ts'), /skip-terminal-21des-v36/);
-  assert.match(read('connector/brief-version.mjs'), /2026122101/);
-  assert.equal(read('connector/VERSION').trim(), '2026122101');
+  assert.match(read('src/lib/connector-brief.ts'), /storyboard-window-21des-v37/);
+  assert.match(read('connector/brief-version.mjs'), /2026122102/);
+  assert.equal(read('connector/VERSION').trim(), '2026122102');
   const pc = read('src/components/pc-status.tsx');
   assert.match(pc, /Dilewati \(terlewat\)/);
 });

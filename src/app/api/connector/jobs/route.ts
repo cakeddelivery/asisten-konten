@@ -542,6 +542,21 @@ export async function POST(request: Request) {
     }
     if (a.action === 'fail_storyboard') {
       const saved = await failStoryboardScene(a.id, a.code, a.leaseToken ?? null);
+      // An outdated machine only drew this scene after its bounded wait
+      // expired because the updated machine had not claimed. If it then
+      // infra-fails (account switch/rest), its 10-minute release window
+      // must not let it keep stealing scenes it cannot draw while the
+      // updated machine is ready: re-arm the wait so the updated machine
+      // gets the next window first (2026-12-21 Mukena). A successful draw
+      // keeps the release; nothing here retries overdue work.
+      if ('infra' in saved && saved.infra && saved.machine) {
+        const claimant = readConnectorMachineStatuses()
+          .find(r => r.machine.toLowerCase() === saved.machine!.toLowerCase());
+        if (claimant && !machineBriefActive(claimant))
+          for (const key of [...priorityWaits.keys()])
+            if (key.toLowerCase() === `outdated-storyboard:${saved.machine.toLowerCase()}`)
+              priorityWaits.delete(key);
+      }
       return Response.json(saved, { status: 'error' in saved ? 422 : 200, headers: privateHeaders });
     }
     if (a.action === 'heartbeat_storyboard') {

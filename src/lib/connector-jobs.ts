@@ -618,6 +618,11 @@ export function sanitizeConnectorReport(value: unknown): SanitizedConnectorRepor
     ['posting', typeof raw.worker.posting === 'boolean' ? raw.worker.posting : undefined],
     ['controlling', typeof raw.worker.controlling === 'boolean' ? raw.worker.controlling : undefined],
     ['maintenance', typeof raw.worker.maintenance === 'boolean' ? raw.worker.maintenance : undefined],
+    // Why storyboard stills cannot claim on this machine right now
+    // (scanning/maintenance/...), known codes only: a ready-looking
+    // machine whose storyboard gate is closed must say so (2026-12-21).
+    ['storyboardBlocked', ['no_pilot','no_window','scanning','posting','controlling','maintenance','restart_pending']
+      .includes(String(raw.worker.storyboardBlocked)) ? String(raw.worker.storyboardBlocked) : undefined],
     ['lastError', raw.worker.lastError === null ? null : cleanLastError(raw.worker.lastError)],
     ['handled', cleanInt(raw.worker.handled)],
     ['failed', cleanInt(raw.worker.failed)],
@@ -1436,7 +1441,7 @@ export function recordConnectorStatus(status: unknown, now = Date.now()): Saniti
   });
   return clean;
 }
-type Report = { profiles?: Record<string, unknown>[]; tiktok?: { username?: string }[]; worker?: { running?: boolean; configured?: boolean; renderer?: boolean; busy?: boolean; lastError?: string | null; handled?: number; failed?: number } } & Record<string, unknown>;
+type Report = { profiles?: Record<string, unknown>[]; tiktok?: { username?: string }[]; worker?: { running?: boolean; configured?: boolean; renderer?: boolean; busy?: boolean; storyboardBlocked?: string; lastError?: string | null; handled?: number; failed?: number } } & Record<string, unknown>;
 // A machine is only "siap merender" when a window's ACTIVE Flow account
 // has a balance actually read recently: an unreadable/stale balance is
 // not readiness, however READY the window looks.
@@ -1501,7 +1506,7 @@ export function readConnectorStatus(now = Date.now()) {
           version: typeof report.version === 'string' ? report.version : undefined,
           release: typeof report.release === 'number' ? report.release : undefined,
           briefVersion: typeof report.briefVersion === 'string' ? report.briefVersion : undefined,
-          resources: normalizeConnectorResources(report.resources), update: report.update, autoScan: report.autoScan, uiWatch: report.uiWatch, flowReady: false, scanProgress: (report.profiles ?? []).find(profile => profile.scanProgress)?.scanProgress };
+          resources: normalizeConnectorResources(report.resources), update: report.update, autoScan: report.autoScan, uiWatch: report.uiWatch, flowReady: false, storyboardBlocked: report.worker?.storyboardBlocked, scanProgress: (report.profiles ?? []).find(profile => profile.scanProgress)?.scanProgress };
       }) };
     return { status: status as Record<string, unknown>, reportedAt: latest, fresh: false };
   }
@@ -1521,7 +1526,7 @@ export function readConnectorStatus(now = Date.now()) {
     machines: allReports.map(item => ({ machine: item.machine, profiles: item.report.profiles?.length ?? 0, renderer: !!item.report.worker?.renderer, busy: item.fresh && !!item.report.worker?.busy, screen: item.report.screen === true, fresh: item.fresh, reportedAt: item.reportedAt,
       version: typeof item.report.version === 'string' ? item.report.version : undefined,
       release: typeof item.report.release === 'number' ? item.report.release : undefined,
-      briefVersion: typeof item.report.briefVersion === 'string' ? item.report.briefVersion : undefined, resources: normalizeConnectorResources(item.report.resources), update: item.report.update, autoScan: item.report.autoScan, uiWatch: item.report.uiWatch, flowReady: item.fresh && flowReadyOf(item.report, now), scanProgress: (item.report.profiles ?? []).find(profile => profile.scanProgress)?.scanProgress })),
+      briefVersion: typeof item.report.briefVersion === 'string' ? item.report.briefVersion : undefined, resources: normalizeConnectorResources(item.report.resources), update: item.report.update, autoScan: item.report.autoScan, uiWatch: item.report.uiWatch, flowReady: item.fresh && flowReadyOf(item.report, now), storyboardBlocked: item.fresh ? item.report.worker?.storyboardBlocked : undefined, scanProgress: (item.report.profiles ?? []).find(profile => profile.scanProgress)?.scanProgress })),
     profiles: allReports.flatMap(item => (item.report.profiles ?? []).map(profile => ({ ...profile,
       machine: item.machine, fresh: item.fresh, reportedAt: item.reportedAt,
       id: allReports.length > 1 ? `${item.machine}/${String(profile.id)}` : profile.id }))),

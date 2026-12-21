@@ -204,7 +204,7 @@ test('a finished video is handed to TikTok\'s own scheduler; media kept until li
   assert.equal(row.has_media, 1, 'media kept until opened-link proof after airtime');
   assert.ok(directDraftVideo(DRAFT), 'media retained for proof caption');
   assert.equal(claimBrowserPost([account], due + 60_000), undefined, 'proof claim needs verify capability, never a second post');
-  const proofClaim = claimBrowserPost([account], due + 10 * 60_000, { verify: true, connectorRelease: 2026122101 }) as unknown as { verify?: boolean; proofOnly?: boolean };
+  const proofClaim = claimBrowserPost([account], due + 10 * 60_000, { verify: true, connectorRelease: 2026122102 }) as unknown as { verify?: boolean; proofOnly?: boolean };
   assert.equal(proofClaim?.verify, true); assert.equal(proofClaim?.proofOnly, true);
   assert.ok(unpostedDraftIds(due + 3600_000).has(DRAFT), 'listed until link proof lands');
 });

@@ -511,8 +511,19 @@ async function inspect(profile, { forceScan = false, generation = scanGeneration
 // faster than 30 s, default a minute. Balance scans keep their own
 // 5-minute batch cadence and click the profile for a realtime read.
 const REFRESH_MS = Math.min(300_000, Math.max(30_000, Number(process.env.ASKO_CONNECTOR_REFRESH_MS) || 60_000));
-let cycle = null, lastCycle = 0;
-function refresh(forceScan = false) {
+let cycle = null, lastCycle = 0, lastCycleEndedAt = 0;
+// Storyboard stills may only claim while no scan/refresh cycle owns the
+// Flow tab (canStoryboard), and the worker ticks every 15 s. A slow VPS
+// cycle (batch scan up to the 240 s window + restore + balance read) can
+// run back-to-back with the next refresh/rescan, so no tick ever lands in
+// a gap and Mukena storyboard/QC starves while the panel says the machine
+// is ready and waiting (2026-12-21, PR #111 added !cycle). After every
+// cycle, hold the next automatic cycle off for one claim window longer
+// than the worker poll, so a storyboard claim is guaranteed a slot.
+// A manual scan the owner pressed still runs at once.
+export const STORYBOARD_CLAIM_WINDOW_MS = 25_000;
+function refresh(forceScan = false, { manual = false } = {}) {
+  if (!manual && !cycle && lastCycleEndedAt && Date.now() - lastCycleEndedAt < STORYBOARD_CLAIM_WINDOW_MS) return null;
   // Never open the account panel while a render is in progress (it shares the Flow tab with the pilot), nor while
   // a video is being posted in the same window.
   // Nor while the owner works in the window from the dashboard ("Layar connector"): the account panel would cover
@@ -533,7 +544,7 @@ function refresh(forceScan = false) {
   if (Date.now() - lastCycle < REFRESH_MS) return null;
   cycle = (async () => {
     const generation = scanGeneration;
-    try { for (const p of profiles) await inspect(p, { forceScan, generation }); save(); } finally { cycle = null; lastCycle = Date.now(); }
+    try { for (const p of profiles) await inspect(p, { forceScan, generation }); save(); } finally { cycle = null; lastCycle = Date.now(); lastCycleEndedAt = lastCycle; }
   })();
   return cycle;
 }
@@ -552,7 +563,7 @@ async function scanNow() {
   for (const p of profiles) p.lastAutoScanAt = new Date(lastScan).toISOString();
   save();
   const generation = ++scanGeneration;
-  cycle = (async () => { try { for (const p of profiles) await inspect(p, { forceScan: true, generation }); save(); } finally { cycle = null; lastCycle = Date.now(); } })();
+  cycle = (async () => { try { for (const p of profiles) await inspect(p, { forceScan: true, generation }); save(); } finally { cycle = null; lastCycle = Date.now(); lastCycleEndedAt = lastCycle; } })();
   // Window timeout: the scan is cancelled cooperatively at the next account
   // boundary instead of hanging 'Pindai terkirim' forever.
   const timer = setTimeout(() => { if (generation === scanGeneration) scanGeneration++; }, SCAN_WINDOW_TIMEOUT_MS);
@@ -887,7 +898,7 @@ function statusPayload() {
       tiktok: p.uiWatch.tiktok ? { hash: p.uiWatch.tiktok.hash, at: p.uiWatch.tiktok.at, changedAt: p.uiWatch.tiktok.changedAt ?? null } : null })) },
     autoScan: { ...autoScanState, batchSize: scanBatchSize(totalmem()), paceMs: scanPaceMs(totalmem()), totalMemGb: Math.round(totalmem() / 1024 ** 3 * 10) / 10, oldestBalanceReadAt: (() => { const at = oldestBalanceReadAt(profiles.flatMap(p => p.accounts ?? [])); return at ? new Date(at).toISOString() : null; })() },
     worker: { running: worker.state.running, configured: !!startupWorkerSettings.server, renderer: !!renderer.settings.pilot,
-      busy: isRendering() || isPosting(), posting: isPosting(), controlling: isControlling(), maintenance: maintenanceBusy, lastError: worker.state.lastError, handled: worker.state.handled, failed: worker.state.failed, posted: worker.state.posted } };
+      busy: isRendering() || isPosting(), posting: isPosting(), controlling: isControlling(), maintenance: maintenanceBusy, storyboardBlocked: storyboardBlockReason(), lastError: worker.state.lastError, handled: worker.state.handled, failed: worker.state.failed, posted: worker.state.posted } };
 }
 // Renders on the chosen account; when that account's Flow page is not ready (checked before any credit is spent),
 // the account rests for 30 minutes and the next account that can pay is tried.
@@ -1391,8 +1402,22 @@ setInterval(() => { void chromeWatchdog(); },
   Number(process.env.ASKO_CHROME_WATCHDOG_MS || 60_000)).unref();
 const canClaim = () => !!renderer.settings.pilot && profiles.length > 0 && !isPosting() && !isControlling() && !maintenanceBusy && !restartAfterUpdate && !updateInFlight && !resourceHeld();
 // 0-credit storyboard stills: render balance/resource hold must not strand
-// Mukena storyboard/QC; only window conflicts stop drawing.
-const canStoryboard = () => !!renderer.settings.pilot && profiles.some(windowReady) && !cycle && !isPosting() && !isControlling() && !maintenanceBusy && !restartAfterUpdate && !updateInFlight;
+// Mukena storyboard/QC; only window conflicts stop drawing. The self-update
+// check/download touches no Flow tab, so it must not block drawing either
+// (it runs every 5 minutes); a pending restart still blocks, and the update
+// lane restart itself waits while a draw is rendering. The blocker is named
+// and reported, so "siap, menunggu pekerjaan" never hides a closed gate.
+function storyboardBlockReason() {
+  if (!renderer.settings.pilot) return "no_pilot";
+  if (!profiles.some(windowReady)) return "no_window";
+  if (cycle) return "scanning";
+  if (isPosting()) return "posting";
+  if (isControlling()) return "controlling";
+  if (maintenanceBusy) return "maintenance";
+  if (restartAfterUpdate) return "restart_pending";
+  return null;
+}
+const canStoryboard = () => storyboardBlockReason() === null;
 const worker = createWorker({ machine: machineName,
   connectorInfo: () => ({ release: connectorVersionInfo().release, hash: connectorVersionInfo().version, briefVersion: CONNECTOR_BRIEF_VERSION }),
   // Only accounts that could actually render right now are claimed for: a
@@ -1538,7 +1563,7 @@ const server=http.createServer(async(req,res)=>{const url=new URL(req.url,"http:
   if(req.method==="GET"&&url.pathname==="/"){ res.writeHead(200,{"content-type":"text/html; charset=utf-8","cache-control":"no-store","content-security-policy":"default-src 'self'; script-src 'unsafe-inline'"}); return res.end(pageHtml()); }
   if(req.method==="POST"&&url.pathname==="/refresh"){ if(loadHeld()) return send(res,409,{code:"resource_held",reason:heldReason()}); lastCycle = 0; const run = refresh(); if (run) await run; return send(res,200,profiles); }
   // Explicitly rescan every running window: useful after the user logs another Google account into it.
-  if(req.method==="POST"&&url.pathname==="/scan"){ if(loadHeld()) return send(res,409,{code:"resource_held",reason:heldReason()}); lastCycle = 0; scanGeneration++; const run = refresh(true); if (run) await run; return send(res,200,profiles); }
+  if(req.method==="POST"&&url.pathname==="/scan"){ if(loadHeld()) return send(res,409,{code:"resource_held",reason:heldReason()}); lastCycle = 0; scanGeneration++; const run = refresh(true, { manual: true }); if (run) await run; return send(res,200,profiles); }
   // Reads the TikTok account of every window now (e.g. right after signing in to TikTok in the VNC window).
   if(req.method==="POST"&&url.pathname==="/tiktok"){ if(loadHeld()) return send(res,409,{code:"resource_held",reason:heldReason()}); if(isRendering()||isPosting()) return send(res,409,{code:"busy"}); await checkTikTok(); return send(res,200,profiles.map(p=>({id:p.id,tiktok:p.tiktok??null}))); }
   if(req.method==="GET"&&url.pathname==="/health"){ kick(); return send(res,200,{ok:true,machine:machineName(),version:connectorVersionInfo().version,release:connectorVersionInfo().release,briefVersion:CONNECTOR_BRIEF_VERSION,profiles:profiles.map(p=>({id:p.id,status:p.status,credits:p.credits,account:p.account,accounts:p.accounts,tiktok:p.tiktok??null,lastSeen:p.lastSeen}))}); }

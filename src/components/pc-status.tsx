@@ -25,7 +25,7 @@ export type FlowStatus = {
   profiles?: { id: string; status: string; credits: number | null; account?: string | null; accounts?: FlowAccount[]; scanState?: string | null; scanReason?: string | null; scannedAt?: string | null; scanProgress?: ScanProgress | null; chromeDeadSince?: string | null; chromeDeadReason?: string | null; chromeReopenNextAt?: number | null; machine?: string; fresh?: boolean }[];
   queue?: QueueItem[];
   lastReportAt?: number | null;
-  machines?: { machine: string; profiles: number; renderer: boolean; busy: boolean; screen?: boolean; fresh?: boolean; reportedAt?: number; resources?: MachineResources; version?: string; release?: number; briefVersion?: string; flowReady?: boolean; scanProgress?: ScanProgress | null; update?: MachineUpdate; autoScan?: AutoScan | null; uiWatch?: { everyMs?: number; heartbeat?: { at?: string; state?: string; reason?: string | null }; windows?: { profileId?: string; flow?: { hash?: string; at?: string; changedAt?: string | null } | null; tiktok?: { hash?: string; at?: string; changedAt?: string | null } | null }[] } | null }[];
+  machines?: { machine: string; profiles: number; renderer: boolean; busy: boolean; screen?: boolean; fresh?: boolean; reportedAt?: number; resources?: MachineResources; version?: string; release?: number; briefVersion?: string; flowReady?: boolean; storyboardBlocked?: string; scanProgress?: ScanProgress | null; update?: MachineUpdate; autoScan?: AutoScan | null; uiWatch?: { everyMs?: number; heartbeat?: { at?: string; state?: string; reason?: string | null }; windows?: { profileId?: string; flow?: { hash?: string; at?: string; changedAt?: string | null } | null; tiktok?: { hash?: string; at?: string; changedAt?: string | null } | null }[] } | null }[];
   connectorBundle?: { release?: number | null; hash?: string | null; briefVersion?: string };
   webVersion?: WebVersionInfo;
   resources?: MachineResources;
@@ -784,7 +784,12 @@ export function productionCheckSummary(status: FlowStatus | undefined) {
   const working = (status?.machines ?? []).filter(item => item.busy).map(item => item.machine);
   // Fresh + ready + idle is not "no worker machine": name it, and name held
   // machines too, so Desktop-ready/VPS-held never reads as nothing moving.
-  const readyIdle = (status?.machines ?? []).filter(item => item.fresh && !item.busy && item.flowReady && !item.resources?.held).map(item => item.machine);
+  // A machine whose storyboard gate is closed (scan/maintenance owns the
+  // Flow tab) is not "siap, menunggu pekerjaan" while scenes wait: name
+  // the blocker instead (2026-12-21 Mukena sat behind a ready-looking VM).
+  const readyIdle = (status?.machines ?? []).filter(item => item.fresh && !item.busy && item.flowReady && !item.resources?.held && !item.storyboardBlocked).map(item => item.machine);
+  const storyboardBlockedMachines = (status?.machines ?? []).filter(item => item.fresh && !item.busy && item.storyboardBlocked)
+    .map(item => `${item.machine} storyboard tertahan (${({ scanning: 'scan akun Flow', maintenance: 'perawatan connector', no_window: 'jendela Flow belum siap', no_pilot: 'pilot Flow belum siap', posting: 'sedang posting', controlling: 'layar dipakai pemilik', restart_pending: 'menunggu restart pembaruan' } as Record<string,string>)[item.storyboardBlocked!] ?? item.storyboardBlocked})`);
   const heldMachines = (status?.machines ?? []).filter(item => item.fresh && item.resources?.held).map(item => item.machine);
   const scheduleRetry = queue.filter(item => item.state === 'ready' && ['schedule_retry', 'schedule_unavailable'].includes(item.reason ?? '')).length;
   const next = queue.filter(item => ['queued', 'not_queued', 'ready'].includes(item.state))
@@ -797,7 +802,7 @@ export function productionCheckSummary(status: FlowStatus | undefined) {
     queued: count(['queued', 'not_queued']), running: count(['rendering', 'posting']), skipped: count(['skipped']),
     done: count(['ready', 'posted']), failed: count(['failed', 'post_failed']),
     scheduleRetry,
-    workingMachines: working, readyIdleMachines: readyIdle, heldMachines,
+    workingMachines: working, readyIdleMachines: readyIdle, heldMachines, storyboardBlockedMachines,
     nextAt: next?.scheduledAt ?? null, nextTitle: next?.title ?? null,
     waiting: waitingItem ? (queueWaitReason(waitingItem) + (waitingItem.detail ? ': ' + waitingItem.detail : '')) : null,
     waitingDraftId: waitingItem?.draftId ?? null, waitingReason: waitingItem?.reason ?? null, waitingTitle: waitingItem?.title ?? null,
@@ -814,6 +819,7 @@ export function ProductionCheck({ status }: { status: FlowStatus | undefined }) 
       check.workingMachines.length ? check.workingMachines.join(', ') + ' sedang bekerja' : '',
       check.readyIdleMachines.length ? check.readyIdleMachines.join(', ') + ' siap, menunggu pekerjaan berikutnya' : '',
       check.heldMachines.length ? check.heldMachines.join(', ') + ' ditahan sumber daya' : '',
+      check.storyboardBlockedMachines.length ? check.storyboardBlockedMachines.join(' · ') : '',
     ].filter(Boolean).join(' · ') || 'tidak ada mesin yang sedang bekerja'}</small></p>
     <p><span>Jadwal berikutnya</span><small>{check.nextAt ? new Date(check.nextAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) + ' WIB' + (check.nextTitle ? ' · ' + check.nextTitle : '') : 'belum ada'}</small></p>
     {check.waiting && <p><span>Alasan menunggu</span><small data-tone="bad">{check.waiting}</small></p>}
