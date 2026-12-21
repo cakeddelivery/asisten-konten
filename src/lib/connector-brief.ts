@@ -3,8 +3,8 @@
 // makes auto-update take the bundle, the brief version is what a render
 // is attributed to. A machine/render without this exact brief version is
 // reported as not-yet-updated or unknown, never as using the new brief.
-export const CONNECTOR_BRIEF_VERSION = 'skip-terminal-21des-v36';
-export const CONNECTOR_BRIEF_RELEASE = 2026122101;
+export const CONNECTOR_BRIEF_VERSION = 'storyboard-window-21des-v37';
+export const CONNECTOR_BRIEF_RELEASE = 2026122102;
 
 export type BriefState = 'active' | 'outdated' | 'unknown';
 

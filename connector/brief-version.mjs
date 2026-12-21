@@ -7,5 +7,5 @@
 // exhausted). Bump this
 // together with VERSION whenever that brief changes, so a render can be
 // attributed to the exact brief that produced it.
-export const CONNECTOR_BRIEF_VERSION = "skip-terminal-21des-v36";
-export const CONNECTOR_BRIEF_RELEASE = 2026122101;
+export const CONNECTOR_BRIEF_VERSION = "storyboard-window-21des-v37";
+export const CONNECTOR_BRIEF_RELEASE = 2026122102;

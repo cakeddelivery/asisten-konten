@@ -65,6 +65,6 @@ test('Flow new home: Create video card and Projects chip are reachable, scan cap
   assert.match(flow, /deadlineAt/, 'global scan deadline caps per-account extension');
   assert.match(flow, /knownFresh/, 'fresh balances skip the project open');
   const connector = readFileSync(new URL('../connector/connector.mjs', import.meta.url), 'utf8');
-  assert.match(connector, /refresh\(!swapOnlyHeld\(\)\)/, 'swap-only auto-rescan is not a full force scan');
+  assert.match(connector, /refresh\(decision\.action === \"scan\" \? \(force \? true : 'batch'\) : false\)/, 'swap-only auto-rescan is active-only refresh, not a full force scan');
   assert.match(connector, /tabFreeSubset/, 'disk+update maintenance does not queue behind a scan');
 });

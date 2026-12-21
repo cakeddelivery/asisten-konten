@@ -46,11 +46,12 @@ test('Flow: satu jendela hidup lagi walau held, storyboard rest pendek, Desktop 
   const connector = read('connector/connector.mjs');
   assert.match(connector, /held: loadHeld\(\) && answering\.size > 0/);
   assert.match(connector, /forceOne: answering\.size === 0/);
-  assert.match(connector, /profiles\.some\(windowReady\) && !cycle/);
+  assert.match(connector, /!profiles\.some\(windowReady\)/);
+  assert.match(connector, /if \(cycle\) return \"scanning\"/);
   assert.doesNotMatch(connector, /30 \* 60_000\); \/\/ 0-credit/);
   assert.match(connector, /3 \* 60_000\); \/\/ 0-credit still/);
   const route = read('src/app/api/connector/jobs/route.ts');
   assert.match(route, /outdated-storyboard:/);
-  assert.equal(read('connector/VERSION').trim(), '2026122101');
-  assert.match(read('src/lib/connector-brief.ts'), /skip-terminal-21des-v36/);
+  assert.equal(read('connector/VERSION').trim(), '2026122102');
+  assert.match(read('src/lib/connector-brief.ts'), /storyboard-window-21des-v37/);
 });

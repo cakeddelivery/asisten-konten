@@ -482,7 +482,8 @@ export async function failStoryboardScene(id: string, code: string, leaseToken: 
     table(db => db.prepare(`UPDATE asiko_storyboard_scene SET state='queued', error=?,
       lease_token=NULL, claim_expires=?, updated_at=? WHERE id=?`)
       .run(`infra:${code.slice(0, 40)}`, Date.now() + 2 * 60_000, Date.now(), id));
-    return { id, retry: true as const, attempts: Number(scene.attempts ?? 0), infra: true as const };
+    return { id, retry: true as const, attempts: Number(scene.attempts ?? 0), infra: true as const,
+      machine: scene.machine ? String(scene.machine) : undefined };
   }
   const attempts = Number(scene.attempts ?? 0) + 1;
   table(db => db.prepare('UPDATE asiko_storyboard_scene SET attempts=? WHERE id=?').run(attempts, id));
@@ -491,7 +492,7 @@ export async function failStoryboardScene(id: string, code: string, leaseToken: 
   if (attempts < STORYBOARD_MAX_ATTEMPTS && regenerateStoryboardScene(id, Date.now(), false)) {
     table(db => db.prepare('UPDATE asiko_storyboard_scene SET attempts=?, error=? WHERE id=?')
       .run(attempts, `flow:${code.slice(0, 40)}`, id));
-    return { id, retry: true as const, attempts };
+    return { id, retry: true as const, attempts, machine: scene.machine ? String(scene.machine) : undefined };
   }
   return fallbackStoryboardScene(id, code);
 }
