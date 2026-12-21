@@ -36,7 +36,7 @@ test('proof legacy tanpa ai_label_at/content_check_at bisa selesai dengan bukti 
   const db = new DatabaseSync(process.env.ASKO_DB_PATH!);
   db.prepare("UPDATE direct_job SET state='proof_pending', proof_only=1, ai_label_at=NULL, content_check_at=NULL, next_check=0 WHERE id=?").run(id(1));
   db.close();
-  const claimed = claimBrowserPost([account], now, { verify: true, connectorRelease: 2026122004, machine: 'VM-18-187-ubuntu' }) as unknown as
+  const claimed = claimBrowserPost([account], now, { verify: true, connectorRelease: 2026122101, machine: 'VM-18-187-ubuntu' }) as unknown as
     { id: string; leaseToken: string; proofOnly?: boolean };
   assert.equal(claimed?.id, id(1)); assert.equal(claimed?.proofOnly, true);
   assert.equal(finishBrowserVerify(id(1), 'found_posted', proof.url, now + 60_000, claimed.leaseToken, proof), true);
@@ -51,7 +51,7 @@ test('proof parsial berulang tidak hard-stop dan tidak repost', t => {
   const db = new DatabaseSync(process.env.ASKO_DB_PATH!);
   db.prepare("UPDATE direct_job SET state='proof_pending', proof_only=1, verify_attempts=9, next_check=0 WHERE id=?").run(id(2));
   db.close();
-  const claimed = claimBrowserPost([account], now, { verify: true, connectorRelease: 2026122004 }) as unknown as
+  const claimed = claimBrowserPost([account], now, { verify: true, connectorRelease: 2026122101 }) as unknown as
     { id: string; leaseToken: string };
   assert.equal(claimed?.id, id(2), 'verify_attempts besar tidak mengunci proof');
   assert.equal(finishBrowserVerify(id(2), 'found_posted', proof.url, now + 60_000, claimed.leaseToken,
@@ -71,7 +71,7 @@ test('proof connector lama tidak diklaim; release baru saja', t => {
   db.prepare("UPDATE direct_job SET state='proof_pending', proof_only=1, next_check=0 WHERE id=?").run(id(3));
   db.close();
   assert.equal(claimBrowserPost([account], now, { verify: true, connectorRelease: 2026121910 }), undefined);
-  const claimed = claimBrowserPost([account], now, { verify: true, connectorRelease: 2026122004 }) as unknown as { id: string };
+  const claimed = claimBrowserPost([account], now, { verify: true, connectorRelease: 2026122101 }) as unknown as { id: string };
   assert.equal(claimed?.id, id(3));
 });
 
@@ -82,7 +82,7 @@ test('lease heartbeat hilang kedaluwarsa dini + cooldown mesin', t => {
   const db = new DatabaseSync(process.env.ASKO_DB_PATH!);
   // Ensure migration columns exist via a claim cycle first.
   db.close();
-  const claimed = claimBrowserPost([account], now - 10 * 60_000, { verify: true, connectorRelease: 2026122004, machine: 'DESKTOP-TU2JAL8' }) as unknown as { id: string };
+  const claimed = claimBrowserPost([account], now - 10 * 60_000, { verify: true, connectorRelease: 2026122101, machine: 'DESKTOP-TU2JAL8' }) as unknown as { id: string };
   assert.equal(claimed?.id, id(4));
   const db2 = new DatabaseSync(process.env.ASKO_DB_PATH!);
   db2.prepare('UPDATE direct_job SET last_heartbeat_at=? WHERE id=?').run(now - 4 * 60_000, id(4));
@@ -99,7 +99,7 @@ test('lease heartbeat hilang kedaluwarsa dini + cooldown mesin', t => {
 
 test('mesin brief-lama tidak brief-aktif; routing claimant lama ada', () => {
   assert.equal(machineBriefActive({ machine: 'DESKTOP-TU2JAL8', fresh: true, release: 2026121910 } as never), false);
-  assert.equal(machineBriefActive({ machine: 'VM-18-187-ubuntu', fresh: true, release: 2026122004 } as never), true);
+  assert.equal(machineBriefActive({ machine: 'VM-18-187-ubuntu', fresh: true, release: 2026122101 } as never), true);
   const route = read('src/app/api/connector/jobs/route.ts');
   assert.match(route, /outdatedClaimantWait/);
   assert.match(route, /connector_outdated/);
@@ -137,10 +137,10 @@ test('tick connector adil: delivery belum due dan post gagal tidak memblokir sto
 });
 
 test('versi connector dan brief naik sinkron', () => {
-  assert.equal(read('connector/VERSION').trim(), '2026122004');
-  assert.match(read('connector/brief-version.mjs'), /skip-overdue-20des-v35/);
-  assert.match(read('src/lib/connector-brief.ts'), /skip-overdue-20des-v35/);
-  assert.match(read('src/lib/connector-brief.ts'), /2026122004/);
+  assert.equal(read('connector/VERSION').trim(), '2026122101');
+  assert.match(read('connector/brief-version.mjs'), /skip-terminal-21des-v36/);
+  assert.match(read('src/lib/connector-brief.ts'), /skip-terminal-21des-v36/);
+  assert.match(read('src/lib/connector-brief.ts'), /2026122101/);
 });
 
 test('aturan berdiri audit langsung perbaiki tercatat', () => {

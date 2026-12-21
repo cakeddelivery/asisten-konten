@@ -139,11 +139,11 @@ function markChromeAlive(profile) {
   delete profile.chromeDeadDetail; delete profile.chromeReopenAttempts;
   delete profile.chromeReopenNextAt;
 }
-async function open(profile, { manual = false } = {}) {
+async function open(profile, { manual = false, forceOne = false } = {}) {
   // Opening Chrome is load: automatic opens (startup, revive) wait out a
   // resource hold. The owner opening a profile by hand from the local page
   // is recovery (e.g. to sign a revoked account out) and stays possible.
-  if (!manual && loadHeld()) throw Error("resource_held: " + heldReason());
+  if (!manual && !forceOne && loadHeld()) throw Error("resource_held: " + heldReason());
   const exe=chrome(); if(!exe) throw Error("chrome_not_found");
   const dir=profileDir(profile); mkdirSync(dir,{recursive:true});
   if(!profile.cdpPort) profile.cdpPort=9400+profiles.findIndex(x=>x.id===profile.id);
@@ -178,8 +178,9 @@ async function open(profile, { manual = false } = {}) {
   // A Chrome this connector spawned dying later (OOM kill, X server gone)
   // is recorded with its exit code/signal at once; the watchdog reopens
   // it. A guard-closed window is expected dead and keeps its own mark.
-  child.on("exit", (code, signal) => {
+  child.on("exit", async (code, signal) => {
     if (profile.guardClosed || profile.status === "DISCONNECTED") return;
+    if (await chromeAnswers(profile.cdpPort)) return; // duplicate instance exit; real Chrome still answers
     markChromeDead(profile, classifyChromeDeath(signal ? `killed ${signal}` : "chrome_exited"),
       `Chrome berhenti (kode ${code ?? "-"}${signal ? ", sinyal " + signal : ""})`);
     console.log(`Chrome profil ${profile.id} mati (${profile.chromeDeadReason}); watchdog membuka lagi otomatis.`);
@@ -189,7 +190,7 @@ async function open(profile, { manual = false } = {}) {
   for (let i = 0; i < 30; i++) {
     await new Promise(resolve => setTimeout(resolve, 500));
     const up = await fetch(`http://127.0.0.1:${profile.cdpPort}/json/version`, { signal: AbortSignal.timeout(700) }).then(r => r.ok, () => false);
-    if (up) { markChromeAlive(profile); save(); return true; }
+    if (up) { profile.status = "OPEN"; if (profile.scanState === "disconnected") { profile.scanState = "scan_failed"; profile.scanReason = "scan_failed"; } markChromeAlive(profile); save(); return true; }
     if (child.exitCode !== null) break;
   }
   const tail = (() => { try { return readFileSync(logFile, "utf8").split("\n").filter(line => line && !/dbus|fontconfig|gtk/i.test(line)).slice(-3).join(" | "); } catch { return ""; } })();
@@ -376,6 +377,7 @@ function setScanProgress(profile, patch) {
   save();
 }
 async function inspect(profile, { forceScan = false, generation = scanGeneration } = {}) {
+  if (profile.status === "DISCONNECTED") return; // watchdog owns recovery; scan must not race a reopening Chrome
   try {
     const port = profile.cdpPort;
     // A gate tab (age/consent) in this window would be picked by the pilot in place of the real Flow tab.
@@ -1004,7 +1006,7 @@ async function drawCharacter(prompt) {
     try { return await renderer.renderImage(prompt, profile); }
     catch (error) {
       if (error?.message !== "flow_not_ready") throw error;
-      setRest(profile, profile, Date.now() + 30 * 60_000);
+      setRest(profile, profile, Date.now() + 3 * 60_000); // 0-credit still: short rest, never strand Mukena 30m
     }
   }
   throw Object.assign(new Error("flow_not_ready"), { fail: true });
@@ -1020,7 +1022,7 @@ async function drawStoryboard(prompt, reference) {
         ...(reference ? { referenceImages: [reference] } : {}) });
     } catch (error) {
       if (error?.message !== "flow_not_ready") throw error;
-      setRest(profile, profile, Date.now() + 30 * 60_000);
+      setRest(profile, profile, Date.now() + 3 * 60_000); // 0-credit still: short rest, never strand Mukena 30m
     }
   }
   throw Object.assign(new Error("flow_not_ready"), { fail: true });
@@ -1363,12 +1365,15 @@ async function chromeWatchdog() {
     }
     const busy = isRendering() || isPosting() || maintenanceBusy
       || (isControlling() && answering.size > 0);
+    // One used window must come back even while resource-held: with zero
+    // answering windows Flow can never become ready and storyboard/render
+    // starve behind DISCONNECTED (2026-12-21). Extra windows still wait.
     const profile = nextWatchdogReopen(profiles,
-      { held: loadHeld(), busy, answering });
+      { held: loadHeld() && answering.size > 0, busy, answering });
     if (!profile) return;
     console.log(`Watchdog membuka lagi Chrome profil ${profile.id} (${chromeDeathNote(profile.chromeDeadReason)}); profil/sesi utuh.`);
     try {
-      await open(profile);
+      await open(profile, { forceOne: answering.size === 0 });
       save();
       rescan(true).catch(() => {}); checkTikTok().catch(() => {});
       void worker.report().catch(() => {});
@@ -1387,7 +1392,7 @@ setInterval(() => { void chromeWatchdog(); },
 const canClaim = () => !!renderer.settings.pilot && profiles.length > 0 && !isPosting() && !isControlling() && !maintenanceBusy && !restartAfterUpdate && !updateInFlight && !resourceHeld();
 // 0-credit storyboard stills: render balance/resource hold must not strand
 // Mukena storyboard/QC; only window conflicts stop drawing.
-const canStoryboard = () => !!renderer.settings.pilot && profiles.length > 0 && !isPosting() && !isControlling() && !maintenanceBusy && !restartAfterUpdate;
+const canStoryboard = () => !!renderer.settings.pilot && profiles.some(windowReady) && !cycle && !isPosting() && !isControlling() && !maintenanceBusy && !restartAfterUpdate && !updateInFlight;
 const worker = createWorker({ machine: machineName,
   connectorInfo: () => ({ release: connectorVersionInfo().release, hash: connectorVersionInfo().version, briefVersion: CONNECTOR_BRIEF_VERSION }),
   // Only accounts that could actually render right now are claimed for: a

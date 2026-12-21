@@ -106,8 +106,8 @@ test('caption: fallback fokus ulang per baris sampai utuh (kasus 36/361)', async
 test('revive v28 + aset branding ada + rilis connector naik', t => {
   env(t);
   seedWorkspaceRow(['11111111-1111-4111-8111-111111111111']);
-  assert.equal(read('connector/VERSION').trim(), '2026122004');
-  assert.match(read('connector/brief-version.mjs'), /skip-overdue-20des-v35/);
+  assert.equal(read('connector/VERSION').trim(), '2026122101');
+  assert.match(read('connector/brief-version.mjs'), /skip-terminal-21des-v36/);
   assert.match(read('src/lib/tiktok-direct-queue.ts'), /schedule_revive_v28/);
   const kit = read('src/components/branding-kit.tsx');
   for (const match of kit.matchAll(/image: '([^']+)'/g))

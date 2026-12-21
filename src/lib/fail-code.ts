@@ -75,6 +75,7 @@ const failNames: Record<string, string> = {
   chrome_not_found: 'Chrome tidak ditemukan di mesin connector; dicoba lagi otomatis',
   chrome_not_started: 'Chrome connector gagal mulai; watchdog membuka lagi otomatis',
   chrome_unreachable: 'Chrome connector tidak menjawab; dicoba lagi otomatis',
+  skipped_overdue: 'dilewati karena jadwalnya terlewat; tidak di-retry sistem (Coba lagi hanya bila Anda pencet)',
   disk_free_low: 'ruang disk mesin connector hampir habis; pekerjaan ditahan sampai longgar',
 };
 // A failure as the owner reads it: known codes by name, a raw tool error (JSON from the pilot) unwrapped.

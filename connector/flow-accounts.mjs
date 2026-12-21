@@ -633,6 +633,8 @@ export function mergeScannedAccounts(previous, scanned, { keepUnvisited = false 
     // gate is the exception: only the owner in the window clears that.
     const provenReady = Number.isFinite(account?.credits) &&
       merged.gate !== 'AGE_RESTRICTED' && account?.problem !== 'account_age_restricted';
+    const freshKept = Number.isFinite(kept.credits) && Date.now() - Date.parse(kept.creditsReadAt ?? '') < 20 * 60_000;
+    if (!Number.isFinite(account?.credits) && freshKept && kept.scanState === 'ready') { merged.scanState = 'ready'; merged.scanReason = null; }
     if (provenReady) {
       delete merged.problem; delete merged.problemAt; delete merged.restingUntil;
     }

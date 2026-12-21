@@ -108,7 +108,9 @@ export function machineVersionRow(
     state = stale ? 'stale' : 'latest';
     reason = stale
       ? `rilis ${release} sama dengan server, tetapi laporannya basi — versi sekarang di mesin belum terbukti.`
-      : `sudah versi terbaru (rilis ${release}, sama dengan server).`;
+      : update?.state === 'off' && isDesktop(item.machine)
+        ? `sudah versi terbaru (rilis ${release}), tetapi supervisor auto-update belum terpasang: salin perintah update connector PC sekali di bawah ini; sesudah itu PC naik sendiri.`
+        : `sudah versi terbaru (rilis ${release}, sama dengan server).`;
   } else {
     state = stale ? 'stale' : 'behind';
     const target = to ? ` ke rilis ${to}` : '';
@@ -160,7 +162,7 @@ export function machineVersionRow(
     reportedText: reportedAtText(item.reportedAt, now),
     reason,
     isDesktop: isDesktop(item.machine),
-    needsPcUpdate: isDesktop(item.machine) && state !== 'latest',
+    needsPcUpdate: isDesktop(item.machine) && (state !== 'latest' || update?.state === 'off'),
   };
 }
 

@@ -34,6 +34,7 @@ export type FlowCreditAccountLike = {
 
 export type FlowCreditProfileLike = {
   fresh?: boolean;
+  status?: string | null;
   account?: string | null;
   credits?: number | null;
   creditsReadAt?: string | null;
@@ -67,7 +68,7 @@ export type FlowCreditSummary = {
   freshCreditsTotal: number;
 };
 
-type Candidate = FlowCreditEntry & { readAtMs: number; active: boolean };
+type Candidate = FlowCreditEntry & { readAtMs: number; active: boolean; windowDead: boolean };
 
 export function flowCreditSummary(
   profiles: readonly FlowCreditProfileLike[] | undefined,
@@ -97,7 +98,8 @@ export function flowCreditSummary(
         Number.isFinite(readAtMs) &&
         Math.abs(now - readAtMs) <= FLOW_BALANCE_FRESH_MS &&
         (!item.scanState || item.scanState === 'ready' || item.scanState === 'scanning');
-      const blocked = !!item.problem || item.gate === 'AGE_RESTRICTED' ||
+      const windowDead = profile.status === 'DISCONNECTED';
+      const blocked = windowDead || !!item.problem || item.gate === 'AGE_RESTRICTED' ||
         item.resting === true ||
         (typeof item.restingUntil === 'number' && item.restingUntil > now);
       const candidate: Candidate = {
@@ -107,6 +109,7 @@ export function flowCreditSummary(
         blocked,
         ready: freshBalance && (item.credits as number) > 0 && !blocked,
         readAtMs: Number.isFinite(readAtMs) ? readAtMs : 0,
+        windowDead,
         active: !!profile.account &&
           account.toLowerCase() === profile.account.toLowerCase(),
       };
@@ -114,6 +117,7 @@ export function flowCreditSummary(
       const seen = byAccount.get(key);
       const better = (a: Candidate, b: Candidate) =>
         (a.freshBalance && !b.freshBalance) ||
+        (a.freshBalance === b.freshBalance && !a.windowDead && b.windowDead) ||
         (a.freshBalance === b.freshBalance && !a.blocked && b.blocked) ||
         (a.freshBalance === b.freshBalance && a.blocked === b.blocked &&
           a.readAtMs > b.readAtMs) ||
