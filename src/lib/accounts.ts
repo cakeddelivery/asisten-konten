@@ -182,9 +182,12 @@ export function setAccountStatus(id: string, status: 'active' | 'suspended') {
   return withDb(db => db.prepare("UPDATE app_user SET status=?, session_version=session_version+(CASE WHEN ?='suspended' THEN 1 ELSE 0 END) WHERE id=? AND role<>'super_admin'")
     .run(status, status, id).changes === 1);
 }
+export function setAccountPlanIn(db: DatabaseSync, id: string, plan: PlanId, source: PlanSource, until: number | null) {
+  return db.prepare("UPDATE app_user SET plan=?, plan_source=?, plan_until=? WHERE id=? AND role<>'super_admin'")
+    .run(plan, plan === 'FREE' ? 'free' : source, plan === 'FREE' ? null : until, id).changes === 1;
+}
 export function setAccountPlan(id: string, plan: PlanId, source: PlanSource, until: number | null) {
-  return withDb(db => db.prepare("UPDATE app_user SET plan=?, plan_source=?, plan_until=? WHERE id=? AND role<>'super_admin'")
-    .run(plan, plan === 'FREE' ? 'free' : source, plan === 'FREE' ? null : until, id).changes === 1);
+  return withDb(db => setAccountPlanIn(db, id, plan, source, until));
 }
 
 // ---- Sessions: a signed cookie "<user id>.<session version>.<expires>.<signature>" ----

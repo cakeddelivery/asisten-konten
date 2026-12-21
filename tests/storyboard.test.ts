@@ -119,11 +119,11 @@ test('store: scenes queue, Flow finish + QC state, approve unlocks, regenerate r
   assert.equal(store.storyboardGateForDraft(draftId).ok, false, 'owner mode + unverified stays locked');
   assert.equal(store.storyboardThumbnail(draftId), undefined, 'unverified thumbnail not used as cover yet');
 
-  for (const scene of ready) assert.equal(store.approveStoryboardScene(scene.id), true);
-  assert.equal(store.storyboardGateForDraft(draftId).ok, true, 'owner approval unlocks');
-  const thumb = store.storyboardThumbnail(draftId);
-  assert.equal(thumb?.source, 'flow');
-  assert.equal(thumb?.machine, 'DESKTOP-TEST');
+  // Locked rule: an unverified scene can never be owner-approved into
+  // render — only a QC-pass scene may be approved (audit 2026-12-21).
+  for (const scene of ready) assert.equal(store.approveStoryboardScene(scene.id), false);
+  assert.equal(store.storyboardGateForDraft(draftId).ok, false, 'unverified stays locked');
+  assert.equal(store.storyboardThumbnail(draftId), undefined);
 
   // Regenerate one scene: variant bumps, gate locks again, Flow failure falls
   // back to the server composite with honest provenance.

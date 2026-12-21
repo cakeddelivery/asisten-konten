@@ -64,8 +64,8 @@ test('panel counts ready-to-render, not merely has-credit, and shows resting', (
   } as never;
   const credit = capabilitySummary(status, now).find(item => item.key === 'credit');
   assert.equal(credit?.tone, 'warn');
-  assert.match(credit?.text ?? '', /2 akun siap render/);
-  assert.match(credit?.text ?? '', /7 punya kredit tapi istirahat/);
+  assert.match(credit?.text ?? '', /2 dari 9 akun di mesin segar siap render/);
+  assert.match(credit?.text ?? '', /7 punya kredit segar tapi istirahat/);
   const resting = flowAccountsOf(status).find(view => view.account === 'akun0@example.com');
   assert.match(resting?.note ?? '', /istirahat sampai/);
 });

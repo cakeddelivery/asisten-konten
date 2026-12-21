@@ -391,3 +391,55 @@ export function recordAccountProblem(account, rawCode, now = Date.now(),
   else account.restingUntil = now + restMs;
   return code;
 }
+
+// --- 0-credit stills (storyboard/character): candidate order + rotation ---
+// Audit 2026-12-21: candidates(0) sorted by balance descending with an
+// unread balance as -1, so a known-0 account was tried BEFORE an unread
+// one for a free still — and Flow then quoted it a price / refused,
+// while an unread account might have drawn it free. Order is now:
+// known positive balance first (richest first), then balance not yet
+// read, then known 0. For a paid job the caller already filtered out
+// balances below the price; unread still ranks after proven-positive.
+export function compareCandidatesForCredits(a, b) {
+  const rank = item => typeof item?.credits === "number"
+    ? (item.credits > 0 ? 0 : 2) : 1;
+  const byRank = rank(a) - rank(b);
+  if (byRank) return byRank;
+  return (typeof b?.credits === "number" ? b.credits : -1) -
+    (typeof a?.credits === "number" ? a.credits : -1);
+}
+
+// Whether a failed still draw should rotate to the next account (and how
+// long the failed account rests), by mapped fail code. Before this only
+// flow_not_ready rotated: a usage-limited / policy-refusing / quoting
+// account failed the whole scene, the server requeued it, and the same
+// account was picked again. Rotation is bounded by the caller (max 4
+// accounts per scene); a code not listed here (prompt missing, product
+// reference gone, finish failure) is not an account fault and does not
+// rotate or rest anyone.
+const DRAW_ROTATION_REST_MS = {
+  flow_not_ready: 3 * 60_000,
+  flow_usage_limit: 30 * 60_000,
+  flow_policy_refused: 60_000,
+  flow_render_timeout: 3 * 60_000,
+  flow_ui_changed: 5 * 60_000,
+  flow_page_changed: 5 * 60_000,
+  flow_quote_exceeded: 10 * 60_000,
+  insufficient_credits: 10 * 60_000,
+  flow_balance_wait: 5 * 60_000,
+  flow_unreachable: 3 * 60_000,
+  flow_host_unavailable: 5 * 60_000,
+  flow_queue_failed: 3 * 60_000,
+  flow_render_failed: 3 * 60_000,
+  flow_file_missing: 3 * 60_000,
+  flow_file_empty: 3 * 60_000,
+  chrome_unreachable: 3 * 60_000,
+  cdp_unreachable: 3 * 60_000,
+  rate_limited: 10 * 60_000,
+  no_profile: 60_000,
+};
+export function drawRotationFor(code) {
+  const restMs = DRAW_ROTATION_REST_MS[code];
+  return restMs ? { rotate: true, restMs } : { rotate: false, restMs: 0 };
+}
+export const DRAW_MAX_ACCOUNTS = 4;

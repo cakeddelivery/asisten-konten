@@ -48,6 +48,10 @@ export type FlowCreditEntry = {
   credits: number | null;
   freshBalance: boolean;
   blocked: boolean;
+  /** Why blocked, when known: window dead, problem/gate code, resting. */
+  blockedReason?: string;
+  windowDead?: boolean;
+  scanState?: string | null;
   /** Fresh balance > 0 and not blocked: this account can take a render. */
   ready: boolean;
 };
@@ -66,7 +70,31 @@ export type FlowCreditSummary = {
   unread: number;
   /** Sum of freshly read balances only; stale figures never add up. */
   freshCreditsTotal: number;
+  /** Distinct accounts seen ONLY on stale machines: shown in the list
+   * labelled basi, never in `total` (audit 2026-12-21: header said 8,
+   * the list showed 11 rows with no denominator explanation). */
+  staleOnlyAccounts: number;
+  /** Fresh windows with no signed-in account (login placeholder): shown
+   * as a window row, never counted as an account in `total`. */
+  placeholderWindows: number;
 };
+
+/** The one-line rincian every panel prints, so the denominator is never
+ * a mystery: ready out of total fresh-machine accounts, then each
+ * non-ready bucket, then what was excluded and why. */
+export function flowCreditSummaryText(summary: FlowCreditSummary): string {
+  if (!summary.total && !summary.staleOnlyAccounts && !summary.placeholderWindows)
+    return 'belum ada akun Flow terdeteksi di mesin segar';
+  const parts = [
+    `${summary.readyCredit} dari ${summary.total} akun di mesin segar siap render`,
+    ...(summary.blockedCredit ? [`${summary.blockedCredit} punya kredit segar tapi istirahat/bermasalah (bukan siap)`] : []),
+    ...(summary.zeroCredit ? [`${summary.zeroCredit} saldo segar habis (0)`] : []),
+    ...(summary.unread ? [`${summary.unread} saldo belum terbaca segar`] : []),
+    ...(summary.staleOnlyAccounts ? [`${summary.staleOnlyAccounts} akun hanya di mesin basi tidak dihitung`] : []),
+    ...(summary.placeholderWindows ? [`${summary.placeholderWindows} jendela belum login tidak dihitung sebagai akun`] : []),
+  ];
+  return parts.join(' · ');
+}
 
 type Candidate = FlowCreditEntry & { readAtMs: number; active: boolean; windowDead: boolean };
 
@@ -75,8 +103,18 @@ export function flowCreditSummary(
   now = Date.now(),
 ): FlowCreditSummary {
   const byAccount = new Map<string, Candidate>();
+  const staleAccounts = new Set<string>();
+  let placeholderWindows = 0;
   for (const profile of profiles ?? []) {
-    if (profile.fresh === false) continue;
+    if (profile.fresh === false) {
+      for (const item of profile.accounts ?? [])
+        if (item.account?.trim()) staleAccounts.add(item.account.trim().toLowerCase());
+      if (profile.account?.trim()) staleAccounts.add(profile.account.trim().toLowerCase());
+      continue;
+    }
+    if (!profile.accounts?.length && !profile.account &&
+      ['NEEDS_LOGIN', 'NO_ACCOUNT_BUTTON', 'DISCONNECTED'].includes(profile.status ?? ''))
+      placeholderWindows++;
     // A window without an accounts list still names its active account
     // (older connector); that legacy entry is judged by the same fresh
     // predicate instead of being counted by one panel and ignored by
@@ -85,10 +123,21 @@ export function flowCreditSummary(
     // Profile-level fresh balance is also a candidate (live 2026-12-20
     // 19.34: saldo aktif 50 terbaca segar tapi panel 0 siap render karena
     // daftar accounts basi menelan saldo profil). Dedupe picks the best.
+    // The profile-level candidate inherits the matching account's
+    // problem/gate/resting/scanState (audit 2026-12-21): saldo segar 5
+    // tapi 0 siap was blockedCredit, yet the unblocked profile
+    // candidate could win dedupe and paint the account ready.
+    const matching = profile.account
+      ? (profile.accounts ?? []).find(item => item.account?.trim().toLowerCase()
+          === profile.account!.trim().toLowerCase())
+      : undefined;
     const list: FlowCreditAccountLike[] = [
       ...(profile.accounts ?? []),
       ...(profile.account ? [{ account: profile.account, credits: profile.credits,
-        creditsReadAt: profile.creditsReadAt, scanState: profile.scanState }] : []),
+        creditsReadAt: profile.creditsReadAt,
+        scanState: profile.scanState,
+        problem: matching?.problem, gate: matching?.gate,
+        resting: matching?.resting, restingUntil: matching?.restingUntil }] : []),
     ];
     for (const item of list) {
       const account = (item.account || profile.account || '').trim();
@@ -107,9 +156,15 @@ export function flowCreditSummary(
         credits: freshBalance ? (item.credits as number) : null,
         freshBalance,
         blocked,
+        blockedReason: windowDead ? 'window_disconnected'
+          : item.gate === 'AGE_RESTRICTED' ? 'age_restricted'
+          : item.problem ? String(item.problem)
+          : item.resting === true || (typeof item.restingUntil === 'number' && item.restingUntil > now)
+            ? 'resting' : undefined,
+        windowDead,
+        scanState: item.scanState ?? null,
         ready: freshBalance && (item.credits as number) > 0 && !blocked,
         readAtMs: Number.isFinite(readAtMs) ? readAtMs : 0,
-        windowDead,
         active: !!profile.account &&
           account.toLowerCase() === profile.account.toLowerCase(),
       };
@@ -127,8 +182,8 @@ export function flowCreditSummary(
     }
   }
   const accounts: FlowCreditEntry[] = [...byAccount.values()].map(
-    ({ account, credits, freshBalance, blocked, ready }) =>
-      ({ account, credits, freshBalance, blocked, ready }));
+    ({ account, credits, freshBalance, blocked, blockedReason, windowDead, scanState, ready }) =>
+      ({ account, credits, freshBalance, blocked, blockedReason, windowDead, scanState, ready }));
   const withCredit = accounts.filter(
     item => item.freshBalance && (item.credits ?? 0) > 0).length;
   const readyCredit = accounts.filter(item => item.ready).length;
@@ -143,5 +198,7 @@ export function flowCreditSummary(
     unread: accounts.filter(item => !item.freshBalance).length,
     freshCreditsTotal: accounts.reduce(
       (sum, item) => sum + (item.freshBalance ? item.credits ?? 0 : 0), 0),
+    staleOnlyAccounts: [...staleAccounts].filter(key => !byAccount.has(key)).length,
+    placeholderWindows,
   };
 }

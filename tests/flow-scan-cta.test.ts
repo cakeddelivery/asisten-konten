@@ -53,9 +53,12 @@ test('dashboard distinguishes needs-login window and no-project account with rea
     { id: 'pc-1', status: 'READY', credits: null, account: 'a@example.com',
       accounts: [{ account: 'a@example.com', credits: 120, creditsReadAt: '2026-12-17T01:00:00.000Z', scanState: 'no_project', scanReason: 'no_project' }] },
   ] });
-  assert.match(views[0].note, /belum login/);
-  assert.match(views[1].note, /belum ada proyek/);
-  assert.match(views[1].readAt ?? '', /saldo dibaca/);
+  const placeholder = views.find(view => view.placeholder)!;
+  const account = views.find(view => view.account === 'a@example.com')!;
+  assert.match(placeholder.note, /belum login/);
+  assert.equal(placeholder.counted, false);
+  assert.match(account.note, /belum ada proyek/);
+  assert.match(account.readAt ?? '', /saldo dibaca/);
 });
 
 test('CTA rotation is deterministic per profile+schedule and never repeats back-to-back', () => {

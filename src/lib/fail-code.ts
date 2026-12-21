@@ -77,6 +77,9 @@ const failNames: Record<string, string> = {
   chrome_unreachable: 'Chrome connector tidak menjawab; dicoba lagi otomatis',
   skipped_overdue: 'dilewati karena jadwalnya terlewat; tidak di-retry sistem (Coba lagi hanya bila Anda pencet)',
   disk_free_low: 'ruang disk mesin connector hampir habis; pekerjaan ditahan sampai longgar',
+  flow_quote_exceeded: 'Flow memberi harga di atas batas untuk gambar gratis ini di akun itu; dicoba di akun lain otomatis',
+  storyboard_failed: 'gambar storyboard gagal dibuat di Flow; dicoba lagi otomatis terbatas, lalu fallback foto produk (QC tetap mengunci render)',
+  storyboard_finish_failed: 'hasil gambar storyboard gagal disimpan/diverifikasi server; dicoba lagi otomatis terbatas',
 };
 // A failure as the owner reads it: known codes by name, a raw tool error (JSON from the pilot) unwrapped.
 export function failName(reason: string | null | undefined) {

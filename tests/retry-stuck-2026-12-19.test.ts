@@ -119,12 +119,12 @@ test('maintenance waiting for the Flow scan no longer blocks posting claims', ()
   const busyAt = connector.indexOf('maintenanceBusy = true;', waitAt);
   assert.ok(waitAt > 0 && busyAt > waitAt, 'busy set only after the scan wait');
   assert.match(connector, /!tabFreeSubset && \(isRendering\(\) \|\| isPosting\(\) \|\| isControlling\(\)\)/);
-  assert.equal(read('connector/VERSION').trim(), '2026122102');
-  assert.match(read('connector/brief-version.mjs'), /storyboard-window-21des-v37/);
-  assert.match(read('src/lib/connector-brief.ts'), /2026122102/);
+  assert.equal(read('connector/VERSION').trim(), '2026122103');
+  assert.match(read('connector/brief-version.mjs'), /audit-21des-v38/);
+  assert.match(read('src/lib/connector-brief.ts'), /2026122103/);
   const workspace = read('src/components/workspace.tsx');
   assert.match(workspace, /autoRetryWaitingText\(item\)/);
-  const pcStatus = read('src/components/pc-status.tsx');
+  const pcStatus = read('src/lib/draft-status.ts');
   assert.match(pcStatus, /menunggu connector mengambil postingnya/);
   assert.match(pcStatus, /diposting pada jam tayang/);
 });

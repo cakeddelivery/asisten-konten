@@ -414,6 +414,11 @@ const cleanLastError = (value: unknown): string | undefined => {
   if (bare && KNOWN_FAIL_CODES.has(bare[1])) return text;
   const character = /^character: ([a-z][a-z0-9_]{0,63})$/.exec(text);
   if (character) return KNOWN_FAIL_CODES.has(character[1]) ? text : 'character: character_failed';
+  // Storyboard failures keep their mapped code (audit 2026-12-21: the
+  // prefix was not accepted, so every storyboard diagnosis collapsed
+  // into connector_error and the gate/panel showed nothing useful).
+  const storyboard = /^storyboard: ([a-z][a-z0-9_]{0,63})$/.exec(text);
+  if (storyboard) return KNOWN_FAIL_CODES.has(storyboard[1]) ? text : 'storyboard: storyboard_failed';
   return 'connector_error';
 };
 const cleanAccountRef = (value: unknown): string | undefined =>
@@ -1456,10 +1461,19 @@ export function flowReadyOf(report: Report, now = Date.now()): boolean {
     // Ready when ANY account in the window can render (fresh balance > 0):
     // the active account being the unreadable one must not paint the whole
     // machine "Flow belum siap" while the pool has ready accounts.
-    const pool = [...accounts, { credits: profile.credits, creditsReadAt: profile.creditsReadAt, scanState: profile.scanState }];
+    // The profile-level candidate inherits the matching account's
+    // problem/gate/resting (audit 2026-12-21): a fresh profile balance
+    // must not paint a resting/problem account ready. restingUntil in
+    // the future blocks even when the resting flag was not sent.
+    const active = accounts.find(a => typeof a.account === 'string' && typeof profile.account === 'string'
+      && a.account.toLowerCase() === profile.account.toLowerCase());
+    const pool = [...accounts, { credits: profile.credits, creditsReadAt: profile.creditsReadAt,
+      scanState: profile.scanState, problem: active?.problem, gate: active?.gate,
+      resting: active?.resting, restingUntil: active?.restingUntil }];
     return pool.some(a => typeof a.credits === 'number' && Number.isFinite(a.credits) && (a.credits as number) > 0 &&
       typeof a.creditsReadAt === 'string' && Math.abs(now - Date.parse(a.creditsReadAt)) <= 20 * 60_000 &&
-      (a.scanState === undefined || a.scanState === 'ready' || a.scanState === 'scanning') && !a.problem && !a.gate && !a.resting);
+      (a.scanState === undefined || a.scanState === 'ready' || a.scanState === 'scanning') && !a.problem && !a.gate && !a.resting &&
+      !(typeof a.restingUntil === 'number' && a.restingUntil > now));
   });
 }
 // Every machine's last report, fresh or stale, for per-machine status views: a dead connector must stay visible

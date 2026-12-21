@@ -85,7 +85,7 @@ test('credit count dedupes accounts across machines and only counts fresh balanc
         accounts: [{ account: 'a@example.com', credits: 50, creditsReadAt: new Date(now - 120_000).toISOString(), scanState: 'ready' }] },
     ], queue: [] };
   const credit = capabilitySummary(status as never, now).find(c => c.key === 'credit');
-  assert.equal(credit?.text, '1 akun siap render · 1 belum terbaca');
+  assert.equal(credit?.text, '1 dari 2 akun di mesin segar siap render · 1 saldo belum terbaca segar');
 });
 
 test('a failed video being retried automatically says so, without a Coba lagi demand', () => {

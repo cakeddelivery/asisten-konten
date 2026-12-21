@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { withDb } from './accounts';
+import type { DatabaseSync } from 'node:sqlite';
 
 // Asiko's own bookkeeping for Laporan: money in (subscriptions and other income) and money out (servers, Flow
 // credits, ads, ...). Amounts are whole rupiah.
@@ -18,11 +19,17 @@ export function validEntry(input: { day?: unknown; kind?: unknown; category?: un
   return { day, kind, category, amount, note };
 }
 
-export function addEntry(entry: { day: string; kind: LedgerKind; category: string; amount: number; note: string; userId?: string | null }) {
+export type LedgerEntryInput = { day: string; kind: LedgerKind; category: string; amount: number; note: string; userId?: string | null };
+/** Insert inside a caller's transaction (catat-bayar / payout lunas must
+ * book plan+payout and Laporan atomically, audit 2026-12-21). */
+export function addEntryIn(db: DatabaseSync, entry: LedgerEntryInput) {
   const id = randomUUID();
-  withDb(db => db.prepare('INSERT INTO ledger(id,day,kind,category,amount,note,user_id,created_at) VALUES(?,?,?,?,?,?,?,?)')
-    .run(id, entry.day, entry.kind, entry.category, entry.amount, entry.note, entry.userId ?? null, Date.now()));
+  db.prepare('INSERT INTO ledger(id,day,kind,category,amount,note,user_id,created_at) VALUES(?,?,?,?,?,?,?,?)')
+    .run(id, entry.day, entry.kind, entry.category, entry.amount, entry.note, entry.userId ?? null, Date.now());
   return id;
+}
+export function addEntry(entry: LedgerEntryInput) {
+  return withDb(db => addEntryIn(db, entry));
 }
 export function deleteEntry(id: string) {
   return withDb(db => db.prepare('DELETE FROM ledger WHERE id=?').run(id).changes === 1);

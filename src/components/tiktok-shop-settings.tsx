@@ -9,7 +9,7 @@ const results: Record<string, string> = {
   missing_scope: 'Tersambung, tetapi izin posting video (Content Posting) tidak dicentang. Sambungkan ulang dan centang semua izin.',
   not_creator: 'Akun ini bukan creator TikTok Shop. Pakai akun creator/affiliate atau akun marketing toko.',
   cancelled: 'Penyambungan dibatalkan.', failed: 'Penyambungan gagal. Coba lagi.', invalid: 'Tautan penyambungan kedaluwarsa. Coba lagi.',
-  unconfigured: 'App TikTok Shop belum diatur di server (App key/secret).',
+  unconfigured: 'API TikTok Shop (opsional) belum diatur di server (App key/secret Partner Center). Ini bukan blocker browser: posting dan keranjang kuning lewat Chrome TikTok Studio tetap jalan.',
 };
 const types: Record<string, string> = { TIKTOK_SHOP_CREATOR: 'Creator affiliate', TIKTOK_MARKETING_ACCOUNT: 'Akun marketing toko', TIKTOK_SHOP_OFFICIAL_ACCOUNT: 'Akun resmi toko' };
 
@@ -40,7 +40,7 @@ export function TikTokShopSettings({ onChange }: { onChange?: (connections: Conn
     <p className="compact-help">Sambungkan akun creator TikTok Shop (affiliate) atau akun marketing toko. Setelah itu, aktifkan keranjang kuning di <a className="text-link" href="#produksi">Produksi profil</a>: video yang produknya punya ID TikTok Shop diposting dengan keranjang kuning dan langsung tayang publik.</p>
     {notice && <p className="work-notice" role="status">{notice}</p>}
     {!state ? <p className="compact-help" role="status">{loadError ? 'Status TikTok Shop belum terbaca. Muat ulang halaman.' : 'Memuat…'}</p> : !state.configured
-      ? <p className="work-notice">App TikTok Shop belum diatur di server{state.missing?.length ? `: yang kurang ${state.missing.join(', ')}` : ''}. Daftarkan app di TikTok Shop Partner Center lalu simpan App key, App secret, dan redirect URI di server (lihat <code>docs/tiktok-shop-setup.md</code>, langkah 4). Secret jangan dikirim lewat chat.</p>
+      ? <p className="work-notice">API TikTok Shop (opsional, non-browser) belum diatur di server{state.missing?.length ? `: env yang kurang ${state.missing.join(', ')}` : ''}. Ini bukan blocker: posting biasa dan keranjang kuning lewat Chrome TikTok Studio tetap jalan tanpa env Partner Center. Bila ingin jalur API, daftarkan app di TikTok Shop Partner Center lalu simpan App key, App secret, dan redirect URI di server (lihat <code>docs/tiktok-shop-setup.md</code>, langkah 4: ganti baris lama, restart, verifikasi configured/missing). Secret jangan dikirim lewat chat.</p>
       : <>
         <p><a className="btn btn-primary" href="/api/integrations/tiktok-shop/connect"><ShoppingCart size={16}/> Sambungkan TikTok Shop</a></p>
         {!state.connections.length ? <p className="compact-help">Belum ada akun TikTok Shop tersambung.</p>

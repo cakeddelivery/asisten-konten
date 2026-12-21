@@ -691,7 +691,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
             <div className="hscroll">{upcoming.slice(0,10).map(item=><button type="button" className="vcard" key={item.id} onClick={()=>setCalendarDraft(item)}>
               <VideoThumb draftId={item.id} title={item.brief.title} productId={item.product?.id} status={shortTime.format(new Date(item.scheduledAt!))} tone="accent"/>
               <span className="vcard-title">{item.brief.title}</span><span className="vcard-meta">{item.brief.duration} detik · {item.brief.resolution ?? '360p'}</span>
-              {ops&&(()=>{const label=queueLabel(queueOf.get(item.id),pcState,nextRefill(flowStatus));return label?<span className="vcard-state" data-tone={label.tone}><StatusIcon kind={queueIconOf(queueOf.get(item.id))} size={14}/> {label.text}</span>:null;})()}
+              {ops&&(()=>{const label=queueLabel(queueOf.get(item.id),pcState,nextRefill(flowStatus)) ?? { tone: 'warn', text: 'Status belum terbaca' };return <span className="vcard-state" data-tone={label.tone}><StatusIcon kind={queueIconOf(queueOf.get(item.id))} size={14}/> {label.text}</span>;})()}
             </button>)}</div></>}
           <div className="section-h"><h2>Langkah berikutnya</h2></div>
           <div className="steps">{steps.map((step,index)=><article className="step" key={step.title} data-done={step.done} data-next={index===nextStep}>
@@ -730,7 +730,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           <DraftGrid items={demo.drafts.filter(item=>filter==='all'||(filter==='ready'?!item.scheduledAt:!!item.scheduledAt&&Date.parse(item.scheduledAt)>Date.now()-3_600_000))} queue={queueOf} open={openDraft} empty="Belum ada konten untuk status ini."/>
         </section>}
         {section==='schedule'&&<><Agenda items={agendaItems} queue={queueOf} open={setCalendarDraft}/><ContentCalendar items={scheduled} queue={queueOf} month={calendarMonth} setMonth={setCalendarMonth} open={setCalendarDraft}/></>}
-        {section==='affiliate'&&(privateMode?<AffiliatePanel copy={copyDraftText}/>:<section className="work-card"><h2>Program affiliate Asiko</h2><p className="compact-help">Program affiliate berjalan di akun produksi. Masuk ke akun Asiko Anda untuk membuat kode dan tautan referral.</p></section>)}
+        {section==='affiliate'&&(privateMode?<AffiliatePanel copy={copyDraftText} superAdmin={superAdmin}/>:<section className="work-card"><h2>Program affiliate Asiko</h2><p className="compact-help">Program affiliate berjalan di akun produksi. Masuk ke akun Asiko Anda untuk membuat kode dan tautan referral.</p></section>)}
         {section==='character'&&<CharacterPage profileName={demo.profile.name} ops={ops} plan={planId} voice={demo.profile.voice ?? 'female'} characterName={demo.profile.characterName ?? ''} characterMode={demo.profile.characterMode} characterLock={demo.profile.characterLock ?? ''} production={ops}
           save={value=>save({...demo,profile:{...demo.profile,voice:value.voice,characterName:value.characterName,characterMode:value.characterMode,characterLock:value.characterLock}})}/>}
         {section==='layar'&&superAdmin&&privateMode&&<RemoteScreen embedded initialMachine={screen?.machine} guide={screen?.guide}/>}

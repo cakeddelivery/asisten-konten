@@ -41,10 +41,15 @@ export function AdminUsers() {
     if (filter !== 'all') return row.effectivePlan === filter;
     return true;
   }), [rows, query, filter]);
+  // Two labelled denominators (audit 2026-12-21: stat said 1, the list
+  // showed 2): the list includes super admin rows, the plan stats do not.
   const users = (rows ?? []).filter(row => row.role !== 'super_admin');
   const stats = [
-    ['Pengguna', users.length], ['Berbayar', users.filter(row => row.effectivePlan !== 'FREE' && row.planSource === 'paid').length],
-    ['Paket gratis dari admin', users.filter(row => row.effectivePlan !== 'FREE' && row.planSource === 'gift').length], ['Nonaktif', users.filter(row => row.status === 'suspended').length],
+    ['Total akun (termasuk super admin)', (rows ?? []).length],
+    ['Pengguna non-admin', users.length],
+    ['Berbayar (non-admin)', users.filter(row => row.effectivePlan !== 'FREE' && row.planSource === 'paid').length],
+    ['Paket gratis dari admin', users.filter(row => row.effectivePlan !== 'FREE' && row.planSource === 'gift').length],
+    ['Nonaktif (non-admin)', users.filter(row => row.status === 'suspended').length],
   ] as const;
   if (error) return <p className="work-notice" role="alert">{error}</p>;
   if (!rows) return <p className="compact-help" role="status">Memuat pengguna…</p>;

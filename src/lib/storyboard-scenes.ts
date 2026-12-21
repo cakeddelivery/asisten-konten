@@ -172,7 +172,23 @@ export function parseStoryboardVerdict(text: string): { ok: boolean; problems: s
 export type SceneGateState = {
   key: SceneKey; state: string; qc: SceneQc; owner: SceneOwner;
   qcAttempts?: number; qcReason?: string | null;
+  error?: string | null; machine?: string | null; attempts?: number;
+  source?: string | null;
 };
+
+/** Last failure of a scene in owner words: mapped code, machine that
+ * drew/failed it, and the bounded retry count — the gate must show the
+ * diagnosis, not a bare "sedang digambar" while it loops (2026-12-21). */
+export function sceneFailureText(scene: SceneGateState): string {
+  const code = (scene.error ?? '').replace(/^(infra|flow|qc):/, '');
+  const parts = [
+    code ? `gagal terakhir: ${code}` : '',
+    scene.machine ? `mesin ${scene.machine}` : '',
+    typeof scene.attempts === 'number' && scene.attempts > 0
+      ? `percobaan gambar ${scene.attempts} dari 3` : '',
+  ].filter(Boolean);
+  return parts.length ? ` (${parts.join(' · ')})` : '';
+}
 
 /**
  * May Flow spend video credits for this draft yet?
@@ -192,13 +208,13 @@ export function storyboardGate(scenes: SceneGateState[], mode: StoryboardMode):
     if (scene.owner === 'regenerate')
       return { ok: false, code: 'storyboard_regenerate', detail: `Scene ${SCENE_PARTS[scene.key]} menunggu regenerate.` };
     if (scene.state !== 'ready')
-      return { ok: false, code: 'storyboard_pending', detail: `Scene ${SCENE_PARTS[scene.key]} sedang digambar dan di-QC sistem otomatis.` };
+      return { ok: false, code: 'storyboard_pending', detail: `Scene ${SCENE_PARTS[scene.key]} sedang digambar dan di-QC sistem otomatis${sceneFailureText(scene)} — dicoba lagi otomatis (akun Flow bergilir), kredit video belum dipakai.` };
     if (scene.qc === 'fix' && scene.owner !== 'approved') {
       // Still inside the automatic budget: the system redraws it with the
       // QC reason in the prompt — the owner is not the QC loop.
       if ((scene.qcAttempts ?? 0) < STORYBOARD_QC_MAX_REGENERATIONS)
         return { ok: false, code: 'storyboard_qc_regenerate', detail: `Scene ${SCENE_PARTS[scene.key]} gagal QC (${scene.qcReason ?? 'produk beda dengan foto'}) — digambar ulang otomatis dengan alasan QC itu, tanpa menunggu pemilik.` };
-      return { ok: false, code: 'storyboard_qc_fix', detail: `Scene ${SCENE_PARTS[scene.key]} gagal QC sistem berulang sesudah ${STORYBOARD_QC_MAX_REGENERATIONS}× regenerate otomatis — perlu keputusan pemilik (produk beda foto/glitch terbukti berulang).` };
+      return { ok: false, code: 'storyboard_qc_fix', detail: `Scene ${SCENE_PARTS[scene.key]} gagal QC sistem berulang sesudah ${STORYBOARD_QC_MAX_REGENERATIONS}× regenerate otomatis${sceneFailureText(scene)} — perlu keputusan pemilik (regenerate/perbaiki foto produk). Produk beda foto dan fallback komposit tidak pernah bisa disetujui masuk render.` };
     }
     if (scene.qc !== 'pass' && scene.owner !== 'approved')
       return { ok: false, code: 'storyboard_qc_unverified', detail: `Scene ${SCENE_PARTS[scene.key]} belum terverifikasi QC — QC sistem mencoba lagi otomatis pada gambar yang sama, tanpa menunggu pemilik dan tanpa memakai kredit video.` };

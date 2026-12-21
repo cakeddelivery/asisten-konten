@@ -27,7 +27,7 @@ test('Desktop lama: alasan PC Windows manual, produksi tidak bergantung PC', () 
   }, bundle, now);
   assert.equal(row.state, 'behind');
   assert.equal(row.badge, 'Belum naik');
-  assert.match(row.reason, /PC Windows tidak auto-update/);
+  assert.match(row.reason, /PC Windows belum memakai supervisor auto-update: salin perintah update connector PC di bawah ini sekali/);
   assert.match(row.reason, /2026121901/);
   assert.match(row.reason, /VPS fallback/);
 });

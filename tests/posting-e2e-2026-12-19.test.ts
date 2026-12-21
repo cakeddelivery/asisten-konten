@@ -110,9 +110,9 @@ test('sweep runs on scheduler tick, connector report, and dashboard read; releas
   assert.match(read('src/instrumentation.ts'), /sweepExpiredBrowserPosts\(\)/);
   assert.match(read('src/app/api/connector/jobs/route.ts'), /sweepExpiredBrowserPosts\(\)/);
   assert.match(read('src/lib/production-scheduler.ts'), /sweepExpiredBrowserPosts\(now\)/);
-  assert.match(read('src/components/pc-status.tsx'), /sudah ' \+ mins \+ ' menit/,
+  assert.match(read('src/lib/draft-status.ts'), /sudah ' \+ mins \+ ' menit/,
     'posting label says how long and what happens next');
-  assert.equal(read('connector/VERSION').trim(), '2026122102');
-  assert.match(read('connector/brief-version.mjs'), /storyboard-window-21des-v37/);
-  assert.match(read('src/lib/connector-brief.ts'), /2026122102/);
+  assert.equal(read('connector/VERSION').trim(), '2026122103');
+  assert.match(read('connector/brief-version.mjs'), /audit-21des-v38/);
+  assert.match(read('src/lib/connector-brief.ts'), /2026122103/);
 });

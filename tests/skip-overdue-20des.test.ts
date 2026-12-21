@@ -105,10 +105,10 @@ test('scheduler/storyboard/autopilot: terlewat tidak digeser, fokus konten baru 
   assert.doesNotMatch(queue, /forever, until it posts/);
   assert.match(queue, /skipOverdueDirectJobs/);
   // Brief terkunci konten baru tidak dilonggarkan.
-  assert.match(read('src/lib/connector-brief.ts'), /storyboard-window-21des-v37/);
-  assert.match(read('connector/brief-version.mjs'), /2026122102/);
-  assert.equal(read('connector/VERSION').trim(), '2026122102');
-  const pc = read('src/components/pc-status.tsx');
+  assert.match(read('src/lib/connector-brief.ts'), /audit-21des-v38/);
+  assert.match(read('connector/brief-version.mjs'), /2026122103/);
+  assert.equal(read('connector/VERSION').trim(), '2026122103');
+  const pc = read('src/lib/draft-status.ts');
   assert.match(pc, /Dilewati \(terlewat\)/);
 });
 

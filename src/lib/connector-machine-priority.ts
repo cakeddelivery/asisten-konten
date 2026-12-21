@@ -88,6 +88,30 @@ export function machineReadyForRender(report: ConnectorMachineReport): boolean {
   });
 }
 
+/**
+ * Ready to draw a 0-credit storyboard still (audit 2026-12-21): images
+ * cost no Flow credits, so a video balance must NOT gate the storyboard
+ * claim — a machine whose accounts all read 0/unread can still draw,
+ * and the claim priority used to park it behind a "ready to render"
+ * machine that was busy, starving Mukena scenes. What still gates: the
+ * worker/renderer is up, not busy/held, and some window is signed in
+ * with an account that is not problem/age-gated/resting.
+ */
+export function machineReadyForStoryboard(report: ConnectorMachineReport): boolean {
+  if (!baseReady(report) || !report.worker?.renderer) return false;
+  return (report.profiles ?? []).some(profile => {
+    const status = String(profile.status ?? '').toUpperCase();
+    if (status === 'DISCONNECTED' || status === 'NEEDS_LOGIN' || status === 'NO_ACCOUNT_BUTTON') return false;
+    const accounts = Array.isArray(profile.accounts) ? profile.accounts.map(record) : [];
+    const candidates = accounts.length ? accounts
+      : typeof profile.account === 'string' && profile.account.includes('@') ? [profile] : [];
+    return candidates.some(account =>
+      typeof account.account === 'string' && account.account.includes('@') &&
+      !account.gate && !account.problem && account.resting !== true &&
+      !(typeof account.restingUntil === 'number' && account.restingUntil > Date.now()));
+  });
+}
+
 export function machineReadyForPost(
   report: ConnectorMachineReport,
   usernames: string[],

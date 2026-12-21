@@ -2,14 +2,14 @@ import { useState, type FormEvent } from 'react';
 import type { WorkspaceData } from '@/lib/workspace-data';
 import { HelpDetails } from './ui';
 import { cleanTimes, defaultFlowDuration, durationLabel, flowClipDurations, type FlowDuration, flowCreditEstimate, flowMaxClips, recommendedTimes, type FlowResolution } from '@/lib/domain';
-import type { FlowCreditSummary } from '@/lib/flow-credit-summary';
+import { flowCreditSummaryText, type FlowCreditSummary } from '@/lib/flow-credit-summary';
 
 type Accounts = NonNullable<WorkspaceData['flowAccounts']>;
 const numbers = new Intl.NumberFormat('id-ID');
 
 export function FlowPool({ accounts, live, creditSummary, busy, connectHref, save, productionProfiles, tiktokAccountId, saveProductionProfile }: {
   // The accounts the connector found by itself in its Flow windows (private dashboard); replaces the manual pool.
-  live?: { window: string; account: string; credits: number | null; active: boolean; note: string; reset: string }[];
+  live?: { window: string; account: string; credits: number | null; active: boolean; note: string; reset: string; counted?: boolean; placeholder?: boolean }[];
   // Header counts come from the shared credit predicate
   // (lib/flow-credit-summary), never from summing the rows below: those
   // include stale-machine rows and login-placeholder windows, which used
@@ -71,10 +71,7 @@ export function FlowPool({ accounts, live, creditSummary, busy, connectHref, sav
 
   return <section id="flow-pool" className="work-card" aria-labelledby="flow-pool-heading">
     <div className="flow-pool-primary"><div><h2 id="flow-pool-heading">Google Flow</h2><p>{live && creditSummary
-      ? `${creditSummary.total} akun terdeteksi otomatis · ${numbers.format(creditSummary.freshCreditsTotal)} kredit terbaca segar · ${creditSummary.readyCredit} siap render`
-        + (creditSummary.blockedCredit ? ` · ${creditSummary.blockedCredit} punya kredit tapi istirahat/bermasalah` : '')
-        + (creditSummary.zeroCredit ? ` · ${creditSummary.zeroCredit} saldo habis` : '')
-        + (creditSummary.unread ? ` · ${creditSummary.unread} akun kreditnya belum terbaca` : '')
+      ? `${numbers.format(creditSummary.freshCreditsTotal)} kredit terbaca segar · ${flowCreditSummaryText(creditSummary)}`
       : live
       ? 'Akun terdeteksi otomatis dari connector'
       : `${numbers.format(total)} kredit tercatat · ${accounts.length} akun`}</p></div>
