@@ -27,6 +27,8 @@ if ($Supervise) {
   $node = (Get-Command node -ErrorAction SilentlyContinue).Source
   if (-not $node) { Write-Log 'GAGAL supervisor: Node.js tidak ditemukan di PATH.'; exit 1 }
   $env:ASKO_WINDOWS_SUPERVISED = '1'
+  $mutex = New-Object System.Threading.Mutex($false, 'Global\AsKOConnectorSupervisor')
+  if (-not $mutex.WaitOne(0)) { Write-Log 'Supervisor lain sudah berjalan; keluar.'; exit 0 }
   $crashes = 0
   # Self-supervise hand-over: the unsupervised connector that spawned us
   # exits right after; wait for its port to free before starting Node.
@@ -36,6 +38,7 @@ if ($Supervise) {
     $proc = Start-Process -FilePath $node -ArgumentList 'connector.mjs' -WorkingDirectory $connector -WindowStyle Hidden -PassThru `
       -RedirectStandardOutput (Join-Path $data 'connector.out.log') -RedirectStandardError (Join-Path $data 'connector.err.log')
     $startedAt = Get-Date
+    $null = $proc.Handle
     $proc.WaitForExit()
     $code = $proc.ExitCode
     if (((Get-Date) - $startedAt).TotalMinutes -gt 10) { $crashes = 0 }

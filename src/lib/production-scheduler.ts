@@ -399,15 +399,15 @@ export function productionQueue(now = Date.now(), profile?: string): QueueItem[]
   const held = heldDraftIds();
   // A finished video that was never posted stays listed however old it is: its credits were spent.
   const unposted = unpostedDraftIds(now);
-  const upcoming = data.drafts.filter(draft => (!profile || (draft.profileId ?? 'main') === profile) && draft.scheduledAt && (Date.parse(draft.scheduledAt) > now - 24 * 3600_000))
-    .sort((a, b) => Date.parse(a.scheduledAt!) - Date.parse(b.scheduledAt!)).slice(0, 30);
+  const upcoming = data.drafts.filter(draft => (!profile || (draft.profileId ?? 'main') === profile) && draft.scheduledAt && (Date.parse(draft.scheduledAt) > now - 7 * 24 * 3600_000))
+    .sort((a, b) => Date.parse(a.scheduledAt!) - Date.parse(b.scheduledAt!));
   const posts = postStates(upcoming.map(draft => draft.id));
   const taken = data.drafts.flatMap(draft => draft.scheduledAt && Date.parse(draft.scheduledAt) > now ? [draft.scheduledAt] : []);
   const timesOf = (draft: Draft) => profiles.find(item => item.accountId === draft.tiktokAccountId)?.recommendedTimes ?? profiles.find(item => item.enabled)?.recommendedTimes ?? ['19:00'];
   const items = upcoming.map(draft => withSuggestions(draft, itemOf(draft)));
   // Next slot first: terminal skipped overdue never heads the panel.
-  return items.sort((a, b) => Number(a.state === 'skipped') - Number(b.state === 'skipped')
-    || Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt));
+  const sorted = items.sort((a, b) => Number(a.state === 'skipped') - Number(b.state === 'skipped') || Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt));
+  return [...sorted.filter(i => i.state !== 'skipped').slice(0, 30), ...sorted.filter(i => i.state === 'skipped').slice(-10)];
   function withSuggestions(draft: Draft, item: QueueItem): QueueItem {
     // Reschedule suggestions only where the owner really decides (QC
     // hold, uncertain outcome past its verify budget). Everything else

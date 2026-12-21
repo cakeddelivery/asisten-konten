@@ -178,8 +178,9 @@ async function open(profile, { manual = false, forceOne = false } = {}) {
   // A Chrome this connector spawned dying later (OOM kill, X server gone)
   // is recorded with its exit code/signal at once; the watchdog reopens
   // it. A guard-closed window is expected dead and keeps its own mark.
-  child.on("exit", (code, signal) => {
+  child.on("exit", async (code, signal) => {
     if (profile.guardClosed || profile.status === "DISCONNECTED") return;
+    if (await chromeAnswers(profile.cdpPort)) return; // duplicate instance exit; real Chrome still answers
     markChromeDead(profile, classifyChromeDeath(signal ? `killed ${signal}` : "chrome_exited"),
       `Chrome berhenti (kode ${code ?? "-"}${signal ? ", sinyal " + signal : ""})`);
     console.log(`Chrome profil ${profile.id} mati (${profile.chromeDeadReason}); watchdog membuka lagi otomatis.`);
@@ -189,7 +190,7 @@ async function open(profile, { manual = false, forceOne = false } = {}) {
   for (let i = 0; i < 30; i++) {
     await new Promise(resolve => setTimeout(resolve, 500));
     const up = await fetch(`http://127.0.0.1:${profile.cdpPort}/json/version`, { signal: AbortSignal.timeout(700) }).then(r => r.ok, () => false);
-    if (up) { markChromeAlive(profile); save(); return true; }
+    if (up) { profile.status = "OPEN"; if (profile.scanState === "disconnected") { profile.scanState = "scan_failed"; profile.scanReason = "scan_failed"; } markChromeAlive(profile); save(); return true; }
     if (child.exitCode !== null) break;
   }
   const tail = (() => { try { return readFileSync(logFile, "utf8").split("\n").filter(line => line && !/dbus|fontconfig|gtk/i.test(line)).slice(-3).join(" | "); } catch { return ""; } })();
@@ -376,6 +377,7 @@ function setScanProgress(profile, patch) {
   save();
 }
 async function inspect(profile, { forceScan = false, generation = scanGeneration } = {}) {
+  if (profile.status === "DISCONNECTED") return; // watchdog owns recovery; scan must not race a reopening Chrome
   try {
     const port = profile.cdpPort;
     // A gate tab (age/consent) in this window would be picked by the pilot in place of the real Flow tab.

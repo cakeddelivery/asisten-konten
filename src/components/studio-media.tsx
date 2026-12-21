@@ -18,8 +18,8 @@ type ProductionJob = { id: string; draftId: string; state: string; error: string
 const flowLink = (url?: string) => { try { const u = new URL(url ?? ''); return u.protocol === 'https:' && ['flow.google.com', 'labs.google'].includes(u.hostname) ? u.href : undefined; } catch { return undefined; } };
 const photoTypes = ['image/jpeg', 'image/png', 'image/webp'];
 const videoTypes = ['video/mp4', 'video/webm'];
-const jobLabels: Record<string,string> = { waiting: 'Menunggu, dicoba lagi otomatis', queued: 'Dalam antrean', claimed: 'Memulai', running: 'Sedang dirender', done: 'Video siap', failed: 'Render gagal' };
-const jobTones: Record<string,ThumbTone> = { waiting: 'warn', queued: 'plain', claimed: 'warn', running: 'warn', done: 'ok', failed: 'bad' };
+const jobLabels: Record<string,string> = { waiting: 'Menunggu, dicoba lagi otomatis', queued: 'Dalam antrean', claimed: 'Memulai', running: 'Sedang dirender', done: 'Video siap', failed: 'Render gagal', skipped: 'Dilewati (terlewat)' };
+const jobTones: Record<string,ThumbTone> = { waiting: 'warn', queued: 'plain', claimed: 'warn', running: 'warn', done: 'ok', failed: 'bad', skipped: 'plain' };
 const wib = new Intl.DateTimeFormat('id-ID', {dateStyle:'medium', timeStyle:'short', timeZone:'Asia/Jakarta'});
 
 async function mediaRequest<T>(privateMode: boolean, mode: IDBTransactionMode, run: (store: IDBObjectStore) => IDBRequest<T>) {
@@ -220,7 +220,7 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
             {note && <p role="status" className="compact-help">{note}</p>}
             {job?.error && !waits && <p role="alert" className="compact-help">{state === 'failed' ? 'Gagal: ' : 'Catatan: '}{failName(job.error)}</p>}
             {job?.error && failDetail(job.error) && <details className="compact-help fail-detail"><summary>Detail teknis</summary><code>{failDetail(job.error)}</code></details>}
-            {state === 'failed' && <p><RetryButton id={draft.id} title={draft.brief.title} strong/></p>}
+            {(state === 'failed' || state === 'skipped') && <p><RetryButton id={draft.id} title={draft.brief.title} strong/></p>}
             {state === 'done' && !videoUrls[draft.id] && <p><button type="button" className="btn btn-outline btn-small" onClick={() => void previewVideo(draft.id)}>Putar video</button></p>}
           </div>
         </article>;
