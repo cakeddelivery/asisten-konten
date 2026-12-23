@@ -469,6 +469,21 @@ async function inspect(profile, { forceScan = false, generation = scanGeneration
     }
     profile.lastUrl = s.href ?? null;
     profile.status = s.state ?? "UNKNOWN";
+    // One transient unreadable panel read must not erase a balance read
+    // live minutes ago for the SAME account (saldo 5 -> null -> 0 siap
+    // render flicker, 2026-12-21): keep the fresh figure and its
+    // creditsReadAt until it ages out of the freshness window.
+    const prevKnown = s.account && Array.isArray(profile.accounts)
+      ? profile.accounts.find(a => String(a.account).toLowerCase() === String(s.account).toLowerCase())
+      : undefined;
+    const prevFresh = prevKnown && typeof prevKnown.credits === "number" &&
+      Number.isFinite(Date.parse(prevKnown.creditsReadAt ?? "")) &&
+      Math.abs(Date.now() - Date.parse(prevKnown.creditsReadAt)) <= 20 * 60_000;
+    const keptFreshBalance = !Number.isFinite(s.credits) && !!prevFresh;
+    if (keptFreshBalance) {
+      s.credits = prevKnown.credits;
+      if (s.state === "NO_CREDIT_LINK") s.state = "READY";
+    }
     profile.credits = s.credits ?? null;
     profile.creditRefresh = s.refresh ?? null;
     profile.creditRefreshKind = s.refreshKind ?? null;
@@ -480,10 +495,14 @@ async function inspect(profile, { forceScan = false, generation = scanGeneration
       if (known) {
         Object.assign(known, { credits: s.credits ?? known.credits, refresh: s.refresh ?? known.refresh, refreshKind: s.refreshKind ?? known.refreshKind,
           scanState: Number.isFinite(s.credits) ? "ready" : profile.status === "NO_CREDIT_LINK" ? "credits_unreadable" : known.scanState ?? "credits_unreadable",
-          scanReason: Number.isFinite(s.credits) ? null : "credits_not_shown", scannedAt: new Date().toISOString() });
+          scanReason: Number.isFinite(s.credits) ? null : "credits_not_shown",
+          // scannedAt only moves on a real read; a transient failure
+          // keeps the last successful read time (freshness honesty).
+          ...(Number.isFinite(s.credits) && !keptFreshBalance ? { scannedAt: new Date().toISOString() } : {}) });
         // When this balance was actually read, so the server can tell a
         // fresh read from a remembered figure reported again every poll.
-        if (Number.isFinite(s.credits)) known.creditsReadAt = new Date().toISOString();
+        // Never re-stamp a kept balance: it ages out honestly.
+        if (Number.isFinite(s.credits) && !keptFreshBalance) known.creditsReadAt = new Date().toISOString();
         // The window is on this account and Flow answers READY: an old
         // transient problem (or an age gate the owner has since passed)
         // is over and must not lock affinity forever.

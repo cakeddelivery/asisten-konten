@@ -1,5 +1,6 @@
 import { sanitizeMachineName, type ConnectorResources } from './connector-resources';
 import { CONNECTOR_BRIEF_RELEASE, CONNECTOR_BRIEF_VERSION } from './connector-brief';
+import { FLOW_BALANCE_FRESH_MS } from './flow-credit-summary';
 
 // Optional machine preference for connector claims. Example:
 // ASIKO_CONNECTOR_MACHINE_PRIORITY=DESKTOP-TU2JAL8,VM-18-187-ubuntu
@@ -61,7 +62,13 @@ function baseReady(report: ConnectorMachineReport): boolean {
   return true;
 }
 
-function flowAccountReady(account: Record<string, unknown>): boolean {
+// Locked brief default render: 360p 10 detik = 20 kredit. A machine
+// whose freshest account holds 5 credits is NOT ready to render that
+// job and must not block a fallback/Desktop that can pay, nor be
+// counted siap render (2026-12-21 Mukena Selasa saldo 5, 0 siap).
+export const RENDER_CREDITS_NEEDED = 20;
+function flowAccountReady(account: Record<string, unknown>,
+  creditsNeeded = RENDER_CREDITS_NEEDED): boolean {
   if (typeof account.account !== 'string' || !account.account.includes('@')) return false;
   if (account.gate || account.problem || account.resting === true) return false;
   if (typeof account.restingUntil === 'number' && account.restingUntil > Date.now()) return false;
@@ -70,21 +77,24 @@ function flowAccountReady(account: Record<string, unknown>): boolean {
   // ms): both parse, and a missing/stale/future read time never counts as
   // ready — otherwise a PC with a stale balance blocks the VPS fallback
   // forever while the PC itself cannot claim (audit 2026-12-17).
-  if (typeof account.credits !== 'number' || account.credits <= 0) return false;
+  if (typeof account.credits !== 'number' || account.credits < creditsNeeded) return false;
   const raw = account.creditsReadAt;
   const readAt = typeof raw === 'number' ? raw
     : typeof raw === 'string' ? Date.parse(raw) : NaN;
-  return Number.isFinite(readAt) && Math.abs(Date.now() - readAt) <= 5 * 60_000;
+  // Same freshness window as the credit summary (20 menit): a 6-minute
+  // old live read is still fresh, it must not flip readiness off.
+  return Number.isFinite(readAt) && Math.abs(Date.now() - readAt) <= FLOW_BALANCE_FRESH_MS;
 }
 
-export function machineReadyForRender(report: ConnectorMachineReport): boolean {
+export function machineReadyForRender(report: ConnectorMachineReport,
+  creditsNeeded = RENDER_CREDITS_NEEDED): boolean {
   if (!baseReady(report) || !report.worker?.renderer) return false;
   return (report.profiles ?? []).some(profile => {
     const status = String(profile.status ?? '').toUpperCase();
     if (status === 'DISCONNECTED' || status === 'NEEDS_LOGIN') return false;
     const accounts = Array.isArray(profile.accounts) ? profile.accounts.map(record) : [];
-    if (accounts.length) return accounts.some(flowAccountReady);
-    return flowAccountReady(profile);
+    if (accounts.length) return accounts.some(account => flowAccountReady(account, creditsNeeded));
+    return flowAccountReady(profile, creditsNeeded);
   });
 }
 
