@@ -435,9 +435,11 @@ export async function POST(request: Request) {
       if (accountSlotsEnabled() && a.capabilities?.accountSlots !== 1) {
         return Response.json({ code: 'no_job', ...excludedField() }, { headers: privateHeaders });
       }
-      const outdated = outdatedClaimantWait(a.machine, a.connectorRelease, machineReadyForRender);
+      // Character pictures cost 0 credits, like storyboard stills: a
+      // 5-credit balance must not gate them behind render readiness.
+      const outdated = outdatedClaimantWait(a.machine, a.connectorRelease, machineReadyForStoryboard, 'storyboard');
       if (outdated) return outdated;
-      const priority = priorityWait(a.machine, 'character', machineReadyForRender);
+      const priority = priorityWait(a.machine, 'character', machineReadyForStoryboard);
       if (priority) return priority;
       const picture = claimCharacterJob();
       return Response.json(picture ? { ...picture, ...excludedField() }

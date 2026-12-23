@@ -143,10 +143,14 @@ export function flowCreditSummary(
       const account = (item.account || profile.account || '').trim();
       if (!account) continue;
       const readAtMs = item.creditsReadAt ? Date.parse(item.creditsReadAt) : NaN;
+      // A fresh creditsReadAt IS the proof of a live read: a later
+      // transient scanState (credits_unreadable/scan_failed from one
+      // failed panel read) must not erase it, or the panel flickers
+      // 50 -> 0 siap render between refreshes (2026-12-21 saldo 5
+      // tidak stabil). Problem/gate/resting still block readiness.
       const freshBalance = typeof item.credits === 'number' &&
         Number.isFinite(readAtMs) &&
-        Math.abs(now - readAtMs) <= FLOW_BALANCE_FRESH_MS &&
-        (!item.scanState || item.scanState === 'ready' || item.scanState === 'scanning');
+        Math.abs(now - readAtMs) <= FLOW_BALANCE_FRESH_MS;
       const windowDead = profile.status === 'DISCONNECTED';
       const blocked = windowDead || !!item.problem || item.gate === 'AGE_RESTRICTED' ||
         item.resting === true ||

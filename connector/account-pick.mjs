@@ -175,20 +175,31 @@ export async function attemptAccount(candidate, credits, { use, readLive, rememb
 
 export async function chooseAccount(candidates, credits, deps) {
   const excluded = excludedSetOf(deps?.excludedAccounts ?? deps?.excludedAccountRefs);
-  // Bounded attempts: when the WINDOW is broken (project cannot open, tab
-  // gone, /u/N mapping stale) every account fails the same way, and trying
-  // all nine rested all nine — the pool locked itself out for 30 minutes
-  // while the panel showed 9 accounts with credit (2026-12-18). Three
-  // unusable/wrong-account tries prove a window fault; the rest of the
-  // pool stays untouched for the next job/scan.
-  let unusable = 0;
+  // Bounded attempts per window: when the WINDOW is broken (project
+  // cannot open, tab gone, /u/N mapping stale) every account in it
+  // fails the same way, and trying all nine rested all nine — the pool
+  // locked itself out for 30 minutes while the panel showed 9 accounts
+  // with credit (2026-12-18). Three unusable/wrong-account tries prove
+  // a window fault; the rest of THAT window stays untouched, but other
+  // windows/accounts are still tried (2026-12-21 Mukena no_profile).
+  // The bound is PER WINDOW, not per pool (Mukena Selasa 2026-12-21):
+  // three unusable accounts at the head of the richest-first list used
+  // to return undefined without ever trying the remaining accounts, so
+  // a 0-credit storyboard scene failed no_profile (percobaan 2/3) while
+  // a usable account sat further down the same pool. Three failures in
+  // ONE window prove that window is broken; other windows still get
+  // their chance, and failed accounts rest via useAccount's problem.
+  const unusableByWindow = new Map();
+  const windowKey = candidate => candidate?.profile?.id ?? candidate?.profile?.cdpPort ?? "window";
   for (const candidate of candidates) {
     // A revoked account is never even tried, however rich its balance is.
     if (candidateExcluded(candidate, excluded)) continue;
+    if ((unusableByWindow.get(windowKey(candidate)) ?? 0) >= 3) continue;
     const attempt = await attemptAccount(candidate, credits, deps);
     if (attempt.status === "chosen") return attempt.candidate;
     if (attempt.status === "unusable" || attempt.status === "wrong_account") {
-      if (++unusable >= 3) return undefined;
+      unusableByWindow.set(windowKey(candidate),
+        (unusableByWindow.get(windowKey(candidate)) ?? 0) + 1);
       continue;
     }
     if (attempt.status === "unreadable") {
