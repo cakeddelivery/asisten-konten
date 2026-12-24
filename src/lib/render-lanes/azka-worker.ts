@@ -239,13 +239,21 @@ export async function runAzkaLaneOnce(
       };
       const requestAt = (index: number, repair = false) => {
         const scene = sceneAt(index);
+        const references = referencesFor(candidate.draftId, index, scene.backgroundMode === 'outdoor');
+        const has = (role: string) => references.some(ref => ref.role === role);
+        // Plan server tidak membawa look/setting (hanya flag foto);
+        // deskripsi tertulis hanya dipakai bila foto acuannya tidak ada,
+        // supaya kata tidak bertentangan dengan foto.
         return azkaSceneRequest({
           prompt: [script?.visual[index], scene.prompt,
+            !has('model') && brief!.characterLook ? `Model look: ${brief!.characterLook}` : '',
+            !has('product') && brief!.product?.look ? `Product look: ${brief!.product.look}` : '',
+            !has('background') && brief!.settingLook ? `Setting: ${brief!.settingLook}` : '',
             repair ? 'REPAIR: the product must match its reference photo exactly in colour, motif, shape and details; no morphing, floating, extra fingers or warped face.' : '']
             .filter(Boolean).join(' '),
           line: lines[index],
           part: index === durations.length - 1 ? 'cta' : scene.part,
-          references: referencesFor(candidate.draftId, index, scene.backgroundMode === 'outdoor'),
+          references,
           finalSeconds: durations[index],
           resolution: '720p',
         });
