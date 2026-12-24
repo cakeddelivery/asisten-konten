@@ -120,5 +120,5 @@ test('UI bukti link klikabel dan warn tanpa proof', () => {
   assert.match(pc, /Buka video/);
   assert.match(pc, /Bukti link TikTok belum terverifikasi/);
   assert.match(read('src/components/workspace.tsx'), /ProofLink/);
-  assert.equal(read('connector/VERSION').trim(), '2026122402');
+  assert.equal(read('connector/VERSION').trim(), '2026122403');
 });

@@ -125,8 +125,8 @@ test('qc-hook: scene budget habis hidup lagi sekali, lalu budget normal berlaku'
 });
 
 test('qc-hook: rilis connector dan brief naik bersama', () => {
-  assert.equal(read('connector/VERSION').trim(), '2026122402');
-  assert.match(read('connector/brief-version.mjs'), /flow-ready-24des-v41/);
-  assert.match(read('src/lib/connector-brief.ts'), /flow-ready-24des-v41/);
-  assert.match(read('src/lib/connector-brief.ts'), /2026122402/);
+  assert.equal(read('connector/VERSION').trim(), '2026122403');
+  assert.match(read('connector/brief-version.mjs'), /review116-24des-v42/);
+  assert.match(read('src/lib/connector-brief.ts'), /review116-24des-v42/);
+  assert.match(read('src/lib/connector-brief.ts'), /2026122403/);
 });

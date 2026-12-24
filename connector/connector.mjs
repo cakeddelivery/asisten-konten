@@ -424,7 +424,8 @@ async function inspect(profile, { forceScan = false, generation = scanGeneration
         // the rotating batch never creates one (manual/full scan may).
         allowProjectCreate: !batchAuthUsers,
         deadlineAt: startedAt + SCAN_WINDOW_TIMEOUT_MS, known: previous,
-        shouldStop: () => generation !== scanGeneration || Date.now() - startedAt > SCAN_WINDOW_TIMEOUT_MS || isRendering() || isPosting() || isControlling() || maintenanceBusy || (loadHeld() && !swapOnlyHeld()),
+        shouldStop: () => Date.now() - startedAt > SCAN_WINDOW_TIMEOUT_MS ? 'scan_timeout'
+          : generation !== scanGeneration || isRendering() || isPosting() || isControlling() || maintenanceBusy || (loadHeld() && !swapOnlyHeld()) ? 'scan_cancelled' : false,
         onProgress: progress => {
           const results = [...(profile.scanProgress?.results ?? [])];
           if (progress.state === 'ready' || progress.state === 'failed' || progress.state === 'timeout')
@@ -989,6 +990,17 @@ async function renderJob(job, profile) {
       // refill/readable balance (charged:0), never a permanent failure.
       const balanceWait = error?.message === "insufficient_credits" || error?.message === "flow_balance_wait";
       if (error?.message !== "flow_not_ready" && !limited && !balanceWait) throw error;
+      // flow_not_ready signed-in with NO project open is a window fault,
+      // not this account's fault (same classification PR #116 gave the
+      // storyboard draw path; the render path still rested the healthy
+      // account 5 minutes and rotated — review 2026-12-24). Open a
+      // project and retry the SAME account once; if it still will not
+      // open, throw as infra without resting anyone.
+      const rotation = drawRotationFor(error?.message, error);
+      if (rotation.windowFault) {
+        if (tries < 2 && await openFirstProject(current.cdpPort, current.authUser).catch(() => false)) continue;
+        throw error;
+      }
       const owner = profiles.find(p => p.id === current.id);
       const known = (owner?.accounts ?? []).find(a => a.authUser === current.authUser);
       const refill = limited ? Date.parse(refreshAtOf(known?.refresh, known?.refreshKind) ?? "") : NaN;
