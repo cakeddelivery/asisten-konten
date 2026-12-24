@@ -29,6 +29,7 @@ export const divisions: Division[] = [
 type Item = { draftId: string; scheduledAt: string; state: string; reason: string | null; title?: string };
 export type OfficeStatus = {
   code?: string;
+  azka?: { enabled: boolean; healthy?: boolean; detail?: string; todayScenes?: number; updatedAt?: number };
   queue?: Item[];
   health?: Blocker[];
   autopilot?: { lastRun: number | null; lastCreatedAt: number | null; problems?: Record<string, string> };
@@ -44,7 +45,8 @@ export function crewOf(status: OfficeStatus | undefined, now = Date.now()): Crew
     color: division.color, state: 'idle' as const, bubble: 'Memeriksa status…', note: 'Status produksi sedang dimuat.', blockers: [] }));
   const queue = status?.queue ?? [];
   const health = status?.health ?? [];
-  const pcOff = status?.code === 'flow_host_unavailable';
+  const azka = status?.azka?.enabled === true;
+  const pcOff = !azka && status?.code === 'flow_host_unavailable';
   const by = (state: string) => queue.filter(item => item.state === state);
   const queued = by('queued'), rendering = by('rendering'), ready = by('ready'), posting = by('posting');
   const upcoming = queue.filter(item => Date.parse(item.scheduledAt) > now && !['posted', 'post_failed', 'failed', 'not_queued'].includes(item.state))
@@ -52,11 +54,18 @@ export function crewOf(status: OfficeStatus | undefined, now = Date.now()): Crew
   const wrote = !!status?.autopilot?.lastCreatedAt && now - status.autopilot.lastCreatedAt < RECENT;
   const waiting = queue.filter(item => item.state === 'not_queued' && item.reason === 'waiting_scheduler');
 
+  const azkaTasks: Record<string, string> = {
+    bima: 'Menyusun prompt video, karakter, dan background untuk azka',
+    dewi: 'Membuat video lewat azka (render otomatis di server)',
+    joko: 'Menyambung klip, subtitle, backsound, lalu cek visual',
+  };
   return divisions.map(division => {
-    const blockers = health.filter(item => division.blockers(item.key));
+    const blockers = health.filter(item => azka && division.id === 'dewi'
+      ? item.key === 'azka-lane' || item.key.startsWith('render-failed') || item.key.startsWith('render-late')
+      : division.blockers(item.key));
     const urgent = blockers.find(item => item.level === 'urgent');
     const warn = blockers.find(item => item.level === 'warn');
-    const base = { id: division.id, name: division.name, division: division.division, task: division.task, color: division.color, blockers };
+    const base = { id: division.id, name: division.name, division: division.division, task: azka ? (azkaTasks[division.id] ?? division.task) : division.task, color: division.color, blockers };
     if (urgent) return { ...base, state: 'error' as const, bubble: urgent.title, note: urgent.body };
     let work: [CrewState, string, string] | undefined;
     switch (division.id) {
@@ -70,21 +79,24 @@ export function crewOf(status: OfficeStatus | undefined, now = Date.now()): Crew
           : ['idle', 'Menunggu brief', 'Tulis briefing atau nyalakan Autopilot agar Sari mulai menulis.'];
         break;
       case 'bima':
-        work = queued.length ? ['working', `Menyiapkan ${queued.length} prompt`, `Antre render: ${queued.slice(0, 3).map(item => short(item.title)).join(', ')}.`]
+        work = queued.length ? ['working', `Menyiapkan ${queued.length} prompt`, `${azka ? 'Antre dibuat azka' : 'Antre render'}: ${queued.slice(0, 3).map(item => short(item.title)).join(', ')}.`]
           : ['idle', 'Antrean prompt kosong', 'Semua video terjadwal sudah punya prompt.'];
         break;
       case 'dewi':
         work = pcOff ? ['away', 'Connector mati', 'Video dibuat selama Asiko Connector (PC atau VPS) menyala. Antrean dilanjutkan otomatis.']
-          : rendering.length ? ['working', 'Merender: ' + short(rendering[0].title), `${rendering.length} video sedang dirender di Google Flow.`]
-          : queue.some(item => item.state === 'failed' || (item.reason ?? '').includes('credit') || item.reason === 'no_profile' || item.reason === 'flow_balance_wait')
+          : rendering.length ? ['working', (azka ? 'Dibuat azka: ' : 'Merender: ') + short(rendering[0].title),
+              azka ? `${rendering.length} video sedang dibuat azka.` : `${rendering.length} video sedang dirender di Google Flow.`]
+          : azka && queue.some(item => item.state === 'failed')
+            ? ['attention', 'Pembuatan azka gagal', 'Ada video yang gagal dibuat azka. Tekan Coba lagi di Beranda bila tombolnya muncul.']
+          : !azka && queue.some(item => item.state === 'failed' || (item.reason ?? '').includes('credit') || item.reason === 'no_profile' || item.reason === 'flow_balance_wait')
             ? ['attention', 'Render tertahan kredit Flow', 'Ada video yang belum bisa dirender karena akun Flow siap/kredit belum terbaca. Lihat peringatan di Beranda.']
-            : ['idle', 'Menunggu antrean render', 'Video dirender saat jadwalnya dekat.'];
+            : ['idle', azka ? 'Menunggu antrean azka' : 'Menunggu antrean render', azka ? 'Video dibuat azka saat jadwalnya dekat.' : 'Video dirender saat jadwalnya dekat.'];
         break;
       case 'joko':
-        work = queue.some(item => (item.reason ?? '').startsWith('storyboard_') || item.reason === 'qc_failed' || item.reason === 'qc_regenerated')
-          ? ['working', 'QC storyboard/video', 'Scene dan hasil render dicek sistem terhadap foto produk sebelum tayang.']
+        work = queue.some(item => (!azka && (item.reason ?? '').startsWith('storyboard_')) || item.reason === 'qc_failed' || item.reason === 'qc_regenerated')
+          ? ['working', azka ? 'QC video' : 'QC storyboard/video', 'Hasil video dicek sistem terhadap foto produk sebelum tayang.']
           : ready.length ? ['idle', `${ready.length} video siap`, `Siap tayang: ${ready.slice(0, 3).map(item => short(item.title)).join(', ')}.`]
-          : ['idle', 'Menunggu hasil render', 'Video yang selesai dirender disambung, diberi subtitle, lalu dicek di sini.'];
+          : ['idle', azka ? 'Menunggu hasil azka' : 'Menunggu hasil render', 'Video yang selesai dibuat disambung, diberi subtitle, lalu dicek di sini.'];
         break;
       case 'laras':
         work = posting.length ? ['working', 'Memposting: ' + short(posting[0].title), 'Video sedang diunggah ke TikTok.']

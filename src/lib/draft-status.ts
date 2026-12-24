@@ -42,8 +42,15 @@ const waitNames: Record<string, string> = {
 };
 
 /** Why a queued video cannot be taken by a ready machine yet, in plain words. */
-export function queueWaitReason(item: QueueItem): string | null {
+export function queueWaitReason(item: QueueItem, azka = false): string | null {
   const reason = item.reason ?? '';
+  // Mode azka: alasan tunggu lama (storyboard/kredit Flow/mesin) bukan
+  // alasan lagi — video antre dibuat azka, bukan tertahan gate lama.
+  if (azka) {
+    if (item.state === 'ready' && reason === 'schedule_retry') return 'menunggu penjadwalan TikTok dicoba lagi otomatis';
+    if (item.state === 'ready' && reason === 'schedule_unavailable') return 'menunggu posting tepat pada jamnya (penjadwalan TikTok belum berhasil)';
+    return null;
+  }
   // Ready videos waiting on TikTok scheduling are waiting work, not done:
   // without this the panel said "0 antre" while 3 videos waited (2026-12-18).
   if (item.state === 'ready' && reason === 'schedule_retry') return 'menunggu penjadwalan TikTok dicoba lagi otomatis';
@@ -97,9 +104,10 @@ export function proofText(item: QueueItem | undefined): string {
   return parts.length ? ' · ' + parts.join(' · ') : '';
 }
 
-export function queueLabel(item: QueueItem | undefined, pc: PcStateLike, refill = '') {
+export function queueLabel(item: QueueItem | undefined, pc: PcStateLike, refill = '', azka = false) {
   if (!item) return undefined;
   if (item.state === 'failed' && !item.retry && waitingFor[failCode(item.reason)]) {
+    if (azka) return { tone: 'warn', text: 'Antre dibuat azka · dicoba lagi otomatis' };
     const credits = ['no_profile', 'insufficient_credits'].includes(failCode(item.reason));
     return { tone: 'warn', text: waitingFor[failCode(item.reason)] + (credits && refill ? ` · terisi ulang ${refill}` : '') };
   }
@@ -124,17 +132,20 @@ export function queueLabel(item: QueueItem | undefined, pc: PcStateLike, refill 
   if (item.state === 'post_failed') return { tone: 'bad', text: 'Posting berhenti: ' + postName(item.reason) + (item.detail ? ' · ' + item.detail : '') + ' · perlu keputusanmu' };
   if (item.state === 'ready' && item.reason) return { tone: 'warn', text: 'Posting diulang sebentar lagi: ' + postName(item.reason) + (item.detail ? ' · ' + item.detail : '') };
   if (item.state === 'ready') return { tone: 'ok', text: 'Video siap · antre posting otomatis' + autoRetryWaitingText(item) + ' · label AI + pengecekan konten diverifikasi saat upload' };
-  if (item.state === 'rendering') return { tone: 'busy', text: 'Sedang dirender' };
+  if (item.state === 'rendering') return { tone: 'busy', text: azka ? 'Sedang dibuat azka' : 'Sedang dirender' };
   // Rendering may start RENDER_AHEAD_MS before the post (a week); a post further away simply waits its turn.
   const renderFrom = Date.parse(item.scheduledAt) - RENDER_AHEAD_MS;
-  if (item.state === 'queued' && renderFrom > Date.now()) return { tone: 'ok', text: 'Dirender mulai ' + new Date(renderFrom).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) + ' WIB' };
+  if (item.state === 'queued' && renderFrom > Date.now()) return { tone: 'ok', text: (azka ? 'Dibuat azka mulai ' : 'Dirender mulai ') + new Date(renderFrom).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) + ' WIB' };
+  if (azka && item.state === 'queued') return { tone: 'warn', text: 'Antre dibuat azka' };
   if ((item.reason ?? '').startsWith('storyboard_'))
     return { tone: 'warn', text: 'Menunggu storyboard/QC scene' + (item.detail ? ': ' + item.detail : '') + ' — render belum jalan, kredit video belum dipakai' };
   if (item.state === 'queued' && item.reason === 'higher_priority_machine_available')
     return { tone: 'warn', text: 'Menunggu mesin prioritas (PC) mengambil render; VPS fallback bila PC tidak siap' };
   if (item.state === 'queued') return pc === 'off' ? { tone: 'bad', text: 'Menunggu connector menyala' } : pc === 'warn' ? { tone: 'warn', text: 'Menunggu Flow siap' } : { tone: 'warn', text: 'Antre render' + (item.reason ? ': menunggu ' + failName(item.reason).toLowerCase() : '') };
-  if (item.state === 'failed') return { tone: 'bad', text: 'Gagal: ' + failName(item.reason) + (item.retry ? ' · tekan “Coba lagi”' : '') };
-  return { tone: 'warn', text: 'Belum diproduksi: ' + (waitNames[item.reason ?? ''] ?? queueWaitReason(item) ?? 'menunggu') };
+  if (item.state === 'failed') return { tone: 'bad', text: azka
+    ? 'Gagal dibuat azka' + (item.retry ? ' · tekan “Coba lagi”' : '')
+    : 'Gagal: ' + failName(item.reason) + (item.retry ? ' · tekan “Coba lagi”' : '') };
+  return { tone: 'warn', text: 'Belum diproduksi: ' + (waitNames[item.reason ?? ''] ?? queueWaitReason(item, azka) ?? 'menunggu') };
 }
 
 export type DraftJobLike = {
@@ -153,6 +164,12 @@ export type DraftStatus = {
   jobError?: string;
 };
 
+const azkaJobStateLabels: Record<string, { tone: DraftStatus['tone']; text: string }> = {
+  queued: { tone: 'warn', text: 'Antre dibuat azka' },
+  claimed: { tone: 'busy', text: 'Memulai pembuatan azka' },
+  running: { tone: 'busy', text: 'Sedang dibuat azka' },
+  failed: { tone: 'bad', text: 'Gagal dibuat azka' },
+};
 const jobStateLabels: Record<string, { tone: DraftStatus['tone']; text: string }> = {
   waiting: { tone: 'warn', text: 'Menunggu, dicoba lagi otomatis' },
   queued: { tone: 'warn', text: 'Dalam antrean render' },
@@ -176,18 +193,19 @@ export function draftStatusOf(
   job: DraftJobLike | undefined,
   pc: PcStateLike = 'ok',
   refill = '',
+  azka = false,
 ): DraftStatus {
   if (queue) {
-    const label = queueLabel(queue, pc, refill)!;
+    const label = queueLabel(queue, pc, refill, azka)!;
     const jobError = job?.error && (queue.state === 'failed' || queue.state === 'post_failed')
       ? job.error : undefined;
     return { state: queue.state, tone: label.tone as DraftStatus['tone'],
       text: label.text, source: 'queue', ...(jobError ? { jobError } : {}) };
   }
   if (job?.state && jobStateLabels[job.state]) {
-    const label = jobStateLabels[job.state];
+    const label = azka && azkaJobStateLabels[job.state] ? azkaJobStateLabels[job.state] : jobStateLabels[job.state];
     return { state: job.state, tone: label.tone,
-      text: job.state === 'failed' && job.error
+      text: job.state === 'failed' && job.error && !azka
         ? `${label.text}: ${failName(job.error)}` : label.text,
       source: 'job', ...(job.error ? { jobError: job.error } : {}) };
   }

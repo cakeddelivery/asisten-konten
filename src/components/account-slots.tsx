@@ -77,14 +77,14 @@ function creditText(slot: Slot): string {
   }
 }
 
-export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
+export function AccountSlots({ canOpenScreen, azkaMode = false }: { canOpenScreen: boolean; azkaMode?: boolean }) {
   const [view, setView] = useState<View>();
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [noticeHref, setNoticeHref] = useState('');
-  const [platform, setPlatform] = useState<Platform>('flow');
+  const [platform, setPlatform] = useState<Platform>(azkaMode ? 'tiktok' : 'flow');
   const [profileId, setProfileId] = useState('');
   const loadSeq = useRef(0);
   const busyRef = useRef('');
@@ -278,9 +278,11 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
   const profileName = (id: string) => view.profiles.find(profile => profile.id === id)?.name ?? id;
   // Only the open profile's slots belong on this page; the API already
   // filters, this keeps a stale payload from leaking another profile.
-  const visibleSlots = view.activeProfileId
+  // Mode azka: slot Google Flow tidak ditampilkan sama sekali; yang
+  // relevan hanya slot TikTok untuk posting.
+  const visibleSlots = (view.activeProfileId
     ? view.slots.filter(slot => slot.businessProfileId === view.activeProfileId)
-    : view.slots;
+    : view.slots).filter(slot => !azkaMode || slot.platform === 'tiktok');
   const addLimit = view.limits[platform];
   const canControl = view.canControl === true;
   const tiktokOccupied = platform === 'tiktok' && visibleSlots.some(slot =>
@@ -290,7 +292,7 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
     <div className="section-title-row">
       <div>
         <h2 id="account-slots-heading">Akun Terhubung</h2>
-        <p className="compact-help">Hanya akun profil yang sedang terbuka yang ditampilkan di sini; akun profil bisnis lain tidak tampil dan tidak bisa dipilih. Slot aktif menentukan akun render/posting profil ini. Sesi login tetap di Chrome connector; Asiko tidak menyimpan cookie/sesi.</p>
+        <p className="compact-help">{azkaMode ? 'Akun TikTok profil yang sedang terbuka untuk posting. Video dibuat azka; sesi login TikTok tetap di Chrome connector posting.' : 'Hanya akun profil yang sedang terbuka yang ditampilkan di sini; akun profil bisnis lain tidak tampil dan tidak bisa dipilih. Slot aktif menentukan akun render/posting profil ini. Sesi login tetap di Chrome connector; Asiko tidak menyimpan cookie/sesi.'}</p>
         <HelpDetails title="Cara kerja & keamanan slot"><p className="compact-help">
           Slot Flow aktif mengendalikan antrean render; akun cadangan hanya di mesin yang sama
           bila saldo akun aktif terbukti tidak cukup. Slot TikTok aktif adalah akun posting
@@ -310,9 +312,11 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
     </div>
 
     <p className="compact-help">
-      Paket {view.plan}. {limitText('Flow', view.limits.flow)}. {limitText('TikTok', view.limits.tiktok)}.
-      Produksi lewat VPS bisa jalan saat PC Anda mati, tetapi jumlah jendela Chrome yang aktif bersamaan
-      bergantung kapasitas RAM VPS.
+      Paket {view.plan}. {azkaMode
+        ? <>{limitText('TikTok', view.limits.tiktok)}. Posting lewat connector TikTok yang melapor segar.</>
+        : <>{limitText('Flow', view.limits.flow)}. {limitText('TikTok', view.limits.tiktok)}.
+          Produksi lewat VPS bisa jalan saat PC Anda mati, tetapi jumlah jendela Chrome yang aktif bersamaan
+          bergantung kapasitas RAM VPS.</>}
     </p>
     {view.emergency && <p className="work-notice" role="status"><span className="pill pill-warn">Perlu dicek</span> 
       Fitur slot akun sedang mati (flag off), tetapi slot yang pernah dibuat tetap mengendalikan
@@ -336,8 +340,8 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
       Slot Anda tetap tersimpan; status di bawah bukan berarti akun terputus.
     </p>}
 
-    {view.machines.length > 0 && <ul className="account-slot-machines" aria-label="Mesin connector">
-      {view.machines.map(machine => <li key={machine.machine} className="account-slot-machine">
+    {view.machines.filter(machine => !azkaMode || machine.fresh).length > 0 && <ul className="account-slot-machines" aria-label="Mesin connector">
+      {view.machines.filter(machine => !azkaMode || machine.fresh).map(machine => <li key={machine.machine} className="account-slot-machine">
         <span className={`pill ${!machine.fresh ? 'pill-bad' : machine.held ? 'pill-warn' : 'pill-ok'}`}>
           {machine.machine}: {!machine.fresh ? 'terputus' : machine.held ? 'pekerjaan baru ditahan' : machine.busy ? 'melapor · sedang bekerja' : 'melapor'}
         </span>
@@ -348,7 +352,7 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
         </small>
       </li>)}
     </ul>}
-    {view.machines.some(machine => !machine.fresh) && <p className="compact-help" role="status">
+    {!azkaMode && view.machines.some(machine => !machine.fresh) && <p className="compact-help" role="status">
       Mesin yang terputus ditampilkan apa adanya dan tidak tertutup mesin lain yang masih melapor.
     </p>}
     {view.machines.filter(machine => machine.held).map(machine => <p key={machine.machine} className="compact-help" role="status">
@@ -366,7 +370,7 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
           : canControl
             ? 'Belum ada slot akun. Buat slot kosong di bawah, lalu hubungkan akunnya lewat layar connector.'
             : 'Belum ada slot akun. Pembuatan dan pengikatan slot dilakukan admin produksi.'}</p>
-      : (['flow', 'tiktok'] as Platform[]).map(group => {
+      : ((azkaMode ? ['tiktok'] : ['flow', 'tiktok']) as Platform[]).map(group => {
         const slots = visibleSlots.filter(slot => slot.platform === group);
         if (!slots.length) return null;
         return <div key={group} className="account-slot-group">
@@ -486,7 +490,7 @@ export function AccountSlots({ canOpenScreen }: { canOpenScreen: boolean }) {
     {canControl && <form className="form-grid account-slot-add" onSubmit={addSlot}>
       <label>Platform
         <select value={platform} onChange={event => setPlatform(event.target.value as Platform)}>
-          <option value="flow">Google Flow</option>
+          {!azkaMode && <option value="flow">Google Flow</option>}
           <option value="tiktok">TikTok</option>
         </select>
       </label>

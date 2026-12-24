@@ -6,6 +6,7 @@ import { effectivePlan, profileComplete } from '@/lib/accounts';
 import { listTikTokAccounts, tiktokAccount, tiktokAccountId, tiktokConfigurationStatus, tiktokStatus } from '@/lib/tiktok';
 import { flowConnectUrl } from '@/lib/flow-connect';
 import { accountSlotMode } from '@/lib/account-slot-queue';
+import { azkaLaneEnabled } from '@/lib/render-lanes/azka';
 
 export const dynamic = 'force-dynamic';
 
@@ -50,5 +51,5 @@ export default async function Dashboard({ params, searchParams }: {
     tiktokAccountId={accountId}
     tiktokAccounts={accounts}
     tiktokSetup={tiktokConfigurationStatus()}
-    tiktokResult={typeof result === 'string' ? result : undefined} screen={screen} accountSlotMode={accountSlotMode()}/>;
+    tiktokResult={typeof result === 'string' ? result : undefined} screen={screen} accountSlotMode={accountSlotMode()} azkaMode={azkaLaneEnabled()}/>;
 }

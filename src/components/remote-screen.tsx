@@ -127,8 +127,8 @@ export function screenBusyOf(
 }
 /** Machine-list busy label: worker.busy covers render/storyboard/post/
  * maintenance, so it must not claim "merender" specifically. */
-export const screenMachineBusyLabel = (busy: boolean | undefined): string =>
-  busy ? ' · sibuk (render/storyboard/posting)' : '';
+export const screenMachineBusyLabel = (busy: boolean | undefined, azkaMode = false): string =>
+  busy ? (azkaMode ? ' · sibuk posting' : ' · sibuk (render/storyboard/posting)') : '';
 
 const SPECIAL: Record<string, string> = { Enter: 'Enter', Backspace: 'Backspace', Tab: 'Tab', Escape: 'Escape', Delete: 'Delete',
   ArrowUp: 'ArrowUp', ArrowDown: 'ArrowDown', ArrowLeft: 'ArrowLeft', ArrowRight: 'ArrowRight' };
@@ -138,7 +138,10 @@ const host = (url: string) => { try { return new URL(url).hostname.replace(/^www
 // clicking and typing only while nothing renders or posts there, and the connector holds new work meanwhile.
 // `guide`: opened from Pengaturan to sign in to TikTok or add a Flow account: the steps are shown first.
 // `embedded`: shown inside the dashboard (side menu and page title come from there).
-export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachine?: string; guide?: 'tiktok' | 'flow'; embedded?: boolean }) {
+export function RemoteScreen({ initialMachine, guide: guideProp, embedded, azkaMode = false }: { initialMachine?: string; guide?: 'tiktok' | 'flow'; embedded?: boolean; azkaMode?: boolean }) {
+  // Mode azka: layar ini hanya untuk login/posting TikTok; panduan dan
+  // tombol Google Flow tidak ditampilkan.
+  const guide = azkaMode && guideProp === 'flow' ? 'tiktok' as const : guideProp;
   const [machines, setMachines] = useState<Machine[] | null>(null);
   const [webVersion, setWebVersion] = useState<WebVersionInfo | undefined>(undefined);
   const [connectorBundle, setConnectorBundle] = useState<ConnectorBundleInfo | undefined>(undefined);
@@ -245,13 +248,13 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
     // Scan and TikTok-read move/inspect the same Chrome window a render
     // or post is using, so they wait like every other action; only
     // release (handing the window back) is always allowed.
-    if (busy && input.type !== 'release') { setMessage(`Sedang ${busy === 'post' ? 'memposting' : 'sibuk (render/storyboard)'}: tunggu sampai selesai untuk mengklik.`); return; }
+    if (busy && input.type !== 'release') { setMessage(`Sedang ${busy === 'post' ? 'memposting' : azkaMode ? 'sibuk posting' : 'sibuk (render/storyboard)'}: tunggu sampai selesai untuk mengklik.`); return; }
     if (input.type !== 'release') { setHeld(true); setReleased(false); }
     const response = await fetch('/api/screen', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ machine, input }) }).catch(() => undefined);
     if (!response?.ok) setMessage('Perintah tidak terkirim. Coba lagi.');
     // Handed back: banner and Selesai button disappear now, not whenever the
     // next frame happens to report controlling:false.
-    else if (input.type === 'release') { setHeld(false); setReleased(true); setMessage('Jendela dikembalikan ke connector. Render dan posting bisa jalan lagi.'); }
+    else if (input.type === 'release') { setHeld(false); setReleased(true); setMessage(azkaMode ? 'Jendela dikembalikan ke connector posting. Posting bisa jalan lagi.' : 'Jendela dikembalikan ke connector. Render dan posting bisa jalan lagi.'); }
   }, [machine, machines, busy]);
 
   function flush() {
@@ -288,13 +291,13 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
 
   // Dropdown options: screen machines only (Desktop + VPS). No-screen
   // legacy rows never appear here; see screenDropdownMachines.
-  const dropdownMachines = screenDropdownMachines(machines ?? []);
+  const dropdownMachines = screenDropdownMachines(machines ?? []).filter(item => !azkaMode || item.fresh === true);
   const controlling = screenControlling(held, frame?.controlling, released);
   const current = frame?.tabs.find(tab => tab.id === frame.tabId);
   const age = frame ? Math.round((Date.now() - frame.at) / 1000) : 0;
   const state = !machine ? '' : !seen ? 'Connector belum terhubung ke fitur layar. Perbarui connector di mesin ini (jalankan lagi perintah pasang).'
     : !frame ? 'Menghubungi connector… (sampai 30 detik)' : !live ? `Gambar terakhir ${age} detik lalu. Connector mungkin sibuk atau mati.`
-    : busy ? `Sedang ${busy === 'post' ? 'memposting ke TikTok' : 'sibuk membuat video/storyboard'}: Anda bisa melihat, tapi belum bisa mengklik.`
+    : busy ? `Sedang ${busy === 'post' ? 'memposting ke TikTok' : azkaMode ? 'sibuk posting' : 'sibuk membuat video/storyboard'}: Anda bisa melihat, tapi belum bisa mengklik.`
     : controlling ? 'Anda sedang memakai jendela ini. Render dan posting baru ditahan sampai Anda menekan Selesai (atau 3 menit tanpa aktivitas).'
     : 'Langsung. Klik gambar untuk mengendalikan jendela.';
 
@@ -319,7 +322,7 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
         }} aria-label="Mesin connector">
           {!machine && <option value="">Pilih mesin…</option>}
           {dropdownMachines.map(item => <option key={item.machine} value={item.machine} disabled={!screenMachineEligible(item)}>
-            {item.machine}{screenMachineBusyLabel(item.busy)} · {machineFreshnessLabel(item)}
+            {item.machine}{screenMachineBusyLabel(item.busy, azkaMode)} · {machineFreshnessLabel(item)}
           </option>)}
         </select>}
     </div>
@@ -328,8 +331,8 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
       <p className="compact-help">Mesin {machine}: {machineFreshnessLabel(machines.find(item => item.machine === machine)!)}
         {machines.find(item => item.machine === machine)?.fresh !== true
           ? ' — laporan terakhir tidak segar, gambar di bawah bisa jadi bukan keadaan sekarang.' : ''}</p>}
-    <VersionInfoPanel webVersion={webVersion} connectorBundle={connectorBundle} machines={machines ?? undefined} highlightMachine={machine || undefined}/>
-    {machines && !machines.length && <p className="work-notice">Belum ada connector yang melapor ke Asiko. Nyalakan connector di VPS atau PC dulu.</p>}
+    <VersionInfoPanel webVersion={webVersion} connectorBundle={connectorBundle} machines={machines ?? undefined} highlightMachine={machine || undefined} azkaMode={azkaMode}/>
+    {machines && !machines.length && <p className="work-notice">{azkaMode ? 'Connector posting TikTok belum melapor segar.' : 'Belum ada connector yang melapor ke Asiko. Nyalakan connector di VPS atau PC dulu.'}</p>}
     {machine && <>
       <p className="screen-state" data-tone={busy ? 'busy' : !live ? 'bad' : controlling ? 'hold' : 'ok'}>
         {busy || !live ? <Eye size={16}/> : <MousePointerClick size={16}/>} {state}</p>
@@ -357,14 +360,14 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
         <ul>
           <li>Login terjadi di jendela Chrome connector milik Anda sendiri (PC atau VPS Anda), bukan di komputer orang lain.</li>
           <li>Ketikan dan gambar layar dikirim lewat koneksi terenkripsi (HTTPS) dan langsung diteruskan; Asiko <b>tidak menyimpan</b> kata sandi, kode verifikasi, maupun gambar layar.</li>
-          <li>Yang dicatat Asiko hanya nama akun (username TikTok / email Flow) supaya tahu akun mana yang siap. Kata sandi dan sesi login tetap di Chrome connector.</li>
+          <li>{azkaMode ? 'Yang dicatat Asiko hanya username TikTok supaya tahu akun mana yang siap posting. Kata sandi dan sesi login tetap di Chrome connector.' : 'Yang dicatat Asiko hanya nama akun (username TikTok / email Flow) supaya tahu akun mana yang siap. Kata sandi dan sesi login tetap di Chrome connector.'}</li>
           <li>Hanya admin akun Asiko ini yang bisa membuka layar ini. Saran: aktifkan verifikasi 2 langkah di TikTok dan Google.</li>
         </ul>
       </details>
 
       <div className="screen-tools">
-        <button type="button" className="btn btn-primary btn-small" disabled={!!busy} onClick={() => void send({ type: 'open_chrome' })}>Buka Chrome/Flow</button>
-        {guide !== 'tiktok' && <>
+        <button type="button" className="btn btn-primary btn-small" disabled={!!busy} onClick={() => void send({ type: 'open_chrome' })}>{azkaMode ? 'Buka Chrome connector' : 'Buka Chrome/Flow'}</button>
+        {!azkaMode && guide !== 'tiktok' && <>
           <button type="button" className={'btn btn-small ' + (guide ? 'btn-outline' : 'btn-primary')} disabled={!!busy} onClick={() => void send({ type: 'open', target: 'add_google' })}><UserPlus size={15}/> Tambah akun Google (Flow)</button>
           <button type="button" className="btn btn-outline btn-small" disabled={!!busy} onClick={() => void send({ type: 'scan' })}>Pindai akun Flow</button>
           <button type="button" className="btn btn-outline btn-small" disabled={!!busy} onClick={() => void send({ type: 'open', target: 'flow' })}>Buka Flow</button>
@@ -394,7 +397,7 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
           // eslint-disable-next-line @next/next/no-img-element
           ? <img src={'data:image/jpeg;base64,' + frame.image} alt={'Layar ' + (current?.title ?? 'Chrome')} width={frame.width} height={frame.height} onClick={onClick} onWheel={onWheel} draggable={false} data-busy={!!busy}/>
           : <div className="screen-empty"><p>{frame ? frame.note ?? 'Tidak ada gambar dari tab ini.' : 'Menunggu gambar pertama…'}</p>
-              <button type="button" className="btn btn-primary btn-small" disabled={!!busy} onClick={() => void send({ type: 'open_chrome' })}>Buka Chrome/Flow</button></div>}
+              <button type="button" className="btn btn-primary btn-small" disabled={!!busy} onClick={() => void send({ type: 'open_chrome' })}>{azkaMode ? 'Buka Chrome connector' : 'Buka Chrome/Flow'}</button></div>}
       </div>
 
       <div className="screen-type">
@@ -406,7 +409,7 @@ export function RemoteScreen({ initialMachine, guide, embedded }: { initialMachi
         {(['Backspace', 'Tab', 'Escape'] as const).map(key => <button key={key} type="button" className="btn btn-outline btn-small" disabled={!!busy} onClick={() => void send({ type: 'key', key })}>{key === 'Escape' ? 'Esc' : key}</button>)}
       </div>
 
-      {!guide && <details className="work-card screen-help" open={!controlling}>
+      {!azkaMode && !guide && <details className="work-card screen-help" open={!controlling}>
         <summary>Cara menambah akun Flow di mesin ini</summary>
         <ol>
           <li>Pastikan mesin tidak sedang sibuk (tulisan di atas tidak menyebut “sibuk”).</li>

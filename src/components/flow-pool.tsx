@@ -100,7 +100,7 @@ export function FlowPool({ accounts, live, creditSummary, busy, connectHref, sav
   </section>;
 }
 
-export function TikTokProductionProfile({accountId,current,save,shopCreators=[],browser=false}:{accountId:string;current?:NonNullable<WorkspaceData['productionProfiles']>[number];save:(v:NonNullable<WorkspaceData['productionProfiles']>[number])=>Promise<boolean>;
+export function TikTokProductionProfile({accountId,current,save,shopCreators=[],browser=false,azkaMode=false}:{accountId:string;current?:NonNullable<WorkspaceData['productionProfiles']>[number];save:(v:NonNullable<WorkspaceData['productionProfiles']>[number])=>Promise<boolean>;azkaMode?:boolean;
   // TikTok Shop creators connected in Akun & koneksi → TikTok Shop (for the yellow cart).
   shopCreators?:{openId:string;username:string;canPost:boolean}[];
   // The account is signed in to a connector's Chrome window: the connector posts in TikTok Studio, and tags the
@@ -109,7 +109,7 @@ export function TikTokProductionProfile({accountId,current,save,shopCreators=[],
   const [privacy,setPrivacy]=useState<'public'|'friends'|'private'>(current?.browserPrivacy??'public');
   const [shopAnchor,setShopAnchor]=useState(current?.shopAnchor??false);
   const [shopCreatorId,setShopCreatorId]=useState(current?.shopCreatorId??shopCreators.find(item=>item.canPost)?.openId??'');
-  const [quantity,setQuantity]=useState<1|3|5|10>(current?.videosPerDay??1); const [duration,setDuration]=useState<FlowDuration>(current?.duration??'10'); const [resolution,setResolution]=useState<FlowResolution>(current?.resolution??'360p'); const [enabled,setEnabled]=useState(current?.enabled??true); const [autopilot,setAutopilot]=useState(current?.autopilot??false); const [subtitles,setSubtitles]=useState(current?.subtitles??true);
+  const [quantity,setQuantity]=useState<1|3|5|10>(current?.videosPerDay??1); const [duration,setDuration]=useState<FlowDuration>(current?.duration??'10'); const [resolution,setResolution]=useState<FlowResolution>(azkaMode?'720p':current?.resolution??'360p'); const [enabled,setEnabled]=useState(current?.enabled??true); const [autopilot,setAutopilot]=useState(current?.autopilot??false); const [subtitles,setSubtitles]=useState(current?.subtitles??true);
   const [greeting,setGreeting]=useState<string>(current?.greeting??''); const [commentAsk,setCommentAsk]=useState(current?.commentAsk!==false); const [storyboardMode,setStoryboardMode]=useState<'auto'|'owner'|'off'>(current?.storyboardMode??'auto');
   // Posting times (WIB): one per video a day. They start as Asiko's suggestion and can be changed freely.
   const [times,setTimes]=useState<string[]>(()=>current?.recommendedTimes?.length===(current?.videosPerDay??1)?[...current!.recommendedTimes]:recommendedTimes(current?.videosPerDay??1));
@@ -126,13 +126,15 @@ export function TikTokProductionProfile({accountId,current,save,shopCreators=[],
   }
   return <div className="form-grid">
     <label>Video per hari<select value={quantity} onChange={e=>changeQuantity(Number(e.target.value) as 1|3|5|10)}>{[1,3,5,10].map(x=><option key={x} value={x}>{x}</option>)}</select></label>
-    <label>Durasi<select value={duration} onChange={e=>setDuration(e.target.value as FlowDuration)}>{flowClipDurations.map(x=><option key={x} value={x}>{durationLabel(x,resolution)}</option>)}</select></label>
-    <label>Resolusi<select value={resolution} onChange={e=>setResolution(e.target.value as FlowResolution)}><option value="360p">360p</option><option value="720p">720p</option></select></label>
+    <label>Durasi<select value={duration} onChange={e=>setDuration(e.target.value as FlowDuration)}>{flowClipDurations.map(x=><option key={x} value={x}>{durationLabel(x,resolution,azkaMode)}</option>)}</select></label>
+    {azkaMode
+      ? <label>Resolusi<input value="720p (azka)" readOnly aria-readonly="true"/></label>
+      : <label>Resolusi<select value={resolution} onChange={e=>setResolution(e.target.value as FlowResolution)}><option value="360p">360p</option><option value="720p">720p</option></select></label>}
     <label className="check-field"><input type="checkbox" checked={enabled} onChange={e=>setEnabled(e.target.checked)}/> Produksi otomatis aktif</label>
     <fieldset className="full subtitle-option"><legend>Subtitle</legend>
       <label className="check-field"><input type="checkbox" checked={subtitles} onChange={e=>setSubtitles(e.target.checked)}/> Tampilkan subtitle di video</label>
       <div className="subtitle-sample" aria-hidden="true"><span className="subtitle-sample-text">Cek keranjang</span><span className="subtitle-sample-caption">@akun · caption TikTok…</span><span className="subtitle-sample-icons"/></div>
-      <HelpDetails title="Penjelasan subtitle">      <p className="compact-help">Ucapan di video muncul sebagai teks putih berhuruf Poppins, potongan pendek (paling banyak 3 kata) mengikuti suara. Letaknya di atas area caption, nama akun, dan keranjang kuning TikTok, dan tidak terhalang tombol di sisi kanan. Berlaku untuk video yang selesai dirender setelah disimpan. Teks mengikuti naskah; kalau Flow mengucapkan kata sedikit berbeda, subtitle bisa beda sedikit. Review kuliner selalu memakai subtitle.</p></HelpDetails>
+      <HelpDetails title="Penjelasan subtitle">      <p className="compact-help">Ucapan di video muncul sebagai teks putih berhuruf Poppins, potongan pendek (paling banyak 3 kata) mengikuti suara. Letaknya di atas area caption, nama akun, dan keranjang kuning TikTok, dan tidak terhalang tombol di sisi kanan. Berlaku untuk video yang selesai dirender setelah disimpan. Teks mengikuti naskah; {azkaMode ? 'kalau suara model azka mengucapkan kata sedikit berbeda, subtitle bisa beda sedikit.' : 'kalau Flow mengucapkan kata sedikit berbeda, subtitle bisa beda sedikit.'} Review kuliner selalu memakai subtitle.</p></HelpDetails>
     </fieldset>
     <fieldset className="full"><legend>Naskah video</legend>
       <label>Sapaan ke penonton<select value={greeting} onChange={e=>setGreeting(e.target.value)}>
@@ -142,18 +144,19 @@ export function TikTokProductionProfile({accountId,current,save,shopCreators=[],
       </select></label>
       <HelpDetails title="Penjelasan sapaan">      <p className="compact-help">Dipakai di ajakan penutup, misalnya “Cek keranjang kuning, Bun!”. Otomatis: produk ibu & anak atau busana muslimah memakai “Bun”/“Kak”, produk anak muda “Guys”, produk pria “Bang”, lainnya “Kak”.</p></HelpDetails>
       <label className="check-field"><input type="checkbox" checked={commentAsk} onChange={e=>setCommentAsk(e.target.checked)}/> Ajak penonton berkomentar (video 15 detik ke atas)</label>
-      <label>Storyboard sebelum render<select value={storyboardMode} onChange={e=>setStoryboardMode(e.target.value as 'auto'|'owner'|'off')}>
+      {!azkaMode && <label>Storyboard sebelum render<select value={storyboardMode} onChange={e=>setStoryboardMode(e.target.value as 'auto'|'owner'|'off')}>
         <option value="auto">Otomatis — gambar scene + thumbnail di Flow, QC lulus langsung render</option>
         <option value="owner">Setujui dulu — render terkunci sampai kamu setujui tiap scene</option>
         <option value="off">Mati — render langsung tanpa storyboard</option>
-      </select></label>
-      <HelpDetails title="Penjelasan storyboard, komentar & fakta produk">      <p className="compact-help">Gambar tiap scene (Hook Close-Up, Model Ngomong, Try On, Detail, CTA) dan thumbnail dibuat di Flow dari foto produk asli, lalu di-QC kemiripan/dimensinya sebelum kredit video Flow dipakai.</p>
+      </select></label>}
+      <HelpDetails title={azkaMode ? 'Penjelasan komentar & fakta produk' : 'Penjelasan storyboard, komentar & fakta produk'}>
+      {!azkaMode && <p className="compact-help">Gambar tiap scene (Hook Close-Up, Model Ngomong, Try On, Detail, CTA) dan thumbnail dibuat di Flow dari foto produk asli, lalu di-QC kemiripan/dimensinya sebelum kredit video Flow dipakai.</p>}
       <p className="compact-help">Penutup ditambah pertanyaan, misalnya “Komen warna favoritmu!”. Video 8–10 detik tidak cukup waktunya untuk kalimat ini; caption buatan autopilot dan Gemini sudah berisi ajakan komentar. Asiko tidak membalas komentar; balas sendiri dari aplikasi TikTok.</p>
-      <p className="compact-help">Setiap video juga menyebut fakta produk dari deskripsi di menu Produk (bahan, ukuran, jumlah warna, busui/wudhu friendly, BPOM, halal) dan menampilkan close-up produk. Makin lengkap deskripsinya, makin berisi videonya. Storyboard tiap video bisa dilihat di jendela draft.</p></HelpDetails>
+      <p className="compact-help">Setiap video juga menyebut fakta produk dari deskripsi di menu Produk (bahan, ukuran, jumlah warna, busui/wudhu friendly, BPOM, halal) dan menampilkan close-up produk. Makin lengkap deskripsinya, makin berisi videonya.{!azkaMode && ' Storyboard tiap video bisa dilihat di jendela draft.'}</p></HelpDetails>
     </fieldset>
     <fieldset className="full autopilot"><legend>Autopilot</legend>
       <label className="check-field"><input type="checkbox" checked={autopilot} disabled={!enabled} onChange={e=>setAutopilot(e.target.checked)}/> Buat konten sendiri setiap hari</label>
-      <HelpDetails title="Cara Autopilot bekerja">      <p className="compact-help">Asiko menulis konten untuk setiap jam posting di bawah, hari ini (yang masih lebih dari 3 jam lagi) dan besok: produk bergiliran dari menu Produk profil ini, caption dan naskah tanpa harga, ada ajakan komentar, dan hashtag yang berganti setiap video. Konten muncul di Jadwal dan bisa diubah atau dihapus sebelum dirender.</p></HelpDetails>
+      <HelpDetails title="Cara Autopilot bekerja">      <p className="compact-help">Asiko menulis konten untuk setiap jam posting di bawah, hari ini (yang masih lebih dari 3 jam lagi) dan besok: produk bergiliran dari menu Produk profil ini, caption dan naskah tanpa harga, ada ajakan komentar, dan hashtag yang berganti setiap video. {azkaMode ? 'Konten muncul di Jadwal dan bisa diubah atau dihapus sebelum dibuat azka.' : 'Konten muncul di Jadwal dan bisa diubah atau dihapus sebelum dirender.'}</p></HelpDetails>
     </fieldset>
     <fieldset className="full post-times"><legend>Jam posting (WIB)</legend>
       <div>{times.map((time,index)=><input key={index} type="time" step={300} value={time} aria-label={'Jam posting '+(index+1)} onChange={e=>setTimes(list=>list.map((item,at)=>at===index?e.target.value:item))}/>)}</div>
@@ -162,7 +165,7 @@ export function TikTokProductionProfile({accountId,current,save,shopCreators=[],
     {browser?<fieldset className="full shop-anchor"><legend>Posting lewat Chrome (TikTok Studio)</legend>
       <label>Siapa yang bisa menonton<select value={privacy} onChange={e=>setPrivacy(e.target.value as 'public'|'friends'|'private')}><option value="public">Semua orang</option><option value="friends">Teman</option><option value="private">Hanya saya</option></select></label>
       <label className="check-field"><input type="checkbox" checked={shopAnchor} onChange={e=>setShopAnchor(e.target.checked)}/> Tambahkan produk (keranjang kuning)</label>
-      <HelpDetails title="Cara posting & keranjang kuning">      <p className="compact-help"><b>Jadwal di TikTok:</b> begitu video selesai dirender, connector langsung mengunggahnya ke TikTok Studio dan menjadwalkannya di sana untuk jam posting Asiko (menit dibulatkan ke kelipatan 5, aturan TikTok). Pantau dan ubah di aplikasi TikTok Studio › Postingan › Terjadwal; setelah itu video tidak disimpan lagi di Asiko. TikTok yang menayangkannya, jadi PC/VPS boleh mati di jam posting. Video yang jamnya kurang dari 30 menit lagi, atau yang tidak bisa dijadwalkan TikTok Studio, diposting langsung dari jendela Chrome tepat di jamnya seperti biasa.</p>
+      <HelpDetails title="Cara posting & keranjang kuning">      <p className="compact-help"><b>Jadwal di TikTok:</b> begitu video selesai dibuat, connector posting langsung mengunggahnya ke TikTok Studio dan menjadwalkannya di sana untuk jam posting Asiko (menit dibulatkan ke kelipatan 5, aturan TikTok). Pantau dan ubah di aplikasi TikTok Studio › Postingan › Terjadwal; setelah itu video tidak disimpan lagi di Asiko. TikTok yang menayangkannya, jadi connector posting boleh mati di jam posting. Video yang jamnya kurang dari 30 menit lagi, atau yang tidak bisa dijadwalkan TikTok Studio, diposting langsung dari jendela Chrome tepat di jamnya seperti biasa.</p>
       <p className="compact-help">Connector mengunggah video di jendela Chrome tempat akun ini login, dengan jeda klik dan ketikan seperti orang. Produk konten dicari di etalase akun: lewat ID produk TikTok Shop bila diisi di Produk, kalau tidak lewat namanya. Bila tombol &quot;Add link&quot; tidak ada (akun belum bisa menautkan produk) atau produk tidak ditemukan, video tidak diposting dan muncul sebagai &quot;Perlu diperiksa&quot; di status.</p></HelpDetails>
     </fieldset>:<fieldset className="full shop-anchor"><legend>Keranjang kuning (TikTok Shop)</legend>
       <label className="check-field"><input type="checkbox" checked={shopAnchor} disabled={!shopCreators.length} onChange={e=>setShopAnchor(e.target.checked)}/> Posting dengan keranjang kuning</label>
@@ -173,6 +176,8 @@ export function TikTokProductionProfile({accountId,current,save,shopCreators=[],
     </fieldset>}
     <button type="button" className="btn btn-dark" onClick={submit}>Simpan pengaturan produksi</button>
     {notice&&<p className="full" role="status">{notice}</p>}
-    <p className="full compact-help">{per} kredit/video · {per*quantity} kredit/hari · Diposting setiap hari pukul {clean.join(', ') || '-'} WIB. Video dirender lebih dulu {browser?'oleh connector':'di PC Anda'}, lalu diunggah tepat di jam itu.</p>
+    <p className="full compact-help">{azkaMode
+      ? <>Dibuat azka 720p · diposting setiap hari pukul {clean.join(', ') || '-'} WIB lewat connector posting TikTok.</>
+      : <>{per} kredit/video · {per*quantity} kredit/hari · Diposting setiap hari pukul {clean.join(', ') || '-'} WIB. Video dirender lebih dulu {browser?'oleh connector':'di PC Anda'}, lalu diunggah tepat di jam itu.</>}</p>
   </div>;
 }

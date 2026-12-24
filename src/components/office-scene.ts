@@ -3,6 +3,7 @@ import { divisions, type Crew, type CrewState } from '@/lib/virtual-office';
 import { BUILDING, DESK, ENTRANCE, centreOf, deskOf, rooms, route, seatOf, spotsFor, standOf, visitorOf, walls, type P, type Spot } from '@/lib/office-layout';
 import { makeHuman, makeKit, poseHuman, type Human, type HumanLook, type Kit, type Pose } from './office-people';
 import { BRAND, BRAND_FONT, buildTown, drawMonogram, makeSignbox } from './office-town';
+import { clampOfficeDistance, dragPolar, dragTurn, pinchDistance, wheelDistance } from '@/lib/office-gesture';
 
 // THE 3D OFFICE behind components/virtual-office.tsx, in plain three.js. The ASIKO office building, seen from above
 // like a doll's house (the outer walls facing the camera drop away): a corridor through the middle and one glass-
@@ -114,10 +115,9 @@ function drawBoard(id: string, color: string, name: string) {
   };
 }
 
-export async function createOffice(host: HTMLElement, crewRef: { current: Crew[] }, events: { select: (id: string | null) => void; reduced: boolean; touch: boolean }): Promise<OfficeHandle> {
+export async function createOffice(host: HTMLElement, crewRef: { current: Crew[] }, events: { select: (id: string | null) => void; reduced: boolean; touch: boolean; gestureUsed?: () => void }): Promise<OfficeHandle> {
   const THREE = await import('three');
   const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js');
-  const { OrbitControls } = await import('three/examples/jsm/controls/OrbitControls.js');
   // The signs are drawn in the brand font: wait for it (briefly) so the canvases don't fall back.
   await Promise.race([document.fonts?.load(`800 40px ${BRAND_FONT}`).catch(() => undefined), new Promise(done => setTimeout(done, 1500))]);
 
@@ -140,7 +140,7 @@ export async function createOffice(host: HTMLElement, crewRef: { current: Crew[]
   const camera = new THREE.PerspectiveCamera(34, 1, 0.3, 320);
   const home = new THREE.Vector3(1.5, 0.4, 4);
   const target = home.clone();
-  const view = { aimTurn: 0, turned: 0, aimDistance: 32, focus: null as string | null };
+  const view = { aimTurn: 0, turned: 0, aimDistance: 32, aimPolar: 0.92, focus: null as string | null };
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const later = (run: () => void, ms: number) => { const id = setTimeout(() => { timers.delete(id); run(); }, ms); timers.add(id); };
 
@@ -497,12 +497,10 @@ export async function createOffice(host: HTMLElement, crewRef: { current: Crew[]
     });
   };
 
-  // Camera: turned with the buttons or by dragging with a mouse or trackpad (not on touch, where the page scrolls).
-  const controls = events.touch ? undefined : new OrbitControls(camera, renderer.domElement);
-  if (controls) {
-    Object.assign(controls, { enablePan: false, enableZoom: false, enableDamping: true, dampingFactor: 0.08, minPolarAngle: 0.35, maxPolarAngle: 1.2, rotateSpeed: 0.6 });
-    controls.target.copy(target);
-  }
+  // Camera gestur (keputusan Cak 2026-12-25, tanpa tombol di canvas):
+  // satu jari/mouse geser = orbit, cubit dua jari = pinch zoom, roda
+  // mouse = zoom. touch-action:none hanya di canvas (globals.css),
+  // jadi scroll halaman di luar canvas tidak terganggu.
   // Start: from the front right, above the road.
   camera.position.copy(target).add(new THREE.Vector3().setFromSphericalCoords(view.aimDistance, 0.92, 0.5));
   camera.lookAt(target);
@@ -522,12 +520,57 @@ export async function createOffice(host: HTMLElement, crewRef: { current: Crew[]
   resizer.observe(host);
   resize();
 
-  // Picking a team member with a click or tap.
+  // Picking a team member with a click or tap (bukan sesudah drag/pinch).
   const ray = new THREE.Raycaster();
-  let down: { x: number; y: number } | undefined;
-  const onDown = (event: PointerEvent) => { down = { x: event.clientX, y: event.clientY }; };
+  const pointers = new Map<number, { x: number; y: number }>();
+  let pinchStart: { pinch: number; distance: number } | undefined;
+  let down: { x: number; y: number; id: number } | undefined;
+  let gestureNotified = false;
+  const gestureUsed = () => {
+    if (gestureNotified) return;
+    gestureNotified = true;
+    events.gestureUsed?.();
+  };
+  const pinchOf = () => {
+    const [a, b] = [...pointers.values()];
+    return a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
+  };
+  const onDown = (event: PointerEvent) => {
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    try { renderer.domElement.setPointerCapture(event.pointerId); } catch { /* pointer sudah lepas */ }
+    if (pointers.size === 1) down = { x: event.clientX, y: event.clientY, id: event.pointerId };
+    if (pointers.size === 2) {
+      pinchStart = { pinch: pinchOf(), distance: view.aimDistance };
+      down = undefined;
+    }
+  };
+  const onMove = (event: PointerEvent) => {
+    const previous = pointers.get(event.pointerId);
+    if (!previous) return;
+    const dx = event.clientX - previous.x, dy = event.clientY - previous.y;
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (pointers.size === 2 && pinchStart) {
+      view.aimDistance = pinchDistance(pinchStart.pinch, pinchOf(), pinchStart.distance);
+      gestureUsed();
+      return;
+    }
+    if (pointers.size !== 1 || (!dx && !dy)) return;
+    view.aimTurn += dragTurn(dx);
+    view.aimPolar = dragPolar(view.aimPolar, -dy);
+    if (down && Math.hypot(event.clientX - down.x, event.clientY - down.y) > 8) gestureUsed();
+  };
+  const onWheel = (event: WheelEvent) => {
+    event.preventDefault();
+    view.aimDistance = wheelDistance(view.aimDistance, event.deltaY);
+    gestureUsed();
+  };
   const onUp = (event: PointerEvent) => {
-    if (!down || Math.hypot(event.clientX - down.x, event.clientY - down.y) > 6) return;
+    const wasPinching = pointers.size > 1;
+    pointers.delete(event.pointerId);
+    if (pointers.size < 2) pinchStart = undefined;
+    if (wasPinching || !down || down.id !== event.pointerId
+      || Math.hypot(event.clientX - down.x, event.clientY - down.y) > 6) { down = undefined; return; }
+    down = undefined;
     const rect = renderer.domElement.getBoundingClientRect();
     ray.setFromCamera(new THREE.Vector2(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1), camera);
     ray.params.Sprite = { threshold: 0 };
@@ -538,7 +581,10 @@ export async function createOffice(host: HTMLElement, crewRef: { current: Crew[]
     events.select(picked);
   };
   renderer.domElement.addEventListener('pointerdown', onDown);
+  renderer.domElement.addEventListener('pointermove', onMove);
   renderer.domElement.addEventListener('pointerup', onUp);
+  renderer.domElement.addEventListener('pointercancel', onUp);
+  renderer.domElement.addEventListener('wheel', onWheel, { passive: false });
 
   // Runs only while the office is on screen and the tab is visible.
   let visible = true, frame = 0, last = performance.now(), disposed = false;
@@ -648,10 +694,10 @@ export async function createOffice(host: HTMLElement, crewRef: { current: Crew[]
     const turnStep = (view.aimTurn - view.turned) * ease;
     view.turned += turnStep;
     orbit.theta += turnStep;
+    orbit.phi += (view.aimPolar - orbit.phi) * ease;
     orbit.radius += ((focusAgent ? Math.min(view.aimDistance, 10) : view.aimDistance) - orbit.radius) * ease;
     camera.position.copy(target).add(offset.setFromSpherical(orbit));
     camera.lookAt(target);
-    if (controls) { controls.target.copy(target); controls.update(); }
 
     // The outer walls between the camera and the rooms drop to a parapet.
     toCamera.copy(camera.position).sub(target).setY(0).normalize();
@@ -670,7 +716,7 @@ export async function createOffice(host: HTMLElement, crewRef: { current: Crew[]
   return {
     handoff,
     turn: step => { view.aimTurn += step * (Math.PI / 4); },
-    zoom: step => { view.aimDistance = Math.min(80, Math.max(9, view.aimDistance * (step > 0 ? 1.25 : 0.8))); },
+    zoom: step => { view.aimDistance = clampOfficeDistance(view.aimDistance * (step > 0 ? 1.25 : 0.8)); },
     focus: id => { view.focus = id; },
     dispose: () => {
       if (disposed) return;
@@ -679,8 +725,10 @@ export async function createOffice(host: HTMLElement, crewRef: { current: Crew[]
       timers.forEach(clearTimeout); timers.clear();
       resizer.disconnect(); watcher.disconnect();
       renderer.domElement.removeEventListener('pointerdown', onDown);
+      renderer.domElement.removeEventListener('pointermove', onMove);
       renderer.domElement.removeEventListener('pointerup', onUp);
-      controls?.dispose();
+      renderer.domElement.removeEventListener('pointercancel', onUp);
+      renderer.domElement.removeEventListener('wheel', onWheel);
       const seen = new Set<unknown>();
       scene.traverse(node => {
         const mesh = node as T.Mesh;

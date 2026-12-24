@@ -30,9 +30,9 @@ const ideas = [
 
 // Karakter: who appears and speaks in the videos. The voice is for every plan. Pro and Business make fixed
 // characters right here, from a gallery photo or with Gemini from a prompt, without opening Google Flow.
-export function CharacterPage({ plan, voice, characterName, characterMode, characterLock, production, ops, save, profileName }: {
+export function CharacterPage({ plan, voice, characterName, characterMode, characterLock, production, ops, save, profileName, azkaMode = false }: {
   plan: string; voice: string; characterName: string; characterMode?: 'faceless' | 'hands' | 'model'; characterLock?: string;
-  production: boolean; ops: boolean; profileName?: string;
+  production: boolean; ops: boolean; profileName?: string; azkaMode?: boolean;
   save: (value: { voice: 'female' | 'male'; characterName?: string; characterMode?: 'faceless' | 'hands' | 'model'; characterLock?: string }) => Promise<boolean>;
 }) {
   const [notice, setNotice] = useState('');
@@ -43,7 +43,7 @@ export function CharacterPage({ plan, voice, characterName, characterMode, chara
   const pro = plans.find(item => item.id === 'PRO')!;
   const unlocked = listing ? listing.unlocked : plan === 'PRO' || plan === 'BUSINESS';
   useEffect(() => {
-    fetch('/api/characters', { cache: 'no-store' }).then(r => r.ok ? r.json() : undefined).then(data => { if (!data) { setNotice('Daftar karakter belum bisa dimuat. Muat ulang halaman.'); return; } setListing(data); if (data.flow) setMode('flow'); }).catch(() => setNotice('Daftar karakter belum bisa dimuat. Muat ulang halaman.'));
+    fetch('/api/characters', { cache: 'no-store' }).then(r => r.ok ? r.json() : undefined).then(data => { if (!data) { setNotice('Daftar karakter belum bisa dimuat. Muat ulang halaman.'); return; } setListing(data); if (data.flow && !azkaMode) setMode('flow'); }).catch(() => setNotice('Daftar karakter belum bisa dimuat. Muat ulang halaman.'));
   }, []);
   // While Google Flow is drawing on the PC, the list is checked every few seconds so the new character shows up.
   const drawing = (listing?.flowJobs ?? []).some(job => job.state === 'queued' || job.state === 'claimed');
@@ -138,7 +138,7 @@ export function CharacterPage({ plan, voice, characterName, characterMode, chara
     {unlocked ? <>
       <section className="work-card">
         <div className="section-title-row"><div><h2><UserRound size={18} style={{ verticalAlign: '-3px' }}/> Karakter{profileName ? ' · ' + profileName : ' saya'}</h2>
-          <p className="compact-help">Karakter untuk profil ini saja; setiap profil punya karakternya sendiri. Foto karakter aktif dikirim ke Google Flow sebagai gambar contoh wajah (bersama foto produk dan background), jadi orangnya sama di setiap adegan dan setiap video.{!production && ' Dipakai saat produksi otomatis aktif untuk akun Anda.'}</p></div>
+          <p className="compact-help">Karakter untuk profil ini saja; setiap profil punya karakternya sendiri. {azkaMode ? 'Foto karakter aktif dipakai azka sebagai contoh wajah (bersama foto produk dan background), jadi orangnya sama di setiap adegan dan setiap video.' : 'Foto karakter aktif dikirim ke Google Flow sebagai gambar contoh wajah (bersama foto produk dan background), jadi orangnya sama di setiap adegan dan setiap video.'}{!production && ' Dipakai saat produksi otomatis aktif untuk akun Anda.'}</p></div>
           <span className="pill pill-ok">Aktif di paket Anda</span></div>
         {!listing ? <p className="compact-help" role="status">Memuat karakter…</p> : !listing.characters.length ? <p className="compact-help">Belum ada karakter. Buat yang pertama di bawah; karakter pertama otomatis dipakai.</p>
           : <ul className="char-grid">{listing.characters.map(item => <li key={item.id} className="char-card" data-active={item.active}>
@@ -163,7 +163,7 @@ export function CharacterPage({ plan, voice, characterName, characterMode, chara
       <section className="work-card" aria-labelledby="char-new">
         <h2 id="char-new">Tambah karakter</h2>
         <div className="seg" role="group" aria-label="Cara membuat karakter">
-          {listing?.flow && <button type="button" aria-pressed={mode === 'flow'} onClick={() => setMode('flow')}><Sparkles size={15}/> Buat lewat Google Flow</button>}
+          {!azkaMode && listing?.flow && <button type="button" aria-pressed={mode === 'flow'} onClick={() => setMode('flow')}><Sparkles size={15}/> Buat lewat Google Flow</button>}
           <button type="button" aria-pressed={mode === 'generate'} onClick={() => setMode('generate')}><Wand2 size={15}/> Buat dengan Gemini</button>
           <button type="button" aria-pressed={mode === 'upload'} onClick={() => setMode('upload')}><ImagePlus size={15}/> Upload dari galeri</button>
         </div>
@@ -184,10 +184,10 @@ export function CharacterPage({ plan, voice, characterName, characterMode, chara
             </>}
             <div className="full"><button className="btn btn-primary" type="submit" disabled={busy}>{mode === 'flow' ? <><Sparkles size={16}/> {busy ? 'Mengirim…' : 'Buat lewat Google Flow'}</> : mode === 'generate' ? <><Sparkles size={16}/> {busy ? 'Gemini sedang menggambar…' : 'Buat karakter'}</> : busy ? 'Menyimpan…' : 'Simpan karakter'}</button></div>
           </form>}
-        {!!listing?.flowJobs?.length && <ul className="flow-account-list">{listing.flowJobs.map(job => <li key={job.id}><span>{job.name}<small>{new Date(job.createdAt).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit' })} WIB · Google Flow</small></span>
+        {!azkaMode && !!listing?.flowJobs?.length && <ul className="flow-account-list">{listing.flowJobs.map(job => <li key={job.id}><span>{job.name}<small>{new Date(job.createdAt).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit' })} WIB · Google Flow</small></span>
           <b>{job.state === 'done' ? 'Selesai' : job.state === 'failed' ? 'Gagal: ' + (job.error ? failName(job.error) : 'coba lagi') : job.state === 'claimed' ? 'Sedang digambar…' : 'Menunggu connector'}</b></li>)}</ul>}
       </section>
-      {ops && <details className="work-card"><summary>Lanjutan · karakter yang sudah ada di Google Flow</summary>
+      {ops && !azkaMode && <details className="work-card"><summary>Lanjutan · karakter yang sudah ada di Google Flow</summary>
         <p className="compact-help">Dipakai hanya bila belum ada karakter aktif di atas. Tulis namanya persis seperti di proyek Flow.</p>
         <form className="form-grid" onSubmit={submitFlowName}>
           <label className="full">Nama karakter di Flow<input name="characterName" defaultValue={characterName} maxLength={60} placeholder="Contoh: Rani"/></label>

@@ -101,3 +101,44 @@ test('skrip Groq divalidasi: nama produk wajib, CTA keranjang kuning, tanpa harg
     visual: ['a', 'b', 'c'], caption: 'x', hashtags: [],
   }), 'Mukena Safwah', 3), undefined);
 });
+
+test('status azka dinormalisasi allowlist: paket/sumber/nama kunci terbaca, nilai key tidak lolos', async () => {
+  const fake = async () => new Response(JSON.stringify({
+    ok: true, aktif: true, paket: 'API 1 Hari 1 worker',
+    berlaku_sampai: 1799999999000, sibuk: true,
+    sumber_proses: 'api', nama_kunci: 'ASIKO Diana',
+    hari_ini: { total: 15, sukses: 12, gagal: 2, proses: 1 },
+    api_key: 'RAHASIA-TIDAK-BOLEH-TAMPIL', kunci: 'RAHASIA2',
+  }), { status: 200 });
+  const client = new AzkaClient('kunci-tes', fake as typeof fetch);
+  const status = await client.status();
+  assert.equal(status.paket, 'API 1 Hari 1 worker');
+  assert.equal(status.berlakuSampai, 1799999999000);
+  assert.equal(status.sibuk, true);
+  assert.equal(status.sumberProses, 'api');
+  assert.equal(status.namaKunci, 'ASIKO Diana');
+  assert.deepEqual(status.hariIni, { total: 15, sukses: 12, gagal: 2, proses: 1 });
+  assert.doesNotMatch(JSON.stringify(status), /RAHASIA|kunci-tes/);
+});
+
+test('cache status akun azka 45 detik: fetch sekali, error tidak mengosongkan yang lama', async () => {
+  const { cachedAzkaAccountStatus, resetAzkaAccountStatusCache } =
+    await import('../src/lib/render-lanes/azka-account-status');
+  resetAzkaAccountStatusCache();
+  let calls = 0;
+  const client = {
+    status: async () => {
+      calls++;
+      if (calls > 1) throw new Error('azka down');
+      return { ok: true, aktif: true, paket: 'API 1 Hari', sibuk: false };
+    },
+  };
+  const first = await cachedAzkaAccountStatus(1_000_000, client as never);
+  const second = await cachedAzkaAccountStatus(1_030_000, client as never);
+  assert.equal(calls, 1, 'dalam 45 detik pakai cache');
+  assert.equal(second?.paket, 'API 1 Hari');
+  const third = await cachedAzkaAccountStatus(1_100_000, client as never);
+  assert.equal(calls, 2, 'lewat TTL fetch lagi');
+  assert.equal(third?.paket, 'API 1 Hari', 'error fetch: sajikan cache lama, bukan kosong');
+  assert.equal(first?.paket, 'API 1 Hari');
+});

@@ -43,22 +43,25 @@ function PcUpdateCommand({ row }: { row: MachineVersionRow }) {
  * server, and each machine's release/brief/report time/update reason
  * directly — panel status and Layar connector show the same rows.
  */
-export function VersionInfoPanel({ webVersion, connectorBundle, machines, highlightMachine }: {
+export function VersionInfoPanel({ webVersion, connectorBundle, machines, highlightMachine, azkaMode = false }: {
   webVersion?: WebVersionInfo;
   connectorBundle?: ConnectorBundleInfo;
   machines?: readonly MachineVersionInput[];
   highlightMachine?: string;
+  // Mode azka: hanya connector posting TikTok yang segar; mesin render
+  // lama/Desktop basi dan detail hash/brief tidak memenuhi layar.
+  azkaMode?: boolean;
 }) {
   const bundle: ConnectorBundleInfo = connectorBundle ?? (webVersion
     ? { release: webVersion.connectorRelease, hash: webVersion.bundleHash, briefVersion: webVersion.briefVersion }
     : {});
-  const rows = machineVersionRows(machines, bundle);
-  return <section className="version-info" aria-label="Versi dan pembaruan connector">
-    <b>Versi &amp; pembaruan</b>
+  const rows = machineVersionRows(azkaMode ? (machines ?? []).filter(machine => machine.fresh === true) : machines, bundle);
+  return <section className="version-info" aria-label={azkaMode ? 'Versi dan pembaruan connector posting TikTok' : 'Versi dan pembaruan connector'}>
+    <b>{azkaMode ? <>Versi &amp; pembaruan connector posting</> : <>Versi &amp; pembaruan</>}</b>
     <p className="version-info-web">{webVersionText(webVersion)}</p>
-    {desktopFallbackText(rows) && <p className="version-info-reason">{desktopFallbackText(rows)}</p>}
+    {!azkaMode && desktopFallbackText(rows) && <p className="version-info-reason">{desktopFallbackText(rows)}</p>}
     {rows.length === 0
-      ? <p className="version-info-empty">Belum ada mesin connector yang melapor, jadi versi VPS/Desktop belum bisa dicek di sini.</p>
+      ? <p className="version-info-empty">{azkaMode ? 'Connector posting TikTok belum melapor segar.' : 'Belum ada mesin connector yang melapor, jadi versi VPS/Desktop belum bisa dicek di sini.'}</p>
       : rows.map(row => <div key={row.machine} className="version-info-row"
           data-state={row.state} data-highlight={row.machine === highlightMachine || undefined}>
           <p className="version-info-head">
@@ -66,10 +69,10 @@ export function VersionInfoPanel({ webVersion, connectorBundle, machines, highli
             <b data-state={row.state}>{row.badge}</b>
           </p>
           <p className="version-info-detail">
-            Connector rilis {row.release ?? 'tidak tercatat'}
+            Connector posting rilis {row.release ?? 'tidak tercatat'}
             {row.latestRelease ? ` dari terbaru ${row.latestRelease}` : ''}
-            {' · brief '}{row.briefVersion ?? 'tidak tercatat'}
-            {row.hash ? ` · hash ${row.hash}` : ''}
+            {!azkaMode && <>{' · brief '}{row.briefVersion ?? 'tidak tercatat'}
+            {row.hash ? ` · hash ${row.hash}` : ''}</>}
             {' · '}{row.reportedText}
           </p>
           <p className="version-info-reason">{row.reason}</p>

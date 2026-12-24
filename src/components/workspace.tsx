@@ -49,6 +49,7 @@ import { UrgentAlerts } from './urgent-alerts';
 import { ErrorCleanup } from './error-cleanup';
 import { StaleTikTokAccounts } from './stale-tiktok-account';
 import { tiktokAccountsForProfile } from '@/lib/tiktok-profile-accounts';
+import { azkaStatusView } from '@/lib/azka-status-view';
 
 export type Viewer = { id: string; role: 'super_admin' | 'user'; plan: 'FREE'|'BASIC'|'PRO'|'BUSINESS'; username: string; fullName: string;
   email: string; whatsapp: string; planUntil: number | null; planSource: 'free' | 'paid' | 'gift' };
@@ -122,7 +123,9 @@ const tiktokLabels = {
   unavailable: 'Status tidak dapat dibaca',
 };
 
-export function Workspace({section, privateMode, admin = true, viewer, flowPilot, flowConnectHref, tiktok, tiktokAccount, tiktokAccountId, tiktokAccounts, tiktokSetup, tiktokResult, screen, accountSlotMode = 'off'}: {
+export function Workspace({section, privateMode, admin = true, viewer, flowPilot, flowConnectHref, tiktok, tiktokAccount, tiktokAccountId, tiktokAccounts, tiktokSetup, tiktokResult, screen, accountSlotMode = 'off', azkaMode = false}: {
+  // Lane azka aktif (flag server): elemen render Flow lama disembunyikan.
+  azkaMode?: boolean;
   section: string;
   // Layar connector: the machine and the guide (login TikTok / Flow) asked for in the link.
   screen?: { machine?: string; guide?: 'tiktok' | 'flow' };
@@ -170,7 +173,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
   const [showBriefForm, setShowBriefForm] = useState(false);
   const [briefSeed, setBriefSeed] = useState<Idea>();
   // Akun & koneksi: one view per part, chosen with the tabs or the sidebar (the address keeps the part, e.g. #gemini).
-  const settingsTabs: [string,string][] = [['akun','Identitas'],['gemini','AI Gemini'],['tiktok','TikTok'],...(ops?[['produksi','Produksi profil'],['tiktok-shop','TikTok Shop'],['flow','Google Flow']] as [string,string][]:[]),...(privateMode && (accountSlotMode==='on' || superAdmin)?[['slot','Akun Terhubung']] as [string,string][]:[]),['profil','Profil bisnis']];
+  const settingsTabs: [string,string][] = [['akun','Identitas'],['gemini','AI Gemini'],['tiktok','TikTok'],...(ops?[['produksi','Produksi profil'],['tiktok-shop','TikTok Shop'],...(azkaMode ? [] : [['flow','Google Flow']] as [string,string][])] as [string,string][]:[]),...(privateMode && (accountSlotMode==='on' || superAdmin)?[['slot','Akun Terhubung']] as [string,string][]:[]),['profil','Profil bisnis']];
   const [settingsTab, setSettingsTab] = useState('akun');
   useEffect(() => {
     if (section !== 'settings') return;
@@ -306,7 +309,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
     return () => window.removeEventListener('storage',sync);
   }, [privateMode]);
   useEffect(() => {
-    if (!ops || !flowStatus?.code || flowStatus.code !== 'flow_host_unavailable') return;
+    if (azkaMode || !ops || !flowStatus?.code || flowStatus.code !== 'flow_host_unavailable') return;
     if (typeof Notification !== 'undefined' && Notification.permission === 'granted') new Notification('Asiko menunggu PC', {body:'Nyalakan PC dan Asiko Connector agar antrean produksi video dilanjutkan.'});
   }, [ops, flowStatus?.code]);
   // Push notifications: the permission is asked from the "Aktifkan notifikasi" button (PC status); here an existing
@@ -465,7 +468,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
       const date=String(form.get('postDate')??''), time=String(form.get('postTime')??'');
       if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!/^\d{2}:\d{2}$/.test(time))return briefFail('Pilih tanggal dan jam posting.','postDate');
       scheduledAt=jakartaToUTC(date,time);
-      if(Date.parse(scheduledAt)<Date.now()+30*60000)return briefFail('Pilih jam posting minimal 30 menit dari sekarang, agar video sempat dirender.','postTime');
+      if(Date.parse(scheduledAt)<Date.now()+30*60000)return briefFail(azkaMode ? 'Pilih jam posting minimal 30 menit dari sekarang, agar video sempat dibuat azka.' : 'Pilih jam posting minimal 30 menit dari sekarang, agar video sempat dirender.','postTime');
       if(demo.drafts.some(item=>item.scheduledAt&&Math.abs(Date.parse(item.scheduledAt)-Date.parse(scheduledAt))<60000))return briefFail('Sudah ada video lain di jam itu. Pilih jam lain.','postTime',{label:'Lihat jadwal',href:'/dashboard/schedule'});
       if(planId==='FREE'&&scheduled.some(item=>jakartaWeek(Date.parse(item.scheduledAt!))===jakartaWeek(Date.parse(scheduledAt))))return briefFail('Paket Free menyediakan satu jadwal per minggu.','postDate',{label:'Lihat paket',href:'/dashboard/plans'});
     }
@@ -487,7 +490,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
       setBriefFeedback(okFeedback('Brief tersimpan. Produksi otomatis jalan.'));
       if(ops&&tiktokAccountId){
         try{const response=await fetch('/api/production/schedule',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({draftId:next.id})});const result=await response.json();if(!response.ok)throw Error(result.code??'production_schedule_unavailable');nextDemo={...nextDemo,drafts:nextDemo.drafts.map(item=>item.id===next.id?{...item,scheduledAt:result.scheduledAt}:item)};await save(nextDemo);setNotice('Brief tersimpan · produksi masuk antrean · tayang '+wib.format(new Date(result.scheduledAt))+' WIB.'+copyNote);}
-        catch(error){const text='Brief dan jadwal tersimpan. Produksi belum masuk antrean: '+(error instanceof Error?error.message:'periksa Flow/TikTok di Pengaturan.');setNotice(text);setBriefFeedback(errorFeedback(text,undefined,{label:'Periksa Flow/TikTok',href:'/dashboard/settings#tiktok'}));return;}
+        catch(error){const text='Brief dan jadwal tersimpan. Produksi belum masuk antrean: '+(error instanceof Error?error.message:azkaMode ? 'periksa TikTok di Pengaturan.' : 'periksa Flow/TikTok di Pengaturan.');setNotice(text);setBriefFeedback(errorFeedback(text,undefined,{label:azkaMode?'Periksa TikTok':'Periksa Flow/TikTok',href:'/dashboard/settings#tiktok'}));return;}
         setBriefFeedback(okFeedback('Brief tersimpan · produksi masuk antrean.'));
         setTimeout(()=>{setShowBriefForm(false);router.push('/dashboard/review');},900);
       }else setTimeout(()=>{setShowBriefForm(false);router.push('/dashboard/content');},900);
@@ -531,7 +534,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
       setNotice('Produksi masuk antrean · posting '+wib.format(new Date(result.scheduledAt))+' WIB.');
       return true;
     } catch(error) {
-      setNotice('Draft dan jadwal tersimpan. Produksi belum masuk antrean: '+(error instanceof Error?error.message:'periksa Flow/TikTok di Pengaturan.'));
+      setNotice('Draft dan jadwal tersimpan. Produksi belum masuk antrean: '+(error instanceof Error?error.message:azkaMode ? 'periksa TikTok di Pengaturan.' : 'periksa Flow/TikTok di Pengaturan.'));
       return false;
     }
   }
@@ -587,6 +590,8 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
   const activeIndex = bottomIds.findIndex(bottomCurrent);
   const pcOffline = flowStatus?.code === 'flow_host_unavailable';
   const pcState = pcStateOf(flowStatus);
+  const azka = azkaMode || flowStatus?.azka?.enabled === true;
+  const azkaView = azka && flowStatus?.azka?.enabled ? azkaStatusView(flowStatus) : null;
   const queueOf = new Map((flowStatus?.queue ?? []).map(item => [item.draftId, item]));
   // Agenda posting: upcoming slots plus the most recent overdue slots that are
   // still unresolved (not posted, not handed to TikTok's scheduler), so a
@@ -609,8 +614,8 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
   const steps = [
     { title: 'Lengkapi produk', text: 'Caption dan video dibuat dari deskripsi produk. Tanpa produk, hasilnya generik.', href: '/dashboard/catalog', action: 'Tambah produk', done: hasProducts },
     { title: 'Tulis briefing', text: 'Cukup isi topik, manfaat, dan untuk siapa. Sisanya otomatis.', href: '/dashboard/brief', action: 'Buat briefing', done: (demo?.drafts.length ?? 0) > 0 },
-    ...(ops ? [{ title: 'Sambungkan TikTok', text: 'Login TikTok sekali di layar connector. Video diposting lewat jendela itu, tanpa aplikasi tambahan.', href: '/dashboard/settings#tiktok', action: 'Sambungkan TikTok', done: hasTikTok }] : []),
-    { title: 'Lihat hasil', text: 'Asiko menulis caption, merender, mengedit, lalu memposting sesuai jadwal.', href: '/dashboard/review', action: 'Buka CCTV Office', done: scheduled.length > 0 },
+    ...(ops ? [{ title: 'Sambungkan TikTok', text: azka ? 'Login TikTok sekali di layar connector posting. Video azka diposting lewat jendela itu.' : 'Login TikTok sekali di layar connector. Video diposting lewat jendela itu, tanpa aplikasi tambahan.', href: '/dashboard/settings#tiktok', action: 'Sambungkan TikTok', done: hasTikTok }] : []),
+    { title: 'Lihat hasil', text: azka ? 'Asiko menulis caption, membuat video azka, mengedit, lalu memposting sesuai jadwal.' : 'Asiko menulis caption, merender, mengedit, lalu memposting sesuai jadwal.', href: '/dashboard/review', action: 'Buka CCTV Office', done: scheduled.length > 0 },
   ];
   const nextStep = steps.findIndex(step => !step.done);
 
@@ -652,32 +657,32 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
       </header>
       <a className="skip-link" href="#konten">Lewati ke konten</a><main className="app-main" id="konten">
       <div className="page" key={section}>
-      <header className="page-head"><div><h1>{title}</h1><p>{sectionHints[section] ?? (privateMode?'Ruang kerja privat Asiko':'Ruang kerja lokal Asiko')}</p></div>{section==='content'&&<div className="btn-row">{addButton}</div>}</header>
-      {ops && <UrgentAlerts blockers={section==='overview'?flowStatus?.health?.filter(item=>!['render-failed','post-stopped','held','ready-late'].some(key=>item.key===key||item.key.startsWith(key+':'))):flowStatus?.health} showWarnings onStart={startConnector}/>}
-      {ops && pcOffline && (section==='overview'||section==='review') && !flowStatus?.health?.some(item=>item.key==='pc-offline') && <section className="work-card compact-status" role="status" aria-live="polite"><span className="pill pill-bad">PC atau Connector offline</span><p className="compact-help">{flowStatus?.production?.message ?? 'Produksi perlu PC dan Asiko Connector menyala. Antrean dilanjutkan setelah PC aktif.'}</p><ConnectorStart onStart={startConnector}/></section>}
+      <header className="page-head"><div><h1>{title}</h1><p>{azka && section==='review' ? 'Pantau tim AI, antrean azka, dan hasil video.' : azka && section==='settings' ? 'Akun TikTok, produksi, dan profil bisnis.' : azka && section==='layar' ? 'Jendela Chrome connector posting: posting dan login TikTok.' : sectionHints[section] ?? (privateMode?'Ruang kerja privat Asiko':'Ruang kerja lokal Asiko')}</p></div>{section==='content'&&<div className="btn-row">{addButton}</div>}</header>
+      {ops && <UrgentAlerts azkaMode={azka} blockers={section==='overview'?flowStatus?.health?.filter(item=>!['render-failed','post-stopped','held','ready-late'].some(key=>item.key===key||item.key.startsWith(key+':'))):flowStatus?.health} showWarnings onStart={startConnector}/>}
+      {ops && !azka && pcOffline && (section==='overview'||section==='review') && !flowStatus?.health?.some(item=>item.key==='pc-offline') && <section className="work-card compact-status" role="status" aria-live="polite"><span className="pill pill-bad">PC atau Connector offline</span><p className="compact-help">{flowStatus?.production?.message ?? 'Produksi perlu PC dan Asiko Connector menyala. Antrean dilanjutkan setelah PC aktif.'}</p><ConnectorStart onStart={startConnector}/></section>}
       {busy&&<p role="status" className="compact-help">Menyimpan…</p>}
       {loadError ? <p role="alert" className="work-notice">{notice || 'Ruang kerja gagal dimuat. Coba muat ulang halaman.'}</p> : !demo ? <div className="skeleton-page" role="status" aria-label="Memuat ruang kerja"><span className="skel skel-hero"/><div className="skel-row"><span className="skel"/><span className="skel"/><span className="skel"/></div><span className="skel skel-card"/></div> : <>
         {notice&&<p role="status" className="work-notice">{notice}</p>}
-        {section==='review' && <StudioMedia key={section} review={section==='review'} privateMode={privateMode} products={products} drafts={demo.drafts.map(effective)}/>}
-        {section==='visual' && (privateMode ? <BackgroundLibrary profileName={demo.profile.name}/> : <StudioMedia key={section} review={false} privateMode={privateMode} products={products} drafts={demo.drafts.map(effective)}/>)}
+        {section==='review' && <StudioMedia key={section} review={section==='review'} privateMode={privateMode} products={products} drafts={demo.drafts.map(effective)} azkaMode={azka}/>}
+        {section==='visual' && (privateMode ? <BackgroundLibrary profileName={demo.profile.name} azkaMode={azka}/> : <StudioMedia key={section} review={false} privateMode={privateMode} products={products} drafts={demo.drafts.map(effective)}/>)}
         {section==='overview'&&<>
           {/* A video that failed after Flow may have charged credits waits for the owner: its reason and "Coba lagi" are on the home page. */}
           {ops&&(()=>{const failed=(flowStatus?.queue??[]).filter(item=>item.state==='failed'&&item.retry);return failed.length?<section className="work-card compact-status failed-videos" role="alert"><span className="pill pill-bad">{failed.length} video gagal dibuat</span>
-            {failed.slice(0,3).map(item=>{const title=demo?.drafts.find(draft=>draft.id===item.draftId)?.brief.title??item.title??'Video';return <div key={item.draftId} className="pc-pop-item" data-failed><p className="compact-help"><b>{title}</b> · {queueLabel(item,pcState)?.text}</p><RetryButton id={item.draftId} title={title} strong/></div>;})}</section>:null;})()}
+            {failed.slice(0,3).map(item=>{const title=demo?.drafts.find(draft=>draft.id===item.draftId)?.brief.title??item.title??'Video';return <div key={item.draftId} className="pc-pop-item" data-failed><p className="compact-help"><b>{title}</b> · {queueLabel(item,pcState,'',azka)?.text}</p><RetryButton azkaMode={azka} id={item.draftId} title={title} strong/></div>;})}</section>:null;})()}
           {/* A finished video whose posting stopped: its time has usually passed, so it is no longer under "Akan tayang"; it is shown here with its reason and the button. */}
           {/* Also a finished video that is still waiting after its time (nothing could post it): its credits were spent, so it is offered a new time instead of being left behind. */}
           {ops&&(()=>{const stopped=(flowStatus?.queue??[]).filter(item=>item.state==='post_failed'||item.state==='ready'&&!!item.suggest?.length||item.state==='ready'&&Date.parse(item.scheduledAt)<Date.now()-30*60_000&&!!item.autoRetry);return stopped.length?<section className="work-card compact-status failed-videos" role="alert"><span className="pill pill-bad">{stopped.length} video sudah jadi tapi belum tayang</span>
             <p className="compact-help">Konten yang terlewat dilewati otomatis dan tidak di-retry sistem — fokus ke konten baru. Tekan Coba lagi hanya bila kamu sendiri mau mempostingnya. Video yang hasil postingnya tidak pasti dicek dulu ke TikTok Studio agar tidak tayang dua kali.</p>
-            {stopped.slice(0,5).map(item=>{const title=demo?.drafts.find(draft=>draft.id===item.draftId)?.brief.title??item.title??'Video';const held=item.reason==='qc_failed';const failed=item.state==='post_failed'||item.state==='skipped';const owner=held||item.state==='skipped'||!!item.autoRetry?.owner;return <div key={item.draftId} className="pc-pop-item" data-failed><p className="compact-help"><b>{title}</b> · jadwal {wib.format(new Date(item.scheduledAt))} WIB · {failed?queueLabel(item,pcState)?.text:'Terlewat, belum terposting'+(item.reason?' · '+queueLabel(item,pcState)?.text:'')}</p>
+            {stopped.slice(0,5).map(item=>{const title=demo?.drafts.find(draft=>draft.id===item.draftId)?.brief.title??item.title??'Video';const held=item.reason==='qc_failed';const failed=item.state==='post_failed'||item.state==='skipped';const owner=held||item.state==='skipped'||!!item.autoRetry?.owner;return <div key={item.draftId} className="pc-pop-item" data-failed><p className="compact-help"><b>{title}</b> · jadwal {wib.format(new Date(item.scheduledAt))} WIB · {failed?queueLabel(item,pcState,'',azka)?.text:'Terlewat, belum terposting'+(item.reason?' · '+queueLabel(item,pcState,'',azka)?.text:'')}</p>
               {!owner&&item.autoRetry&&<p className="compact-help">Dicoba lagi otomatis{item.autoRetry.kind==='verify'?' (dicek dulu ke TikTok agar tidak dobel)':''} · percobaan {item.autoRetry.attempt} dari {item.autoRetry.budget}{autoRetryWaitingText(item)}.</p>}
-              {held&&<p className="compact-help">{renderProvenanceText(item)}</p>}{owner&&<div className="missed-actions">{failed&&<RetryButton id={item.draftId} title={title} post={!held} approve={held} strong quiet={!!item.suggest?.length}/>}{held&&<RetryButton id={item.draftId} title={title} regenerate strong/>}{!!item.suggest?.length&&<RescheduleButton id={item.draftId} title={title} suggest={item.suggest}/>}</div>}</div>;})}
+              {held&&<p className="compact-help">{renderProvenanceText(item,azka)}</p>}{owner&&<div className="missed-actions">{failed&&<RetryButton azkaMode={azka} id={item.draftId} title={title} post={!held} approve={held} strong quiet={!!item.suggest?.length}/>}{held&&<RetryButton azkaMode={azka} id={item.draftId} title={title} regenerate strong/>}{!!item.suggest?.length&&<RescheduleButton id={item.draftId} title={title} suggest={item.suggest}/>}</div>}</div>;})}
             <p className="compact-help">Tombol hanya muncul bila keputusanmu memang dibutuhkan (cek visual, atau hasil posting tetap tidak pasti sesudah dicek ke TikTok). Videonya bisa ditonton di CCTV Office.</p></section>:null;})()}
-          {superAdmin&&<ErrorCleanup/>}
+          {superAdmin&&<ErrorCleanup azkaMode={azka}/>}
           <section className="welcome">
             <div>
               <span className="eyebrow" style={{color:'#FF7A33'}}>{upcoming[0]?'Berikutnya tayang':'Halo, '+demo.profile.name}</span>
               <h2>{upcoming[0]?upcoming[0].brief.title:'Siap bikin video berikutnya?'}</h2>
-              <p>{upcoming[0]?`${wib.format(new Date(upcoming[0].scheduledAt!))} WIB · ${upcoming[0].brief.duration} detik · ${ops&&queueOf.get(upcoming[0].id)?.state==='failed'&&queueOf.get(upcoming[0].id)?.retry?'videonya gagal dibuat; tekan Coba lagi di atas.':'diposting otomatis.'}`:'Tulis satu brief. Asiko menulis caption, membuat videonya di Google Flow, lalu memposting ke TikTok sesuai jadwal.'}</p>
+              <p>{upcoming[0]?`${wib.format(new Date(upcoming[0].scheduledAt!))} WIB · ${upcoming[0].brief.duration} detik · ${ops&&queueOf.get(upcoming[0].id)?.state==='failed'&&queueOf.get(upcoming[0].id)?.retry?'videonya gagal dibuat; tekan Coba lagi di atas.':'diposting otomatis.'}`:azka ? 'Tulis satu brief. Asiko menulis caption, membuat videonya dengan azka, lalu memposting ke TikTok sesuai jadwal.' : 'Tulis satu brief. Asiko menulis caption, membuat videonya di Google Flow, lalu memposting ke TikTok sesuai jadwal.'}</p>
               <div className="btn-row">{upcoming[0]?<Link href="/dashboard/review" className="btn btn-outline">Buka CCTV Office</Link>:<Link href="/dashboard/brief" className="btn btn-outline">Buat briefing</Link>}</div>
             </div>
             <div className="welcome-art" style={{['--logo-leg' as string]:'#fff'}}><Monogram size={150}/></div>
@@ -685,13 +690,13 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           <div className="work-stats">
             {([['Konten dibuat',String(demo.drafts.length),Clapperboard],['Terjadwal',String(upcoming.length),CalendarDays],['Produk',hasProducts?String((demo.products??[]).length):'Belum ada',Package]] as const).map(([label,value,Icon])=><article className="stat" key={label}><span className="stat-icon"><Icon size={20}/></span><div><strong><CountUp value={value}/></strong><span>{label}</span></div></article>)}
           </div>
-          <BeginnerWizard profileName={demo.profile.name} persona={demo.profile.persona} products={products} scheduled={scheduled.length} autopilot={(demo.productionProfiles??[]).some(item=>item.autopilot)}/>
-          {ops&&(()=>{const broken=(flowStatus?.queue??[]).filter(fixable);return broken.length?<section className="work-card compact-status" role="status"><span className="pill pill-warn">{broken.length} video belum diproduksi</span><p className="compact-help">{queueLabel(broken[0],pcState)?.text}. Asiko bisa memindahkannya ke akun TikTok profil ini dan langsung memasukkannya ke antrean render.</p><FixButton ids={broken.map(item=>item.draftId)}/></section>:null;})()}
+          <BeginnerWizard profileName={demo.profile.name} persona={demo.profile.persona} products={products} scheduled={scheduled.length} autopilot={(demo.productionProfiles??[]).some(item=>item.autopilot)} azkaMode={azka}/>
+          {ops&&(()=>{const broken=(flowStatus?.queue??[]).filter(fixable);return broken.length?<section className="work-card compact-status" role="status"><span className="pill pill-warn">{broken.length} video belum diproduksi</span><p className="compact-help">{queueLabel(broken[0],pcState,'',azka)?.text}. {azka ? 'Asiko bisa memindahkannya ke akun TikTok profil ini dan langsung memasukkannya ke antrean azka.' : 'Asiko bisa memindahkannya ke akun TikTok profil ini dan langsung memasukkannya ke antrean render.'}</p><FixButton ids={broken.map(item=>item.draftId)}/></section>:null;})()}
           {upcoming.length>0&&<><div className="section-h"><h2>Akan tayang</h2><Link href="/dashboard/schedule" className="text-link">Lihat jadwal</Link></div>
             <div className="hscroll">{upcoming.slice(0,10).map(item=><button type="button" className="vcard" key={item.id} onClick={()=>setCalendarDraft(item)}>
               <VideoThumb draftId={item.id} title={item.brief.title} productId={item.product?.id} status={shortTime.format(new Date(item.scheduledAt!))} tone="accent"/>
-              <span className="vcard-title">{item.brief.title}</span><span className="vcard-meta">{item.brief.duration} detik · {item.brief.resolution ?? '360p'}</span>
-              {ops&&(()=>{const label=queueLabel(queueOf.get(item.id),pcState,nextRefill(flowStatus)) ?? { tone: 'warn', text: 'Status belum terbaca' };return <span className="vcard-state" data-tone={label.tone}><StatusIcon kind={queueIconOf(queueOf.get(item.id))} size={14}/> {label.text}</span>;})()}
+              <span className="vcard-title">{item.brief.title}</span><span className="vcard-meta">{item.brief.duration} detik · {azkaMode ? '720p azka' : item.brief.resolution ?? '360p'}</span>
+              {ops&&(()=>{const label=queueLabel(queueOf.get(item.id),pcState,azka?'':nextRefill(flowStatus),azka) ?? { tone: 'warn', text: 'Status belum terbaca' };return <span className="vcard-state" data-tone={label.tone}><StatusIcon kind={queueIconOf(queueOf.get(item.id),azka)} size={14}/> {label.text}</span>;})()}
             </button>)}</div></>}
           <div className="section-h"><h2>Langkah berikutnya</h2></div>
           <div className="steps">{steps.map((step,index)=><article className="step" key={step.title} data-done={step.done} data-next={index===nextStep}>
@@ -701,8 +706,8 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           <div className="section-h"><h2>Status akun</h2><Link href="/dashboard/settings" className="text-link">Kelola akun</Link></div>
           <section className="work-card"><div className="btn-row">
             <span className={'pill '+(tiktok==='connected'?'pill-ok':'pill-warn')}>TikTok {ops&&tiktokAccount?.username?'@'+tiktokAccount.username+' · '+tiktokLabels[tiktok]:tiktokLabels[tiktok]}</span>
-            {ops?capabilitySummary(flowStatus).map(item=><span key={item.key} className={'pill '+(item.tone==='ok'?'pill-ok':item.tone==='warn'?'pill-warn':'pill-bad')} title={item.text}>{item.label}: {item.text}</span>)
-              :<span className="pill">Google Flow diatur admin</span>}
+            {ops?capabilitySummary(flowStatus,Date.now(),azka).map(item=><span key={item.key} className={'pill '+(item.tone==='ok'?'pill-ok':item.tone==='warn'?'pill-warn':'pill-bad')} title={item.text}>{item.label}: {item.text}</span>)
+              :<span className="pill">{azka ? 'Render azka otomatis' : 'Google Flow diatur admin'}</span>}
             <span className="pill pill-plain">Paket {planName}</span>
           </div></section>
         </>}
@@ -712,7 +717,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
         {section==='brief'&&!showBriefForm&&<section className="work-card add-product-card"><div><h2>Buat briefing</h2><p>Isi beberapa hal penting. Asiko akan membuat dan menjadwalkan konten.</p></div><button type="button" className="btn btn-primary" onClick={()=>setShowBriefForm(true)}><Plus size={18}/> Buat briefing</button></section>}
         {section==='brief'&&showBriefForm&&<form onSubmit={createBrief} className="work-card form-grid" id="brief-form" key={briefSeed?.title??'blank'}>
           {briefSeed&&<p className="full work-notice">Ide dari Raka: <b>{briefSeed.title}</b>. Ubah isinya bila perlu.</p>}
-          {ops&&tiktokAccountId&&<p className="full compact-help">Akun aktif: <strong>@{tiktokAccount?.username??'TikTok'}</strong> · durasi, resolusi, dan jam posting mengikuti <Link className="text-link" href="/dashboard/settings#produksi">Produksi profil</Link>.</p>}
+          {ops&&tiktokAccountId&&<p className="full compact-help">Akun aktif: <strong>@{tiktokAccount?.username??'TikTok'}</strong> · {azka ? 'dibuat azka 720p; durasi dan jam posting mengikuti' : 'durasi, resolusi, dan jam posting mengikuti'} <Link className="text-link" href="/dashboard/settings#produksi">Produksi profil</Link>.</p>}
           {!privateMode&&<p className="full compact-help">Persona <b>{labels[demo.profile.persona]}</b> · <Link className="text-link" href="/dashboard/settings">Ubah akun</Link></p>}
           <BriefProduct products={products} privateMode={privateMode}/>
           <Field label="Topik atau nama produk" name="title" defaultValue={briefSeed?.title} maxLength={100}/>
@@ -720,28 +725,35 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           <Field label="Untuk siapa?" name="audience" defaultValue={briefSeed?.audience} maxLength={200}/>
           <PostTimeField mode={postWhen} setMode={setPostWhen} times={postingTimes}
             taken={demo.drafts.flatMap(item=>item.scheduledAt?[item.scheduledAt]:[])} settingsHref={ops&&tiktokAccountId?'/dashboard/settings#produksi':undefined}/>
-          <details className="full"><summary>Lanjutan</summary><div className="form-grid"><Field label="Gaya penyampaian" name="tone" defaultValue="Santai, natural, dan meyakinkan" maxLength={100}/><label>Ajakan<select name="cta">{personaCTAs[demo.profile.persona].map(value=><option key={value}>{value}</option>)}</select></label><Field label="Hal yang harus dihindari" name="restrictions" optional defaultValue="Tidak ada batasan khusus." maxLength={300}/><Field label="Catatan" name="cadence" optional defaultValue="Slot berikutnya" maxLength={150}/>{(!privateMode||!tiktokAccountId)&&<DurationPicker/>}</div></details>
+          <details className="full"><summary>Lanjutan</summary><div className="form-grid"><Field label="Gaya penyampaian" name="tone" defaultValue="Santai, natural, dan meyakinkan" maxLength={100}/><label>Ajakan<select name="cta">{personaCTAs[demo.profile.persona].map(value=><option key={value}>{value}</option>)}</select></label><Field label="Hal yang harus dihindari" name="restrictions" optional defaultValue="Tidak ada batasan khusus." maxLength={300}/><Field label="Catatan" name="cadence" optional defaultValue="Slot berikutnya" maxLength={150}/>{(!privateMode||!tiktokAccountId)&&<DurationPicker azkaMode={azka}/>}</div></details>
           <p className="full compact-help">{ops||!privateMode?'Asiko membuat caption, video, editing, lalu memposting otomatis di jam yang dipilih.':'Asiko menyimpan caption dan jadwalnya. Video dan posting otomatis berjalan setelah admin mengaktifkan produksi untuk akun Anda.'}</p>
           <SubmitFeedback feedback={briefFeedback}/>
           <div className="btn-row full"><SubmitButton className="btn btn-primary" type="submit" busy={busy} busyLabel="Menyimpan…"><Sparkles size={16}/> Mulai produksi</SubmitButton><button className="btn btn-outline" type="button" onClick={()=>{setShowBriefForm(false);setBriefSeed(undefined)}}>Batal</button></div>
         </form>}
         {section==='content'&&<section className="work-card">
           <div className="section-title-row"><div className="seg" role="group" aria-label="Filter status">{([['all','Semua'],['ready','Siap ditinjau'],['scheduled','Terjadwal']] as const).map(([value,label])=><button type="button" key={value} aria-pressed={filter===value} onClick={()=>setFilter(value)}>{label}</button>)}</div></div>
-          <DraftGrid items={demo.drafts.filter(item=>filter==='all'||(filter==='ready'?!item.scheduledAt:!!item.scheduledAt&&Date.parse(item.scheduledAt)>Date.now()-3_600_000))} queue={queueOf} open={openDraft} empty="Belum ada konten untuk status ini."/>
+          <DraftGrid items={demo.drafts.filter(item=>filter==='all'||(filter==='ready'?!item.scheduledAt:!!item.scheduledAt&&Date.parse(item.scheduledAt)>Date.now()-3_600_000))} queue={queueOf} open={openDraft} empty="Belum ada konten untuk status ini." azkaMode={azka}/>
         </section>}
-        {section==='schedule'&&<><Agenda items={agendaItems} queue={queueOf} open={setCalendarDraft}/><ContentCalendar items={scheduled} queue={queueOf} month={calendarMonth} setMonth={setCalendarMonth} open={setCalendarDraft}/></>}
+        {section==='schedule'&&<><Agenda items={agendaItems} queue={queueOf} open={setCalendarDraft} azkaMode={azka}/><ContentCalendar items={scheduled} queue={queueOf} month={calendarMonth} setMonth={setCalendarMonth} open={setCalendarDraft} azkaMode={azka}/></>}
         {section==='affiliate'&&(privateMode?<AffiliatePanel copy={copyDraftText} superAdmin={superAdmin}/>:<section className="work-card"><h2>Program affiliate Asiko</h2><p className="compact-help">Program affiliate berjalan di akun produksi. Masuk ke akun Asiko Anda untuk membuat kode dan tautan referral.</p></section>)}
         {section==='character'&&<CharacterPage profileName={demo.profile.name} ops={ops} plan={planId} voice={demo.profile.voice ?? 'female'} characterName={demo.profile.characterName ?? ''} characterMode={demo.profile.characterMode} characterLock={demo.profile.characterLock ?? ''} production={ops}
-          save={value=>save({...demo,profile:{...demo.profile,voice:value.voice,characterName:value.characterName,characterMode:value.characterMode,characterLock:value.characterLock}})}/>}
-        {section==='layar'&&superAdmin&&privateMode&&<RemoteScreen embedded initialMachine={screen?.machine} guide={screen?.guide}/>}
+          save={value=>save({...demo,profile:{...demo.profile,voice:value.voice,characterName:value.characterName,characterMode:value.characterMode,characterLock:value.characterLock}})} azkaMode={azka}/>}
+        {section==='layar'&&superAdmin&&privateMode&&<RemoteScreen embedded initialMachine={screen?.machine} guide={screen?.guide} azkaMode={azka}/>}
         {section==='users'&&superAdmin&&<AdminUsers/>}
         {section==='reports'&&superAdmin&&<AdminReports/>}
         {section==='branding'&&superAdmin&&<BrandingKit persona={demo.profile.persona} products={demo.products ?? []} save={async (items: Product[])=>save({...demo,products:[...(demo.products??[]).filter(item=>!items.some((next: Product)=>next.id===item.id)),...items]})}/>}
         {section==='more'&&<>
-          <div className="hub">{hubIds.map((key,index)=>{const item=navItems[key];const Icon=item.icon;return <Link key={key} href={item.href} className="hub-link" style={{['--i' as string]:index}}><span className="stat-icon"><Icon size={20}/></span><div><strong>{item.label}</strong><small>{item.hint}</small></div><ChevronRight size={18}/></Link>})}</div>
+          <div className="hub">{hubIds.map((key,index)=>{const item=navItems[key];const Icon=item.icon;return <Link key={key} href={item.href} className="hub-link" style={{['--i' as string]:index}}><span className="stat-icon"><Icon size={20}/></span><div><strong>{item.label}</strong><small>{azka && key==='layar' ? 'Lihat Chrome connector posting TikTok' : azka && key==='settings' ? 'Identitas, profil bisnis, TikTok' : azka && key==='review' ? 'Pantau tim AI, antrean azka, dan hasil video' : item.hint}</small></div><ChevronRight size={18}/></Link>})}</div>
           <div className="hub-actions"><a href={FEEDBACK_MAILTO} className="btn btn-outline"><MessageCircle size={18}/> Kirim masukan / laporkan kendala</a><Link href="/" className="btn btn-outline"><ArrowUpRight size={18}/> Beranda situs</Link>{privateMode&&<form method="post" action="/api/auth/logout"><button type="submit" className="btn btn-outline"><LogOut size={18}/> Keluar</button></form>}</div>
         </>}
-        {section==='billing'&&<><section className="work-card"><h2>Paket saat ini · {superAdmin?'Super admin (Business)':planName}</h2><p>{demo.drafts.length} dari {currentPlan.videos} video terpakai{viewer?.planUntil?' · berlaku sampai '+new Date(viewer.planUntil).toLocaleDateString('id-ID',{dateStyle:'long'}):''}{viewer?.planSource==='gift'?' · diberikan gratis oleh admin':''}.</p>{!superAdmin&&<p className="compact-help">Upgrade lewat transfer bank atau QRIS. Admin mengirim detail pembayaran dan invoice ke WhatsApp dan email akun Anda.</p>}</section>{!superAdmin&&<Pricing compact/>}</>}
+        {section==='billing'&&<><section className="work-card"><h2>Paket saat ini · {superAdmin?'Super admin (Business)':planName}</h2><p>{demo.drafts.length} dari {currentPlan.videos} video terpakai{viewer?.planUntil?' · berlaku sampai '+new Date(viewer.planUntil).toLocaleDateString('id-ID',{dateStyle:'long'}):''}{viewer?.planSource==='gift'?' · diberikan gratis oleh admin':''}.</p>{!superAdmin&&<p className="compact-help">Upgrade lewat transfer bank atau QRIS. Admin mengirim detail pembayaran dan invoice ke WhatsApp dan email akun Anda.</p>}</section>{azka && <section className="work-card" aria-label="Paket azka"><h2>Paket azka</h2>
+          {azkaView ? <><p role="status">{azkaView.headline} · {azkaView.laneLine}</p>
+            {azkaView.packageLine && <p className="compact-help" data-tone={azkaView.packageWarn?'bad':undefined}>{azkaView.packageLine}</p>}
+            {azkaView.todayLine && <p className="compact-help">{azkaView.todayLine}</p>}
+            <p className="compact-help">{azkaView.stockLine} · {azkaView.postingLine}</p></>
+          : <p className="compact-help" role="status">Memeriksa paket azka…</p>}
+        </section>}
+        {!superAdmin&&<Pricing compact azkaMode={azka}/>}</>}
       {section==='settings'&&<div className="settings-stack">
         <nav className="seg settings-tabs" aria-label="Bagian pengaturan">{settingsTabs.map(([id,label])=><a key={id} href={'#'+id} onClick={()=>setSettingsTab(id)} aria-current={settingsTab===id?'page':undefined}>{label}</a>)}</nav>
         {settingsTab==='akun'&&<>
@@ -761,15 +773,15 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           {superAdmin && <TrendWords/>}
         </>}
         {settingsTab==='tiktok'&&<>
-          {!ops && privateMode && <section className="work-card"><h2>TikTok & produksi otomatis</h2><p>Koneksi akun TikTok, render video lewat Google Flow, dan posting otomatis untuk akun Anda diaktifkan oleh admin Asiko. Hubungi admin lewat WhatsApp yang terdaftar untuk mengaktifkannya.</p></section>}
+          {!ops && privateMode && <section className="work-card"><h2>TikTok & produksi otomatis</h2><p>{azka ? 'Koneksi akun TikTok, pembuatan video azka, dan posting otomatis untuk akun Anda diaktifkan oleh admin Asiko.' : 'Koneksi akun TikTok, render video lewat Google Flow, dan posting otomatis untuk akun Anda diaktifkan oleh admin Asiko.'} Hubungi admin lewat WhatsApp yang terdaftar untuk mengaktifkannya.</p></section>}
           {(ops || !privateMode) && <section className="work-card" aria-labelledby="tiktok-accounts-heading">
             <h2 id="tiktok-accounts-heading">Akun TikTok</h2>
             <p className="compact-help">Akun TikTok untuk profil <b>{demo.profile.name}</b>. Brief profil ini diproduksi dan diposting ke akun yang dipilih di sini; setiap akun punya jam posting sendiri.</p>
             {ops && (() => { const own = tiktokAccountsForProfile(tiktokAccounts ?? [], demo.profiles ?? [], demo.activeProfileId); return own.length > 0
-              ? <label className="account-switcher">Akun aktif<select value={own.find(item=>item.active)?.openId ?? own[0].openId} disabled={switchingAccount} onChange={event=>void switchTikTok(event.target.value)}>{own.map(item=><option key={item.openId} value={item.openId}>@{item.username ?? item.displayName ?? 'akun'}{item.browser ? ' · Chrome VPS' : ''}{item.status === 'expired' ? (item.browser ? ' · tidak terlihat 24 jam' : ' · kedaluwarsa') : ''}</option>)}</select></label>
+              ? <label className="account-switcher">Akun aktif<select value={own.find(item=>item.active)?.openId ?? own[0].openId} disabled={switchingAccount} onChange={event=>void switchTikTok(event.target.value)}>{own.map(item=><option key={item.openId} value={item.openId}>@{item.username ?? item.displayName ?? 'akun'}{item.browser ? (azka ? ' · connector posting' : ' · Chrome VPS') : ''}{item.status === 'expired' ? (item.browser ? ' · tidak terlihat 24 jam' : ' · kedaluwarsa') : ''}</option>)}</select></label>
               : <p className="compact-help">Akun TikTok profil ini belum terdeteksi. Akun milik profil bisnis lain tidak ditampilkan dan tidak bisa dipilih di sini.</p>; })()}
             {ops && tiktokAccount && <p className="compact-help">Aktif: <strong>@{tiktokAccount.username ?? 'tanpa username'}</strong>{tiktokAccount.displayName && <> · {tiktokAccount.displayName}</>}{tiktokAccountId?.startsWith('browser:') && <> · diposting lewat Chrome connector (TikTok Studio)</>}</p>}
-            {ops && <p className="compact-help">Video diposting otomatis lewat TikTok Studio di jendela Chrome connector (PC atau VPS), dengan jeda seperti orang. Tidak perlu aplikasi TikTok Developer. Akun yang sudah login di jendela itu muncul di sini sendiri dengan tanda <b>Chrome VPS</b>.</p>}
+            {ops && <p className="compact-help">{azka ? 'Video azka diposting otomatis lewat TikTok Studio di jendela Chrome connector posting, dengan jeda seperti orang. Tidak perlu aplikasi TikTok Developer.' : <>Video diposting otomatis lewat TikTok Studio di jendela Chrome connector (PC atau VPS), dengan jeda seperti orang. Tidak perlu aplikasi TikTok Developer. Akun yang sudah login di jendela itu muncul di sini sendiri dengan tanda <b>Chrome VPS</b>.</>}</p>}
             {ops && <p><Link className={hasTikTok ? 'btn btn-outline' : 'btn btn-dark'} href="/dashboard/layar?for=tiktok">{hasTikTok ? 'Tambah akun TikTok lewat layar connector' : 'Login TikTok lewat layar connector'}</Link>{' '}
               {hasTikTok && <button className="btn btn-outline" type="button" disabled={connectingTikTok || disconnectingTikTok || switchingAccount} onClick={disconnectTikTok}>
                 {disconnectingTikTok ? 'Memutuskan sambungan…' : 'Lepas akun ini'}</button>}</p>}
@@ -792,8 +804,8 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
         {settingsTab==='produksi'&&<>
           {ops && tiktokAccountId && <section className="work-card" aria-labelledby="account-production-heading">
             <h2 id="account-production-heading">Produksi profil · {demo.profile.name}</h2>
-            <p className="compact-help">Khusus profil ini{tiktokAccount?.username ? ` (@${tiktokAccount.username})` : ''}: setiap profil punya jumlah posting, durasi, resolusi, dan jam sendiri sesuai personanya. Durasi dan resolusi berlaku untuk semua konten profil ini yang belum dirender, kecuali konten yang diatur sendiri di Jadwal.</p>
-            <TikTokProductionProfile accountId={tiktokAccountId} shopCreators={shopCreators} browser={tiktokAccountId.startsWith('browser:')}
+            <p className="compact-help">Khusus profil ini{tiktokAccount?.username ? ` (@${tiktokAccount.username})` : ''}: {azka ? 'setiap profil punya jumlah posting, durasi, dan jam sendiri; video dibuat azka 720p.' : 'setiap profil punya jumlah posting, durasi, resolusi, dan jam sendiri sesuai personanya. Durasi dan resolusi berlaku untuk semua konten profil ini yang belum dirender, kecuali konten yang diatur sendiri di Jadwal.'}</p>
+            <TikTokProductionProfile azkaMode={azka} accountId={tiktokAccountId} shopCreators={shopCreators} browser={tiktokAccountId.startsWith('browser:')}
               current={demo.productionProfiles?.find(item => item.accountId === tiktokAccountId)}
               save={profile => save({...demo, productionProfiles: [...(demo.productionProfiles ?? []).filter(item => item.accountId !== profile.accountId), profile],
                 // Videos of this profile that follow its settings (not changed one by one) and are not rendered yet take the new values.
@@ -803,9 +815,9 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
                   return follows ? {...item, brief: {...item.brief, duration: profile.duration, resolution: profile.resolution}} : item;
                 })})}/>
           </section>}
-          {ops && !tiktokAccountId && <section className="work-card"><h2>Produksi akun</h2><p>Sambungkan akun TikTok dulu. Setelah itu, jumlah video per hari, durasi, resolusi, dan jam posting diatur di sini.</p><p><a className="text-link" href="#tiktok">Buka TikTok</a></p></section>}
+          {ops && !tiktokAccountId && <section className="work-card"><h2>Produksi akun</h2><p>{azka ? 'Sambungkan akun TikTok dulu. Setelah itu, jumlah video per hari, durasi, dan jam posting diatur di sini.' : 'Sambungkan akun TikTok dulu. Setelah itu, jumlah video per hari, durasi, resolusi, dan jam posting diatur di sini.'}</p><p><a className="text-link" href="#tiktok">Buka TikTok</a></p></section>}
         </>}
-        {settingsTab==='flow'&&<>
+        {settingsTab==='flow'&&!azka&&<>
           {!ops && privateMode && <section className="work-card"><h2>Google Flow</h2><p className="compact-help">Render video lewat Google Flow diatur oleh admin Asiko untuk akun Anda.</p></section>}
           {(ops || !privateMode) && <><FlowPool accounts={demo.flowAccounts ?? []} live={ops && privateMode ? flowAccountsOf(flowStatus) : undefined} creditSummary={ops && privateMode ? flowCreditSummary(flowStatus?.profiles) : undefined} busy={busy} connectHref={flowConnectHref}
             save={flowAccounts=>save({...demo,flowAccounts})}/>
@@ -814,7 +826,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
               <span className="integration-status">{({wait:'Memeriksa…',off:'Offline: nyalakan PC dan connector',warn:'Menyala, Flow belum siap',busy:'Sedang merender video',ok:'Siap'} as Record<string,string>)[pcState]}</span></div>
           </div><p className="compact-help">Akun Flow dipakai bersama oleh semua profil. Video hanya dibuat selama connector (PC atau VPS) menyala.</p></section>}</>}
         </>}
-        {settingsTab==='slot'&&privateMode&&(accountSlotMode==='on'||superAdmin)&&<AccountSlots canOpenScreen={superAdmin}/>}
+        {settingsTab==='slot'&&privateMode&&(accountSlotMode==='on'||superAdmin)&&<AccountSlots canOpenScreen={superAdmin} azkaMode={azka}/>}
         {settingsTab==='profil'&&privateMode&&<ProfilesManager tiktokNames={Object.fromEntries((tiktokAccounts ?? []).map(item => [item.openId, '@' + (item.username ?? item.displayName ?? 'tiktok')]))}/>}
         {settingsTab==='profil'&&<section className="work-card" aria-labelledby="profile-heading"><h2 id="profile-heading">Profil bisnis · {demo.profile.name}</h2>
           <p className="compact-help">Hanya untuk profil ini. Nama usaha dan jenisnya menentukan gaya caption dan ajakan di video.</p>
@@ -834,7 +846,14 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
         <div className="draft-top"><span className="compact-help">{draft.brief.duration} detik · {labels[draft.brief.persona] ?? draft.brief.persona}{draft.scheduledAt ? ' · terjadwal ' + wib.format(new Date(draft.scheduledAt)) + ' WIB' : ' · belum dijadwalkan'}</span>
           <Link className="text-link" href="/dashboard/review" onClick={()=>setActiveDraft(undefined)}>Buka Ruang Tinjau <ArrowUpRight size={16} aria-hidden="true"/></Link></div>
         <section className="draft-section"><h3>1. Naskah per adegan</h3>
-          <Storyboard onDone={()=>{setActiveDraft(undefined);setNotice('Render masuk antrean — video dibuat otomatis.');}} draftId={draft.id} version={JSON.stringify([draft.brief,draft.product?.id,draft.direction?.lines,draft.tiktokAccountId])} fallback={<div className="draft-preview"><h3>Ringkasan brief · {draft.brief.duration} detik</h3><ol><li>Hook · Perkenalkan {draft.brief.title} dengan gaya {draft.brief.tone.toLowerCase()}.</li><li>Isi · Sampaikan tujuan “{draft.brief.goal}” kepada {draft.brief.audience}.</li><li>Penutup · Arahkan penonton ke {draft.brief.cta}.</li></ol><p>Batasan · {draft.brief.restrictions}</p><p className="compact-help">Storyboard lengkap muncul di sini setelah draft tersimpan di dashboard produksi.</p></div>}/>
+          {azka
+            ? <div className="draft-preview"><h3>Ringkasan brief · {draft.brief.duration} detik</h3>
+                {draft.direction?.lines?.length
+                  ? <ol>{draft.direction.lines.map((line,index)=><li key={index}>{line}</li>)}</ol>
+                  : <ol><li>Hook · Perkenalkan {draft.brief.title} dengan gaya {draft.brief.tone.toLowerCase()}.</li><li>Isi · Sampaikan tujuan “{draft.brief.goal}” kepada {draft.brief.audience}.</li><li>Penutup · Arahkan penonton ke {draft.brief.cta}.</li></ol>}
+                <p>Batasan · {draft.brief.restrictions}</p>
+                <p className="compact-help">Video dibuat azka 720p dari naskah ini, lalu diposting otomatis ke TikTok.</p></div>
+            : <Storyboard onDone={()=>{setActiveDraft(undefined);setNotice('Render masuk antrean — video dibuat otomatis.');}} draftId={draft.id} version={JSON.stringify([draft.brief,draft.product?.id,draft.direction?.lines,draft.tiktokAccountId])} fallback={<div className="draft-preview"><h3>Ringkasan brief · {draft.brief.duration} detik</h3><ol><li>Hook · Perkenalkan {draft.brief.title} dengan gaya {draft.brief.tone.toLowerCase()}.</li><li>Isi · Sampaikan tujuan “{draft.brief.goal}” kepada {draft.brief.audience}.</li><li>Penutup · Arahkan penonton ke {draft.brief.cta}.</li></ol><p>Batasan · {draft.brief.restrictions}</p><p className="compact-help">Storyboard lengkap muncul di sini setelah draft tersimpan di dashboard produksi.</p></div>}/>}
         </section>
         <section className="draft-section"><h3>2. Produk di video</h3>
           {draft.product?<div className="draft-product"><strong>{draft.product.name}</strong>{draft.product.knowledge&&<p className="draft-clamp">{draft.product.knowledge}</p>}
@@ -874,13 +893,13 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
             <SubmitFeedback feedback={draftFeedback}/>
           </form>}
         </section>
-        <details className="draft-section draft-manual"><summary>Buat video manual di Google Flow (opsional)</summary>
+        {!azka && <details className="draft-section draft-manual"><summary>Buat video manual di Google Flow (opsional)</summary>
           {(()=>{const food=foodPlanOf(draft);return food?<p>Review kuliner · hook + 8 shot dalam 3 scene, {food.clips} klip Omni Flash 1.2 (satu per shot), sekitar {food.duration} detik sebelum dipangkas; estimasi {food.credits} kredit Flow. Harga diucapkan, logat {DIALECTS[(demo.profile.dialect ?? 'netral') as keyof typeof DIALECTS]}. Teks hook, subtitle, banner ajakan, dan backsound ditambahkan di server.</p>:null;})()}
           {!foodPlanOf(draft)&&<p>Pilih Omni Flash 1.2 di Flow. Video {draft.brief.duration} detik dirender brief terkunci 5 scene terpisah (hook, try-on, close-up bukti, detail, CTA) untuk 8/10 detik, dengan resolusi {draft.brief.resolution ?? '360p'}; estimasi {flowCreditEstimate(draft.brief.duration, draft.brief.resolution ?? '360p')} kredit Flow. Hook tampil di detik pertama.</p>}
           <div className="draft-actions"><button type="button" className="btn btn-outline btn-small"
             onClick={() => void copyDraftText(videoPrompt(draft), 'Prompt video')}><Copy size={15}/> Salin prompt video</button>
           <a className="btn btn-outline btn-small" href="https://labs.google/fx/tools/flow" target="_blank" rel="noopener noreferrer">Buka Google Flow <ArrowUpRight size={15}/></a></div>
-        </details>
+        </details>}
         {manualCopy && <label className="draft-section">{manualCopy.label}<textarea readOnly value={manualCopy.value} onFocus={event => event.target.select()}/></label>}
         {notice&&<p className="work-notice" role="status">{notice}</p>}
       </Modal>}
@@ -888,16 +907,21 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           {finished&&!shown?.url&&<button type="button" className="btn btn-outline btn-small" disabled={!!shown&&!shown.error} onClick={()=>void playCalendarVideo(calendarDraft.id)}>{shown&&!shown.error?'Memuat video…':'Putar video'}</button>}
           {onTikTok&&<p className="compact-help">Video ini sudah diserahkan ke TikTok dan tidak disimpan lagi di Asiko. Tonton atau ubah jadwalnya di aplikasi TikTok Studio › Postingan › Terjadwal.</p>}
           {shown?.error&&<p className="compact-help">Video belum bisa diputar dari server. Coba lagi sebentar, atau tonton di CCTV Office.</p>}</div>;})()}<div className="draft-preview"><strong>Jadwal posting</strong><p>{calendarDraft.scheduledAt&&wib.format(new Date(calendarDraft.scheduledAt))} WIB</p><p className="caption-preview">{calendarDraft.caption}</p><p>Video dibuat dan diposting otomatis.</p>
-          {ops&&(()=>{const queued=queueOf.get(calendarDraft.id);const label=queueLabel(queued,pcState,nextRefill(flowStatus));if(!queued||!label)return null;
+          {ops&&(()=>{const queued=queueOf.get(calendarDraft.id);const label=queueLabel(queued,pcState,azka?'':nextRefill(flowStatus),azka);if(!queued||!label)return null;
             const render=queued.state==='failed',post=queued.state==='post_failed'&&queued.reason!=='qc_failed';
             return <><p className="vcard-state" data-tone={label.tone}>{label.text}</p>
               <p className="compact-help">{calendarDraft.product && ['8','10'].includes(calendarDraft.brief.duration) ? 'Thumbnail krem arch dari frame hasil video tampil 0,1 detik di awal video dan dipakai sebagai cover TikTok. ' : ''}{queued.proof?.aiLabelAt||queued.proof?.contentCheckAt ? 'Bukti posting TikTok:'+proofText(queued)+'.' : 'Label AI dan pengecekan konten wajib diaktifkan dan diverifikasi saat upload ke TikTok; bukti link video tampil di sini sesudah dibuka dan dicocokkan.'}</p><ProofLink item={queued}/>
-              {(render||post)&&<p><RetryButton id={calendarDraft.id} title={calendarDraft.brief.title} post={post} strong/></p>}</>;})()}
-        {(()=>{const queued=queueOf.get(calendarDraft.id);const locked=['rendering','ready','posting','posted','post_failed'].includes(queued?.state??'');return <form className="draft-quality" onSubmit={async event=>{event.preventDefault();const form=new FormData(event.currentTarget);const duration=String(form.get('duration'));const resolution=form.get('resolution')==='720p'?'720p':'360p';const next={...calendarDraft,brief:{...calendarDraft.brief,duration,resolution},qualityOverride:true} as Draft;setQualityFeedback(busyFeedback('Menyimpan kualitas…'));if(demo&&await save({...demo,drafts:demo.drafts.map(item=>item.id===next.id?next:item)})){setCalendarDraft(next);setNotice('Durasi dan resolusi diperbarui. Video dibuat dengan pengaturan ini.');setQualityFeedback(okFeedback('Kualitas tersimpan.'));setTimeout(()=>setCalendarDraft(undefined),900);}else setQualityFeedback(errorFeedback('Kualitas belum tersimpan. Coba lagi.'));}}>
+              {(render||post)&&<p><RetryButton azkaMode={azka} id={calendarDraft.id} title={calendarDraft.brief.title} post={post} strong/></p>}</>;})()}
+        {(()=>{const queued=queueOf.get(calendarDraft.id);const locked=['rendering','ready','posting','posted','post_failed'].includes(queued?.state??'');return <form className="draft-quality" onSubmit={async event=>{event.preventDefault();const form=new FormData(event.currentTarget);const duration=String(form.get('duration'));const resolution=azka?'720p':form.get('resolution')==='720p'?'720p':'360p';const next={...calendarDraft,brief:{...calendarDraft.brief,duration,resolution},qualityOverride:true} as Draft;setQualityFeedback(busyFeedback('Menyimpan kualitas…'));if(demo&&await save({...demo,drafts:demo.drafts.map(item=>item.id===next.id?next:item)})){setCalendarDraft(next);setNotice(azka ? 'Durasi diperbarui. Video dibuat azka 720p.' : 'Durasi dan resolusi diperbarui. Video dibuat dengan pengaturan ini.');setQualityFeedback(okFeedback('Kualitas tersimpan.'));setTimeout(()=>setCalendarDraft(undefined),900);}else setQualityFeedback(errorFeedback('Kualitas belum tersimpan. Coba lagi.'));}}>
           <strong>Kualitas video</strong>
-          <div className="form-grid"><label>Durasi<select name="duration" defaultValue={calendarDraft.brief.duration} disabled={locked}>{flowClipDurations.map(seconds=><option key={seconds} value={seconds}>{durationLabel(seconds,(calendarDraft.brief.resolution??'360p') as '720p')}</option>)}</select></label>
-          <label>Resolusi<select name="resolution" defaultValue={calendarDraft.brief.resolution ?? '360p'} disabled={locked}><option value="720p">720p</option><option value="360p">360p (±⅓ kredit)</option></select></label></div>
-          <p className="compact-help">{locked?'Video ini sudah dirender atau sedang dirender, jadi durasi dan resolusinya tidak bisa diubah lagi.':`Perkiraan ${flowCreditEstimate(calendarDraft.brief.duration, (calendarDraft.brief.resolution ?? '360p') as '720p')} kredit Flow dengan pengaturan sekarang. Bisa diubah selama belum dirender.`}</p>
+          <div className="form-grid"><label>Durasi<select name="duration" defaultValue={calendarDraft.brief.duration} disabled={locked}>{flowClipDurations.map(seconds=><option key={seconds} value={seconds}>{durationLabel(seconds,(calendarDraft.brief.resolution??'360p') as '720p',azka)}</option>)}</select></label>
+          {azka
+            ? <label>Resolusi<input name="resolution" value="720p (azka)" readOnly aria-readonly="true"/></label>
+            : <label>Resolusi<select name="resolution" defaultValue={calendarDraft.brief.resolution ?? '360p'} disabled={locked}><option value="720p">720p</option><option value="360p">360p (±⅓ kredit)</option></select></label>}</div>
+          <p className="compact-help">{locked
+            ? (azka ? 'Video ini sudah/sedang dibuat azka, jadi durasinya tidak bisa diubah lagi.' : 'Video ini sudah dirender atau sedang dirender, jadi durasi dan resolusinya tidak bisa diubah lagi.')
+            : azka ? 'Dibuat azka 720p. Durasi bisa diubah selama belum dibuat.'
+            : `Perkiraan ${flowCreditEstimate(calendarDraft.brief.duration, (calendarDraft.brief.resolution ?? '360p') as '720p')} kredit Flow dengan pengaturan sekarang. Bisa diubah selama belum dirender.`}</p>
           {(()=>{const own=demo?.productionProfiles?.find(item=>item.accountId===calendarDraft.tiktokAccountId);return <p className="compact-help">{calendarDraft.qualityOverride?'Diatur khusus untuk konten ini.':own?`Mengikuti pengaturan profil (${own.duration} detik · ${own.resolution}).`:'Mengikuti pengaturan profil.'}</p>;})()}
           <SubmitFeedback feedback={qualityFeedback}/>
           {!locked&&<div className="btn-row"><SubmitButton className="btn btn-outline btn-small" busy={busy} busyLabel="Menyimpan…">Simpan kualitas</SubmitButton>
@@ -948,7 +972,7 @@ function videoPrompt({ brief, product }: Draft) {
 // jadwal") next to what is actually happening with it: handed to TikTok,
 // queued for a retry, failed, or still rendering. A slot already handed to
 // TikTok's scheduler (or posted) is not overdue in Asiko any more.
-export function draftStatusLabel(item: { scheduledAt?: string }, queueItem?: QueueItem, now = Date.now()):
+export function draftStatusLabel(item: { scheduledAt?: string }, queueItem?: QueueItem, now = Date.now(), azkaMode = false):
   { status: string; short: string; tone: 'accent' | 'warn' | 'ok' | 'bad' | 'plain'; overdue: boolean } {
   if (!item.scheduledAt) return { status: 'Siap ditinjau', short: 'Ditinjau', tone: 'warn', overdue: false };
   const past = Date.parse(item.scheduledAt) < now;
@@ -974,8 +998,9 @@ export function draftStatusLabel(item: { scheduledAt?: string }, queueItem?: Que
   if (queueItem?.state === 'post_failed') return label('Gagal posting', 'Gagal posting', 'bad');
   if (queueItem?.state === 'failed')
     return label(queueItem.retry ? 'Gagal dibuat · bisa dicoba lagi' : 'Gagal dibuat', 'Gagal', 'bad');
-  if (queueItem?.state === 'rendering') return label('Sedang dirender', 'Dirender', 'accent');
+  if (queueItem?.state === 'rendering') return azkaMode ? label('Sedang dibuat azka', 'Dibuat azka', 'accent') : label('Sedang dirender', 'Dirender', 'accent');
   if (queueItem?.state === 'posting') return label('Sedang diposting', 'Diposting', 'accent');
+  if (azkaMode && queueItem?.state === 'queued') return label('Antre dibuat azka', 'Antre azka', 'accent');
   if (queueItem?.state === 'queued' && (queueItem.reason ?? '').startsWith('storyboard_'))
     return label('Menunggu storyboard/QC', 'Storyboard/QC', 'warn');
   if (queueItem?.state === 'queued') return label('Antre render', 'Antre render', 'accent');
@@ -983,23 +1008,23 @@ export function draftStatusLabel(item: { scheduledAt?: string }, queueItem?: Que
   if (Date.parse(item.scheduledAt) < now - 3_600_000) return label('Jadwal lewat', 'Lewat jadwal', 'warn');
   return label('Menunggu tayang', 'Menunggu', 'accent');
 }
-function DraftGrid({items,queue,open,empty}: {items:Draft[];queue?:Map<string,QueueItem>;open:(item:Draft)=>void;empty:string}) {
+function DraftGrid({items,queue,open,empty,azkaMode=false}: {items:Draft[];queue?:Map<string,QueueItem>;open:(item:Draft)=>void;empty:string;azkaMode?:boolean}) {
   if (!items.length) return <Empty icon={Clapperboard} title={empty} description="Konten yang Anda buat di ruang kerja akan muncul di sini." action={<Link href="/dashboard/brief" className="btn btn-primary"><Plus size={18}/> Buat briefing</Link>}/>;
-  return <div className="vgrid">{items.map(item=>{const label=draftStatusLabel(item,queue?.get(item.id));return <button type="button" className="vcard" key={item.id} onClick={()=>open(item)}>
+  return <div className="vgrid">{items.map(item=>{const label=draftStatusLabel(item,queue?.get(item.id),Date.now(),azkaMode);return <button type="button" className="vcard" key={item.id} onClick={()=>open(item)}>
     <VideoThumb draftId={item.id} title={item.brief.title} productId={item.product?.id} status={label.status} tone={label.tone}/>
     <span className="vcard-title">{item.brief.title}</span>
-    <span className="vcard-meta">{item.scheduledAt?wib.format(new Date(item.scheduledAt))+' WIB':item.brief.duration+' detik · storyboard siap'}</span>
+    <span className="vcard-meta">{item.scheduledAt?wib.format(new Date(item.scheduledAt))+' WIB':item.brief.duration+' detik · '+(azkaMode?'naskah siap':'storyboard siap')}</span>
   </button>;})}</div>;
 }
-function Agenda({items,queue,open}:{items:Draft[];queue?:Map<string,QueueItem>;open:(draft:Draft)=>void}) {
+function Agenda({items,queue,open,azkaMode=false}:{items:Draft[];queue?:Map<string,QueueItem>;open:(draft:Draft)=>void;azkaMode?:boolean}) {
   const day = new Intl.DateTimeFormat('id-ID',{weekday:'short',day:'numeric',month:'short',timeZone:'Asia/Jakarta'});
   const time = new Intl.DateTimeFormat('id-ID',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Jakarta'});
-  const overdueCount = items.filter(item => draftStatusLabel(item, queue?.get(item.id)).overdue).length;
+  const overdueCount = items.filter(item => draftStatusLabel(item, queue?.get(item.id), Date.now(), azkaMode).overdue).length;
   const skippedCount = items.filter(item => queue?.get(item.id)?.state === 'skipped').length;
   return <section className="work-card"><div className="section-title-row"><div><h2>Agenda posting</h2><p>{items.length
     ? `${items.length} video di agenda${overdueCount ? ` · ${overdueCount} lewat jadwal dan belum beres` : ''}${skippedCount ? ` · ${skippedCount} dilewati (terlewat, tidak di-retry sistem)` : overdueCount ? '' : ' menunggu tayang'}.`
     : 'Belum ada video yang menunggu tayang.'}</p></div></div>
-    {items.length>0&&<ul className="rows">{items.slice(0,12).map(item=>{const label=draftStatusLabel(item,queue?.get(item.id));return <li key={item.id}><button type="button" className="row row-btn" onClick={()=>open(item)}>
+    {items.length>0&&<ul className="rows">{items.slice(0,12).map(item=>{const label=draftStatusLabel(item,queue?.get(item.id),Date.now(),azkaMode);return <li key={item.id}><button type="button" className="row row-btn" onClick={()=>open(item)}>
       <VideoThumb size="sm" draftId={item.id} title={item.brief.title} productId={item.product?.id}/>
       <span className="row-body"><span className="row-title">{item.brief.title}</span>
         <span className="row-meta">{item.brief.duration} detik · {item.brief.resolution ?? '360p'}{item.product && ['8','10'].includes(item.brief.duration) ? ' · thumbnail 0,1 detik di awal video' : ''}{queue?.get(item.id)?.proof?.aiLabelAt || queue?.get(item.id)?.proof?.contentCheckAt ? proofText(queue.get(item.id)) : ' · label AI + pengecekan konten wajib diverifikasi saat upload'}{autoRetryWaitingText(queue?.get(item.id))}</span>
@@ -1011,10 +1036,10 @@ function Agenda({items,queue,open}:{items:Draft[];queue?:Map<string,QueueItem>;o
     </button><ProofLink item={queue?.get(item.id)}/></li>;})}</ul>}{items.length>12&&<p className="compact-help">+{items.length-12} video lain ada di kalender di bawah.</p>}
   </section>;
 }
-function ContentCalendar({items,queue,month,setMonth,open}:{items:Draft[];queue?:Map<string,QueueItem>;month:Date;setMonth:(date:Date)=>void;open:(draft:Draft)=>void}) {
+function ContentCalendar({items,queue,month,setMonth,open,azkaMode=false}:{items:Draft[];queue?:Map<string,QueueItem>;month:Date;setMonth:(date:Date)=>void;open:(draft:Draft)=>void;azkaMode?:boolean}) {
   const year=month.getFullYear(), mon=month.getMonth(); const first=new Date(year,mon,1); const start=(first.getDay()+6)%7; const days=new Date(year,mon+1,0).getDate();
   const byDay=new Map<number,Draft[]>();items.forEach(item=>{const date=new Date(item.scheduledAt!);if(date.getFullYear()===year&&date.getMonth()===mon){const day=date.getDate();byDay.set(day,[...(byDay.get(day)??[]),item])}});
-  return <section className="work-card content-calendar"><div className="calendar-head"><div><h2>Kalender konten</h2><p>Klik konten untuk melihat caption dan waktu posting.</p></div><div><button className="btn btn-outline" type="button" aria-label="Bulan sebelumnya" onClick={()=>setMonth(new Date(year,mon-1,1))}>‹</button><b>{month.toLocaleDateString('id-ID',{month:'long',year:'numeric'})}</b><button className="btn btn-outline" type="button" aria-label="Bulan berikutnya" onClick={()=>setMonth(new Date(year,mon+1,1))}>›</button></div></div><div className="calendar-grid">{['Sen','Sel','Rab','Kam','Jum','Sab','Min'].map(day=><b key={day}>{day}</b>)}{Array.from({length:start+days},(_,index)=>{const day=index-start+1;const dayItems=day>0?(byDay.get(day)??[]):[];const today=new Date();const isToday=day>0&&today.getFullYear()===year&&today.getMonth()===mon&&today.getDate()===day;return <div className={'calendar-day '+(day<1?'is-empty':'')+(isToday?' is-today':'')} key={index}>{day>0&&<><strong>{day}</strong>{dayItems.slice(0,5).map(item=>{const label=draftStatusLabel(item,queue?.get(item.id));return <button key={item.id} type="button" className="calendar-item" onClick={()=>open(item)} title={`${item.brief.title} · ${label.overdue&&label.status!=='Jadwal lewat'?'Lewat jadwal · ':''}${label.status}`}><VideoThumb draftId={item.id} title={item.brief.title} productId={item.product?.id}/><span className="calendar-item-title">{item.brief.title}</span><span className="calendar-badge" data-tone={label.overdue?'bad':label.tone}>{label.overdue&&label.status!=='Jadwal lewat'?'Lewat · '+label.short:label.short}</span></button>;})}{dayItems.length>5&&<small>+{dayItems.length-5} lainnya</small>}</>}</div>})}</div></section>;
+  return <section className="work-card content-calendar"><div className="calendar-head"><div><h2>Kalender konten</h2><p>Klik konten untuk melihat caption dan waktu posting.</p></div><div><button className="btn btn-outline" type="button" aria-label="Bulan sebelumnya" onClick={()=>setMonth(new Date(year,mon-1,1))}>‹</button><b>{month.toLocaleDateString('id-ID',{month:'long',year:'numeric'})}</b><button className="btn btn-outline" type="button" aria-label="Bulan berikutnya" onClick={()=>setMonth(new Date(year,mon+1,1))}>›</button></div></div><div className="calendar-grid">{['Sen','Sel','Rab','Kam','Jum','Sab','Min'].map(day=><b key={day}>{day}</b>)}{Array.from({length:start+days},(_,index)=>{const day=index-start+1;const dayItems=day>0?(byDay.get(day)??[]):[];const today=new Date();const isToday=day>0&&today.getFullYear()===year&&today.getMonth()===mon&&today.getDate()===day;return <div className={'calendar-day '+(day<1?'is-empty':'')+(isToday?' is-today':'')} key={index}>{day>0&&<><strong>{day}</strong>{dayItems.slice(0,5).map(item=>{const label=draftStatusLabel(item,queue?.get(item.id),Date.now(),azkaMode);return <button key={item.id} type="button" className="calendar-item" onClick={()=>open(item)} title={`${item.brief.title} · ${label.overdue&&label.status!=='Jadwal lewat'?'Lewat jadwal · ':''}${label.status}`}><VideoThumb draftId={item.id} title={item.brief.title} productId={item.product?.id}/><span className="calendar-item-title">{item.brief.title}</span><span className="calendar-badge" data-tone={label.overdue?'bad':label.tone}>{label.overdue&&label.status!=='Jadwal lewat'?'Lewat · '+label.short:label.short}</span></button>;})}{dayItems.length>5&&<small>+{dayItems.length-5} lainnya</small>}</>}</div>})}</div></section>;
 }
 // THE PRODUCT OF A BRIEF: the products already in Asiko (Menu Produk, including those taken from TikTok Shop). Picking one
 // fills the topic, the benefit and who it is for from the product's own description (each can still be changed); its

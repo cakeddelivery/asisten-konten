@@ -11,7 +11,7 @@ type Listing = { backgrounds: Background[]; max: number; gemini: boolean; browse
 // Background konten: reference places for the open business profile. The active background's photo is given to Flow
 // as a reference image and its written look sets the "Location" of each scene, so every video of the profile is
 // filmed in the same place.
-export function BackgroundLibrary({ profileName }: { profileName: string }) {
+export function BackgroundLibrary({ profileName, azkaMode = false }: { profileName: string; azkaMode?: boolean }) {
   const [data, setData] = useState<Listing>();
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
@@ -51,7 +51,7 @@ export function BackgroundLibrary({ profileName }: { profileName: string }) {
     {notice && <p className="work-notice" role="status">{notice}</p>}
     <section className="work-card">
       <div className="section-title-row"><div><h2>Background · {profileName}</h2>
-        <p className="compact-help">Tempat yang menjadi latar video profil ini. Foto background aktif dikirim ke Google Flow sebagai gambar contoh tempat (bersama foto produk), dan gambarannya ikut ditulis di setiap adegan, jadi tempatnya sama walau produknya berganti. Tanpa background aktif, Asiko memakai latar bawaan sesuai persona.</p></div>
+        <p className="compact-help">Tempat yang menjadi latar video profil ini. {azkaMode ? 'Foto background aktif dipakai azka sebagai contoh tempat (bersama foto produk), dan gambarannya ikut ditulis di setiap adegan, jadi tempatnya sama walau produknya berganti.' : 'Foto background aktif dikirim ke Google Flow sebagai gambar contoh tempat (bersama foto produk), dan gambarannya ikut ditulis di setiap adegan, jadi tempatnya sama walau produknya berganti.'} Tanpa background aktif, Asiko memakai latar bawaan sesuai persona.</p></div>
         {data && <span className="pill pill-plain">{data.backgrounds.length}/{data.max}</span>}</div>
       {!data ? <p className="compact-help" role="status">Memuat…</p> : !data.backgrounds.length ? <p className="compact-help">Belum ada background. Unggah foto tempat usaha, studio, atau suasana yang Anda inginkan.</p>
         : <ul className="bg-grid">{data.backgrounds.map(item => <li key={item.id} data-active={item.active}>

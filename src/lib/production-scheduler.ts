@@ -176,6 +176,12 @@ export function draftTikTokAccountId(
 
 export function autoEnqueueScheduledDrafts(now = Date.now()) {
   schedulerState.lastRun = now;
+  // Lane azka (mulai dari nol, keputusan Cak 2026-12-25): storyboard Flow
+  // tidak digambar/QC lagi. Gate storyboard punya efek samping (membuat
+  // scene + retry QC), jadi saat azka aktif gate tidak dipanggil sama
+  // sekali — bukan hanya hasilnya diabaikan. QC produk hasil render
+  // (deliver) tetap jalan.
+  const azka = azkaLaneEnabled();
   try { skipOverdueDirectJobs(now); skipOverdueConnectorJobs(now); skipOverdueStoryboardScenes(now); } catch { /* claim guards still refuse overdue */ }
   const data = readWorkspace();
   if (!data) { schedulerState.error = 'workspace_unreadable'; return { created: 0 }; }
@@ -197,7 +203,7 @@ export function autoEnqueueScheduledDrafts(now = Date.now()) {
     // Storyboard scenes must exist/move for the next slot even if the
     // posting target/profile mapping is broken; otherwise Mukena Senin
     // sat 'belum masuk antrean' with no scene rows (2026-12-21).
-    if (draft.scheduledAt && !isOverdue(Date.parse(draft.scheduledAt), now)
+    if (!azka && draft.scheduledAt && !isOverdue(Date.parse(draft.scheduledAt), now)
       && Date.parse(draft.scheduledAt) <= now + 48 * 3600_000) {
       try { storyboardGateForDraft(draft.id); } catch { /* reason surfaces in queue */ }
     }
@@ -241,7 +247,7 @@ export function autoEnqueueScheduledDrafts(now = Date.now()) {
     const heldDetail = heldQcDetail(draft.id);
     if (heldDetail && !/belum terverifikasi/i.test(heldDetail)
       && jobs.filter(job => job.draftId === draft.id && job.repairNote).length < 2
-      && (azkaLaneEnabled() || storyboardGateForDraft(draft.id).ok)) {
+      && (azka || storyboardGateForDraft(draft.id).ok)) {
       let due = Date.parse(draft.scheduledAt);
       if (due <= now) {
         const next = nextRecommendedSlot(now, profile.recommendedTimes, taken);
@@ -255,12 +261,12 @@ export function autoEnqueueScheduledDrafts(now = Date.now()) {
     // Storyboard must move even when a render job already exists: the
     // gate ensures scenes + auto-retries QC. Skipping it for queued
     // drafts stranded 4 Mukena with no scenes/QC progress (2026-12-20).
-    if (Date.parse(draft.scheduledAt) <= now + 48 * 3600_000) storyboardGateForDraft(draft.id);
+    if (!azka && Date.parse(draft.scheduledAt) <= now + 48 * 3600_000) storyboardGateForDraft(draft.id);
     if (queued.has(draft.id)) continue;
     // Storyboard gate: scene stills + thumbnail are drawn in Flow (0 image
     // credits) and QC'd against the real product photo BEFORE any video
     // credit is spent. Until the gate passes the render is not queued.
-    if (!azkaLaneEnabled() && !storyboardGateForDraft(draft.id).ok) continue;
+    if (!azka && !storyboardGateForDraft(draft.id).ok) continue;
     if (retryAt(jobs, draft.id) > now) continue;
     // Due inside grace: render for this slot now; overdue was skipped above.
     ensureScheduledConnectorJob(draft.id, Number(profile.duration), profile.resolution, [], Date.parse(draft.scheduledAt));
@@ -389,6 +395,9 @@ export function autoRetryView(kind: AutoRetryView['kind'], attempt: number, budg
     sinceAt: Math.max(post.due, nextCheck), ...(owner ? { owner } : {}) };
 }
 export function productionQueue(now = Date.now(), profile?: string): QueueItem[] {
+  // Lane azka: queue view tidak memanggil gate storyboard (efek samping
+  // membuat scene + retry QC) dan tidak menampilkan alasan storyboard_*.
+  const azka = azkaLaneEnabled();
   // Dashboard reads also expire orphaned post leases, so "Sedang
   // diposting" can never outlive its lease cap on screen (2026-12-19).
   try { sweepExpiredBrowserPosts(now); skipOverdueDirectJobs(now); skipOverdueConnectorJobs(now); skipOverdueStoryboardScenes(now); } catch { /* scheduler tick retries */ }
@@ -445,7 +454,7 @@ export function productionQueue(now = Date.now(), profile?: string): QueueItem[]
       // A storyboard being remade after the render finished (QC regenerate)
       // means the video is NOT ready, however the old job/post rows look
       // (audit 2026-12-18: Tas Tote "Video siap" vs scenes not drawn).
-      if (live?.state === 'done' && storyboardRemakePending(draft.id, live.finishedAt ?? 0)) {
+      if (!azka && live?.state === 'done' && storyboardRemakePending(draft.id, live.finishedAt ?? 0)) {
         const gate = storyboardGateForDraft(draft.id);
         return { ...base, state: 'queued', reason: !gate.ok ? gate.code : 'storyboard_qc', ...(!gate.ok ? { detail: gate.detail } : {}) } as QueueItem;
       }
@@ -476,7 +485,7 @@ export function productionQueue(now = Date.now(), profile?: string): QueueItem[]
       if (live) {
         // A queued render still locked by the storyboard gate must say so,
         // not look like an ordinary queue while the chip claims PC ready.
-        const gate = live.state === 'queued' || live.state === 'waiting' ? storyboardGateForDraft(draft.id) : { ok: true as const };
+        const gate = !azka && (live.state === 'queued' || live.state === 'waiting') ? storyboardGateForDraft(draft.id) : { ok: true as const };
         return { ...base, state: live.state === 'done' ? 'ready' : live.state === 'queued' || live.state === 'waiting' ? 'queued' : 'rendering',
           reason: !gate.ok ? gate.code : live.state === 'waiting' ? live.error : null,
           ...(!gate.ok ? { detail: gate.detail } : {}) } as QueueItem;
@@ -486,7 +495,7 @@ export function productionQueue(now = Date.now(), profile?: string): QueueItem[]
       // A draft made for a TikTok account that is no longer connected (reconnected with another app, removed)
       // never matches the current account's production settings.
       const gone = !!draft.tiktokAccountId && !connected.includes(draft.tiktokAccountId);
-      const gate = storyboardGateForDraft(draft.id);
+      const gate = azka ? { ok: true as const } : storyboardGateForDraft(draft.id);
       const reason = gone ? 'tiktok_disconnected' : !draft.tiktokAccountId && !profile ? 'no_tiktok' : !profile ? 'no_production' : !profile.enabled ? 'production_off'
         : !gate.ok ? gate.code : 'waiting_scheduler';
       return { ...base, state: 'not_queued', reason, ...(!gate.ok && reason === gate.code ? { detail: gate.detail } : {}) } as QueueItem;

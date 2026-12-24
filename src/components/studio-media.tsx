@@ -12,7 +12,7 @@ import { flowCreditSummary, flowCreditSummaryText, type FlowCreditProfileLike } 
 type Asset = { id: string; kind: 'product' | 'background' | 'video'; target: string; file: File; approved?: boolean };
 type Draft = { id: string; brief: {title: string; goal: string; cta: string; duration?:string; resolution?:'360p'|'720p'}; caption: string; scheduledAt?: string; product?: {id: string} };
 type Product = { id: string; name: string };
-type FlowStatus = { queue?: QueueItem[]; posting?: { ready: boolean; text: string }; profiles: ({id:string;status:string} & FlowCreditProfileLike)[]; worker: {running:boolean;configured:boolean;renderer:boolean;busy:boolean;lastError:string|null}; code?:string };
+type FlowStatus = { queue?: QueueItem[]; posting?: { ready: boolean; text: string }; profiles: ({id:string;status:string} & FlowCreditProfileLike)[]; worker: {running:boolean;configured:boolean;renderer:boolean;busy:boolean;lastError:string|null;posting?:boolean}; code?:string; azka?: { enabled: boolean; healthy: boolean; detail: string; todayScenes: number; updatedAt: number; dailyCap?: number; estimatedVideosLeft?: number; account?: { aktif: boolean; paket?: string; berlakuSampai?: number } }; machines?: { machine: string; fresh?: boolean }[]; health?: never[] };
 type ProductionJob = { id: string; draftId: string; state: string; error: string | null; creditsEstimated?: number | null; creditsCharged?: number | null;
   billing?: { account?: string; projectUrl?: string; charged?: number | null; estimated?: number } | null };
 // Only Flow's own pages are linked from a render's record.
@@ -55,8 +55,8 @@ function Preview({ asset }: { asset: Asset }) {
   </>;
 }
 
-export function StudioMedia({ review, privateMode, products, drafts }: {
-  review: boolean; privateMode: boolean; products: Product[]; drafts: Draft[];
+export function StudioMedia({ review, privateMode, products, drafts, azkaMode = false }: {
+  review: boolean; privateMode: boolean; products: Product[]; drafts: Draft[]; azkaMode?: boolean;
 }) {
   const [assets, setAssets] = useState<Asset[]>();
   const [notice, setNotice] = useState('');
@@ -166,9 +166,10 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
 
   // Honest readiness: worker running is not Flow ready. Only a fresh profile
   // with a freshly read active balance counts (audit 2026-12-18).
+  const azka = azkaMode || flowStatus?.azka?.enabled === true;
   const pcState = pcStateOf(flowStatus as PcFlowStatus | undefined);
   const flowReady = pcState === 'ok' || pcState === 'busy';
-  const capabilities = capabilitySummary(flowStatus as PcFlowStatus | undefined);
+  const capabilities = capabilitySummary(flowStatus as PcFlowStatus | undefined, Date.now(), azka);
   const scheduled = drafts.filter(draft => draft.scheduledAt);
   // The shared credit predicate (lib/flow-credit-summary), same numbers as
   // the capability pills above and as Beranda/Settings: deduped per
@@ -177,16 +178,20 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
   // contradicting the pills on the same page (audit 2026-12-19).
   const credit = flowCreditSummary(flowStatus?.profiles);
   const accountLine = flowCreditSummaryText(credit);
+  const azkaHeadline = capabilities[0]
+    ? `${capabilities[0].label}: ${capabilities[0].text}` : 'Memeriksa azka…';
 
   if (review && privateMode) return <>
     <section className="work-card">
       <h2>Produksi otomatis</h2>
-      <p role="status" aria-live="polite">{flowStatus === undefined ? 'Memeriksa Flow…' : flowReady ? 'Flow siap · produksi berjalan otomatis' : 'Produksi tertahan · ' + capabilities.filter(item => item.tone !== 'ok').map(item => `${item.label}: ${item.text}`).join(' · ')}</p>
+      <p role="status" aria-live="polite">{azka
+        ? (flowStatus === undefined ? 'Memeriksa azka…' : azkaHeadline)
+        : flowStatus === undefined ? 'Memeriksa Flow…' : flowReady ? 'Flow siap · produksi berjalan otomatis' : 'Produksi tertahan · ' + capabilities.filter(item => item.tone !== 'ok').map(item => `${item.label}: ${item.text}`).join(' · ')}</p>
       <div className="btn-row">{capabilities.map(item => <span key={item.key} className={'pill ' + (item.tone === 'ok' ? 'pill-ok' : item.tone === 'warn' ? 'pill-warn' : 'pill-bad')}>{item.label}: {item.text}</span>)}</div>
       {flowStatus?.posting && <p role="note" className="compact-help" data-tone={flowStatus.posting.ready ? 'ok' : 'warn'}>{flowStatus.posting.ready ? '✓ ' : '⚠ '}{flowStatus.posting.text}</p>}
-      {flowStatus?.worker?.lastError && !flowReady && <p role="alert" className="compact-help">Kendala terakhir: {failName(flowStatus.worker.lastError)}</p>}
+      {!azka && flowStatus?.worker?.lastError && !flowReady && <p role="alert" className="compact-help">Kendala terakhir: {failName(flowStatus.worker.lastError)}</p>}
       {queueMessage && <p role="status">{queueMessage}</p>}
-      <p className="compact-help">{accountLine} · {flowReady ? 'video dirender otomatis sekarang' : 'video dirender begitu hambatan di atas beres (otomatis, tanpa menunggu Anda)'}.</p>
+      {!azka && <p className="compact-help">{accountLine} · {flowReady ? 'video dirender otomatis sekarang' : 'video dirender begitu hambatan di atas beres (otomatis, tanpa menunggu Anda)'}.</p>}
     </section>
     <VirtualOffice status={flowStatus as OfficeStatus | undefined}/>
     <section className="work-card">
@@ -200,7 +205,7 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
         // Canonical label (lib/draft-status, same as Draft/Jadwal): the
         // queue row wins; the raw job only supplies billing/error. No
         // queue row and no job reads "Status belum terbaca".
-        const status = draftStatusOf(queued, job, pcState, nextRefill(flowStatus as PcFlowStatus | undefined));
+        const status = draftStatusOf(queued, job, pcState, azka ? '' : nextRefill(flowStatus as PcFlowStatus | undefined), azka);
         const state = status.state;
         const note = status.source === 'queue' ? status.text : undefined;
         return <article className="result" key={draft.id}>
@@ -214,11 +219,11 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
             <div className="btn-row"><span className={'pill '+(status.tone==='ok'?'pill-ok':status.tone==='bad'?'pill-bad':'pill-warn')}>{status.text}</span><span className="pill pill-plain">{draft.brief.duration} detik · {draft.brief.resolution ?? '360p'}</span></div>
             <p className="compact-help">Tayang {wib.format(new Date(draft.scheduledAt!))} WIB</p>
             <p className="result-caption">{draft.caption}</p>
-            {job?.billing?.account && <p className="compact-help">Kredit Flow dari <b>{job.billing.account}</b>{Number.isFinite(job.creditsCharged ?? job.billing.charged) ? ` · ${job.creditsCharged ?? job.billing.charged} kredit` : ''}{flowLink(job.billing.projectUrl) && <> · <a className="text-link" href={flowLink(job.billing.projectUrl)} target="_blank" rel="noopener noreferrer">Buka di Flow</a></>}</p>}
+            {!azka && job?.billing?.account && <p className="compact-help">Kredit Flow dari <b>{job.billing.account}</b>{Number.isFinite(job.creditsCharged ?? job.billing.charged) ? ` · ${job.creditsCharged ?? job.billing.charged} kredit` : ''}{flowLink(job.billing.projectUrl) && <> · <a className="text-link" href={flowLink(job.billing.projectUrl)} target="_blank" rel="noopener noreferrer">Buka di Flow</a></>}</p>}
             {note && <p role="status" className="compact-help">{note}</p>}
-            {status.jobError && <p role="alert" className="compact-help">Gagal: {failName(status.jobError)}</p>}
-            {status.jobError && failDetail(status.jobError) && <details className="compact-help fail-detail"><summary>Detail teknis</summary><code>{failDetail(status.jobError)}</code></details>}
-            {(state === 'failed' || state === 'skipped' || queued?.retry) && <p><RetryButton id={draft.id} title={draft.brief.title} strong/></p>}
+            {status.jobError && !azka && <p role="alert" className="compact-help">Gagal: {failName(status.jobError)}</p>}
+            {status.jobError && !azka && failDetail(status.jobError) && <details className="compact-help fail-detail"><summary>Detail teknis</summary><code>{failDetail(status.jobError)}</code></details>}
+            {(state === 'failed' || state === 'skipped' || queued?.retry) && <p><RetryButton azkaMode={azka} id={draft.id} title={draft.brief.title} strong/></p>}
             {(state === 'ready' || state === 'posted' || state === 'done') && !videoUrls[draft.id] && <p><button type="button" className="btn btn-outline btn-small" onClick={() => void previewVideo(draft.id)}>Putar video</button></p>}
           </div>
         </article>;
@@ -228,8 +233,8 @@ export function StudioMedia({ review, privateMode, products, drafts }: {
 
   if (review) return <>
     <section className="work-card">
-      <h2>Pratinjau storyboard</h2>
-      <p>Buat pratinjau kartu storyboard langsung di browser ini. Render video lewat Google Flow dan posting otomatis ke TikTok diaktifkan oleh admin Asiko untuk akun Anda.</p>
+      <h2>{azka ? 'Pratinjau naskah' : 'Pratinjau storyboard'}</h2>
+      <p>{azka ? 'Buat pratinjau kartu naskah langsung di browser ini. Video dibuat azka dan diposting otomatis ke TikTok oleh admin Asiko untuk akun Anda.' : 'Buat pratinjau kartu storyboard langsung di browser ini. Render video lewat Google Flow dan posting otomatis ke TikTok diaktifkan oleh admin Asiko untuk akun Anda.'}</p>
       <form className="form-grid" onSubmit={render}>
         <label>Draft<select name="draft" required defaultValue=""><option value="">Pilih draft</option>{drafts.map(draft => <option key={draft.id} value={draft.id}>{draft.brief.title}</option>)}</select></label>
         {['Pembuka', 'Isi', 'Penutup'].map((label, index) => <label key={label}>Latar {label.toLowerCase()}<select name={`scene-${index}`}>

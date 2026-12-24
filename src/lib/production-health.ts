@@ -93,6 +93,11 @@ const autopilotText: Record<string, [string, string, string]> = {
 
 export function productionBlockers(input: HealthInput): Blocker[] {
   const { now, queue } = input;
+  // Lane azka aktif (mulai dari nol, 2026-12-25): render bukan lagi urusan
+  // connector Flow. Blocker Flow lama (PC mati untuk render, kredit Flow,
+  // worker Flow, akun Flow keluar) tidak ditampilkan; yang tetap tampil
+  // hanya lane azka + posting TikTok + hal yang benar-benar menahan tayang.
+  const azka = input.azka?.enabled === true;
   const out: Blocker[] = [];
   const add = (blocker: Omit<Blocker, 'push' | 'scope'> & { push?: boolean; scope?: Blocker['scope'] }) =>
     out.push({ push: true, scope: blocker.profileId || blocker.profileName || blocker.account ? 'profile' : 'shared', ...blocker });
@@ -117,7 +122,7 @@ export function productionBlockers(input: HealthInput): Blocker[] {
       href: '/dashboard/review', action: 'Lihat CCTV' });
   }
 
-  const offline = input.lastReportAt === null || now - input.lastReportAt > OFFLINE_AFTER_MS;
+  const offline = !azka && (input.lastReportAt === null || now - input.lastReportAt > OFFLINE_AFTER_MS);
   const dueSoon = needsPc.filter(item => future(item) && dueWithin(item, 6 * HOUR));
   for (const items of offline ? groupByProfile(dueSoon) : []) add({ key: 'pc-offline:' + (items[0].profileId ?? items[0].profileName ?? 'profile'), level: 'urgent', push: false, ...scopeOf(items[0]),
     title: scopedTitle(items, 'PC atau connector mati'),
@@ -125,7 +130,7 @@ export function productionBlockers(input: HealthInput): Blocker[] {
     href: 'asiko-connector://start', action: 'Nyalakan connector' });
 
   const nextDay = needsPc.filter(item => dueWithin(item, 24 * HOUR));
-  if (!offline && nextDay.length && input.credits) {
+  if (!azka && !offline && nextDay.length && input.credits) {
     const known = input.credits.filter((value): value is number => typeof value === 'number');
     const problem = !input.credits.length ? ['flow-no-account', 'belum ada akun Google Flow di connector', 'Connector menyala tapi tidak ada akun Flow yang login']
       : known.length === input.credits.length && known.every(value => value <= 0) ? ['flow-no-credit', 'kredit Google Flow habis', 'Semua akun Flow tidak punya kredit'] : undefined;
@@ -138,19 +143,19 @@ export function productionBlockers(input: HealthInput): Blocker[] {
   // account (stale read, wrong machine, scan pending). Say so plainly
   // instead of "10 punya kredit" next to "render gagal kredit".
   const creditBlocked = queue.filter(item => ['no_profile', 'insufficient_credits', 'flow_balance_wait'].includes(failCode(item.reason)));
-  if (!offline && creditBlocked.length && input.credits?.some(value => typeof value === 'number' && value > 0))
+  if (!azka && !offline && creditBlocked.length && input.credits?.some(value => typeof value === 'number' && value > 0))
     for (const items of groupByProfile(creditBlocked)) add({ key: 'flow-credit-unusable:' + (items[0].profileId ?? items[0].profileName ?? 'profile'), level: 'urgent', ...scopeOf(items[0]),
       title: scopedTitle(items, 'kredit Flow ada tapi belum bisa dipakai render'),
       body: `${list(items.map(item => item.title))} menunggu akun Flow yang siap. Saldo yang tampil mungkin basi, belum terbaca segar, atau akunnya di mesin yang belum siap; pindai akun berjalan otomatis dan render dilanjutkan begitu ada akun siap dengan kredit cukup.`,
       href: '/dashboard/settings#flow', action: 'Lihat akun Flow' });
   const failedRenders = queue.filter(item => item.state === 'failed' && item.retry);
   const code = failCode(input.workerError);
-  if (!offline && code && needsPc.length && !failedRenders.length && !QUIET.has(code) && !code.startsWith('posting: '))
+  if (!azka && !offline && code && needsPc.length && !failedRenders.length && !QUIET.has(code) && !code.startsWith('posting: '))
     for (const items of groupByProfile(needsPc)) add({ key: 'worker-error:' + (items[0].profileId ?? items[0].profileName ?? 'profile'), level: 'warn', ...scopeOf(items[0]),
       title: scopedTitle(items, 'connector melaporkan masalah'), body: `${failName(code).slice(0, 160)} Masalah mesin bersama ini menahan video ${profileLabel(items[0])}.`, href: '/dashboard/review', action: 'Lihat CCTV' });
   for (const items of groupByProfile(failedRenders)) add({ key: 'render-failed:' + (items[0].profileId ?? items[0].profileName ?? 'profile') + (items[0].accountRef || items[0].account ? ':' + (items[0].accountRef ?? items[0].account) : ''), level: 'urgent', push: false, ...scopeOf(items[0]),
     title: scopedTitle(items, `${items.length} render gagal`),
-    body: `${list(items.map(item => item.title))} gagal dibuat untuk ${profileLabel(items[0])}. Tekan Coba lagi di bawah video itu untuk merender ulang (memakai kredit Flow lagi).`, href: '/dashboard?pc=1', action: 'Lihat video' });
+    body: `${list(items.map(item => item.title))} gagal dibuat untuk ${profileLabel(items[0])}. Tekan Coba lagi di bawah video itu untuk merender ulang${azka ? ' lewat lane azka' : ' (memakai kredit Flow lagi)'}.`, href: '/dashboard?pc=1', action: 'Lihat video' });
   const CART = new Set(['cart_unavailable', 'shop_creator_disconnected']);
   const noCart = queue.filter(item => item.state === 'post_failed' && CART.has(item.reason ?? ''));
   for (const items of groupByProfile(noCart)) {
@@ -232,7 +237,7 @@ export function productionBlockers(input: HealthInput): Blocker[] {
       title: `${profileLabel({ ...item, account: '@' + item.account })}: TikTok @${item.account} keluar dari jendela connector`,
       body: `TikTok @${item.account} tidak lagi login di jendela Chrome connector${where(item.machine)}${since(item.since)}, jadi video ${profileLabel(item)} tidak bisa diposting. Buka Lihat layar → TikTok lalu login lagi.`,
       href: '/dashboard/layar?for=tiktok' + (item.machine ? '&machine=' + encodeURIComponent(item.machine) : ''), action: 'Login TikTok' });
-    else add({ key: 'signed-out:flow:' + item.account.toLowerCase(), level: 'warn', notify: true, scope: 'shared',
+    else if (!azka) add({ key: 'signed-out:flow:' + item.account.toLowerCase(), level: 'warn', notify: true, scope: 'shared',
       title: `Mesin bersama${where(item.machine)}: akun Flow ${item.account} keluar dari jendela connector`,
       body: `${item.account} tidak lagi login di jendela Chrome connector${where(item.machine)}${since(item.since)}, jadi kreditnya tidak dipakai untuk render${needsPc.length ? ` profil terdampak: ${affected(needsPc)}` : ''}. Buka Lihat layar → Tambah akun Google (Flow) lalu login lagi.`,
       href: '/dashboard/layar?for=flow' + (item.machine ? '&machine=' + encodeURIComponent(item.machine) : ''), action: 'Login Flow' });
