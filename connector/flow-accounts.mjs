@@ -308,7 +308,20 @@ export const lastOpen = { steps: [] };
 const short = url => String(url ?? '').replace(/^https:\/\//, '').replace(/[?#].*$/, '').replace(/\/project\/([0-9a-f]{8})[0-9a-f-]+/i, '/project/$1…');
 export async function openFirstProject(port, authUser, options = {}) {
   lastOpen.steps = [];
-  const done = await openProject(port, authUser, options).catch(error => { lastOpen.steps.push('error ' + String(error?.message ?? error).slice(0, 40)); return false; });
+  let done = await openProject(port, authUser, options).catch(error => { lastOpen.steps.push('error ' + String(error?.message ?? error).slice(0, 40)); return false; });
+  // expectedAccount was accepted from callers but never read (review
+  // 2026-12-24): a project address without /u/N/ is accepted because Flow
+  // strips the segment, so a bounce to the DEFAULT account's project
+  // passed as this account's. Verify the panel identity before success;
+  // a proven mismatch is failure, an unreadable panel is not (the caller
+  // re-reads the balance/account itself).
+  if (done && options.expectedAccount) {
+    const inside = await readActiveAccount(port).catch(() => undefined);
+    if (inside?.account && String(inside.account).toLowerCase() !== String(options.expectedAccount).toLowerCase()) {
+      lastOpen.steps.push('proyek akun lain terbuka, ditolak');
+      done = false;
+    }
+  }
   const end = (await flowTabs(port).catch(() => []))[0]?.tab.url;
   lastOpen.steps.push((done ? 'ok di ' : 'berakhir di ') + (end ? short(end) : 'tanpa tab Flow'));
   return done;
@@ -677,7 +690,15 @@ export async function discoverAccounts(port, { limit = 30, balance, onProgress, 
     // Paced, never rushed: Chrome releases the previous account's Flow
     // app before the next navigation loads it again (4 GB VPS swap).
     if (paceMs > 0 && order.indexOf(authUser) > 0) await sleep(paceMs); // pace after every attempt, failures included
-    if (shouldStop?.()) { onProgress?.({ state: 'cancelled', authUser, done: found.length, total: limit, reason: 'scan_cancelled' }); break; }
+    // shouldStop may return the stop reason: a window timeout between
+    // accounts is 'scan_timeout', not a cancellation (review 2026-12-24:
+    // PR #116 removed the timer relabel, this path still mislabelled it).
+    const stop = shouldStop?.();
+    if (stop) {
+      const reason = typeof stop === 'string' ? stop : 'scan_cancelled';
+      onProgress?.({ state: reason === 'scan_timeout' ? 'timeout' : 'cancelled', authUser, done: found.length, total: limit, reason });
+      break;
+    }
     let deadline = Math.min(Date.now() + accountTimeoutMs, deadlineAt);
     onProgress?.({ state: 'scanning', authUser, done: found.length, total: limit });
     const state = await gotoAccount(port, first.tab, authUser, deadline);
@@ -773,7 +794,12 @@ export async function switchAccount(port, authUser, known) {
   // the switch path below, and read the balance inside it.
   if (first.authUser === authUser) {
     const state = await readOn(first.tab, READ_PANEL);
-    if (!known || state.account === known) {
+    // Same gates as the switch path below: an age-gated or signed-out
+    // account that happens to already show must not be handed to a job
+    // (useAccount would clear its problem and the pilot would fail).
+    if (state?.state === 'AGE_RESTRICTED' && (!known || state.account === known))
+      throw Error('account_age_restricted');
+    if (state?.state !== 'NEEDS_LOGIN' && (!known || state.account === known)) {
       if (!/\/project\//.test(first.tab.url ?? '')) {
         const opened = await openFirstProject(port, authUser,
           { deadline: Date.now() + 60_000, expectedAccount: known ?? state.account });
