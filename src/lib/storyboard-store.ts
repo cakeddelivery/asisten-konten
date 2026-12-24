@@ -16,8 +16,8 @@ import { ADMIN_SPACE, browserMode, geminiConnected, geminiText, seal, unseal } f
 import { coverPhoto, productLook } from './product-look';
 import { activeBackground } from './media';
 import {
-  classifyStoryboardVerdict, isUnverifiedQcReason, parseStoryboardVerdict, storyboardGate,
-  storyboardQcPrompt, storyboardScenePlans, STORYBOARD_QC_MAX_REGENERATIONS,
+  classifyStoryboardVerdict, isUnverifiedQcReason, parseStoryboardVerdict, qcFixHint, storyboardGate,
+  storyboardQcPrompt, storyboardScenePlans, STORYBOARD_QC_MAX_REGENERATIONS, STORYBOARD_QC_REVIVAL_ID,
   type SceneKey, type StoryboardMode,
 } from './storyboard-scenes';
 import { workspaceSchema } from './workspace-data';
@@ -31,7 +31,7 @@ export type StoryboardScene = {
   owner: 'pending' | 'approved' | 'regenerate';
   source: 'flow' | 'server-fallback' | null;
   machine: string | null; release: number | null; briefVersion: string | null;
-  error: string | null; attempts: number; qcAttempts: number; unverifiedAttempts: number; updatedAt: number; hasImage: boolean;
+  error: string | null; attempts: number; qcAttempts: number; unverifiedAttempts: number; qcRevival: string | null; updatedAt: number; hasImage: boolean;
 };
 
 function table<T>(work: (db: DatabaseSync) => T) {
@@ -59,6 +59,11 @@ function table<T>(work: (db: DatabaseSync) => T) {
       db.exec('ALTER TABLE asiko_storyboard_scene ADD COLUMN due_at INTEGER');
     if (!cols.some(col => col.name === 'unverified_attempts'))
       db.exec('ALTER TABLE asiko_storyboard_scene ADD COLUMN unverified_attempts INTEGER NOT NULL DEFAULT 0');
+    // One bounded revival per QC-criteria fix (see STORYBOARD_QC_REVIVAL_ID):
+    // scenes exhausted under the old criteria redraw once under the new
+    // framing/QC, then the normal budget/escalation applies again.
+    if (!cols.some(col => col.name === 'qc_revival'))
+      db.exec('ALTER TABLE asiko_storyboard_scene ADD COLUMN qc_revival TEXT');
     return work(db);
   });
 }
@@ -77,11 +82,12 @@ const toScene = (row: Row): StoryboardScene => ({
   release: row.release === null || row.release === undefined ? null : Number(row.release),
   briefVersion: row.brief_version ? String(row.brief_version) : null,
   error: row.error ? String(row.error) : null, attempts: Number(row.attempts ?? 0),
-  qcAttempts: Number(row.qc_attempts ?? 0), unverifiedAttempts: Number(row.unverified_attempts ?? 0), updatedAt: Number(row.updated_at),
+  qcAttempts: Number(row.qc_attempts ?? 0), unverifiedAttempts: Number(row.unverified_attempts ?? 0),
+  qcRevival: row.qc_revival ? String(row.qc_revival) : null, updatedAt: Number(row.updated_at),
   hasImage: !!row.has_image,
 });
 const COLUMNS = `id, draft_id, profile_id, scene_key, part, sort, visual, line, hook, variant, state, qc,
-  qc_reason, owner, source, machine, release, brief_version, error, attempts, qc_attempts, unverified_attempts, updated_at, (image IS NOT NULL) AS has_image`;
+  qc_reason, owner, source, machine, release, brief_version, error, attempts, qc_attempts, unverified_attempts, qc_revival, updated_at, (image IS NOT NULL) AS has_image`;
 
 // The stored workspace draft + its production profile, read directly (the
 // scheduler and claim route need this without importing the deliver module).
@@ -258,7 +264,7 @@ export function sweepBlockingStoryboards(limit = 32, now = Date.now()): number {
       WHERE (due_at IS NULL OR due_at>=?) AND NOT (owner='approved' AND COALESCE(source,'')<>'server-fallback')
         AND ((state='failed' AND updated_at<=?) OR owner='regenerate'
         OR (state='ready' AND updated_at<=? AND (qc IN ('pending','unverified')
-          OR (qc='fix' AND COALESCE(qc_attempts,0) < ${STORYBOARD_QC_MAX_REGENERATIONS}))))
+          OR (qc='fix' AND (COALESCE(qc_attempts,0) < ${STORYBOARD_QC_MAX_REGENERATIONS} OR COALESCE(qc_revival,'')<>'${STORYBOARD_QC_REVIVAL_ID}')))))
       GROUP BY draft_id ORDER BY COALESCE(MIN(due_at), 9223372036854775807), oldest LIMIT ?`).all(now - OVERDUE_GRACE_MS, now - 5 * 60_000, now - 2 * 60_000, limit) as { draft_id: string }[])
       .map(row => String(row.draft_id)));
   } catch (error) {
@@ -318,6 +324,22 @@ export function autoRetryBlockingStoryboardScenes(draftId: string, now = Date.no
       continue;
     }
     if (scene.qc !== 'fix' && scene.qc !== 'unverified') continue;
+    // Budget exhausted under the old Hook framing/QC contradiction (incl.
+    // legacy "fix" rows whose reason is really unverified/too-small):
+    // redraw once under the fixed criteria, bounded by the revival id,
+    // instead of every future slot waiting on the owner forever. After
+    // this revival the normal 3x budget and escalation apply again; a
+    // differing product is still never approved.
+    if (scene.qcAttempts >= STORYBOARD_QC_MAX_REGENERATIONS) {
+      if (scene.qcRevival === STORYBOARD_QC_REVIVAL_ID) continue; // retry habis: eskalasi pemilik
+      const reason = scene.qcReason ?? 'produk beda dengan foto';
+      if (regenerateStoryboardScene(scene.id, now, true, reason)) {
+        table(db => db.prepare('UPDATE asiko_storyboard_scene SET qc_attempts=0, qc_revival=?, error=? WHERE id=?')
+          .run(STORYBOARD_QC_REVIVAL_ID, 'qc:revived', scene.id));
+        count++;
+      }
+      continue;
+    }
     // Legacy rows: "fix" whose only reason is that QC could not verify.
     if (scene.qc === 'fix' && scene.source !== 'server-fallback' && isUnverifiedQcReason(scene.qcReason)) {
       table(db => db.prepare(`UPDATE asiko_storyboard_scene SET qc='unverified', updated_at=? WHERE id=?`)
@@ -335,7 +357,7 @@ export function autoRetryBlockingStoryboardScenes(draftId: string, now = Date.no
       if (scene.unverifiedAttempts >= STORYBOARD_UNVERIFIED_MAX
         && scene.qcAttempts < STORYBOARD_QC_MAX_REGENERATIONS) {
         if (regenerateStoryboardScene(scene.id, now, scene.source === 'server-fallback',
-          'QC tidak bisa memverifikasi still sebelumnya; buat ulang persis foto produk')) {
+          `QC tidak bisa memverifikasi still sebelumnya (${scene.qcReason ?? 'tidak terverifikasi'}); buat ulang persis foto produk`)) {
           table(db => db.prepare('UPDATE asiko_storyboard_scene SET qc_attempts=?, unverified_attempts=0, error=? WHERE id=?')
             .run(scene.qcAttempts + 1, 'qc:unverified_redraw', scene.id));
           count++;
@@ -347,7 +369,6 @@ export function autoRetryBlockingStoryboardScenes(draftId: string, now = Date.no
       count++;
       continue;
     }
-    if (scene.qcAttempts >= STORYBOARD_QC_MAX_REGENERATIONS) continue; // retry habis: eskalasi pemilik
     const reason = scene.qcReason ?? 'produk beda dengan foto';
     // A fallback composite gets a fresh Flow drawing budget per QC cycle;
     // a Flow still keeps its drawing attempts (only QC budget is spent).
@@ -370,7 +391,11 @@ export function claimStoryboardScene(machine?: string, now = Date.now()) {
       WHERE id=(SELECT id FROM asiko_storyboard_scene
         WHERE (due_at IS NULL OR due_at>=?) AND ((state='queued' AND (claim_expires IS NULL OR claim_expires<?))
         OR (state='claimed' AND claim_expires<?))
-        ORDER BY COALESCE(due_at, 9223372036854775807), sort, attempts, created_at LIMIT 1)
+        ORDER BY EXISTS(SELECT 1 FROM asiko_storyboard_scene blocked
+            WHERE blocked.draft_id=asiko_storyboard_scene.draft_id AND blocked.state='ready'
+              AND blocked.qc='fix' AND COALESCE(blocked.qc_attempts,0)>=${STORYBOARD_QC_MAX_REGENERATIONS}
+              AND COALESCE(blocked.qc_revival,'')='${STORYBOARD_QC_REVIVAL_ID}'),
+          COALESCE(due_at, 9223372036854775807), sort, attempts, created_at LIMIT 1)
       RETURNING id, draft_id, scene_key, prompt, hook, lease_token`).get(
       machine ?? null, now + 10 * 60_000, randomUUID(), now, now - OVERDUE_GRACE_MS, now, now) as Row | undefined;
     return row ? { id: String(row.id), draftId: String(row.draft_id), key: String(row.scene_key),
@@ -585,7 +610,8 @@ export function regenerateStoryboardScene(id: string, now = Date.now(), resetAtt
   }).find(item => item.key === scene.scene_key);
   if (!plan) return false;
   const prompt = fixReason
-    ? `QC FIX REQUIRED — previous still rejected: ${fixReason}. Correct exactly that. ` + plan.prompt + ' ' +
+    ? `QC FIX REQUIRED — previous still rejected: ${fixReason}. Correct exactly that.` +
+      qcFixHint(fixReason, String(scene.scene_key) as SceneKey) + ' ' + plan.prompt + ' ' +
       'product identical to the reference photo (shape, dimensions, colour, pattern, logo), correct distinct shot for this scene, ' +
       'no glitch (nothing floating/spinning/duplicated/clipping, intact hands/face), thumbnail text only in the safe zone.'
     : plan.prompt;

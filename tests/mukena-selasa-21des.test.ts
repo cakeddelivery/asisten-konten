@@ -7,14 +7,14 @@ import { machineReadyForRender, machineReadyForStoryboard, RENDER_CREDITS_NEEDED
 import { CONNECTOR_BRIEF_RELEASE, CONNECTOR_BRIEF_VERSION } from '../src/lib/connector-brief';
 
 // Mukena Selasa 2026-12-21 malam: PR #113 live (web 46398a7, VPS
-// 2026122104), storyboard no_profile percobaan 2/3, Flow saldo 5 kredit
+// 2026122401), storyboard no_profile percobaan 2/3, Flow saldo 5 kredit
 // tidak stabil 0 siap, Desktop basi.
 
 test('versi connector/brief sinkron naik dari PR #113', () => {
-  assert.equal(CONNECTOR_BRIEF_RELEASE, 2026122104);
-  assert.equal(CONNECTOR_BRIEF_VERSION, 'mukena-selasa-21des-v39');
-  assert.equal(readFileSync('connector/VERSION', 'utf8').trim(), '2026122104');
-  assert.match(readFileSync('connector/brief-version.mjs', 'utf8'), /mukena-selasa-21des-v39/);
+  assert.equal(CONNECTOR_BRIEF_RELEASE, 2026122401);
+  assert.equal(CONNECTOR_BRIEF_VERSION, 'qc-hook-24des-v40');
+  assert.equal(readFileSync('connector/VERSION', 'utf8').trim(), '2026122401');
+  assert.match(readFileSync('connector/brief-version.mjs', 'utf8'), /qc-hook-24des-v40/);
 });
 
 test('no_profile: 3 akun unusable di kepala pool tidak memblokir akun usable berikutnya', async () => {
@@ -52,7 +52,7 @@ test('saldo segar 50 tidak hilang karena scanState transient credits_unreadable'
 test('saldo segar 5: bukan siap render brief terkunci 20, storyboard 0 kredit tetap siap', () => {
   const now = Date.now();
   const report = {
-    machine: 'VM-18-187-ubuntu', fresh: true, release: 2026122104,
+    machine: 'VM-18-187-ubuntu', fresh: true, release: 2026122401,
     worker: { running: true, configured: true, renderer: true },
     profiles: [{ status: 'READY', account: 'a@example.com', accounts: [
       { account: 'a@example.com', credits: 5, creditsReadAt: new Date(now - 60_000).toISOString() }] }],
