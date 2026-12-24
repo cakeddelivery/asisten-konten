@@ -1,6 +1,5 @@
 'use client';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Minus, Plus, RotateCcw, RotateCw } from 'lucide-react';
 import { AgentAvatar } from './agent-avatar';
 import { crewOf, handoffs, type Crew, type OfficeStatus } from '@/lib/virtual-office';
 import type { OfficeHandle } from './office-scene';
@@ -19,6 +18,8 @@ export function VirtualOffice({ status }: { status?: OfficeStatus }) {
   const previous = useRef<OfficeStatus | undefined>(undefined);
   const [selected, setSelected] = useState<string | null>(null);
   const [mode, setMode] = useState<'loading' | '3d' | 'list'>('loading');
+  const [hint, setHint] = useState(true);
+  const [touchUi, setTouchUi] = useState(false);
 
   useEffect(() => { crewRef.current = crew; }, [crew]);
 
@@ -30,8 +31,9 @@ export function VirtualOffice({ status }: { status?: OfficeStatus }) {
     if (!(probe.getContext('webgl2') ?? probe.getContext('webgl'))) { setMode('list'); return; }
     const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
     const touch = matchMedia('(hover: none), (pointer: coarse)').matches;
+    setTouchUi(touch);
     import('./office-scene')
-      .then(module => module.createOffice(element, crewRef, { select: id => setSelected(id), reduced, touch }))
+      .then(module => module.createOffice(element, crewRef, { select: id => setSelected(id), reduced, touch, gestureUsed: () => setHint(false) }))
       .then(office => { if (cancelled) office.dispose(); else { handle.current = office; setMode('3d'); } })
       .catch(() => { if (!cancelled) setMode('list'); });
     return () => { cancelled = true; handle.current?.dispose(); handle.current = undefined; };
@@ -59,12 +61,9 @@ export function VirtualOffice({ status }: { status?: OfficeStatus }) {
     {mode !== 'list' && <div className="office-stage" data-mode={mode}>
       <div className="office-view" ref={host}/>
       {mode === 'loading' && <p className="office-loading" role="status">Menyiapkan gedung ASIKO…</p>}
-      {mode === '3d' && <div className="office-tools" aria-label="Kamera kantor">
-        <button type="button" className="icon-btn" aria-label="Putar ke kiri" onClick={() => handle.current?.turn(-1)}><RotateCcw size={17}/></button>
-        <button type="button" className="icon-btn" aria-label="Putar ke kanan" onClick={() => handle.current?.turn(1)}><RotateCw size={17}/></button>
-        <button type="button" className="icon-btn" aria-label="Perbesar" onClick={() => handle.current?.zoom(-1)}><Plus size={17}/></button>
-        <button type="button" className="icon-btn" aria-label="Perkecil" onClick={() => handle.current?.zoom(1)}><Minus size={17}/></button>
-      </div>}
+      {mode === '3d' && hint && <p className="office-gesture-hint" role="note">
+        {touchUi ? 'Geser untuk memutar · cubit untuk zoom' : 'Seret untuk memutar · roda mouse untuk zoom'}
+      </p>}
     </div>}
     {mode === 'list' && <p className="compact-help" role="note">Tampilan 3D memerlukan WebGL. Status tim tetap tampil di bawah.</p>}
     {active && <div className="office-detail" data-state={active.state} role="status" aria-live="polite">

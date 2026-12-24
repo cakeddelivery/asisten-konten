@@ -242,6 +242,14 @@ export async function POST(request: Request) {
         { status: 400, headers: privateHeaders });
       a.machine = machine;
     }
+    // Lane azka (mulai dari nol, keputusan Cak 2026-12-25): storyboard
+    // Flow berhenti total. Connector VPS/PC tidak lagi menggambar/QC
+    // scene lama; claim/finish/fail/heartbeat storyboard semua dijawab
+    // no_job azka_lane. Posting TikTok (claim_post) tetap hidup.
+    if (azkaLaneEnabled() && (a.action === 'claim_storyboard' || a.action === 'finish_storyboard'
+      || a.action === 'fail_storyboard' || a.action === 'heartbeat_storyboard')) {
+      return Response.json({ code: 'no_job', waiting: 'azka_lane', ...excludedField() }, { headers: privateHeaders });
+    }
     if (a.action === 'ensure_daily') {
       const jobs = a.draftIds.map(draftId => ensureConnectorJob(draftId, a.duration, a.resolution, a.profileIds));
       // Read each product photo ahead of the render (in the background), so the claim does not wait for Gemini.
@@ -266,10 +274,10 @@ export async function POST(request: Request) {
       ensureQueueReconcileTimer();
       try { reconcileWaitingSlotJobs(); } catch { /* claim still proceeds */ }
       // Lane azka aktif (keputusan Cak 2026-12-25): render hanya dari
-      // azka, claim render connector VPS/PC berhenti. Action lain
-      // (report, claim_post, storyboard, heartbeat) tetap hidup karena
-      // posting TikTok keranjang kuning/label AI/cek konten masih
-      // lewat browser connector.
+      // azka, claim render connector VPS/PC berhenti. Action posting
+      // (report, claim_post, heartbeat) tetap hidup karena posting
+      // TikTok keranjang kuning/label AI/cek konten masih lewat
+      // browser connector; storyboard ditolak di atas.
       if (azkaLaneEnabled()) {
         return Response.json({ code: 'no_job', waiting: 'azka_lane', ...excludedField() }, { headers: privateHeaders });
       }

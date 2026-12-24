@@ -111,14 +111,44 @@ export type AzkaTask = {
   durasi_detik?: number | null;
 };
 
+// Status akun dari API resmi GET /api/v1/status saja (bukan studio/sesi).
+// Dinormalisasi allowlist: hanya field ini yang boleh keluar dari klien,
+// jadi nilai API key tidak pernah ikut tampil walau API mengirimnya.
 export type AzkaStatus = {
   ok: boolean;
   aktif: boolean;
   paket?: string;
-  berlaku_sampai?: number;
+  berlakuSampai?: number; // epoch ms
   sibuk?: boolean;
-  hari_ini?: { total: number; sukses: number; gagal: number; proses: number };
+  sumberProses?: string;
+  namaKunci?: string;
+  hariIni?: { total: number; sukses: number; gagal: number; proses: number };
 };
+
+const cleanText = (value: unknown, max = 80) =>
+  typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : undefined;
+const cleanCount = (value: unknown) =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0;
+
+export function normalizeAzkaStatus(raw: Record<string, unknown>): AzkaStatus {
+  const hari = raw.hari_ini && typeof raw.hari_ini === 'object'
+    ? raw.hari_ini as Record<string, unknown> : undefined;
+  const berlaku = raw.berlaku_sampai ?? raw.berlakuSampai;
+  return {
+    ok: raw.ok === true,
+    aktif: raw.aktif === true,
+    paket: cleanText(raw.paket),
+    berlakuSampai: typeof berlaku === 'number' && Number.isFinite(berlaku) && berlaku > 0
+      ? berlaku : undefined,
+    sibuk: typeof raw.sibuk === 'boolean' ? raw.sibuk : undefined,
+    sumberProses: cleanText(raw.sumber_proses ?? raw.sumberProses ?? raw.sumber, 40),
+    namaKunci: cleanText(raw.nama_kunci ?? raw.namaKunci ?? raw.key_name ?? raw.nama),
+    hariIni: hari ? {
+      total: cleanCount(hari.total), sukses: cleanCount(hari.sukses),
+      gagal: cleanCount(hari.gagal), proses: cleanCount(hari.proses),
+    } : undefined,
+  };
+}
 
 type FetchLike = typeof fetch;
 
@@ -158,8 +188,8 @@ export class AzkaClient {
     return body as T;
   }
 
-  status(): Promise<AzkaStatus> {
-    return this.call<AzkaStatus>('GET', '/api/v1/status');
+  async status(): Promise<AzkaStatus> {
+    return normalizeAzkaStatus(await this.call<Record<string, unknown>>('GET', '/api/v1/status'));
   }
 
   submitVideo(request: AzkaVideoRequest): Promise<AzkaTask> {

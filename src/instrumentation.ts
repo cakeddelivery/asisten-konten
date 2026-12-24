@@ -2,6 +2,7 @@ export async function register() {
   if (process.env.NEXT_RUNTIME !== 'nodejs' || !process.env.ASKO_DB_PATH) return;
   const { autoEnqueueScheduledDrafts } = await import('./lib/production-scheduler');
   const { skipOverdueStoryboardScenes, sweepBlockingStoryboards } = await import('./lib/storyboard-store');
+  const { azkaLaneEnabled: azkaLaneOn } = await import('./lib/render-lanes/azka');
   // The TikTok publishing worker only runs when the owner has enabled scheduled Direct Post.
   const publishing = process.env.TIKTOK_SCHEDULE_WORKER === 'true' && process.env.TIKTOK_DIRECT_POST === 'true';
   const { runDirectWorker, sweepExpiredBrowserPosts, skipOverdueDirectJobs } = publishing
@@ -23,7 +24,10 @@ export async function register() {
       // behind its await (4 Mukena diam, 2026-12-20). Failures are
       // logged, never swallowed silently.
       try { skipOverdueDirectJobs(); skipOverdueConnectorJobs(); skipOverdueStoryboardScenes(); } catch (error) { console.error('AsKO sweep skip overdue gagal', error instanceof Error ? error.message : error); }
-      try { sweepBlockingStoryboards(); } catch (error) { console.error('AsKO sweep storyboard gagal', error instanceof Error ? error.message : error); }
+      // Lane azka: sweep storyboard (retry QC/regenerate scene lama) berhenti.
+      if (!azkaLaneOn()) {
+        try { sweepBlockingStoryboards(); } catch (error) { console.error('AsKO sweep storyboard gagal', error instanceof Error ? error.message : error); }
+      }
       try { autoEnqueueScheduledDrafts(); } catch (error) { console.error('AsKO auto-enqueue gagal', error instanceof Error ? error.message : error); }
       if (runDirectWorker) await runDirectWorker();
       // Auto-enqueue is idempotent (a draft with a live job is left alone), so restarts never duplicate production.

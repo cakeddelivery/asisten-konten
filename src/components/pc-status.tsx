@@ -19,6 +19,7 @@ import { SubmitButton } from './submit-feedback';
 import { FullscreenVideo } from './video-thumb';
 import { VersionInfoPanel } from './version-info';
 import type { WebVersionInfo } from '@/lib/version-info';
+import { azkaStatusView, type AzkaLaneView, type AzkaStatusView } from '@/lib/azka-status-view';
 
 export type FlowStatus = {
   code?: string; online?: boolean;
@@ -36,6 +37,8 @@ export type FlowStatus = {
   autopilot?: { lastRun: number | null; created: number; lastCreatedAt: number | null; problems: Record<string, string>; diagnostics?: Record<string, { code: string; account: string; profiles: string[]; detail: string }> };
   // What stops production now (lib/production-health), worked out by the server.
   health?: Blocker[];
+  // Lane render azka aktif: popup bersih satu baris (lib/azka-status-view).
+  azka?: AzkaLaneView;
 };
 const autopilotProblems: Record<string, string> = {
   no_products: 'belum ada produk aktif di profil ini (menu Produk)', no_business_profile: 'akun TikTok ini belum terhubung ke profil bisnis',
@@ -565,13 +568,22 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
     : state === 'queue' ? 'Mesin sehat, tetapi video berikutnya belum bisa diambil: ' + ((status?.queue ?? []).find(item => queueWaitReason(item))?.detail ?? queueWaitReason((status?.queue ?? []).find(item => queueWaitReason(item))!) ?? 'menunggu giliran') + '.'
     : 'Video terjadwal dibuat otomatis begitu masuk antrean, lalu diposting pada jamnya.';
   const start = () => { setStarted(true); onStart(); };
+  const azka = status?.azka?.enabled ? azkaStatusView(status) : null;
+  const chipState = azka ? (azka.tone === 'warn' ? 'warn' : azka.tone === 'busy' ? 'busy' : 'ok') : state;
+  const chipLabel = azka ? azka.chip : worker?.posting ? 'Memposting ke TikTok' : chipLabelOf(status);
+  const chipIcon: StatusIconKind = azka
+    ? azka.tone === 'warn' ? 'warn' : worker?.posting || (status?.queue ?? []).some(item => item.state === 'posting') ? 'posting'
+      : (status?.queue ?? []).some(item => item.state === 'rendering') ? 'rendering' : 'ok'
+    : statusIconOf(status);
 
   return <div className="account-menu pc-menu" ref={box}>
-    <button type="button" className="status-chip" data-state={state} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(value => !value)}
-      aria-label={`Status connector: ${worker?.posting ? 'Memposting ke TikTok' : chipLabelOf(status)}${heldCount ? `, ${heldCount} video menunggu persetujuan` : ''}. Ketuk untuk detail`}
-      title={worker?.posting ? 'Memposting ke TikTok' : chipLabelOf(status)}><StatusIcon kind={statusIconOf(status)}/><span>{worker?.posting ? 'Memposting ke TikTok' : chipLabelOf(status)}</span>
+    <button type="button" className="status-chip" data-state={chipState} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(value => !value)}
+      aria-label={`Status produksi: ${chipLabel}${heldCount ? `, ${heldCount} video menunggu persetujuan` : ''}. Ketuk untuk detail`}
+      title={chipLabel}><StatusIcon kind={chipIcon} size={18}/><span className="status-chip-label">{chipLabel}</span>
       {heldCount > 0 && <b className="chip-badge" title={heldCount + ' video menunggu persetujuan'}>{heldCount}</b>}</button>
-    {open && <div className="account-pop pc-pop" role="dialog" aria-label="Status PC dan connector">
+    {open && (azka
+      ? <AzkaStatusPop status={status} titles={titles} view={azka} onClose={() => setOpen(false)}/>
+      : <div className="account-pop pc-pop" role="dialog" aria-label="Status PC dan connector">
       <button type="button" className="account-close" aria-label="Tutup" onClick={() => setOpen(false)}><X size={18}/></button>
       <p className="pc-pop-title" data-state={state}><StatusIcon kind={statusIconOf(status)}/>{heading}</p>
       <p className="compact-help">{text}</p>
@@ -641,7 +653,101 @@ export function PcStatus({ status, titles, onStart }: { status: FlowStatus | und
       </details>}
       <PushSetup/>
       <Link href="/dashboard/review" className="text-link" onClick={() => setOpen(false)}>Buka CCTV Office</Link>
+    </div>)}
+  </div>;
+}
+
+// Prinsip UI/UX Pro Max yang diadopsi selektif untuk popup ini
+// (github.com/nextlevelbuilder/ui-ux-pro-max-skill, MIT, Copyright (c)
+// 2024 Next Level Builder; repo tidak diinstall, script tidak
+// dijalankan): aksesibilitas dulu (kontras >=4.5:1, status tidak hanya
+// lewat warna — selalu label teks, aria-label tombol ikon), target
+// sentuh >=44px, progressive disclosure (ringkasan dulu, detail teknis
+// di lipatan chevron), hierarki satu status utama. Aturan UI Cak menang.
+// Popup bersih mode lane azka (keputusan Cak 2026-12-25): status utama
+// satu baris, lane azka + scene hari ini, connector posting segar, stok
+// Diana, jadwal berikutnya, satu alasan menunggu polos. Mesin basi/lama
+// dan riwayat gagal lama tidak memenuhi layar; detail teknis (versi/
+// hash/akun Flow/perintah update PC) masuk lipatan chevron.
+function AzkaStatusPop({ status, titles, view, onClose }: {
+  status: FlowStatus | undefined; titles: Record<string, string>;
+  view: AzkaStatusView; onClose: () => void;
+}) {
+  const queue = status?.queue ?? [];
+  const next = queue.filter(item => ['rendering', 'posting', 'queued', 'ready', 'not_queued'].includes(item.state))
+    .sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt)).slice(0, 3);
+  const held = queue.filter(item => item.state === 'post_failed' && item.reason === 'qc_failed');
+  const failed = queue.filter(item => item.retry).slice(0, 3);
+  const fresh = (status?.machines ?? []).filter(item => item.fresh === true);
+  const stateText = (item: QueueItem) => item.state === 'rendering' ? 'sedang dibuat azka'
+    : item.state === 'posting' ? 'sedang posting'
+    : item.state === 'ready' ? item.reason === 'tiktok_scheduled' ? 'terjadwal di TikTok' : 'siap posting'
+    : item.state === 'queued' ? 'antre render' : 'menunggu antrean';
+  const clock = (iso: string) => new Date(iso).toLocaleString('id-ID', {
+    timeZone: 'Asia/Jakarta', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false,
+  }).replace(':', '.') + ' WIB';
+  const row = (label: string, value: string, tone?: string) =>
+    <p key={label} className="pc-azka-row"><span>{label}</span><small data-tone={tone}>{value}</small></p>;
+  return <div className="account-pop pc-pop pc-pop-azka" role="dialog" aria-label="Status produksi azka">
+    <button type="button" className="account-close" aria-label="Tutup" onClick={onClose}><X size={18}/></button>
+    <p className="pc-pop-title pc-azka-title" data-state={view.tone === 'warn' ? 'warn' : view.tone === 'busy' ? 'busy' : 'ok'}>
+      <StatusIcon kind={view.tone === 'warn' ? 'warn' : view.tone === 'busy' ? 'rendering' : 'ok'}/>{view.headline}</p>
+    <div className="pc-azka-rows">
+      {row('Render', view.laneLine, view.tone === 'warn' ? 'bad' : 'ok')}
+      {view.packageLine && row('Paket', view.packageLine, view.packageWarn ? 'bad' : 'ok')}
+      {view.todayLine && row('Azka', view.todayLine)}
+      {row('Posting', view.postingLine, fresh.length ? 'ok' : 'bad')}
+      {row('Stok', view.stockLine)}
+      {row('Jadwal', view.nextLine)}
+    </div>
+    {view.waitingLine && <p className="compact-help pc-azka-waiting" data-tone={view.tone === 'warn' ? 'bad' : undefined}>{view.waitingLine}</p>}
+    {next.length > 0 && <div className="pc-pop-list pc-azka-next"><b>Video berikutnya</b>
+      {next.map(item => <p key={item.draftId} className="pc-azka-row">
+        <span>{titles[item.draftId] ?? item.title ?? 'Video'}</span>
+        <small>{clock(item.scheduledAt)} · {stateText(item)}</small></p>)}
     </div>}
+    {held.length > 0 && <div className="pc-held">
+      <a className="text-link" href={'/api/integrations/tiktok/schedule?preview=' + encodeURIComponent(held[0].draftId)} target="_blank" rel="noreferrer">
+        Tonton video ditahan QC: {titles[held[0].draftId] ?? held[0].title ?? 'video'}{held.length > 1 ? ` (+${held.length - 1} lagi)` : ''}</a>
+      {held[0].detail && <p className="compact-help">{held[0].detail}</p>}
+      <div className="pc-held-actions">
+        <RetryButton id={held[0].draftId} title={titles[held[0].draftId] ?? held[0].title ?? 'video'} approve/>
+        <RetryButton id={held[0].draftId} title={titles[held[0].draftId] ?? held[0].title ?? 'video'} regenerate/>
+      </div>
+    </div>}
+    {screenLinkMachines(status).length > 0 && <div className="pc-pop-screens">
+      {screenLinkMachines(status).map(item => <Link key={item.machine} href={'/dashboard/layar?machine=' + encodeURIComponent(item.machine)} className="btn btn-outline btn-small" onClick={onClose}>
+        <Monitor size={15}/> Lihat layar connector posting{fresh.length > 1 ? ' · ' + item.machine : ''}</Link>)}
+    </div>}
+    <details className="pc-more pc-azka-more">
+      <summary>Detail teknis &amp; riwayat</summary>
+      {view.keyLine && <p className="compact-help">{view.keyLine}</p>}
+      {(view.failedCount > 0 || view.skippedCount > 0) &&
+        <p className="compact-help">Riwayat lama: {view.failedCount} gagal · {view.skippedCount} dilewati (tidak menghalangi produksi baru).</p>}
+      {failed.map(item => <RetryButton key={'retry-' + item.draftId} id={item.draftId}
+        title={titles[item.draftId] ?? item.title ?? 'video'} strong/>)}
+      {fresh.length > 0 && <div className="pc-pop-list"><b>Connector posting aktif</b>
+        {fresh.map(item => <p key={item.machine}><span>{item.machine}</span>
+          <small>{item.busy ? 'sedang bekerja' : 'siap posting'} · {machineFreshnessText(item)} · {machineVersionText(item)}
+            {machineUpdateText(item.update, item.release) ? ' · ' + machineUpdateText(item.update, item.release) : ''}</small></p>)}
+      </div>}
+      {status?.autopilot?.lastRun && <div className="pc-pop-list"><b>Autopilot</b>
+        <p><span>{status.autopilot.lastCreatedAt ? 'Terakhir menulis konten ' + new Date(status.autopilot.lastCreatedAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', dateStyle: 'short', timeStyle: 'short' }) + ' WIB' : 'Belum ada konten baru yang perlu ditulis'}</span>
+          <small>{status.autopilot.created} konten sejak server menyala</small></p>
+        {Object.entries(status.autopilot.problems ?? {}).map(([accountId, code]) => {
+          const diagnostic = status.autopilot?.diagnostics?.[accountId];
+          return <p key={accountId}><span>{diagnostic?.profiles?.[0] ?? 'Profil bisnis'}{diagnostic?.account ? ` (${diagnostic.account})` : ''}</span>
+            <small data-tone="bad">{diagnostic?.detail ?? autopilotProblems[code] ?? code}</small></p>;
+        })}
+      </div>}
+      <VersionInfoPanel webVersion={status?.webVersion} connectorBundle={status?.connectorBundle} machines={fresh}/>
+      <details className="pc-more"><summary>Pasang connector di PC lain atau VPS</summary>
+        <WindowsInstall label="Unduh pemasang Windows"/>
+        <VpsInstall/>
+      </details>
+      <PushSetup/>
+    </details>
+    <Link href="/dashboard/review" className="text-link" onClick={onClose}>Buka CCTV Office</Link>
   </div>;
 }
 
