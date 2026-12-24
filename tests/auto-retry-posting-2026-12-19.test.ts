@@ -127,7 +127,7 @@ test('dashboard no longer asks the owner to execute auto-retry videos', () => {
   const health = read('src/lib/production-health.ts');
   assert.match(health, /dicoba lagi otomatis/);
   assert.doesNotMatch(health, /tombol “Coba posting lagi” ada di Beranda/);
-  assert.equal(read('connector/VERSION').trim(), '2026122401');
-  assert.match(read('connector/brief-version.mjs'), /qc-hook-24des-v40/);
-  assert.match(read('src/lib/connector-brief.ts'), /2026122401/);
+  assert.equal(read('connector/VERSION').trim(), '2026122402');
+  assert.match(read('connector/brief-version.mjs'), /flow-ready-24des-v41/);
+  assert.match(read('src/lib/connector-brief.ts'), /2026122402/);
 });

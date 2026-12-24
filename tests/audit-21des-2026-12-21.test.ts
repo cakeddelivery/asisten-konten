@@ -227,9 +227,9 @@ test('TikTok Shop docs replace-not-append + restart + verify; UI optional non-br
 
 // --- 7) Desktop + version ----------------------------------------------------
 test('Desktop bootstrap once; fallback claimed only when VPS fresh+latest', () => {
-  const bundle = { release: 2026122401 };
+  const bundle = { release: 2026122402 };
   const rows = machineVersionRows([
-    { machine: 'VM-18-187-ubuntu', fresh: true, release: 2026122401, reportedAt: now },
+    { machine: 'VM-18-187-ubuntu', fresh: true, release: 2026122402, reportedAt: now },
     { machine: 'DESKTOP-TU2JAL8', fresh: true, release: 2026121910, reportedAt: now,
       update: { state: 'off' } },
   ], bundle, now);
@@ -237,16 +237,16 @@ test('Desktop bootstrap once; fallback claimed only when VPS fresh+latest', () =
   assert.match(text, /VPS fallback \(VPS segar, versi terbaru\)/);
   assert.match(text, /bootstrap manual sekali/);
   const staleVps = machineVersionRows([
-    { machine: 'VM-18-187-ubuntu', fresh: false, release: 2026122401, reportedAt: now - 3600_000 },
+    { machine: 'VM-18-187-ubuntu', fresh: false, release: 2026122402, reportedAt: now - 3600_000 },
     { machine: 'DESKTOP-TU2JAL8', fresh: true, release: 2026121910, reportedAt: now },
   ], bundle, now);
   assert.match(desktopFallbackText(staleVps) ?? '', /belum terbukti/);
 });
 
-test('connector candidate is 2026122401 / qc-hook-24des-v40 everywhere', () => {
-  assert.equal(read('connector/VERSION').trim(), '2026122401');
-  assert.match(read('connector/brief-version.mjs'), /qc-hook-24des-v40/);
-  assert.match(read('connector/brief-version.mjs'), /2026122401/);
-  assert.match(read('src/lib/connector-brief.ts'), /qc-hook-24des-v40/);
-  assert.match(read('src/lib/connector-brief.ts'), /2026122401/);
+test('connector candidate is 2026122402 / flow-ready-24des-v41 everywhere', () => {
+  assert.equal(read('connector/VERSION').trim(), '2026122402');
+  assert.match(read('connector/brief-version.mjs'), /flow-ready-24des-v41/);
+  assert.match(read('connector/brief-version.mjs'), /2026122402/);
+  assert.match(read('src/lib/connector-brief.ts'), /flow-ready-24des-v41/);
+  assert.match(read('src/lib/connector-brief.ts'), /2026122402/);
 });
