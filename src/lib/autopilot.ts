@@ -15,6 +15,7 @@ import { MAIN_PROFILE, profilesOf, sameTikTokAccount as sameBoundAccount, syncTi
 import { readPayload, writePayload } from './workspace-store';
 import { workspaceSchema, type WorkspaceData } from './workspace-data';
 import { listTikTokAccountIdentities } from './tiktok';
+import { azkaLaneEnabled } from './render-lanes/azka';
 
 // Autopilot: every day each TikTok account whose production profile has `autopilot` on gets its videos made without
 // anyone writing a brief. For every posting time of the account (today's that are still far enough ahead, and all
@@ -135,7 +136,9 @@ function businessProfilesFor(data: Data, production: ProductionProfile, identiti
 }
 
 // Which drafts Autopilot should create now. Pure: reads the workspace, changes nothing.
-export function planAutopilot(data: Data, now = Date.now(), limit = AUTOPILOT_BATCH, identities: TikTokAccountIdentity[] = []) {
+// Slot Diana 5/hari keputusan Cak 2026-12-25 01.42 WIB.
+export const DIANA_AZKA_SLOTS = ['07:00', '09:00', '12:30', '15:00', '20:00'];
+export function planAutopilot(data: Data, now = Date.now(), limit = AUTOPILOT_BATCH, identities: TikTokAccountIdentity[] = [], horizonDays = 2, azkaMode = false) {
   // Safe legacy migration: lock profile<->account<->production only on proven username/binding/draft
   // evidence, so a lost profile link (Diana @diana.livina) heals instead of waiting forever.
   syncTikTokBindings(data, identities);
@@ -148,7 +151,12 @@ export function planAutopilot(data: Data, now = Date.now(), limit = AUTOPILOT_BA
   const taken = new Set(data.drafts.flatMap(item => item.scheduledAt ? [`${item.tiktokAccountId ?? ''}:${Math.floor(Date.parse(item.scheduledAt) / 60_000)}`] : []));
   let room = MAX_DRAFTS - data.drafts.length;
   const today = wibDay(now);
-  const tomorrow = wibDay(now + 86_400_000);
+  // Horizon stok: bawaan hari ini+besok; lane azka mengisi stok
+  // terjadwal sampai 30 hari (150 konten pada 5/hari) yang disimpan
+  // ASIKO dan dijadwalkan bergulir ke TikTok dalam jendela platform.
+  const days = Array.from({ length: Math.max(1, Math.min(31, horizonDays)) },
+    (_, index) => wibDay(now + index * 86_400_000));
+  void today;
   for (const production of data.productionProfiles ?? []) {
     if (!production.enabled || !production.autopilot) continue;
     const accountId = production.accountId;
@@ -172,12 +180,15 @@ export function planAutopilot(data: Data, now = Date.now(), limit = AUTOPILOT_BA
     }
     const mine = data.drafts.filter(item => item.tiktokAccountId === accountId);
     const used = mine.flatMap(item => item.automatedAt && item.product ? [item.product.id] : []);
-    const times = [...new Set(production.recommendedTimes)].sort().slice(0, production.videosPerDay);
-    for (const day of [today, tomorrow]) {
+    const dianaAzka = azkaMode && production.tiktokUsername?.replace(/^@/, '') === 'diana.livina';
+    const perDay = dianaAzka ? 5 : production.videosPerDay;
+    const times = dianaAzka ? DIANA_AZKA_SLOTS
+      : [...new Set(production.recommendedTimes)].sort().slice(0, perDay);
+    for (const day of days) {
       // Videos already planned for this account that day, by hand or by Autopilot, count toward its daily number.
       let planned = mine.filter(item => item.scheduledAt && wibDay(Date.parse(item.scheduledAt)) === day).length;
       for (const time of times) {
-        if (planned >= production.videosPerDay || slots.length >= limit) break;
+        if (planned >= perDay || slots.length >= limit) break;
         const instant = Date.parse(`${day}T${time}:00+07:00`);
         const minute = Math.floor(instant / 60_000);
         if (instant < now + AUTOPILOT_LEAD_MS || taken.has(`${accountId}:${minute}`)) continue;
@@ -399,7 +410,14 @@ export async function runAutopilot(now = Date.now(), write?: Writer) {
   const data = readOwnerWorkspace();
   autopilotState.lastRun = now;
   if (!data) return 0;
-  const { slots, problems, diagnostics } = planAutopilot(data, now, AUTOPILOT_BATCH, listTikTokAccountIdentities());
+  // Lane azka: briefing responsif produk baru + stok 30 hari.
+  // Batch besar supaya 150 draft terisi dalam hitungan putaran,
+  // bukan 3 per 10 menit; produk baru langsung ikut rotasi
+  // nextProduct (defisit terbesar) pada putaran berikutnya.
+  const azka = azkaLaneEnabled();
+  const batch = azka ? Math.max(1, Number(process.env.ASIKO_AUTOPILOT_BATCH) || 25) : AUTOPILOT_BATCH;
+  const horizon = azka ? Math.max(1, Number(process.env.ASIKO_AUTOPILOT_HORIZON_DAYS) || 30) : 2;
+  const { slots, problems, diagnostics } = planAutopilot(data, now, batch, listTikTokAccountIdentities(), horizon, azka);
   autopilotState.problems = problems;
   autopilotState.diagnostics = diagnostics;
   if (!slots.length) return 0;

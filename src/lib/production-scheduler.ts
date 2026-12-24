@@ -16,6 +16,7 @@ import { activeTikTokSlotAccount, resolveTikTokDeliverTarget } from './account-s
 import { shopIdFrom } from './catalog';
 import { productShopId } from './shop-link';
 import { reviveSkippedStoryboardScenes, skipOverdueStoryboardScenes, storyboardGateForDraft, storyboardRemakePending } from './storyboard-store';
+import { azkaLaneEnabled } from './render-lanes/azka';
 
 type Profile = z.infer<typeof productionProfile>;
 
@@ -240,7 +241,7 @@ export function autoEnqueueScheduledDrafts(now = Date.now()) {
     const heldDetail = heldQcDetail(draft.id);
     if (heldDetail && !/belum terverifikasi/i.test(heldDetail)
       && jobs.filter(job => job.draftId === draft.id && job.repairNote).length < 2
-      && storyboardGateForDraft(draft.id).ok) {
+      && (azkaLaneEnabled() || storyboardGateForDraft(draft.id).ok)) {
       let due = Date.parse(draft.scheduledAt);
       if (due <= now) {
         const next = nextRecommendedSlot(now, profile.recommendedTimes, taken);
@@ -259,7 +260,7 @@ export function autoEnqueueScheduledDrafts(now = Date.now()) {
     // Storyboard gate: scene stills + thumbnail are drawn in Flow (0 image
     // credits) and QC'd against the real product photo BEFORE any video
     // credit is spent. Until the gate passes the render is not queued.
-    if (!storyboardGateForDraft(draft.id).ok) continue;
+    if (!azkaLaneEnabled() && !storyboardGateForDraft(draft.id).ok) continue;
     if (retryAt(jobs, draft.id) > now) continue;
     // Due inside grace: render for this slot now; overdue was skipped above.
     ensureScheduledConnectorJob(draft.id, Number(profile.duration), profile.resolution, [], Date.parse(draft.scheduledAt));

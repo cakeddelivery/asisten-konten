@@ -37,6 +37,8 @@ export type HealthInput = {
   upSince?: number;
   // The maintenance agents' reports (connector/maintenance.mjs on each machine, lib/server-maintenance on the server).
   maintenance?: MaintenanceReport[];
+  // Lane render azka (flag ASIKO_AZKA_LANE): keadaan terakhir worker server.
+  azka?: { enabled: boolean; healthy: boolean; detail: string; updatedAt: number; todayScenes: number };
 };
 export type MaintenanceItem = { id: string; label: string; state: 'ok' | 'repaired' | 'adapted' | 'failed'; note: string };
 export type MaintenanceReport = { machine?: string; at?: string | null; items?: MaintenanceItem[]; events?: (MaintenanceItem & { at: string })[] };
@@ -105,6 +107,14 @@ export function productionBlockers(input: HealthInput): Blocker[] {
       body: 'Server tidak bisa membaca ruang kerja, jadi tidak ada video profil mana pun yang masuk antrean. Periksa kunci penyimpanan dan database di VPS.', href: '/dashboard/review', action: 'Lihat CCTV' });
     else if (lastRun === null || now - lastRun > 2 * 60_000) add({ key: 'scheduler-stopped', level: 'urgent', scope: 'shared', title: 'Server bersama: penjadwal produksi berhenti',
       body: 'Server tidak memasukkan video profil mana pun ke antrean sejak ' + (lastRun === null ? 'menyala' : Math.round((now - lastRun) / 60_000) + ' menit lalu') + '. Mulai ulang layanan Asiko di VPS.', href: '/dashboard/review', action: 'Lihat CCTV' });
+  }
+
+  if (input.azka?.enabled && (!input.azka.healthy || now - input.azka.updatedAt > 10 * 60_000)) {
+    add({ key: 'azka-lane', level: 'urgent', scope: 'shared',
+      title: 'Mesin render azka belum jalan',
+      body: (input.azka.detail || 'Worker lane azka belum melapor.') +
+        ` Scene hari ini: ${input.azka.todayScenes}. Periksa ASIKO_AZKA_LANE dan kunci API azka di server.`,
+      href: '/dashboard/review', action: 'Lihat CCTV' });
   }
 
   const offline = input.lastReportAt === null || now - input.lastReportAt > OFFLINE_AFTER_MS;

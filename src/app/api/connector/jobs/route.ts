@@ -23,6 +23,7 @@ import { coverPhoto } from '@/lib/product-look';
 import { sanitizeMachineName, sanitizeTikTokPublishUrl } from '@/lib/connector-resources';
 import { higherPriorityMachine, machineBriefActive, machineReadyForPost, machineReadyForRender, machineReadyForStoryboard, priorityWaitDecision, type ConnectorMachineReport } from '@/lib/connector-machine-priority';
 import { CONNECTOR_BRIEF_RELEASE } from '@/lib/connector-brief';
+import { azkaLaneEnabled } from '@/lib/render-lanes/azka';
 
 // PC-first machine priority: a lower-priority claimant waits while a
 // higher-priority machine reports fresh and ready for this kind of work.
@@ -264,6 +265,14 @@ export async function POST(request: Request) {
       // running even if every connector then dies.
       ensureQueueReconcileTimer();
       try { reconcileWaitingSlotJobs(); } catch { /* claim still proceeds */ }
+      // Lane azka aktif (keputusan Cak 2026-12-25): render hanya dari
+      // azka, claim render connector VPS/PC berhenti. Action lain
+      // (report, claim_post, storyboard, heartbeat) tetap hidup karena
+      // posting TikTok keranjang kuning/label AI/cek konten masih
+      // lewat browser connector.
+      if (azkaLaneEnabled()) {
+        return Response.json({ code: 'no_job', waiting: 'azka_lane', ...excludedField() }, { headers: privateHeaders });
+      }
       const outdatedRender = outdatedClaimantWait(a.machine, a.connectorRelease, machineReadyForRender);
       if (outdatedRender) return outdatedRender;
       let slotJob: ReturnType<typeof getConnectorJob>;

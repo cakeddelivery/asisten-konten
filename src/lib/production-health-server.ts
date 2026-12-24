@@ -9,6 +9,8 @@ import { browserAccount, browserAccountId } from './browser-tiktok';
 import { serverMaintenanceReport } from './server-maintenance';
 import type { MaintenanceReport } from './production-health';
 import { flowCreditSummary, type FlowCreditProfileLike } from './flow-credit-summary';
+import { azkaLaneEnabled } from './render-lanes/azka';
+import { readAzkaLaneStatus } from './render-lanes/azka-worker';
 
 type Profile = FlowCreditProfileLike;
 type Signed = { kind?: unknown; account?: unknown; machine?: unknown; since?: unknown };
@@ -94,6 +96,10 @@ export function serverBlockers(now = Date.now(), options: { live?: Status; queue
     backupAt: (() => { try { return latestBackup()?.at ?? null; } catch { return undefined; } })(),
     upSince: Date.now() - process.uptime() * 1000,
     maintenance: [...maintenanceOf(status), ...(serverMaintenanceReport() ? [serverMaintenanceReport()!] : [])],
+    azka: azkaLaneEnabled() ? (() => { const lane = readAzkaLaneStatus();
+      return { enabled: true, healthy: lane?.healthy ?? false,
+        detail: lane?.detail ?? 'Worker lane azka belum melapor sejak server menyala.',
+        updatedAt: lane?.updatedAt ?? 0, todayScenes: lane?.todayScenes ?? 0 }; })() : undefined,
     signedOut: signedOutOf(status, now, username => {
       try { const seen = browserAccount(browserAccountId(username)); return !!seen && now - seen.seenAt <= WINDOW_FRESH_MS; } catch { return false; }
     }).flatMap(item => {
