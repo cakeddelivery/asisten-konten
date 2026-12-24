@@ -449,7 +449,16 @@ const DRAW_ROTATION_REST_MS = {
   rate_limited: 10 * 60_000,
   no_profile: 60_000,
 };
-export function drawRotationFor(code) {
+/** @param {string} code @param {{signedIn?: boolean, inProject?: boolean}} [error] */
+export function drawRotationFor(code, error = undefined) {
+  // flow_not_ready with signedIn but NO project open is a window fault,
+  // not this account's fault: rotating rested every healthy account in
+  // the same window 3 minutes each and the scene still failed
+  // (2026-12-24). Stop without resting anyone; the server requeues the
+  // scene as infra (attempts untouched) and the next claim's
+  // switchAccount opens a project first.
+  if (code === "flow_not_ready" && error?.signedIn === true && error?.inProject === false)
+    return { rotate: false, restMs: 0, windowFault: true };
   const restMs = DRAW_ROTATION_REST_MS[code];
   return restMs ? { rotate: true, restMs } : { rotate: false, restMs: 0 };
 }

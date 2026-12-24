@@ -586,10 +586,10 @@ async function scanNow() {
   save();
   const generation = ++scanGeneration;
   cycle = (async () => { try { for (const p of profiles) await inspect(p, { forceScan: true, generation }); save(); } finally { cycle = null; lastCycle = Date.now(); lastCycleEndedAt = lastCycle; } })();
-  // Window timeout: the scan is cancelled cooperatively at the next account
-  // boundary instead of hanging 'Pindai terkirim' forever.
-  const timer = setTimeout(() => { if (generation === scanGeneration) scanGeneration++; }, SCAN_WINDOW_TIMEOUT_MS);
-  try { await cycle; } finally { clearTimeout(timer); }
+  // Window timeout is inspect's own deadline (state 'timeout', partial
+  // results merged). Bumping the generation here relabelled that timeout
+  // 'Pindai dibatalkan' and hid why balances stayed stale (2026-12-24).
+  await cycle;
   await worker.report();
 }
 function scanCancel() {
@@ -1046,7 +1046,7 @@ async function drawStillWithRotation(draw) {
     try { return await draw(profile); }
     catch (error) {
       lastCode = mapFlowFailCode(error?.message, "storyboard_failed");
-      const rotation = drawRotationFor(lastCode);
+      const rotation = drawRotationFor(lastCode, error);
       if (!rotation.rotate) throw Object.assign(new Error(lastCode), { fail: true });
       setRest(profile, profile, Date.now() + rotation.restMs);
     }

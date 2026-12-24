@@ -763,10 +763,29 @@ export async function discoverAccounts(port, { limit = 30, balance, onProgress, 
 export async function switchAccount(port, authUser, known) {
   const first = (await flowTabs(port))[0];
   if (!first) throw Error('no_flow_tab');
-  // The same account may already be showing: then nothing is reloaded.
+  // The same account may already be showing: nothing is reloaded, but the
+  // tab may sit on the Flow HOME page (a scan ends back home, and the
+  // restore-to-active switch then landed here). Returning home made the
+  // pilot fail every 0-credit storyboard draw with flow_not_ready
+  // (inProject=false), rested healthy accounts in rotation, and hid the
+  // active balance (home shows none) — 2026-12-24 Tas/Mukena stuck while
+  // another account had credit. Ensure a project is open, exactly like
+  // the switch path below, and read the balance inside it.
   if (first.authUser === authUser) {
     const state = await readOn(first.tab, READ_PANEL);
-    if (!known || state.account === known) return state;
+    if (!known || state.account === known) {
+      if (!/\/project\//.test(first.tab.url ?? '')) {
+        const opened = await openFirstProject(port, authUser,
+          { deadline: Date.now() + 60_000, expectedAccount: known ?? state.account });
+        if (!opened) throw Error('project_open_failed');
+      }
+      if (!Number.isFinite(state.credits)) {
+        const inside = await readActiveAccount(port).catch(() => undefined);
+        if (inside?.account === state.account && Number.isFinite(inside.credits))
+          Object.assign(state, { credits: inside.credits, refresh: inside.refresh ?? state.refresh, refreshKind: inside.refreshKind ?? state.refreshKind });
+      }
+      return { ...state, href: ((await flowTabs(port))[0]?.tab.url ?? state?.href) };
+    }
   }
   const home = first.tab.url;
   const state = await gotoAccount(port, first.tab, authUser);
