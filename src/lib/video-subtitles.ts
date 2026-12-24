@@ -127,7 +127,7 @@ export function assFile(styles: string[], events: string[]) {
 
 // Burns subtitles into an assembled video (720x1280). Each clip's real speech is found in its own audio, so the
 // words appear when they are said. Throws on failure: the caller then posts the video without subtitles.
-export async function burnSubtitles(video: Buffer | Uint8Array, clips: { bytes: Buffer; duration: number; speech: SpeechWindow[] }[], options: { initialOffset?: number } = {}) {
+export async function burnSubtitles(video: Buffer | Uint8Array, clips: { bytes: Buffer; duration: number; speech: SpeechWindow[] }[], options: { initialOffset?: number; loudnorm?: boolean } = {}) {
   let dir: string | undefined;
   try {
     dir = await mkdtemp(join(tmpdir(), 'asko-subs-'));
@@ -149,7 +149,11 @@ export async function burnSubtitles(video: Buffer | Uint8Array, clips: { bytes: 
     await writeFile(join(dir, 'in.mp4'), video);
     await run('ffmpeg', ['-nostdin', '-v', 'error', '-filter_threads', '1', '-i', 'in.mp4', '-vf', assFilter('subs.ass'),
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-threads', '2', '-pix_fmt', 'yuv420p', '-maxrate', '4M', '-bufsize', '8M',
-      '-c:a', 'copy', '-movflags', '+faststart', 'out.mp4'], execOptions(180_000));
+      // Lane azka: loudness dinormalkan -14 LUFS di edit yang sama.
+      ...(options.loudnorm
+        ? ['-af', 'loudnorm=I=-14:TP=-1:LRA=11', '-c:a', 'aac', '-ac', '2', '-ar', '48000']
+        : ['-c:a', 'copy']),
+      '-movflags', '+faststart', 'out.mp4'], execOptions(180_000));
     return await readFile(join(dir, 'out.mp4'));
   } finally {
     if (dir) await rm(dir, { recursive: true, force: true });

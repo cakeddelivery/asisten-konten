@@ -361,6 +361,10 @@ export type DeliverFinalUse = {
   // fields name the account that really rendered when no explicit final
   // account is given. Stored allowlisted via recordBilling.
   billing?: unknown;
+  // Lane azka: baris VO per clip (Groq/template) untuk subtitle dibakar
+  // dan hook untuk cover. Hanya worker azka server-side yang mengisi.
+  speechLines?: string[];
+  hookLine?: string;
 };
 
 export async function deliverConnectorJob(jobId: string, clips: Clip[], qc?: QcSummary, finalUse?: DeliverFinalUse) {
@@ -436,6 +440,23 @@ async function deliverClaimedJob(jobId: string, job: NonNullable<ReturnType<type
       video = edited.video;
       duration = Math.ceil(edited.duration);
     } catch { video = await plain(); }
+  } else if (job.renderMachine === 'azka') {
+    // Lane azka (keputusan Cak 2026-12-25): final minimal 15 detik
+    // 720p; total di bawah itu ditolak QC sistem sebelum posting.
+    if (duration < 15) throw new DeliveryError('azka_duration_below_15', 422);
+    const frame = await extractVideoFrame(clipBlobs[1] ?? clipBlobs[0], 0.5);
+    const cover = await renderLockedCover(frame, { title: draft.product?.name ?? draft.brief.title });
+    lockedCover = cover.bytes;
+    video = await assembleVideo(clipBlobs, 0, { cover, thumbnailSeconds: 0.1 });
+    duration = Math.ceil(duration + 0.1);
+    const lines = finalUse?.speechLines;
+    if (!lines || lines.length !== clips.length) throw new DeliveryError('subtitle_failed', 503);
+    try {
+      video = await burnSubtitles(video, clips.map((clip, index) => ({
+        ...clip,
+        speech: [{ start: 0.15, end: Math.max(0.95, clip.duration - 0.4), text: lines[index] }],
+      })), { initialOffset: 0.1, loudnorm: true });
+    } catch { throw new DeliveryError('subtitle_failed', 503); }
   } else if (locked && plan) {
     const frame = await extractVideoFrame(clipBlobs[1] ?? clipBlobs[0], 0.5);
     const cover = await renderLockedCover(frame, { title: draft.product?.name ?? draft.brief.title });

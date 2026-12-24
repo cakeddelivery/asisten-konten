@@ -55,7 +55,7 @@ export async function register() {
     try { await runAutopilot(); } catch { console.error('AsKO autopilot could not write drafts'); } finally { writing = false; }
   };
   setTimeout(autopilot, 60_000).unref();
-  setInterval(autopilot, 10 * 60_000).unref();
+  setInterval(autopilot, process.env.ASIKO_AZKA_LANE && process.env.ASIKO_AZKA_LANE !== 'off' ? 60_000 : 10 * 60_000).unref();
   // A full copy of the database once a day (lib/db-backup), checked every hour; the first a few minutes after start.
   const { backupDatabase } = await import('./lib/db-backup');
   // The journal says where each copy went, or why it could not be made (no space, folder not writable…).
@@ -70,4 +70,30 @@ export async function register() {
   const maintain = () => { try { runServerMaintenance(); } catch { console.error('AsKO server maintenance could not run'); } };
   setTimeout(maintain, 3 * 60_000).unref();
   setInterval(maintain, 30 * 60_000).unref();
+  // Lane azka (keputusan Cak 2026-12-25): render server-side lewat API
+  // azka, loop sendiri supaya render lama tidak memblokir scheduler
+  // utama. Guard reentrancy: satu job sekali jalan (1 worker azka),
+  // tick berikutnya langsung sesudah job selesai supaya tidak nganggur.
+  const { azkaLaneEnabled } = await import('./lib/render-lanes/azka');
+  if (azkaLaneEnabled()) {
+    const { runAzkaLaneOnce, sweepAzkaFinalMedia, sweepAzkaFootage } =
+      await import('./lib/render-lanes/azka-worker');
+    let azkaWorking = false;
+    const azkaTick = async () => {
+      if (azkaWorking) return;
+      azkaWorking = true;
+      try {
+        sweepAzkaFootage();
+        sweepAzkaFinalMedia();
+        let result = await runAzkaLaneOnce();
+        // Ngebut: job berikutnya langsung dikerjakan tanpa menunggu
+        // interval, selama antrean masih ada dan lane sehat.
+        while (result.state === 'delivered' || result.state === 'editing') result = await runAzkaLaneOnce();
+      } catch (error) {
+        console.error('AsKO lane azka gagal', error instanceof Error ? error.message : error);
+      } finally { azkaWorking = false; }
+    };
+    setTimeout(azkaTick, 10_000).unref();
+    setInterval(azkaTick, 15_000).unref();
+  }
 }
