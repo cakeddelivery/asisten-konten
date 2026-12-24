@@ -20,6 +20,7 @@ import { FullscreenVideo } from './video-thumb';
 import { VersionInfoPanel } from './version-info';
 import type { WebVersionInfo } from '@/lib/version-info';
 import { azkaStatusView, type AzkaLaneView, type AzkaStatusView } from '@/lib/azka-status-view';
+import { azkaCapabilitySummary, isAzkaUi } from '@/lib/azka-ui-mode';
 
 export type FlowStatus = {
   code?: string; online?: boolean;
@@ -294,7 +295,10 @@ export function pcStateOf(status: FlowStatus | undefined): PcState {
 export type Capability = { key: string; label: string; tone: 'ok' | 'warn' | 'bad'; text: string };
 /** Readiness per capability, never one green for everything: connector
  * alive != Flow ready != credit read != TikTok scheduled (audit 2026-12-18). */
-export function capabilitySummary(status: FlowStatus | undefined, now = Date.now()): Capability[] {
+export function capabilitySummary(status: FlowStatus | undefined, now = Date.now(), azkaMode = false): Capability[] {
+  // Mode azka: kapabilitas = render azka + posting TikTok saja; baris
+  // Google Flow/kredit/mesin render tidak tampil (lib/azka-ui-mode).
+  if (azkaMode || isAzkaUi(status)) return azkaCapabilitySummary(status, now);
   if (!status) return [{ key: 'connector', label: 'Connector', tone: 'warn', text: 'memeriksa…' }];
   const fresh = freshMachinesOf(status);
   const readyProfiles = (status.profiles ?? []).filter(item => item.fresh !== false && profileFlowReady(item, now));
@@ -406,8 +410,11 @@ export function machineVersionText(item: { version?: string; release?: number; b
     : '';
   return `versi ${item.release ?? 'tidak tercatat'} · ${briefStateText(state)}${hint}`;
 }
-export function renderProvenanceText(item: QueueItem) {
+export function renderProvenanceText(item: QueueItem, azkaMode = false) {
   const render = item.render;
+  if (azkaMode) return render?.machine === 'azka' || render
+    ? 'Video dibuat azka; cek visualnya sebelum disetujui posting.'
+    : 'Asal video tidak tercatat; cek visualnya sebelum disetujui posting.';
   if (!render) return 'Provenance render tidak tercatat (video lama/connector lama); tidak bisa diklaim memakai brief terbaru.';
   const when = render.renderedAt ? new Date(render.renderedAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) + ' WIB' : 'waktu tidak tercatat';
   const state = briefStateOf({ briefVersion: render.briefVersion, release: render.release });
@@ -501,11 +508,12 @@ export function statusIconOf(status: FlowStatus | undefined): StatusIconKind {
   if (queue.some(item => item.state === 'ready')) return 'ready';
   return state;
 }
-export function queueIconOf(item: QueueItem | undefined): StatusIconKind {
+export function queueIconOf(item: QueueItem | undefined, azkaMode = false): StatusIconKind {
   if (!item) return 'queue';
   if (item.state === 'posting') return 'posting';
   if (item.state === 'rendering') return 'rendering';
-  if ((item.reason ?? '').startsWith('storyboard_')) return 'storyboard';
+  if (!azkaMode && (item.reason ?? '').startsWith('storyboard_')) return 'storyboard';
+  if (azkaMode && item.state === 'queued') return 'queue';
   if (item.state === 'post_failed' || item.state === 'failed') return 'failed';
   if (item.state === 'ready' || item.state === 'posted') return 'ready';
   return 'queue';
@@ -711,8 +719,8 @@ function AzkaStatusPop({ status, titles, view, onClose }: {
         Tonton video ditahan QC: {titles[held[0].draftId] ?? held[0].title ?? 'video'}{held.length > 1 ? ` (+${held.length - 1} lagi)` : ''}</a>
       {held[0].detail && <p className="compact-help">{held[0].detail}</p>}
       <div className="pc-held-actions">
-        <RetryButton id={held[0].draftId} title={titles[held[0].draftId] ?? held[0].title ?? 'video'} approve/>
-        <RetryButton id={held[0].draftId} title={titles[held[0].draftId] ?? held[0].title ?? 'video'} regenerate/>
+        <RetryButton azkaMode id={held[0].draftId} title={titles[held[0].draftId] ?? held[0].title ?? 'video'} approve/>
+        <RetryButton azkaMode id={held[0].draftId} title={titles[held[0].draftId] ?? held[0].title ?? 'video'} regenerate/>
       </div>
     </div>}
     {screenLinkMachines(status).length > 0 && <div className="pc-pop-screens">
@@ -724,7 +732,7 @@ function AzkaStatusPop({ status, titles, view, onClose }: {
       {view.keyLine && <p className="compact-help">{view.keyLine}</p>}
       {(view.failedCount > 0 || view.skippedCount > 0) &&
         <p className="compact-help">Riwayat lama: {view.failedCount} gagal · {view.skippedCount} dilewati (tidak menghalangi produksi baru).</p>}
-      {failed.map(item => <RetryButton key={'retry-' + item.draftId} id={item.draftId}
+      {failed.map(item => <RetryButton azkaMode key={'retry-' + item.draftId} id={item.draftId}
         title={titles[item.draftId] ?? item.title ?? 'video'} strong/>)}
       {fresh.length > 0 && <div className="pc-pop-list"><b>Connector posting aktif</b>
         {fresh.map(item => <p key={item.machine}><span>{item.machine}</span>
@@ -740,7 +748,7 @@ function AzkaStatusPop({ status, titles, view, onClose }: {
             <small data-tone="bad">{diagnostic?.detail ?? autopilotProblems[code] ?? code}</small></p>;
         })}
       </div>}
-      <VersionInfoPanel webVersion={status?.webVersion} connectorBundle={status?.connectorBundle} machines={fresh}/>
+      <VersionInfoPanel webVersion={status?.webVersion} connectorBundle={status?.connectorBundle} machines={fresh} azkaMode/>
       <details className="pc-more"><summary>Pasang connector di PC lain atau VPS</summary>
         <WindowsInstall label="Unduh pemasang Windows"/>
         <VpsInstall/>
@@ -922,10 +930,15 @@ export function FixButton({ ids }: { ids: string[] }) {
 // TikTok when the post stopped after "Post" was pressed, so the owner checks the account first.
 // `approve`: a culinary review held by its visual check (karakter berubah) is posted once the owner watched it.
 // `quiet`: the short label of `strong`, in the outline style (a second button next to the main one).
-export function RetryButton({ id, title, post = false, approve = false, regenerate = false, strong = false, quiet = false }: { id: string; title: string; post?: boolean; approve?: boolean; regenerate?: boolean; strong?: boolean; quiet?: boolean }) {
+export function RetryButton({ id, title, post = false, approve = false, regenerate = false, strong = false, quiet = false, azkaMode = false }: { id: string; title: string; post?: boolean; approve?: boolean; regenerate?: boolean; strong?: boolean; quiet?: boolean; azkaMode?: boolean }) {
   const [state, setState] = useState<'idle' | 'busy' | 'done' | 'error'>('idle');
   async function retry() {
-    if (!confirm(regenerate ? `Regenerate "${title}"? Ini memakai kredit Flow lagi. Alasan QC dibawa ke prompt perbaikan, video lama tidak akan diposting, dan hasil baru dicek QC lagi.` : approve ? `Posting "${title}"? Pastikan videonya sudah Anda tonton dan layak tayang.` : post ? `Posting ulang "${title}" sekarang? Pastikan video ini belum muncul di akun TikTok, supaya tidak tayang dua kali.` : `Render ulang "${title}"? Ini memakai kredit Flow lagi.`)) return;
+    if (!confirm(regenerate
+      ? azkaMode ? `Buat ulang "${title}" dengan azka? Alasan QC dibawa ke prompt perbaikan, video lama tidak akan diposting, dan hasil baru dicek QC lagi.`
+        : `Regenerate "${title}"? Ini memakai kredit Flow lagi. Alasan QC dibawa ke prompt perbaikan, video lama tidak akan diposting, dan hasil baru dicek QC lagi.`
+      : approve ? `Posting "${title}"? Pastikan videonya sudah Anda tonton dan layak tayang.`
+      : post ? `Posting ulang "${title}" sekarang? Pastikan video ini belum muncul di akun TikTok, supaya tidak tayang dua kali.`
+      : azkaMode ? `Buat ulang "${title}" dengan azka?` : `Render ulang "${title}"? Ini memakai kredit Flow lagi.`)) return;
     setState('busy');
     const response = await fetch('/api/production/schedule', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(regenerate ? { draftId: id, regenerateHeld: true } : approve ? { draftId: id, approvePost: true } : post ? { draftId: id, retryPost: true } : { draftId: id, retry: true }) }).catch(() => undefined);
     setState(response?.ok ? 'done' : 'error');
@@ -933,7 +946,7 @@ export function RetryButton({ id, title, post = false, approve = false, regenera
   // `strong`: shown right under the failed video, so the button says only what it does, in the primary colour.
   return <SubmitButton className={`btn ${strong && !quiet ? 'btn-primary' : 'btn-outline'} btn-small retry-btn`} busy={state === 'busy'} busyLabel="Memproses…" disabled={state === 'done'} onClick={retry}>
     {state !== 'done' && <RotateCcw size={15}/>}
-    {state === 'done' ? (regenerate ? 'Regenerate masuk antrean' : post || approve ? 'Diposting sebentar lagi' : 'Masuk antrean lagi') : state === 'error' ? 'Gagal, coba lagi' : regenerate ? 'Regenerate' : approve ? 'Setujui & posting' : strong ? (post ? 'Coba posting lagi' : 'Coba lagi') : `${post ? 'Coba posting lagi' : 'Coba lagi'}: ${title}`}</SubmitButton>;
+    {state === 'done' ? (regenerate ? (azkaMode ? 'Pembuatan ulang azka masuk antrean' : 'Regenerate masuk antrean') : post || approve ? 'Diposting sebentar lagi' : 'Masuk antrean lagi') : state === 'error' ? 'Gagal, coba lagi' : regenerate ? (azkaMode ? 'Buat ulang azka' : 'Regenerate') : approve ? 'Setujui & posting' : strong ? (post ? 'Coba posting lagi' : 'Coba lagi') : `${post ? 'Coba posting lagi' : 'Coba lagi'}: ${title}`}</SubmitButton>;
 }
 
 // "Jadwalkan ulang" for a finished video that missed its time: Asiko's next free posting time is offered first, the
