@@ -11,12 +11,12 @@ type Props = {
   compact?: boolean;
 };
 
-const kindLabel = (kind: string) => kind === 'render_failed' ? 'Render gagal' : 'Posting berhenti';
+const kindLabel = (kind: string, azkaMode = false) => kind === 'render_failed' ? (azkaMode ? 'Gagal dibuat azka' : 'Render gagal') : 'Posting berhenti';
 
 // Admin-only cleanup entry point. The preview is fetched from the server for
 // one business profile + TikTok account; deletion sends back only the ids
 // shown here and requires a second explicit confirmation click.
-export function ErrorCleanup({ profileId, accountRef, compact = false }: Props) {
+export function ErrorCleanup({ profileId, accountRef, compact = false, azkaMode = false }: Props & { azkaMode?: boolean }) {
   const [preview, setPreview] = useState<ErrorCleanupPreview | null>(null);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -73,7 +73,7 @@ export function ErrorCleanup({ profileId, accountRef, compact = false }: Props) 
   return <section className="work-card compact-status failed-videos" role="region" aria-label="Bersihkan konten error">
     <span className="pill pill-bad">{preview.total} konten error bisa dibersihkan</span>
     <p className="compact-help">
-      Hanya draft render gagal dan posting berhenti per profil/akun. Draft sehat, terjadwal, sedang berjalan,
+      {azkaMode ? 'Hanya draft gagal dibuat dan posting berhenti per profil/akun.' : 'Hanya draft render gagal dan posting berhenti per profil/akun.'} Draft sehat, terjadwal, sedang berjalan,
       sudah tayang, produk, dan profil bisnis tidak dihapus.
       {preview.blockedTotal > 0 && ` ${preview.blockedTotal} konten ditahan karena job-nya masih aktif.`}
     </p>
@@ -84,12 +84,12 @@ export function ErrorCleanup({ profileId, accountRef, compact = false }: Props) 
       : preview.groups.map(group => <div key={`${group.profileId}:${group.accountRef ?? ''}`} className="pc-pop-item" data-failed>
           <p className="compact-help">
             <b>Profil {group.profileName} ({group.accountLabel})</b> · {group.count} bisa dihapus
-            {' '}({group.renderFailed} render gagal, {group.postFailed} posting berhenti)
+            {' '}({group.renderFailed} {azkaMode ? 'gagal dibuat' : 'render gagal'}, {group.postFailed} posting berhenti)
             {group.blockedCount > 0 && ` · ${group.blockedCount} ditahan job aktif`}
           </p>
           <ul className="compact-help">
             {group.items.map(item => <li key={item.draftId}>
-              {item.title} — {kindLabel(item.kind)} ({item.reason})
+              {item.title} — {kindLabel(item.kind, azkaMode)}{azkaMode ? '' : ` (${item.reason})`}
               {item.blocked && ` — tidak dihapus: ${item.blockedReason ?? 'job masih aktif'}`}
             </li>)}
           </ul>

@@ -27,7 +27,8 @@ export function flowCreditEstimate(duration: string, resolution: FlowResolution)
   return resolution === '720p' ? generated * 3 : generated;
 }
 // The choice as the user reads it: the length and what it costs, so the cheapest one is easy to spot.
-export function durationLabel(duration: string, resolution: FlowResolution) {
+export function durationLabel(duration: string, resolution: FlowResolution, azkaMode = false) {
+  if (azkaMode) return `${duration} detik`;
   return `${duration} detik · ${flowCreditEstimate(duration, resolution)} kredit${duration === defaultFlowDuration ? ' (brief terkunci 5 scene)' : ''}`;
 }
 // Posting times (WIB) suggested for a number of videos a day: evening first, the busiest time on TikTok in

@@ -7,8 +7,8 @@ import type { Product } from '@/lib/catalog';
 
 // Wizard pemula 3 langkah + simulator kredit/ritme sebelum generate (adopsi
 // KOCu). Angka kredit adalah estimasi tarif Flow; tidak ada klaim views/cuan.
-export function BeginnerWizard({ profileName, persona, products, scheduled, autopilot }: {
-  profileName?: string; persona?: string; products: Product[]; scheduled: number; autopilot?: boolean;
+export function BeginnerWizard({ profileName, persona, products, scheduled, autopilot, azkaMode = false }: {
+  profileName?: string; persona?: string; products: Product[]; scheduled: number; autopilot?: boolean; azkaMode?: boolean;
 }) {
   const [duration, setDuration] = useState('10');
   const [resolution, setResolution] = useState<FlowResolution>('360p');
@@ -22,11 +22,11 @@ export function BeginnerWizard({ profileName, persona, products, scheduled, auto
   const first = products.find(item => item.weight > 0);
   return <section className="work-card" aria-labelledby="wizard-heading">
     <div className="section-title-row"><div><h2 id="wizard-heading">Mulai dalam 3 langkah</h2>
-      <p>Isi sekali, sisanya otomatis. Storyboard dicek sebelum kredit Flow dipakai.</p></div></div>
+      <p>{azkaMode ? 'Isi sekali, sisanya otomatis dibuat azka lalu diposting ke TikTok.' : 'Isi sekali, sisanya otomatis. Storyboard dicek sebelum kredit Flow dipakai.'}</p></div></div>
     <ol className="draft-list">{steps.map((step, index) => <li key={step.id}>
       <Link href={step.href}><span><strong>{index + 1}. {step.label} {step.done ? '✓' : ''}</strong>
       <small>{step.hint}</small></span><span>{step.done ? 'Beres' : 'Isi'}</span></Link></li>)}</ol>
-    <details><summary>Simulator kredit &amp; ritme posting</summary>
+    {!azkaMode && <details><summary>Simulator kredit &amp; ritme posting</summary>
       <div className="form-grid">
         <label>Durasi video<select value={duration} onChange={event => setDuration(event.target.value)}>
           {flowClipDurations.map(value => <option key={value} value={value}>{value} detik</option>)}</select></label>
@@ -43,7 +43,7 @@ export function BeginnerWizard({ profileName, persona, products, scheduled, auto
           {sim.daysFromBalance !== undefined ? ` (${sim.daysFromBalance} hari ritme ini)` : ''}.
           {sim.balanceEnoughForDay === false && ' Saldo belum cukup untuk satu hari penuh.'}</>}
         {' '}Tarif akhir mengikuti Flow saat generate.</p>
-    </details>
+    </details>}
     {shares.length > 0 && <details><summary>Rotasi produk berbobot</summary>
       <p className="compact-help">{shares.map(item =>
         `${item.name} ${Math.round(item.share * 100)}%`).join(' · ')}</p>

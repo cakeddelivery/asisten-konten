@@ -14,7 +14,7 @@
   color-scheme:light;
 }
 :root[data-theme="dark"]{
-  --bg:#181A1F;--surface:#202329;--surface-2:#272A31;--surface-3:#30333B;--text:#F5F4F1;--muted:#A9ABB2;--faint:#7F828A;
+  --bg:#181A1F;--surface:#202329;--surface-2:#272A31;--surface-3:#30333B;--text:#F5F4F1;--muted:#A9ABB2;--faint:#9A9DA5;
   --line:#30333A;--line-strong:#454851;--logo-leg:#FFFFFF;--accent-soft:#3A2418;--accent-text:#FF7A33;
   --ok:#5CCB8A;--ok-soft:#173527;--warn:#F1B14C;--warn-soft:#3A2D14;--bad:#FF8A80;--bad-soft:#3D1F1D;
   --inverse:#F5F4F1;--on-inverse:#181A1F;--shadow:0 1px 2px rgba(0,0,0,.3),0 8px 24px rgba(0,0,0,.25);--shadow-lg:0 24px 60px rgba(0,0,0,.45);
@@ -1490,7 +1490,7 @@ button.status-chip{cursor:pointer;color:inherit;font-family:inherit}
 .btn:active,.icon-btn:active,.status-chip:active,.topbar-profile:active{transform:translateY(1px) scale(.99)}
 .skip-link{position:absolute;left:12px;top:-60px;z-index:100;padding:10px 14px;border-radius:10px;background:var(--inverse);color:var(--on-inverse);font-weight:700;transition:top .2s var(--ease)}
 .skip-link:focus{top:12px}
-@media (pointer:coarse){.btn-small{min-height:44px}.seg button,.seg a{min-height:40px}summary{min-height:44px}}
+@media (pointer:coarse){.btn-small{min-height:44px}.seg button,.seg a{min-height:44px;display:inline-flex;align-items:center}summary{min-height:44px}}
 @media (max-width:480px){.work-card .btn{white-space:normal}.pill{white-space:normal}}
 @media (prefers-reduced-motion:reduce){.help-details-body,.help-details>summary svg,.maintenance-head>svg,.skip-link{transition:none!important}.hub-link:hover,.stat:hover,.step:hover{transform:none}}
 
