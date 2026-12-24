@@ -56,6 +56,6 @@ test('Flow: satu jendela hidup lagi walau held, storyboard rest pendek, Desktop 
   assert.match(connector, /drawStillWithRotation/);
   const route = read('src/app/api/connector/jobs/route.ts');
   assert.match(route, /outdated-storyboard:/);
-  assert.equal(read('connector/VERSION').trim(), '2026122104');
-  assert.match(read('src/lib/connector-brief.ts'), /mukena-selasa-21des-v39/);
+  assert.equal(read('connector/VERSION').trim(), '2026122401');
+  assert.match(read('src/lib/connector-brief.ts'), /qc-hook-24des-v40/);
 });

@@ -97,7 +97,12 @@ test('qc-regen: Sepatu macet lama hidup lagi, budget QC terpisah, eskalasi hanya
     assert.match(claimed!.prompt, /warna sepatu beda/);
     await store.finishStoryboardScene(claimed!.id, png, claimed!.leaseToken, { machine: 'VM-TEST' });
   }
-  // Budget exhausted after 3 automatic regenerations: now it escalates.
+  // Budget exhausted after 3 automatic regenerations: now it escalates
+  // (revival qc-hook-24des-v40 already used for this scene; the one-time
+  // revival itself is covered in tests/qc-hook-24des.test.ts).
+  const revivalDb = new DatabaseSync(process.env.ASKO_DB_PATH!);
+  revivalDb.prepare(`UPDATE asiko_storyboard_scene SET qc_revival='qc-hook-24des-v40' WHERE id=?`).run(hookOf().id);
+  revivalDb.close();
   const verdict = await store.runStoryboardQc(hookOf().id, fixAsk);
   assert.equal(verdict.qc, 'fix');
   assert.equal(hookOf().state, 'ready');
@@ -131,8 +136,8 @@ test('qc-regen: Sepatu macet lama hidup lagi, budget QC terpisah, eskalasi hanya
 });
 
 test('qc-regen: rilis connector dan brief naik bersama', () => {
-  assert.equal(read('connector/VERSION').trim(), '2026122104');
-  assert.match(read('connector/brief-version.mjs'), /mukena-selasa-21des-v39/);
-  assert.match(read('src/lib/connector-brief.ts'), /mukena-selasa-21des-v39/);
-  assert.match(read('src/lib/connector-brief.ts'), /2026122104/);
+  assert.equal(read('connector/VERSION').trim(), '2026122401');
+  assert.match(read('connector/brief-version.mjs'), /qc-hook-24des-v40/);
+  assert.match(read('src/lib/connector-brief.ts'), /qc-hook-24des-v40/);
+  assert.match(read('src/lib/connector-brief.ts'), /2026122401/);
 });

@@ -23,7 +23,7 @@ export const STORYBOARD_QC_MAX_REGENERATIONS = 3;
 // A verdict that could not verify the still is NOT proof the product
 // differs: it must never burn the QC regeneration budget or escalate as
 // "produk beda foto". The same still is simply QC'd again automatically.
-const UNVERIFIED_REASON = /tidak terverifikasi|belum terverifikasi|tidak memberi verdict|verdict tidak jelas|tidak jelas|tidak bisa diverifikasi|too small to verify|cannot verify|unverif/i;
+const UNVERIFIED_REASON = /tidak terverifikasi|belum terverifikasi|tidak memberi verdict|verdict tidak jelas|tidak jelas|tidak bisa diverifikasi|too small to verify|cannot verify|unverif|terlalu kecil|detail[^,]*tidak terlihat|tidak terlihat jelas|kurang jelas|buram|blur/i;
 export function isUnverifiedQcReason(reason: string | null | undefined): boolean {
   return !!reason && UNVERIFIED_REASON.test(reason);
 }
@@ -51,7 +51,7 @@ export const SCENE_PARTS: Record<SceneKey, string> = {
 // What each still must show, so QC can judge it against its own purpose and
 // no two scenes may collapse into the same long shot of the model talking.
 export const SCENE_SHOTS: Record<SceneKey, string> = {
-  hook: 'hook in the exact active ASIKO background, full-body/medium framing, presenter and product fully visible, action already in progress, product name spoken (never standing still, never a logo-only macro)',
+  hook: 'hook in the exact active ASIKO background, medium waist-up framing (never a distant full-body long shot): presenter face and the product both large and clearly readable, product filling a large part of the frame, action already in progress. The product name is SPOKEN audio only — never written text, caption, label or overlay in the still (never standing still, never a logo-only macro)',
   model: 'relevant proof close-up: tight framing on product and hands, the proof action and its visible result happening in shot (never a logo, still fabric, packaging or face alone)',
   tryon: 'try-on/use shot with visibly different footage: presenter using/wearing the product in motion with an honest reaction, full product visible',
   detail: 'product detail back in the exact active ASIKO background at a different angle: material, stitching, fastening and finishing exactly as the reference photo, one fingertip tracing a real detail',
@@ -90,7 +90,7 @@ const PRODUCT_LOCK = 'PRODUCT LOCK: the product must be EXACTLY the product in t
   'dimensions and size relative to hand/body, same colour, pattern, logo/text placement and fastening. Never redesign, ' +
   'stretch, shrink, duplicate, morph or invent parts of it. The product is clearly held or resting on a surface, never ' +
   'floating, spinning on its own, appearing/disappearing or switching hands. Photorealistic, natural hands with five ' +
-  'fingers, intact feet and head, no warped face, no garbled invented text, no text covering the face or chest-to-head ' +
+  'fingers, intact feet and head, no warped face, no garbled invented text. No captions, subtitles, labels, written product name or any overlay text in the image at all, and no text covering the face or chest-to-head ' +
   'of the subject, no watermark, never a black or blank frame. Vertical 9:16 composition.';
 
 export function storyboardScenePlans(input: {
@@ -141,12 +141,15 @@ export function storyboardQcPrompt(input: { productName: string; key: SceneKey; 
     `IMAGE 1 is the real photo of the product being sold: ${input.productName}.`,
     `IMAGE 2 is a storyboard still for the scene "${SCENE_PARTS[input.key]}". It must show: ${SCENE_SHOTS[input.key]}.`,
     'Compare the product in IMAGE 2 with IMAGE 1 (ignore person, pose, background and lighting in IMAGE 1).',
+    'Judge product identity from what is visibly readable at this framing: shape/silhouette, type/cut, colour and pattern. Fine detail that is simply not visible at this distance (stitching, small logo, fastening detail) is NOT a mismatch — reject only a clearly visible difference.',
+    'The scene label names the spoken line: the product name is audio, so the ABSENCE of any written product name/caption in IMAGE 2 is correct and must never be a problem. Only text that is actually drawn and garbled counts.',
     'Reject (ok=false) when IMAGE 2 clearly shows any of:',
     '- product shape, silhouette, dimensions or size relative to hand/body different from IMAGE 1;',
     '- another colour, pattern/print, type/cut, logo/text placement, fastening or detail;',
     '- product duplicated, floating, spinning on its own, appearing/disappearing, switching hands, clipping through hand/body/surface, impossible grip or contact, deformed/extra/missing fingers or limbs, warped face, garbled invented text;',
     '- a black or blank still, or text/graphics covering the face or chest-to-head of the subject;',
-    '- the product absent or too small to verify;',
+    '- the product absent entirely;',
+    '- the product is present but too small or blurry to verify: problem exactly "produk terlalu kecil untuk diverifikasi" (this is unverified, not a proven mismatch);',
     `- the shot is not "${SCENE_PARTS[input.key]}" (for example a generic long shot of the model talking instead of the required framing);`,
     ...(input.key === 'thumbnail'
       ? ['- faces or the product intruding into the top safe zone or the bottom overlay zone, leaving no clean space for the hook text.']
@@ -214,7 +217,7 @@ export function storyboardGate(scenes: SceneGateState[], mode: StoryboardMode):
       // QC reason in the prompt — the owner is not the QC loop.
       if ((scene.qcAttempts ?? 0) < STORYBOARD_QC_MAX_REGENERATIONS)
         return { ok: false, code: 'storyboard_qc_regenerate', detail: `Scene ${SCENE_PARTS[scene.key]} gagal QC (${scene.qcReason ?? 'produk beda dengan foto'}) — digambar ulang otomatis dengan alasan QC itu, tanpa menunggu pemilik.` };
-      return { ok: false, code: 'storyboard_qc_fix', detail: `Scene ${SCENE_PARTS[scene.key]} gagal QC sistem berulang sesudah ${STORYBOARD_QC_MAX_REGENERATIONS}× regenerate otomatis${sceneFailureText(scene)} — perlu keputusan pemilik (regenerate/perbaiki foto produk). Produk beda foto dan fallback komposit tidak pernah bisa disetujui masuk render.` };
+      return { ok: false, code: 'storyboard_qc_fix', detail: `Scene ${SCENE_PARTS[scene.key]} gagal QC sistem berulang sesudah ${STORYBOARD_QC_MAX_REGENERATIONS}× regenerate otomatis (alasan QC terakhir: ${scene.qcReason ?? 'produk beda dengan foto'})${sceneFailureText(scene)} — perlu keputusan pemilik (regenerate/perbaiki foto produk). Produk beda foto dan fallback komposit tidak pernah bisa disetujui masuk render.` };
     }
     if (scene.qc !== 'pass' && scene.owner !== 'approved')
       return { ok: false, code: 'storyboard_qc_unverified', detail: `Scene ${SCENE_PARTS[scene.key]} belum terverifikasi QC — QC sistem mencoba lagi otomatis pada gambar yang sama, tanpa menunggu pemilik dan tanpa memakai kredit video.` };
@@ -222,4 +225,28 @@ export function storyboardGate(scenes: SceneGateState[], mode: StoryboardMode):
       return { ok: false, code: 'storyboard_owner_pending', detail: `Scene ${SCENE_PARTS[scene.key]} menunggu persetujuan pemilik.` };
   }
   return { ok: true };
+}
+
+/** One bounded revival for scenes whose QC budget was exhausted under the
+ * old Hook framing/QC contradiction (full-body shot vs "too small to
+ * verify", 2026-12-24: every future Diana slot blocked on Scene Hook).
+ * Keyed to this fix only: a scene revives once under it, then the normal
+ * 3x budget and owner escalation apply again — never an endless loop and
+ * never an approval of a differing product. */
+export const STORYBOARD_QC_REVIVAL_ID = 'qc-hook-24des-v40';
+
+/** Corrective drawing instruction for a QC reason, so a regeneration fixes
+ * the actual cause instead of redrawing the same failing framing. */
+export function qcFixHint(reason: string | null | undefined, key: SceneKey): string {
+  const text = (reason ?? '').toLowerCase();
+  const hints: string[] = [];
+  if (/terlalu kecil|too small|buram|blur|tidak terlihat jelas|kurang jelas/.test(text))
+    hints.push('move the camera much closer: medium waist-up framing, the product large in the foreground filling a large part of the frame, sharp and clearly readable');
+  if (/teks|text|caption|tulisan|label|nama produk/.test(text))
+    hints.push('draw NO text at all: no caption, subtitle, label, written product name or overlay anywhere in the image');
+  if (/shot|framing|long shot|jauh|pose|berdiri/.test(text) || key === 'hook')
+    hints.push('exact required framing for this scene, action already in progress, presenter face and product both clearly visible');
+  if (/warna|color|colour|pola|pattern|bentuk|shape|ukuran|dimensi|logo|beda/.test(text))
+    hints.push('product identical to the reference photo: same shape, dimensions, colour, pattern and logo placement, no redesign');
+  return hints.length ? ` Corrective framing: ${hints.join('; ')}.` : '';
 }
