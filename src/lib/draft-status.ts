@@ -31,6 +31,9 @@ export const postNames: Record<string, string> = {
   schedule_retry: 'penjadwalan TikTok dicoba lagi otomatis',
   schedule_unavailable: 'penjadwalan TikTok belum berhasil sesudah dicoba otomatis; video tetap tayang tepat pada jamnya',
   post_status_unknown: 'TikTok tidak memberi kabar hasil posting; dicek dulu ke TikTok agar tidak dobel', shop_post_failed: 'TikTok Shop menolak posting',
+  ui_changed_product_search: 'kolom cari produk di TikTok Studio belum dikenali, keranjang kuning belum terpasang; video ditahan dan dicoba lagi otomatis',
+  ui_changed_product_next: 'tombol Next daftar produk di TikTok Studio berubah, keranjang kuning belum terpasang; video ditahan dan dicoba lagi otomatis',
+  ui_changed_add_link: 'tombol Add link keranjang kuning di TikTok Studio berubah; video ditahan dan dicoba lagi otomatis',
   cart_unavailable: 'ditahan: ID produk TikTok Shop tidak ditemukan, keranjang kuning tidak bisa dipasang. Isi ID di Produk lalu coba posting lagi',
   shop_creator_disconnected: 'ditahan: akun TikTok Shop profil ini tidak tersambung, keranjang kuning tidak bisa dipasang',
   tiktok_window_missing: 'jendela Chrome akun ini tidak menyala', chrome_unreachable: 'Chrome connector tidak menjawab', cdp_unreachable: 'Chrome connector tidak menjawab',
@@ -132,7 +135,7 @@ export function queueLabel(item: QueueItem | undefined, pc: PcStateLike, refill 
   if (item.state === 'ready' && item.reason === 'schedule_retry') return { tone: 'busy', text: 'Video siap · penjadwalan TikTok dicoba lagi otomatis' + (item.detail ? ' (' + item.detail + ')' : '') + autoRetryWaitingText(item) + ' · tayang tetap ' + wibTime(item.scheduledAt) + ' · label AI + pengecekan konten diverifikasi saat upload' };
   if (item.state === 'ready' && item.reason === 'schedule_unavailable') return { tone: 'warn', text: 'Video siap · penjadwalan TikTok belum berhasil sesudah dicoba otomatis' + (item.detail ? ' (' + item.detail + ')' : '') + '; tetap diposting tepat pada jamnya' };
   if (item.state === 'ready' && item.reason === 'qc_regenerated') return { tone: 'busy', text: 'QC sistem membuat ulang video · posting otomatis dilanjutkan' };
-  if (item.state === 'skipped') return { tone: 'warn', text: 'Dilewati (terlewat): ' + postName(item.reason) };
+  if (item.state === 'skipped') return { tone: 'warn', text: 'Dilewati (terlewat): ' + postName(item.reason) + (item.detail ? ' · ' + item.detail : '') };
   if (item.state === 'posted') return item.proof?.url && item.proof?.proofAt ? { tone: 'ok', text: 'Sudah diposting · bukti link TikTok terverifikasi' + proofText(item) } : { tone: 'warn', text: 'Bukti link TikTok belum terverifikasi' };
   if (item.state === 'posting' && item.reason === 'verifying_tiktok') return { tone: 'busy', text: 'Memeriksa TikTok Studio agar tidak dobel · percobaan ' + (item.autoRetry?.attempt ?? 1) + ' dari ' + (item.autoRetry?.budget ?? 6) };
   if (item.state === 'posting') {

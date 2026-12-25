@@ -4,7 +4,7 @@
 // is attributed to. A machine/render without this exact brief version is
 // reported as not-yet-updated or unknown, never as using the new brief.
 export const CONNECTOR_BRIEF_VERSION = 'review116-24des-v42';
-export const CONNECTOR_BRIEF_RELEASE = 2026122502;
+export const CONNECTOR_BRIEF_RELEASE = 2026122503;
 
 export type BriefState = 'active' | 'outdated' | 'unknown';
 

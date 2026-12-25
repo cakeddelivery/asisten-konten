@@ -303,6 +303,24 @@ export function heldDraftIds() {
       AND j.draft_id IS NOT NULL`).all() as { draft_id: string }[]).map(row => row.draft_id));
   } catch { return new Set<string>(); } finally { db.close(); }
 }
+/** The stored post-error detail the owner may read in the panel. The
+ * connector's UI snapshot ("tahap product_search: … tampilan terlihat —
+ * tombol: …; kolom: …") was stored in direct_job_error but filtered out
+ * here, so the red panel never showed what TikTok actually displayed
+ * (live 2026-12-25) and every fix guessed. Only the bounded safe shapes
+ * pass — step name, caption counts, or the visible-words snapshot —
+ * re-masked (e-mail/long digit runs) and capped; free text never does. */
+export function safePostDetail(code: string | null, logId: string | null): string | null {
+  if (!logId) return null;
+  if (code === 'qc_failed' || code === 'caption_not_set') return logId;
+  if (/^tahap [a-z0-9_]{1,40}$/.test(logId)) return logId;
+  if (/^tahap [a-z0-9_]{1,40}: [^\n]{0,560}tampilan terlihat — [^\n]{0,560}$/.test(logId))
+    return logId.replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, '[email]')
+      .replace(/\d{9,}/g, '[angka]').slice(0, 640);
+  if (/^tahap caption: caption terbaca \d+ dari \d+ (?:huruf|karakter)$/.test(logId))
+    return logId.slice(0, 120);
+  return null;
+}
 function postStates(draftIds: string[]) {
   const states = new Map<string, { state: string; hasMedia?: boolean; error: string | null; detail: string | null; due: number; aiLabelAt?: number | null; contentCheckAt?: number | null; coverAt?: number | null; handedAt?: number | null;
     attempts?: number | null; scheduleAttempts?: number | null; verifyAttempts?: number | null; nextCheck?: number | null;
@@ -327,11 +345,11 @@ function postStates(draftIds: string[]) {
     // (2026-12-19). Only rows that can still post count.
     const rows = db.prepare(`SELECT j.draft_id, j.state, j.due, j.media IS NOT NULL AS has_media, e.code, e.log_id${proof}${retryCols}${leaseCol}${linkCols} FROM direct_job j LEFT JOIN direct_job_error e ON e.id=j.id
       WHERE j.draft_id IN (${draftIds.map(() => '?').join(',')}) AND j.state<>'superseded' ORDER BY j.due`).all(...draftIds) as { draft_id: string; state: string; due: number; has_media: number; code: string | null; log_id: string | null; ai_label_at: number | null; content_check_at: number | null; cover_at: number | null; handed_at: number | null; attempts: number | null; schedule_attempts: number | null; verify_attempts: number | null; next_check: number | null; lease_started_at: number | null; tiktok_url: string | null; proof_at: number | null; product_at: number | null; caption_at: number | null; account_at: number | null; expected_username: string | null }[];
-    for (const row of rows) states.set(row.draft_id, { state: row.state, hasMedia: !!row.has_media, error: row.code, detail: row.code === 'qc_failed' || row.code === 'caption_not_set' ? row.log_id
-        // The failing schedule step must be visible, or every fix guesses
-        // (2026-12-18: 8 identical hand-over failures, step never shown).
-        : (['schedule_retry','schedule_unavailable','ai_label_not_set','content_check_not_set'].includes(row.code ?? '') || (row.code ?? '').startsWith('ui_changed_schedule')) &&
-          /^tahap [a-z0-9_]{1,40}$/.test(row.log_id ?? '') ? row.log_id : null, due: Number(row.due),
+    for (const row of rows) states.set(row.draft_id, { state: row.state, hasMedia: !!row.has_media, error: row.code,
+      // The failing step and the safe UI snapshot must be visible, or
+      // every fix guesses (2026-12-18 schedule step; 2026-12-25 product
+      // panel snapshot stored but never shown in the red panel).
+      detail: safePostDetail(row.code, row.log_id), due: Number(row.due),
       aiLabelAt: row.ai_label_at ?? null, contentCheckAt: row.content_check_at ?? null, coverAt: row.cover_at ?? null, handedAt: row.handed_at ?? null,
       attempts: row.attempts ?? null, scheduleAttempts: row.schedule_attempts ?? null,
       verifyAttempts: row.verify_attempts ?? null, nextCheck: row.next_check ?? null,
@@ -448,7 +466,8 @@ export function productionQueue(now = Date.now(), profile?: string): QueueItem[]
       if (isOverdue(Date.parse(draft.scheduledAt!), now) && !uncertain
         && !(post?.state === 'review' && post.error && post.error !== 'qc_failed'))
         return { ...base, state: 'skipped', reason: 'skipped_overdue', retry: true } as QueueItem;
-      if (post?.state === 'skipped') return { ...base, state: 'skipped', reason: post.error ?? 'skipped_overdue', retry: true } as QueueItem;
+      if (post?.state === 'skipped') return { ...base, state: 'skipped', reason: post.error ?? 'skipped_overdue', retry: true,
+        ...(post.detail ? { detail: post.detail } : {}) } as QueueItem;
       if (live?.state === 'skipped') return { ...base, state: 'skipped', reason: live.error ?? 'skipped_overdue', retry: true } as QueueItem;
       if (post && (post.aiLabelAt || post.contentCheckAt || post.coverAt || post.handedAt || post.url || post.proofAt)) (base as QueueItem).proof = { aiLabelAt: post.aiLabelAt ?? null, contentCheckAt: post.contentCheckAt ?? null, coverAt: post.coverAt ?? null, handedAt: post.handedAt ?? null, url: post.url ?? null, proofAt: post.proofAt ?? null, productAt: post.productAt ?? null, captionAt: post.captionAt ?? null, accountAt: post.accountAt ?? null, account: post.expectedUsername ? '@' + post.expectedUsername : null };
       // A storyboard being remade after the render finished (QC regenerate)

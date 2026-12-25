@@ -84,12 +84,12 @@ test('server selector terpelajari: bukti wajib, rollback sesudah gagal berulang'
     const lib = await import('../src/lib/learned-selectors');
     const spec = { xpath: "//input[@placeholder='Enter product name or ID']" };
     assert.equal(lib.saveLearnedSelector({ step: 'product_search', spec, via: 'Enter product name or ID',
-      score: 95, release: 2026122502, proof: { filled: true, results: true, attached: false } }), null,
+      score: 95, release: 2026122503, proof: { filled: true, results: true, attached: false } }), null,
       'bukti belum lengkap tidak disimpan');
     const saved = lib.saveLearnedSelector({ step: 'product_search', spec, via: 'Enter product name or ID',
-      score: 95, release: 2026122502, proof: { filled: true, results: true, attached: true } });
+      score: 95, release: 2026122503, proof: { filled: true, results: true, attached: true } });
     assert.equal(saved?.step, 'product_search');
-    assert.ok(saved.learnedAt > 0 && saved.release === 2026122502);
+    assert.ok(saved.learnedAt > 0 && saved.release === 2026122503);
     assert.deepEqual(lib.learnedSelectors().product_search.spec, spec);
     // Selector berbahaya / langkah tak dimodelkan ditolak.
     assert.equal(lib.saveLearnedSelector({ step: 'post', spec, proof: { filled: true, results: true, attached: true } }), null);

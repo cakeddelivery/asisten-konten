@@ -342,9 +342,14 @@ export function createWorker(options = {}) {
   // older server without these actions answers invalid_action and the
   // original lease simply stands (mixed-version deploy order).
   function keepLeaseAlive(action, id, leaseToken) {
-    if (!leaseToken) return () => {};
     const interval = setInterval(() => {
-      call("/api/connector/jobs", { action, id, leaseToken }).catch(() => {});
+      if (leaseToken) call("/api/connector/jobs", { action, id, leaseToken }).catch(() => {});
+      // The machine report rides along, like the render keep-alive: a
+      // post runs minutes (upload, product panel) while tick() only
+      // reports at its start, so without this the machine crossed the
+      // server's 90 s freshness window mid-post and flapped
+      // hilang-tampil in the panel (live 2026-12-25).
+      report();
     }, config.heartbeatMs);
     interval.unref();
     return () => clearInterval(interval);
@@ -434,14 +439,20 @@ export function createWorker(options = {}) {
       await config.ensurePostAccounts?.().catch(() => {});
       return undefined;
     }
+    // The posting flag rises BEFORE the claim is sent, not after it
+    // returns: in between, the self-update lane saw an idle machine and
+    // could restart the connector under a claim already in flight
+    // (restartAfterUpdate only waits for isPosting()). An empty/error
+    // claim lowers it again at once.
+    posting++;
     const claimed = await callClaim({ action: "claim_post", usernames,
       machine: config.machine?.(), connectorRelease: config.connectorInfo?.().release,
       capabilities: { accountSlots: 1, ...(config.verifyPost ? { verifyPost: 1, proofPost: 1 } : {}) } }, validPostJob,
-      false, { action: "claim_post", usernames });
-    if (claimed.error) return claimed.error;
-    if (claimed.empty) return undefined;
+      false, { action: "claim_post", usernames })
+      .catch(error => { posting--; throw error; });
+    if (claimed.error) { posting--; return claimed.error; }
+    if (claimed.empty) { posting--; return undefined; }
     const job = claimed.job;
-    posting++;
     const stopLease = keepLeaseAlive("heartbeat_post", job.id, job.leaseToken);
     try {
       // Anti-double-post check: an uncertain outcome is verified against

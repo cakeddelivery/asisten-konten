@@ -25,6 +25,8 @@ export type AzkaLaneView = {
 export type AzkaQueueItem = {
   scheduledAt: string; state: string; reason?: string | null;
   title?: string; profileName?: string; account?: string; retry?: boolean;
+  // Safe stored diagnosis (visible UI words only, masked server-side).
+  detail?: string;
 };
 export type AzkaMachine = { machine: string; fresh?: boolean; busy?: boolean; reportedAt?: number };
 export type AzkaStatusInput = {
@@ -150,6 +152,20 @@ export function azkaStatusView(status: AzkaStatusInput | undefined, now = Date.n
     ? `Berikutnya ${wibClock(Date.parse(next.scheduledAt))}${next.title ? ' · ' + next.title : ''}`
     : 'Berikutnya belum ada jadwal');
 
+  // Keranjang kuning tertahan tampilan TikTok: tampilkan diagnosis aman
+  // yang tersimpan (tombol/kolom terlihat), bukan hanya hitungan gagal —
+  // snapshot itu dulu tersimpan tapi tidak pernah terbaca owner
+  // (live 2026-12-25, panel merah kolom cari produk).
+  const productUi = queue.find(item =>
+    (item.reason ?? '').startsWith('ui_changed_product')
+    || (item.detail ?? '').includes('tampilan terlihat'));
+  const productUiLine = productUi
+    ? oneLine('Keranjang kuning belum terpasang: kolom cari produk di TikTok Studio belum dikenali, '
+      + 'video ditahan (tidak diposting tanpa keranjang kuning) dan dicoba lagi otomatis'
+      + (productUi.detail ? ' · ' + productUi.detail.replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, '[email]')
+          .replace(/\d{9,}/g, '[angka]') : '')).slice(0, 640)
+    : null;
+
   // Satu alasan menunggu, bahasa polos. Kegagalan lama cukup hitungan,
   // bukan daftar judul merah.
   const waitingLine = laneDown
@@ -163,6 +179,8 @@ export function azkaStatusView(status: AzkaStatusInput | undefined, now = Date.n
         : queue.some(item => item.state === 'ready'
             && ['schedule_retry', 'schedule_unavailable'].includes(item.reason ?? ''))
           ? 'Menunggu penjadwalan TikTok, dicoba lagi otomatis'
+          : productUiLine
+            ? productUiLine
           : queue.some(item => ['cart_unavailable', 'shop_creator_disconnected'].includes(item.reason ?? ''))
             ? 'Keranjang kuning belum bisa dipasang, video ditahan'
             : !visibleMachines.length && ready > 0
