@@ -696,15 +696,24 @@ const TIKTOK_CHECK_MS = Number(process.env.ASKO_TIKTOK_CHECK_MS || 3600_000);
 async function checkTikTok(force = false) {
   // Reading the TikTok sign-in opens tabs in the window: load, held or not
   // forced. The last known sign-in state keeps being reported meanwhile.
-  if (loadHeld()) return false;
+  // A forced check is the posting path recovering its account after a
+  // restart/update: posting is never held by the resource guard, so the
+  // account read that unblocks it is not held either (throttled by the
+  // caller, ensurePostAccounts).
+  if (loadHeld() && !force) return false;
   for (const [index, p] of profiles.entries()) {
     if (typeof p.cdpPort !== "number" || p.status === "DISCONNECTED" || isRendering() || isPosting() || (isControlling() && !force)) continue;
     const manual = p.tiktokUsername || (index === 0 ? process.env.ASKO_TIKTOK_USERNAME : undefined);
     // Holds the window like a post does, so no render starts while a TikTok tab is in front of Flow's.
     enterPost();
     const read = await readTikTokAccount(p.cdpPort).catch(() => ({ loggedIn: null })).finally(() => { exitPost(); return activateFlow(p.cdpPort); });
-    const username = read.username ?? (read.loggedIn !== false && manual ? String(manual).replace(/^@/, "") : undefined);
     const before = p.tiktok?.username ?? p.tiktok?.lastUsername;
+    // An inconclusive read (loggedIn=null: tab slow, Studio changed) must
+    // not erase the known account: erasing it emptied postAccounts, so no
+    // claim_post was ever sent and queued posts sat unclaimed until the
+    // next hourly check (2026-12-25). Only an explicit sign-out clears it.
+    const username = read.username ?? (read.loggedIn !== false && manual ? String(manual).replace(/^@/, "") : undefined)
+      ?? (read.loggedIn !== false ? before : undefined);
     const out = !username && read.loggedIn === false;
     p.tiktok = { loggedIn: username ? true : read.loggedIn, username, displayName: read.displayName, checkedAt: new Date().toISOString(),
       // Who was signed in before it signed out (or TikTok asked to verify again), so the owner is told which account.
@@ -715,8 +724,21 @@ async function checkTikTok(force = false) {
   return true;
 }
 setTimeout(function tiktokLoop() {
-  checkTikTok().catch(() => {}).finally(() => setTimeout(tiktokLoop, TIKTOK_CHECK_MS).unref());
+  checkTikTok().catch(() => {}).finally(() =>
+    // No posting window known: re-check in a minute, not an hour, so a
+    // restart/update cannot strand the posting queue (2026-12-25).
+    setTimeout(tiktokLoop, tiktokWindows().length ? TIKTOK_CHECK_MS : 60_000).unref());
 }, 90_000).unref();
+// Worker hook: postNext found no TikTok account to claim for. Re-read the
+// sign-in now (throttled) instead of silently returning until the hourly
+// check; the next worker tick then claims with the recovered username.
+let lastEnsurePostAccounts = 0;
+async function ensurePostAccounts() {
+  if (tiktokWindows().length || isPosting() || isRendering() || isControlling()) return;
+  if (Date.now() - lastEnsurePostAccounts < 60_000) return;
+  lastEnsurePostAccounts = Date.now();
+  await checkTikTok(true).catch(() => {});
+}
 const tiktokWindows = () => profiles.filter(p => typeof p.cdpPort === "number" && p.tiktok?.username && !tiktokExcluded(p.tiktok.username) && p.tiktok.loggedIn !== false && p.status !== "DISCONNECTED");
 // Posts one claimed video in the window of its TikTok account, then puts Flow's tab in front again.
 async function postVideo(job, bytes, cover) {
@@ -1538,7 +1560,7 @@ const worker = createWorker({ machine: machineName,
   // Flow scan already yields at the next account boundary. Only the
   // owner in the window (Layar, max 3 min after last input) and a
   // pending self-update restart still defer a claim.
-  postAccounts: () => isControlling() || restartAfterUpdate || updateInFlight ? [] : tiktokWindows().map(p => p.tiktok.username), postVideo, verifyPost,
+  postAccounts: () => isControlling() || restartAfterUpdate || updateInFlight ? [] : tiktokWindows().map(p => p.tiktok.username), ensurePostAccounts, postVideo, verifyPost,
   // The server's authoritative revoked-account list may ride on any claim or
   // report answer, not only on a job: the worker forwards those payloads here.
   onServerPayload: payload => updateExcludedAccounts(payload),

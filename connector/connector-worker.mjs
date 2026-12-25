@@ -427,7 +427,13 @@ export function createWorker(options = {}) {
   async function postNext() {
     if (!config.postAccounts || !config.postVideo) return undefined;
     const usernames = config.postAccounts();
-    if (!usernames.length) return undefined;
+    if (!usernames.length) {
+      // No TikTok account known on this machine (restart/update, tab not
+      // read yet): recover the sign-in instead of never claiming. The
+      // next tick claims with the recovered username (2026-12-25).
+      await config.ensurePostAccounts?.().catch(() => {});
+      return undefined;
+    }
     const claimed = await callClaim({ action: "claim_post", usernames,
       machine: config.machine?.(), connectorRelease: config.connectorInfo?.().release,
       capabilities: { accountSlots: 1, ...(config.verifyPost ? { verifyPost: 1, proofPost: 1 } : {}) } }, validPostJob,
