@@ -846,14 +846,35 @@ export function claimBrowserPost(accounts: string[], now = Date.now(), options?:
     // A video whose time has come first (a missed Sepatu posts as soon as
     // its backoff ends, never waits for a reschedule click).
     let job = claimScheduled('due<=? AND due>=?', [now, now - OVERDUE_GRACE_MS]);
+    // Oldest held job first: a review/proof job whose slot is earlier
+    // than every claimable future hand-over must not starve behind the
+    // hand-over backlog. Live 2026-12-25: Mukena verify sat at 0/6 for
+    // hours while claim kept picking future schedule_date hand-overs
+    // that failed at the same product step, so the self-healing post
+    // that would fix the panel never ran on the held job. A hand-over
+    // due sooner than the held job still wins (its lead time ticks).
+    if (!job && options?.verify) {
+      const held = db.prepare(`SELECT MIN(j.due) AS due FROM direct_job j
+        LEFT JOIN direct_job_error e ON e.id=j.id
+        WHERE j.account IN (${marks}) AND COALESCE(j.next_check,0)<=?
+        AND ((j.state='proof_pending')
+          OR (j.state='review' AND j.media IS NOT NULL AND COALESCE(j.verify_attempts,0)<${VERIFY_ATTEMPTS}))
+        AND COALESCE(e.code,'') NOT IN (${[...OWNER_ONLY_POST_CODES].map(() => '?').join(',')})`)
+        .get(...ready, now, ...OWNER_ONLY_POST_CODES) as { due: number | null };
+      const handover = tiktokSchedulingOn() ? db.prepare(`SELECT MIN(due) AS due FROM direct_job
+        WHERE state='scheduled' AND account IN (${marks}) AND COALESCE(next_check,0)<=?
+        AND COALESCE(no_tiktok_schedule,0)=0 AND due>=? AND due<=?`)
+        .get(...ready, now, now + SCHEDULE_CLAIM_LEAD_MS, now + SCHEDULE_MAX_LEAD_MS) as { due: number | null }
+        : { due: null };
+      if (held.due != null && (handover.due == null || held.due <= handover.due)) {
+        const proof = claimVerify(true); if (proof) return proof;
+        const verify = claimVerify(false); if (verify) return verify;
+      }
+    }
     // Then, earliest first, the videos TikTok can schedule ahead.
-    // Hand-over before review-verify: an uncertain review job must not
-    // starve a schedule_date retry whose lead time is ticking.
     if (!job && tiktokSchedulingOn())
       job = claimScheduled('COALESCE(no_tiktok_schedule,0)=0 AND due>=? AND due<=?',
         [now + SCHEDULE_CLAIM_LEAD_MS, now + SCHEDULE_MAX_LEAD_MS]);
-    // Proof/verify is read-only and never reposts, but new slots go
-    // first: backlog proof must not starve fresh content (2026-12-20).
     if (!job) { const proof = claimVerify(true); if (proof) return proof; }
     if (!job) { const verify = claimVerify(false); if (verify) return verify; }
     if (!job) return undefined;

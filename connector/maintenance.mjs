@@ -40,7 +40,7 @@ export function createMaintenance({ checks, file, now = Date.now, log = () => {}
 
   // An event worth telling the owner about. A check that is fine again closes its earlier failure.
   function note(item) {
-    const event = { at: new Date(now()).toISOString(), id: clean(item.id, 80), label: clean(item.label, 80), state: STATES.has(item.state) ? item.state : "failed", note: clean(item.note) };
+    const event = { at: new Date(now()).toISOString(), id: clean(item.id, 80), label: clean(item.label, 80), state: STATES.has(item.state) ? item.state : "failed", note: clean(item.note, 900) };
     if (event.state === "ok") { events = events.filter(old => !(old.id === event.id && old.state === "failed")); fresh(); void persist(); return; }
     events = [...events.filter(old => !(old.id === event.id && (old.state === event.state || event.state !== "failed" && old.state === "failed"))), event];
     fresh();
@@ -93,7 +93,7 @@ export function createMaintenance({ checks, file, now = Date.now, log = () => {}
         try { results = await check.run(trigger); }
         catch (error) { results = { state: "failed", note: "Pemeriksaan berhenti: " + clean(error?.message, 120) }; }
         for (const result of [results].flat().filter(Boolean)) {
-          const item = { id: clean(result.id ?? check.id, 80), label: clean(result.label ?? check.label, 80), state: STATES.has(result.state) ? result.state : "failed", note: clean(result.note) };
+          const item = { id: clean(result.id ?? check.id, 80), label: clean(result.label ?? check.label, 80), state: STATES.has(result.state) ? result.state : "failed", note: clean(result.note, 900) };
           items.push(item);
           note(item);
         }
