@@ -734,8 +734,13 @@ async function postVideo(job, bytes, cover) {
   const scheduleAt = Number.isFinite(job.scheduleAt) && job.scheduleAt > Date.now() ? job.scheduleAt : undefined;
   console.log(`${scheduleAt ? "Menjadwalkan di TikTok" : "Memposting ke TikTok"} @${profile.tiktok.username}: ${job.title ?? job.id}${scheduleAt ? " untuk " + new Date(scheduleAt).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" }) + " WIB" : ""}`);
   try {
+    await refreshLearnedSteps().catch(() => {});
     const result = await postToTikTok({ port: profile.cdpPort, videoPath, caption: job.caption, privacy: job.privacy, product: job.product, scheduleAt, username: profile.tiktok.username, coverPath,
       jobId: job.id, debugDir: join(root, "post-debug"), log: line => console.log(line), locate, learned: learnedSteps, onAdapt: adaptNote });
+    // Self-healing: a selector learned from the changed UI is stored
+    // (server + local) only now, after filled -> results -> attached
+    // verified inside the post; the panel says so in plain words.
+    if (result?.learned) await saveLearnedSelector(result.learned).catch(() => {});
     // Whatever TikTok changed is handled now: earlier failures of its steps are over.
     maintenance.resolve("tiktok:");
     console.log(result?.scheduled ? `Terjadwal di TikTok @${profile.tiktok.username}` : `Terposting di @${profile.tiktok.username}${result?.url ? ": " + result.url : ""}`);
@@ -748,6 +753,10 @@ async function postVideo(job, bytes, cover) {
       ? " Bukti tampilan yang tercatat: " + error.detail.replace(/\d{9,}/g, "[angka]").slice(0, 560) : "";
     if ((/^ui_changed_/.test(code) && (!adaptTried.has(error?.step) || uiDetail)) || code === "ai_label_not_set") maintenance.note({ id: "tiktok:" + (error?.step ?? "post"), label: "Tampilan TikTok Studio",
       state: "failed", note: `TikTok mengubah tampilan ${stepName(error?.step)} dan Asiko belum bisa menemukannya, jadi posting berhenti di langkah ini. Video ditahan (tidak diposting tanpa keranjang kuning/label AI) dan dicoba lagi terbatas; retry yang sama tidak memperbaiki tampilan baru, jadi bila tetap gagal connector perlu diperbarui (laporkan ke pengembang Asiko).${uiDetail}` });
+    // A learned selector that stops working is counted server-side; the
+    // second failure rolls it back so the next post re-learns.
+    if (code === "ui_changed_product_search" && learnedSteps.product_search?.length)
+      await noteLearnedFailure("product_search").catch(() => {});
     adaptTried.clear();
     if (error?.message === "tiktok_login_required") { profile.tiktok = { ...profile.tiktok, loggedIn: false, lastUsername: profile.tiktok?.username, outSince: new Date().toISOString() }; save(); }
     throw error;
@@ -1131,12 +1140,49 @@ async function locate({ step, want, labels, image }) {
     headers: { "content-type": "application/json", authorization: serverAuth() }, body: JSON.stringify({ step, want, labels, image: image.toString("base64") }) });
   return response.ok ? response.json() : { reason: "http_" + response.status };
 }
+// SELF-HEALING SELECTORS (server: lib/learned-selectors). Before a post
+// the connector reads the learned ways from the server (they win over the
+// local file); after a verified attach it stores the new way there with
+// release + time + proof. Failure of a learned way is counted server-side
+// and rolled back on the second failure. No cookies/session/passwords
+// ever travel here — only a bounded selector spec and proof flags.
+async function learnedApi(body) {
+  if (!screenSettings.server) return null;
+  const response = await fetch(screenSettings.server.replace(/\/$/, "") + "/api/connector/learned-selectors", {
+    method: body ? "POST" : "GET", redirect: "error", signal: AbortSignal.timeout(15_000),
+    headers: { authorization: serverAuth(), ...(body ? { "content-type": "application/json" } : {}) },
+    ...(body ? { body: JSON.stringify(body) } : {}) }).catch(() => null);
+  return response?.ok ? response.json().catch(() => null) : null;
+}
+async function refreshLearnedSteps() {
+  const answer = await learnedApi(null);
+  for (const [step, item] of Object.entries(answer?.learned ?? {}))
+    if (item?.spec) learnedSteps[step] = [item.spec];
+}
+async function saveLearnedSelector(learned) {
+  learnedSteps[learned.step] = [learned.spec];
+  await writeFile(learnedFile, JSON.stringify(learnedSteps)).catch(() => {});
+  const saved = await learnedApi({ ...learned, release: bundleRelease(appDir) });
+  const when = new Date().toLocaleString("id-ID", { timeZone: "Asia/Jakarta", weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false });
+  maintenance.note({ id: "tiktok:" + learned.step, label: "Tampilan TikTok Studio", state: "adapted",
+    note: `Connector belajar tampilan baru TikTok: ${stepName(learned.step)} ditemukan lewat “${String(learned.via ?? "pemindaian panel produk").slice(0, 60)}”, terverifikasi kolom terisi, hasil produk muncul, dan produk terpasang keranjang kuning (${when} WIB). Cara ini disimpan di server dan dipakai lebih dulu mulai posting berikutnya; bila gagal lagi connector belajar ulang dan cara lama dibatalkan otomatis. Tidak perlu tindakan.` });
+  return saved;
+}
+async function noteLearnedFailure(step) {
+  const answer = await learnedApi({ action: "failure", step });
+  if (answer?.rolledBack) {
+    delete learnedSteps[step];
+    await writeFile(learnedFile, JSON.stringify(learnedSteps)).catch(() => {});
+    maintenance.note({ id: "tiktok:" + step, label: "Tampilan TikTok Studio", state: "failed",
+      note: `Cara lama connector menemukan ${stepName(step)} sudah tidak cocok dengan tampilan TikTok dan dibatalkan (rollback). Posting berikutnya connector memindai panel produk dan belajar lagi dari tampilan yang sekarang.` });
+  }
+  return answer;
+}
 async function adaptNote(result) {
   adaptTried.add(result.step);
   if (result.ok) {
-    await writeFile(learnedFile, JSON.stringify(learnedSteps)).catch(() => {});
     maintenance.note({ id: "tiktok:" + result.step, label: "Tampilan TikTok Studio", state: "adapted",
-      note: `TikTok mengubah tampilan ${stepName(result.step)}. Asiko menemukannya lagi (tulisan “${String(result.text ?? "").slice(0, 40)}”) dan memakainya mulai sekarang. Tidak perlu tindakan.` });
+      note: `Connector belajar tampilan baru TikTok: ${stepName(result.step)} ditemukan lagi (tulisan “${String(result.text ?? "").slice(0, 40)}”). Cara ini baru disimpan sesudah produk terverifikasi terpasang keranjang kuning.` });
   } else maintenance.note({ id: "tiktok:" + result.step, label: "Tampilan TikTok Studio", state: "failed",
     note: `TikTok mengubah tampilan ${stepName(result.step)} dan Asiko belum bisa menemukannya, jadi posting berhenti di langkah ini. Video ditahan (tidak diposting tanpa keranjang kuning/label AI) dan dicoba lagi terbatas; retry yang sama tidak memperbaiki tampilan baru, jadi bila tetap gagal connector perlu diperbarui (laporkan ke pengembang Asiko).` +
       (result.reason === "gemini_browser_mode" ? " Gemini tersambung mode browser saja, jadi pencarian otomatis server tidak bisa dipakai."

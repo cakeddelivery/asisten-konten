@@ -484,7 +484,9 @@ export function adaptable(page, { locate, learned = {}, onAdapt = () => {} }) {
     const answer = view?.w && image?.length ? await locate({ step, want: rule.want, labels: rule.labels, image }).catch(() => null) : { reason: "no_screenshot" };
     const box = Array.isArray(answer?.box) && answer.box.length === 4 && answer.box.every(n => Number.isFinite(n) && n >= 0 && n <= 1000) ? answer.box : null;
     const found = box ? await page.evaluate(`${ELEMENT_AT}(${(box[1] + box[3]) / 2000 * view.w}, ${(box[0] + box[2]) / 2000 * view.h}, ${JSON.stringify(rule)})`).catch(() => null) : null;
-    if (found?.spec) learned[step] = [found.spec, ...(learned[step] ?? []).filter(item => JSON.stringify(item) !== JSON.stringify(found.spec))].slice(0, 3);
+    // Candidate only: a learned selector is stored (server + local) only
+    // after the step's whole outcome is verified, never on sight.
+    if (found?.spec) page.learnCandidate = { step, spec: found.spec, via: found.text ?? null, source: "adapt" };
     await onAdapt({ step, ok: !!found, text: found?.text, spec: found?.spec ?? null, reason: found ? undefined : box ? "not_verified" : answer?.reason ?? "not_found" });
     return found;
   };
@@ -751,7 +753,7 @@ export const PRODUCT_SEARCH_BOX = `(() => {
       && !/hidden|file|radio|checkbox|password|date|time|submit|button|image|range|color/i.test(e.type || '')
       && !ancestors(e).some(n => n.getAttribute && n.getAttribute('data-e2e') === 'caption_container'));
   const inPanel = candidates.filter(inProductPanel);
-  let best = null;
+  let best = null; let runnerUp = null;
   for (const e of candidates) {
     const shape = norm([e.placeholder, e.getAttribute && e.getAttribute('aria-label'), e.name, e.id,
       e.getAttribute && e.getAttribute('data-e2e'), e.getAttribute && e.getAttribute('role'),
@@ -766,15 +768,33 @@ export const PRODUCT_SEARCH_BOX = `(() => {
     if ((e.type || '') === 'search' || (e.getAttribute && e.getAttribute('role') === 'searchbox')) score += 15;
     if (inProductPanel(e)) score += 30;
     if (inPanel.length === 1 && inPanel[0] === e) score += 25;
-    if (!best || score > best.score) best = { e, score, shape };
+    const entry = { e, score, shape };
+    if (!best || score > best.score) { runnerUp = best; best = entry; }
+    else if (!runnerUp || score > runnerUp.score) runnerUp = entry;
   }
   if (!best || best.score < 40) return null;
+  const viaOf = e => norm(e.placeholder || (e.getAttribute && e.getAttribute('aria-label')) || labelOf(e)
+    || (e.getAttribute && e.getAttribute('role')) || e.type || 'kolom produk').slice(0, 60);
+  // Ambiguous: a second, different field is nearly as convincing. Clicking
+  // either could type the product into the wrong box, so the caller stops
+  // safely with a diagnosis instead of guessing.
+  if (runnerUp && runnerUp.score >= 40 && best.score - runnerUp.score < 10)
+    return { ambiguous: true, score: best.score, runnerUp: runnerUp.score,
+      via: viaOf(best.e), runnerVia: viaOf(runnerUp.e) };
   const e = best.e;
   e.scrollIntoView({ block: 'center', inline: 'center' });
   const r = e.getBoundingClientRect();
-  const via = norm(e.placeholder || (e.getAttribute && e.getAttribute('aria-label')) || labelOf(e)
-    || (e.getAttribute && e.getAttribute('role')) || e.type || 'kolom produk').slice(0, 60);
-  return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height, text: via, via, score: best.score, disabled: false };
+  const via = viaOf(e);
+  // A reusable way to find this exact box next time (the learned
+  // selector): its placeholder, else aria-label, else data-e2e. Only
+  // stored by the caller AFTER the whole attach is verified.
+  const quote = t => t && !t.includes("'") ? "'" + t + "'" : null;
+  const spec = e.placeholder && quote(e.placeholder) ? { xpath: '//input[@placeholder=' + quote(e.placeholder) + ']' }
+    : e.getAttribute && e.getAttribute('aria-label') && quote(e.getAttribute('aria-label'))
+      ? { xpath: '//*[@aria-label=' + quote(e.getAttribute('aria-label')) + ']' }
+    : e.getAttribute && e.getAttribute('data-e2e') && quote(e.getAttribute('data-e2e'))
+      ? { xpath: '//*[@data-e2e=' + quote(e.getAttribute('data-e2e')) + ']' } : null;
+  return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height, text: via, via, score: best.score, spec, disabled: false };
 })`;
 
 // SAFE DIAGNOSIS when the product panel is not recognised: the visible
@@ -834,23 +854,30 @@ const SCROLL_PRODUCT_PANEL = `(() => {
 export async function findProductSearch(page, { timeoutMs = 18_000 } = {}) {
   const until = Math.min(clock(page) + timeoutMs, page.deadlineAt ?? Infinity);
   for (let i = 0; ; i++) {
-    const bySelector = await page.find(SELECTORS.productSearch, true).catch(() => null);
-    if (bySelector) return bySelector;
-    // A way learned from an earlier adapt (tiktok-learned.json) is tried
-    // before asking Gemini again.
+    // A selector learned from an earlier verified attach is tried FIRST;
+    // if it no longer matches, the layers below re-learn from the panel
+    // as it looks now (and the server rolls the stale one back).
     if (page.learned?.product_search?.length) {
       const learned = await page.find(page.learned.product_search, true).catch(() => null);
-      if (learned) return learned;
+      if (learned) return { ...learned, source: "learned" };
     }
+    const bySelector = await page.find(SELECTORS.productSearch, true).catch(() => null);
+    if (bySelector) return { ...bySelector, source: "selector" };
     const byContext = await page.evaluate(`${PRODUCT_SEARCH_BOX}()`).catch(() => null);
-    if (byContext?.x) return byContext;
+    if (byContext?.ambiguous) {
+      const snapshot = await page.evaluate(`${PRODUCT_UI_SNAPSHOT}()`).catch(() => null);
+      throw new PostError("ui_changed_product_search", { retry: true, step: "product_search",
+        detail: `kolom cari produk ambigu (dua kolom sama meyakinkan: "${byContext.via}" skor ${byContext.score} dan "${byContext.runnerVia}" skor ${byContext.runnerUp}); berhenti aman tanpa klik sembarangan; ${productSnapshotText(snapshot)}` });
+    }
+    if (byContext?.x) return { ...byContext, source: "context" };
     if (clock(page) >= until) break;
     if (i % 4 === 3) { await sweepPopups(page, 1).catch(() => 0);
       await page.evaluate(SCROLL_PRODUCT_PANEL).catch(() => null); }
     await page.sleep(700);
   }
   const adapted = page.adapt ? await page.adapt("product_search").catch(() => null) : null;
-  if (adapted?.x) return adapted;
+  if (adapted?.x) return { ...adapted, source: "adapt",
+    spec: adapted.spec ?? page.learnCandidate?.spec ?? null, via: adapted.text ?? page.learnCandidate?.via };
   const snapshot = await page.evaluate(`${PRODUCT_UI_SNAPSHOT}()`).catch(() => null);
   throw new PostError("ui_changed_product_search", { retry: true, step: "product_search",
     detail: productSnapshotText(snapshot) });
@@ -1020,8 +1047,18 @@ export async function attachProduct(page, product) {
   await pause(page, 800, 1800);
   const queries = [product.id, product.name].filter(Boolean);
   let picked = null;
+  // Self-healing proof chain: a box found by scanning/adapt only becomes
+  // a learned selector after filled -> results -> attached all verify.
+  const proof = { filled: false, results: false, attached: false };
+  let learnCandidate = null;
+  const learnedResult = () => learnCandidate?.spec && proof.filled && proof.results && proof.attached
+    ? { learned: { step: "product_search", spec: learnCandidate.spec, via: learnCandidate.via ?? null,
+        score: learnCandidate.score ?? null, source: learnCandidate.source, proof: { ...proof } } }
+    : {};
   for (const query of queries) {
     const box = await findProductSearch(page);
+    if ((box.source === "context" || box.source === "adapt") && box.spec)
+      learnCandidate = { spec: box.spec, via: box.via ?? box.text ?? null, score: box.score ?? null, source: box.source };
     await clickFound(page, box);
     await pause(page, 300, 700);
     await page.selectAll(); await page.press("Backspace");
@@ -1044,6 +1081,7 @@ export async function attachProduct(page, product) {
           detail: `ketikan pencarian produk tidak masuk ke kolomnya; ${productSnapshotText(snapshot)}` });
       }
     }
+    if (landed?.ok) proof.filled = true;
     // Search via the panel's own button when it has one, else Enter.
     if (!await clickIfVisible(page, SELECTORS.productSearchButton, 1200)) await page.press("Enter");
     // Poll for the result row instead of one fixed wait: on a slow VPS the
@@ -1053,7 +1091,7 @@ export async function attachProduct(page, product) {
     for (let i = 0; i < 16 && !picked; i++) {
       await page.sleep(i ? 900 : 2200);
       const hit = await page.evaluate(`${PICK_PRODUCT}(${JSON.stringify(product.id ?? "")}, ${JSON.stringify(query === product.id ? "" : String(product.name ?? ""))}, ${query === product.id})`).catch(() => null);
-      if (hit?.x) { await clickFound(page, hit); picked = hit; break; }
+      if (hit?.x) { proof.results = true; await clickFound(page, hit); picked = hit; break; }
       if (i % 4 === 3) await page.evaluate(SCROLL_PRODUCT_PANEL).catch(() => null);
     }
     if (picked) break;
@@ -1067,13 +1105,13 @@ export async function attachProduct(page, product) {
   if (picked.kind === "add") {
     for (let i = 0; i < 8; i++) {
       const after = await page.evaluate(`${ANCHOR_STATE}(${JSON.stringify(words)})`).catch(() => null);
-      if (anchorAttached(before, after)) return;
+      if (anchorAttached(before, after)) { proof.attached = true; return learnedResult(); }
       if (await page.evaluate(PRODUCT_TITLE).catch(() => null) || await page.find(SELECTORS.add).catch(() => null)) break;
       if (!after?.dialog && i >= 2) break;
       await page.sleep(800);
     }
     const after = await page.evaluate(`${ANCHOR_STATE}(${JSON.stringify(words)})`).catch(() => null);
-    if (anchorAttached(before, after)) return;
+    if (anchorAttached(before, after)) { proof.attached = true; return learnedResult(); }
     if (!after?.dialog && !(await page.evaluate(PRODUCT_TITLE).catch(() => null))
       && !(await page.find(SELECTORS.add).catch(() => null)))
       throw new PostError("product_not_attached", { step: "product_verify" });
@@ -1112,7 +1150,7 @@ export async function attachProduct(page, product) {
     await page.sleep(1000);
     if (await page.find(SELECTORS.productChip).catch(() => null)) return;
     const after = await page.evaluate(`${ANCHOR_STATE}(${JSON.stringify(words)})`).catch(() => null);
-    if (anchorAttached(before, after)) return;
+    if (anchorAttached(before, after)) { proof.attached = true; return learnedResult(); }
     // The dialog is still open on a last confirming step ("Add"/"Done"/"Selesai"): pressed once more.
     if (after?.dialog && i === 4) await clickIfVisible(page, ["Add", "Tambahkan", "Done", "Selesai", "Confirm", "Konfirmasi"].map(label =>
       ({ xpath: `//*[@role='dialog' or @aria-modal='true']//button[normalize-space(.)='${label}' and not(@disabled)]` })), 2000);
@@ -1533,6 +1571,7 @@ export async function runPost(page, { videoPath, caption, coverPath, onCover = (
   let step = "open";
   let aiVerified = false, checkVerified = false, coverVerified = false, productVerified = !(product?.id || product?.name);
   let postPressed = false;
+  let learned = null;
   if (!page.deadlineAt) page.deadlineAt = clock(page) + deadlineMs;
   const mark = async name => { step = name; checkPostDeadline(page, name); await onStep(name); };
   try {
@@ -1574,7 +1613,7 @@ export async function runPost(page, { videoPath, caption, coverPath, onCover = (
     await mark("privacy");
     await setPrivacy(page, privacy);
     await pause(page, 800, 1800);
-    if (product?.id || product?.name) { await mark("product"); await attachProduct(page, product); productVerified = true; await pause(page, 1000, 2500); }
+    if (product?.id || product?.name) { await mark("product"); learned = (await attachProduct(page, product))?.learned ?? null; productVerified = true; await pause(page, 1000, 2500); }
     await mark("ai_label");
     await setAiLabel(page); aiVerified = true;
     await mark("content_check");
@@ -1676,11 +1715,11 @@ export async function runPost(page, { videoPath, caption, coverPath, onCover = (
           throw uncertain;
         }
       }
-      return { scheduled: true, aiLabel: aiVerified, contentCheck: checkVerified, coverVerified,
+      return { scheduled: true, aiLabel: aiVerified, contentCheck: checkVerified, coverVerified, ...(learned ? { learned } : {}),
         ...(username ? { productVerified, proof: scheduledProof } : {}) };
     }
     await page.sleep(3000);
-    if (!username) return { aiLabel: aiVerified, contentCheck: checkVerified, coverVerified };
+    if (!username) return { aiLabel: aiVerified, contentCheck: checkVerified, coverVerified, ...(learned ? { learned } : {}) };
     if (page.goto) await page.goto(CONTENT_URL).catch(() => {});
     await page.sleep(2500);
     const proof = await openAndVerifyProof(page, { username, caption, product });
@@ -1692,7 +1731,7 @@ export async function runPost(page, { videoPath, caption, coverPath, onCover = (
       throw uncertain;
     }
     return { aiLabel: aiVerified, contentCheck: checkVerified, coverVerified,
-      productVerified: proof.productVerified, url: proof.url, proof };
+      productVerified: proof.productVerified, url: proof.url, proof, ...(learned ? { learned } : {}) };
   } catch (error) {
     if (error instanceof PostError) throw error;
     throw new PostError("publication_uncertain", { step: "confirm" });
