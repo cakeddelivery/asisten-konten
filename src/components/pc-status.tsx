@@ -7,11 +7,11 @@ import type { Blocker } from '@/lib/production-health';
 import { failCode, failName } from '@/lib/fail-code';
 import { CONNECTOR_BRIEF_RELEASE, briefStateOf, briefStateText } from '@/lib/connector-brief';
 import { flowCreditSummary, flowCreditSummaryText } from '@/lib/flow-credit-summary';
-import { autoRetryWaitingText, draftStatusOf, postName, proofText, queueLabel, queueWaitReason,
+import { autoRetryWaitingText, draftStatusOf, postName, proofText, queueLabel, queueWaitReason, upcomingMetaText,
   type PcStateLike, type QueueItem } from '@/lib/draft-status';
 // Canonical draft labels live in lib/draft-status; re-exported here so
 // existing callers (Draft, CCTV, Beranda) keep one import site.
-export { autoRetryWaitingText, draftStatusOf, proofText, queueLabel, queueWaitReason };
+export { autoRetryWaitingText, draftStatusOf, proofText, queueLabel, queueWaitReason, upcomingMetaText };
 export type { QueueItem };
 import { Modal } from './ui';
 import { Storyboard } from './storyboard';

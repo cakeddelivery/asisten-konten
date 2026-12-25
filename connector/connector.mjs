@@ -744,8 +744,10 @@ async function postVideo(job, bytes, cover) {
     console.error(`Posting gagal (${error?.step ?? "?"}): ${error?.message}`);
     // A step whose element TikTok moved and that could not be found again (adaptNote already told the ones it tried).
     const code = String(error?.message ?? "");
-    if ((/^ui_changed_/.test(code) && !adaptTried.has(error?.step)) || code === "ai_label_not_set") maintenance.note({ id: "tiktok:" + (error?.step ?? "post"), label: "Tampilan TikTok Studio",
-      state: "failed", note: `TikTok mengubah tampilan ${stepName(error?.step)} dan Asiko belum bisa menemukannya, jadi posting berhenti di langkah ini. Video dicoba lagi otomatis; bila tetap gagal, connector perlu diperbarui (laporkan ke pengembang Asiko).` });
+    const uiDetail = typeof error?.detail === "string" && error.detail.includes("tampilan terlihat")
+      ? " Bukti tampilan yang tercatat: " + error.detail.replace(/\d{9,}/g, "[angka]").slice(0, 560) : "";
+    if ((/^ui_changed_/.test(code) && (!adaptTried.has(error?.step) || uiDetail)) || code === "ai_label_not_set") maintenance.note({ id: "tiktok:" + (error?.step ?? "post"), label: "Tampilan TikTok Studio",
+      state: "failed", note: `TikTok mengubah tampilan ${stepName(error?.step)} dan Asiko belum bisa menemukannya, jadi posting berhenti di langkah ini. Video ditahan (tidak diposting tanpa keranjang kuning/label AI) dan dicoba lagi terbatas; retry yang sama tidak memperbaiki tampilan baru, jadi bila tetap gagal connector perlu diperbarui (laporkan ke pengembang Asiko).${uiDetail}` });
     adaptTried.clear();
     if (error?.message === "tiktok_login_required") { profile.tiktok = { ...profile.tiktok, loggedIn: false, lastUsername: profile.tiktok?.username, outSince: new Date().toISOString() }; save(); }
     throw error;
@@ -1136,7 +1138,7 @@ async function adaptNote(result) {
     maintenance.note({ id: "tiktok:" + result.step, label: "Tampilan TikTok Studio", state: "adapted",
       note: `TikTok mengubah tampilan ${stepName(result.step)}. Asiko menemukannya lagi (tulisan “${String(result.text ?? "").slice(0, 40)}”) dan memakainya mulai sekarang. Tidak perlu tindakan.` });
   } else maintenance.note({ id: "tiktok:" + result.step, label: "Tampilan TikTok Studio", state: "failed",
-    note: `TikTok mengubah tampilan ${stepName(result.step)} dan Asiko belum bisa menemukannya, jadi posting berhenti di langkah ini. Video dicoba lagi otomatis; bila tetap gagal, connector perlu diperbarui (laporkan ke pengembang Asiko).` +
+    note: `TikTok mengubah tampilan ${stepName(result.step)} dan Asiko belum bisa menemukannya, jadi posting berhenti di langkah ini. Video ditahan (tidak diposting tanpa keranjang kuning/label AI) dan dicoba lagi terbatas; retry yang sama tidak memperbaiki tampilan baru, jadi bila tetap gagal connector perlu diperbarui (laporkan ke pengembang Asiko).` +
       (result.reason === "gemini_browser_mode" ? " Gemini tersambung mode browser saja, jadi pencarian otomatis server tidak bisa dipakai."
         : /gemini/.test(String(result.reason)) ? " Gemini belum tersambung di Asiko, jadi pencarian otomatis tidak bisa dipakai." : "") });
 }

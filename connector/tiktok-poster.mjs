@@ -40,8 +40,25 @@ export const SELECTORS = Object.freeze({
   visibility: [{ xpath: "//div[@data-e2e='video_visibility_container']//button[@role='combobox']" }, { xpath: "//div[contains(@class,'tiktok-select-selector')]" }],
   addLink: [{ xpath: "//div[@data-e2e='anchor_container']//button[contains(@class, 'Button__root') and contains(., 'Add')]" },
     { xpath: "//button[contains(@class, 'Button__root') and contains(., 'Add')]" }, { text: "Add link" }, { text: "Tambahkan tautan" }, { text: "Tambah tautan" }],
+  // Layered on purpose (2026-12-25 recurrence): TikTok keeps renaming this
+  // box ("Search products" -> "Enter product name or ID" style wordings, a
+  // drawer instead of a dialog, aria-label instead of placeholder), and a
+  // placeholder-only list broke posting twice. Exact/known wordings first,
+  // then role/aria/data-e2e shapes; PRODUCT_SEARCH_BOX below scores whatever
+  // is left by context, and only then does Gemini adapt get asked.
   productSearch: [{ xpath: "//input[@placeholder='Search products']" }, { xpath: "//input[contains(@placeholder, 'Search product')]" }, { xpath: "//input[contains(@placeholder, 'Cari produk')]" },
-    { xpath: "//*[@role='dialog' or @aria-modal='true' or contains(@class,'TUXModal')]//input[contains(@placeholder, 'Search') or contains(@placeholder, 'Cari')]" }],
+    { xpath: "//input[contains(@placeholder, 'product name or ID') or contains(@placeholder, 'nama atau ID') or contains(@placeholder, 'nama/ID') or contains(@placeholder, 'Product name') or contains(@placeholder, 'Nama produk')]" },
+    { xpath: "//*[@role='searchbox' and (contains(@aria-label, 'product') or contains(@aria-label, 'produk') or contains(@aria-label, 'Search') or contains(@aria-label, 'Cari'))]" },
+    { xpath: "//input[contains(@aria-label, 'Search product') or contains(@aria-label, 'Cari produk') or contains(@aria-label, 'product name') or contains(@aria-label, 'nama produk') or contains(@aria-label, 'ID produk')]" },
+    { xpath: "//*[contains(@data-e2e, 'product') and contains(@data-e2e, 'search')]//input | //input[contains(@data-e2e, 'product') and contains(@data-e2e, 'search')]" },
+    { xpath: "//*[@role='dialog' or @aria-modal='true' or contains(@class,'TUXModal') or contains(@class,'drawer') or contains(@class,'Drawer')]//input[@type='search' or @role='searchbox' or contains(@placeholder, 'Search') or contains(@placeholder, 'Cari') or contains(@placeholder, 'Ketik') or contains(@placeholder, 'Enter')]" }],
+  // A variant first step after "Add link": choose the product source
+  // ("Products" / "Showcase products" / "Produk etalase") before the
+  // search box exists. Exact labels only, inside a dialog/drawer, on top:
+  // never a bare "Add" (the form behind the popup has one too).
+  productEntry: [{ xpath: "//*[@role='dialog' or @aria-modal='true' or contains(@class,'TUXModal') or contains(@class,'drawer') or contains(@class,'Drawer')]//*[self::button or @role='button' or @role='radio' or @role='option' or self::label][normalize-space(.)='Products' or normalize-space(.)='Product' or normalize-space(.)='Produk' or normalize-space(.)='Showcase products' or normalize-space(.)='Produk etalase' or normalize-space(.)='Add product links' or normalize-space(.)='Tambahkan tautan produk' or normalize-space(.)='TikTok Shop']", top: true }],
+  // Some layouts search only via their own button, not Enter.
+  productSearchButton: [{ xpath: "//*[@role='dialog' or @aria-modal='true' or contains(@class,'TUXModal') or contains(@class,'drawer') or contains(@class,'Drawer')]//button[normalize-space(.)='Search' or normalize-space(.)='Cari' or @aria-label='Search' or @aria-label='Cari']", top: true }],
   // Next and Add of the product dialog: only the buttons of the open popup that are really on top. The form's own
   // "+ Add" (behind the popup) once took the click, and the post hung on the product list (December 2026).
   next: [{ xpath: "//*[@role='dialog' or @aria-modal='true' or contains(@class,'TUXModal') or contains(@class,'Modal') or contains(@class,'modal')]//button[normalize-space(.)='Next' or normalize-space(.)='Berikutnya' or normalize-space(.)='Selanjutnya']", top: true },
@@ -303,7 +320,7 @@ export const ADAPT = Object.freeze({
   privacy: { want: "the drop-down that chooses who can watch this video", kind: "select", loose: true,
     labels: [...PRIVACY_LABELS.public, ...PRIVACY_LABELS.friends, ...PRIVACY_LABELS.private] },
   add_link: { want: "the button that adds a product link (in the 'Add link' part of the form)", kind: "button", loose: true, labels: ["Add", "Tambahkan", "Tambah"] },
-  product_search: { want: "the search box inside the open product dialog", kind: "input", dialog: true, labels: [] },
+  product_search: { want: "the search box inside the open product dialog or drawer where a product name or product ID is typed to find the product", kind: "input", dialog: true, labels: [], inputHints: ["search", "cari", "product", "produk", "nama", "name", "keyword", "kata kunci"] },
   product_next: { want: "the Next button of the open product dialog", kind: "button", dialog: true, labels: ["Next", "Berikutnya", "Selanjutnya"] },
   product_add: { want: "the Add button of the open product dialog", kind: "button", dialog: true, labels: ["Add", "Tambahkan", "Tambah"] },
   schedule_option: { want: "the 'Schedule' choice under 'When to post'", kind: "choice", loose: true, labels: ["Schedule", "Jadwalkan", "Jadwal"] },
@@ -318,7 +335,7 @@ export const ELEMENT_AT = `((x, y, rule) => {
   const norm = t => String(t || '').replace(/\\s+/g, ' ').trim();
   const hit = document.elementFromPoint(x, y);
   if (!hit) return null;
-  const inDialog = e => !!e.closest('[role=dialog],[aria-modal=true],[class*=Modal],[class*=modal]');
+  const inDialog = e => !!e.closest('[role=dialog],[aria-modal=true],[class*=Modal],[class*=modal],[class*=drawer],[class*=Drawer],[class*=panel],[class*=Panel]');
   let e = null;
   if (rule.kind === 'editable') e = hit.closest('[contenteditable=true]') || hit.querySelector('[contenteditable=true]');
   else if (rule.kind === 'input') e = hit.closest('input,textarea') || hit.querySelector('input:not([type=hidden]),textarea');
@@ -332,6 +349,16 @@ export const ELEMENT_AT = `((x, y, rule) => {
   if (rule.dialog && !inDialog(e)) return null;
   const text = norm(e.innerText || e.value || e.getAttribute('aria-label') || '');
   const low = text.toLowerCase();
+  // An input rule with hints (the product search box) must look like one:
+  // placeholder/aria-label/name/id/data-e2e mentions searching or the
+  // product, so Gemini pointing at the caption or the schedule field is
+  // refused instead of typed into.
+  if (rule.inputHints && rule.inputHints.length) {
+    const shape = [e.placeholder, e.getAttribute('aria-label'), e.getAttribute('name'), e.id,
+      e.getAttribute('data-e2e'), e.getAttribute('role'), e.type].filter(Boolean).join(' ').toLowerCase();
+    if (!rule.inputHints.some(h => shape.includes(h))) return null;
+    if (/caption|deskripsi|description|hashtag|schedule|jadwal|tanggal/.test(shape)) return null;
+  }
   if (rule.labels.length && !rule.labels.some(l => rule.loose ? low.includes(l.toLowerCase()) : low === l.toLowerCase())) return null;
   const r = e.getBoundingClientRect();
   if (r.width <= 0 || r.height <= 0) return null;
@@ -688,6 +715,147 @@ export async function setPrivacy(page, privacy) {
   await pause(page, 600, 1000);
 }
 
+
+// THE PRODUCT SEARCH BOX, BY CONTEXT (2026-12-25: this step broke posting
+// again after earlier fixes, because every way to find it keyed on the
+// placeholder wording "Search products"/"Cari produk" inside a
+// role=dialog). TikTok renames that wording and moves the panel (dialog ->
+// drawer) without changing what the box IS: the one text field in the
+// add-product panel where a product name/ID is typed. So candidates are
+// scored by every signal at once — placeholder, aria-label, name, id,
+// data-e2e, role, type, its visible <label>, and being inside a panel that
+// talks about adding/picking a product — and the caption, schedule and
+// product-title fields are actively refused. A wording change alone can
+// no longer stop posting; only a panel with no recognisable field at all
+// fails, and then PRODUCT_UI_SNAPSHOT records what WAS visible.
+export const PRODUCT_SEARCH_BOX = `(() => {
+  const norm = t => String(t || '').replace(/\\s+/g, ' ').trim();
+  const shown = e => { if (!e || !e.isConnected && e.parentElement === undefined) return false;
+    const r = e.getBoundingClientRect(); const st = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity) !== 0; };
+  const labels = [...document.querySelectorAll('label')];
+  const labelOf = e => norm((e.id && (labels.find(l => l.htmlFor === e.id) || {}).innerText)
+    || (e.closest && e.closest('label') ? e.closest('label').innerText : ''));
+  const ancestors = e => { const out = []; let n = e.parentElement;
+    for (let i = 0; i < 8 && n; i++, n = n.parentElement) out.push(n); return out; };
+  const inProductPanel = e => ancestors(e).some(n => {
+    const cls = String(n.className || '');
+    if (n.getAttribute && (n.getAttribute('role') === 'dialog' || n.getAttribute('aria-modal') === 'true'
+      || /modal|drawer|panel/i.test(cls))) return true;
+    const text = norm(n.innerText);
+    return text.length > 0 && text.length < 3000
+      && /add product|tambahkan produk|tambah produk|pilih produk|select product|showcase|etalase|tautan produk|product links/i.test(text);
+  });
+  const candidates = [...document.querySelectorAll('input,textarea,[contenteditable="true"],[role="searchbox"],[role="textbox"],[role="combobox"]')]
+    .filter(e => shown(e) && !e.disabled && !e.readOnly
+      && !/hidden|file|radio|checkbox|password|date|time|submit|button|image|range|color/i.test(e.type || '')
+      && !ancestors(e).some(n => n.getAttribute && n.getAttribute('data-e2e') === 'caption_container'));
+  const inPanel = candidates.filter(inProductPanel);
+  let best = null;
+  for (const e of candidates) {
+    const shape = norm([e.placeholder, e.getAttribute && e.getAttribute('aria-label'), e.name, e.id,
+      e.getAttribute && e.getAttribute('data-e2e'), e.getAttribute && e.getAttribute('role'),
+      e.type, e.className, labelOf(e)].filter(Boolean).join(' ')).toLowerCase();
+    if (/caption|deskripsi|description|hashtag|mention/.test(shape)) continue;
+    if (/schedule|jadwal|tanggal|date|time|waktu|jam posting/.test(shape)) continue;
+    if (/ditampilkan|display name|shown on|nama yang tampil/.test(shape)) continue;
+    let score = 0;
+    if (/search|cari/.test(shape)) score += 50;
+    if (/product|produk/.test(shape)) score += 40;
+    if (/nama|name|keyword|kata kunci|id produk|product id/.test(shape)) score += 25;
+    if ((e.type || '') === 'search' || (e.getAttribute && e.getAttribute('role') === 'searchbox')) score += 15;
+    if (inProductPanel(e)) score += 30;
+    if (inPanel.length === 1 && inPanel[0] === e) score += 25;
+    if (!best || score > best.score) best = { e, score, shape };
+  }
+  if (!best || best.score < 40) return null;
+  const e = best.e;
+  e.scrollIntoView({ block: 'center', inline: 'center' });
+  const r = e.getBoundingClientRect();
+  const via = norm(e.placeholder || (e.getAttribute && e.getAttribute('aria-label')) || labelOf(e)
+    || (e.getAttribute && e.getAttribute('role')) || e.type || 'kolom produk').slice(0, 60);
+  return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height, text: via, via, score: best.score, disabled: false };
+})`;
+
+// SAFE DIAGNOSIS when the product panel is not recognised: the visible
+// button/input/heading WORDS only — never typed values, never cookies or
+// session data — so the next fix reads what TikTok actually showed instead
+// of guessing. Long digit runs (product/account IDs) and e-mails are
+// masked in-page before anything leaves it.
+export const PRODUCT_UI_SNAPSHOT = `(() => {
+  const clean = t => String(t || '').replace(/\\s+/g, ' ').trim()
+    .replace(/[\\w.+-]+@[\\w-]+(\\.[\\w-]+)+/g, '[email]').replace(/\\d{9,}/g, '[angka]').slice(0, 60);
+  const shown = e => { const r = e.getBoundingClientRect(); const st = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none'; };
+  const buttons = [...document.querySelectorAll('button,[role="button"]')].filter(shown)
+    .map(e => clean(e.innerText || (e.getAttribute && e.getAttribute('aria-label')))).filter(t => t && t.length <= 40);
+  const inputs = [...document.querySelectorAll('input,textarea,[contenteditable="true"],[role="searchbox"],[role="textbox"]')]
+    .filter(e => shown(e) && !/hidden|file|password/i.test(e.type || ''))
+    .map(e => 'kolom "' + clean(e.placeholder || (e.getAttribute && e.getAttribute('aria-label'))
+      || (e.getAttribute && e.getAttribute('role')) || e.type || 'tanpa label') + '"');
+  const headings = [...document.querySelectorAll('[role="dialog"],[aria-modal="true"],[class*="drawer"],[class*="Drawer"],[class*="Modal"]')]
+    .filter(shown).map(e => clean(String(e.innerText || '').split('\\n')[0])).filter(Boolean);
+  const uniq = list => [...new Set(list)];
+  return { buttons: uniq(buttons).slice(0, 24), inputs: uniq(inputs).slice(0, 16), headings: uniq(headings).slice(0, 6) };
+})`;
+const sanitizeSnapshotPart = value => String(value ?? '').replace(/\s+/g, ' ').trim()
+  .replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, '[email]').replace(/\d{9,}/g, '[angka]').slice(0, 80);
+export function productSnapshotText(snapshot) {
+  const list = (items, max) => (Array.isArray(items) ? items : []).map(sanitizeSnapshotPart).filter(Boolean).slice(0, max).join(', ');
+  const parts = [
+    list(snapshot?.headings, 4) ? `judul: ${list(snapshot.headings, 4)}` : '',
+    list(snapshot?.buttons, 14) ? `tombol: ${list(snapshot.buttons, 14)}` : '',
+    list(snapshot?.inputs, 10) ? `kolom: ${list(snapshot.inputs, 10)}` : '',
+  ].filter(Boolean);
+  return `tampilan terlihat — ${parts.join('; ') || 'tidak ada tombol/kolom terbaca'}`.slice(0, 560);
+}
+// Did the typed query really land in the focused field? Answered in-page
+// as a yes/no + length only; the query itself is never read back out.
+export const SEARCH_VALUE = `((want) => {
+  const e = document.activeElement;
+  if (!e) return { focused: false, ok: false, length: 0 };
+  const value = String(e.value ?? e.innerText ?? '');
+  return { focused: /INPUT|TEXTAREA/.test(e.tagName || '') || e.isContentEditable === true,
+    ok: value.toLowerCase().includes(String(want).toLowerCase().slice(0, 40)), length: value.length };
+})`;
+const SCROLL_PRODUCT_PANEL = `(() => {
+  const panels = [...document.querySelectorAll('[role=dialog],[aria-modal=true],[class*=Modal],[class*=modal],[class*=drawer],[class*=Drawer]')];
+  const panel = panels.find(e => /product|produk/i.test(e.innerText || '')) || panels[panels.length - 1];
+  if (panel) { panel.scrollTop = panel.scrollHeight; panel.scrollIntoView({ block: 'center' }); }
+  return !!panel;
+})()`;
+
+// Finds the product search box, layered: known selector wordings, then the
+// context-scored finder, polling while the panel renders (slow VPS), then
+// Gemini adapt as the last word. Unrecognised after all that: fails with
+// the safe snapshot in `detail`, before Post — the video is held, never
+// posted without its yellow cart, and the retry reads the same panel
+// instead of blindly repeating a wording that no longer exists.
+export async function findProductSearch(page, { timeoutMs = 18_000 } = {}) {
+  const until = Math.min(clock(page) + timeoutMs, page.deadlineAt ?? Infinity);
+  for (let i = 0; ; i++) {
+    const bySelector = await page.find(SELECTORS.productSearch, true).catch(() => null);
+    if (bySelector) return bySelector;
+    // A way learned from an earlier adapt (tiktok-learned.json) is tried
+    // before asking Gemini again.
+    if (page.learned?.product_search?.length) {
+      const learned = await page.find(page.learned.product_search, true).catch(() => null);
+      if (learned) return learned;
+    }
+    const byContext = await page.evaluate(`${PRODUCT_SEARCH_BOX}()`).catch(() => null);
+    if (byContext?.x) return byContext;
+    if (clock(page) >= until) break;
+    if (i % 4 === 3) { await sweepPopups(page, 1).catch(() => 0);
+      await page.evaluate(SCROLL_PRODUCT_PANEL).catch(() => null); }
+    await page.sleep(700);
+  }
+  const adapted = page.adapt ? await page.adapt("product_search").catch(() => null) : null;
+  if (adapted?.x) return adapted;
+  const snapshot = await page.evaluate(`${PRODUCT_UI_SNAPSHOT}()`).catch(() => null);
+  throw new PostError("ui_changed_product_search", { retry: true, step: "product_search",
+    detail: productSnapshotText(snapshot) });
+}
+
 // Picks the product in the "Add link → Products" dialog: by TikTok Shop product ID, else by name (the whole name, or
 // every word of it). A name search's only result that does not match is never picked: a wrong product in the yellow
 // cart is worse than a post held for the owner (product_not_found). A search by the product ID itself (`byId`) finds
@@ -696,29 +864,56 @@ export const PICK_PRODUCT = `((id, name, byId) => {
   const norm = t => String(t || '').replace(/\\s+/g, ' ').trim().toLowerCase();
   const words = norm(name).split(/[^\\p{L}\\p{N}]+/u).filter(w => w.length >= 3);
   const named = text => !!name && (text.includes(norm(name)) || (words.length >= 2 && words.every(w => text.includes(w))));
-  const radioOf = r => r.querySelector('input[type=radio],[role=radio]');
-  let rows = [...document.querySelectorAll('tr, [role=row]')].filter(r => radioOf(r));
+  const all = (root, sel) => { try { return [...root.querySelectorAll(sel)]; } catch { return []; } };
+  const one = (root, sel) => { try { return root.querySelector(sel); } catch { return null; } };
+  // The selectable control of a row/card, oldest UI first: radio, then
+  // checkbox, then a per-product Add/Pilih button (newer layouts attach
+  // straight from the card and may have no Next step at all).
+  const controlOf = r => {
+    const radio = one(r, 'input[type=radio],[role=radio]');
+    if (radio) return { el: radio, kind: 'radio' };
+    const box = one(r, 'input[type=checkbox],[role=checkbox]');
+    if (box) return { el: box, kind: 'checkbox' };
+    const add = all(r, 'button,[role=button]').find(b => /^(add|tambah|tambahkan|pilih|select|gunakan)$/i.test(norm(b.innerText || (b.getAttribute && b.getAttribute('aria-label')))));
+    return add ? { el: add, kind: 'add' } : null;
+  };
+  const seen = new Set(); const rows = [];
+  const consider = r => { if (r && !seen.has(r) && controlOf(r)) { seen.add(r); rows.push(r); } };
+  for (const r of all(document, 'tr, [role=row], [role=option], [role=listitem], [role=dialog] li, [aria-modal=true] li')) consider(r);
   if (!rows.length) {
-    // Card list instead of a table: each card carries its own radio; the card is the smallest ancestor
-    // that also carries a picture or a price, so the name read is the product's, not the whole dialog's.
+    // Card list instead of a table: each card carries its own control; the
+    // card is the smallest ancestor that also carries a picture or a price,
+    // so the name read is the product's, not the whole dialog's.
     const cards = new Set();
-    for (const radio of document.querySelectorAll('[role=dialog] input[type=radio], [role=dialog] [role=radio], [aria-modal=true] input[type=radio], [aria-modal=true] [role=radio]')) {
-      let box = radio.parentElement;
+    for (const control of all(document, '[role=dialog] input[type=radio], [role=dialog] [role=radio], [role=dialog] input[type=checkbox], [aria-modal=true] input[type=radio], [aria-modal=true] [role=radio], [aria-modal=true] input[type=checkbox]')) {
+      let box = control.parentElement;
       for (let i = 0; i < 6 && box; i++, box = box.parentElement)
-        if (box.querySelector('img') || /rp|\$/i.test(box.innerText || '')) break;
+        if (one(box, 'img') || /rp|\$/i.test(box.innerText || '')) break;
       if (box) cards.add(box);
     }
-    rows = [...cards];
+    // Cards whose only control is an Add/Pilih button: climb from the
+    // button to the card that carries the product name/picture/price.
+    for (const btn of all(document, '[role=dialog] button, [role=dialog] [role=button], [aria-modal=true] button, [aria-modal=true] [role=button]')) {
+      if (!/^(add|tambah|tambahkan|pilih|select|gunakan)$/i.test(norm(btn.innerText || (btn.getAttribute && btn.getAttribute('aria-label'))))) continue;
+      let box = btn.parentElement;
+      for (let i = 0; i < 6 && box; i++, box = box.parentElement) {
+        const text = norm(box.innerText);
+        if ((one(box, 'img') || /rp|\$/.test(text)) && text.length > 3 && text.length < 500) break;
+      }
+      if (box && box !== btn.parentElement) cards.add(box);
+      else if (box) cards.add(box);
+    }
+    for (const card of cards) consider(card);
   }
   const row = (id && rows.find(r => norm(r.innerText).includes(norm(id)))) || rows.find(r => named(norm(r.innerText))) || (byId && rows.length === 1 ? rows[0] : null);
   if (!row) return { rows: rows.length };
-  const radio = radioOf(row);
+  const control = controlOf(row);
   const shown = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-  let target = radio; while (target && !shown(target)) target = target.parentElement;
+  let target = control ? control.el : row; while (target && !shown(target)) target = target.parentElement;
   target = target || row;
   target.scrollIntoView({ block: 'center' });
   const r = target.getBoundingClientRect();
-  return { rows: rows.length, x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height };
+  return { rows: rows.length, kind: control ? control.kind : 'row', x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height };
 })`;
 
 // The "product name" box of the add-product dialog (shown on the video, with a character limit such as 30): its
@@ -747,7 +942,7 @@ export const ANCHOR_STATE = `((words) => {
   const shown = e => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
   const norm = t => String(t || '').replace(/\\s+/g, ' ').trim().toLowerCase();
   const dialogs = [...document.querySelectorAll('[role=dialog],[aria-modal=true],[class*=Modal-content],[class*=modal-content]')].filter(shown);
-  const dialog = dialogs.some(d => d.querySelector('input[placeholder*="earch" i],input[placeholder*="ari" i]') || /add product links|tambahkan tautan produk|products?|produk/i.test(d.innerText || ''));
+  const dialog = dialogs.some(d => d.querySelector('input[placeholder*="earch" i],input[placeholder*="ari" i],input[placeholder*="product" i],input[placeholder*="produk" i],[role="searchbox"]') || /add product links|tambahkan tautan produk|tambahkan produk|pilih produk|products?|produk/i.test(d.innerText || ''));
   let box = document.querySelector('[data-e2e="anchor_container"]');
   if (!box) {
     const label = [...document.querySelectorAll('div,span,label')].find(e => shown(e) && !e.closest('[role=dialog],[aria-modal=true]') && /^(add link|tambahkan tautan|tambah tautan|link|tautan)$/i.test(norm(e.innerText)));
@@ -789,12 +984,12 @@ export function shortProductName(name, limit) {
 export const PRODUCT_NEXT = `((click) => {
   const shown = e => { if (!e || !e.isConnected) return false; const r = e.getBoundingClientRect(); const st = getComputedStyle(e);
     return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity) !== 0; };
-  const norm = t => String(t || '').replace(/\s+/g, ' ').trim();
+  const norm = t => String(t || '').replace(/\\s+/g, ' ').trim();
   const dialogs = [...document.querySelectorAll('[role=dialog],[aria-modal=true],[class*=Modal],[class*=modal]')].filter(shown);
   const dialog = dialogs.find(d => /add product links|tambahkan tautan produk|showcase products|produk etalase/i.test(d.innerText || '')
     || d.querySelector('input[placeholder*="earch" i],input[placeholder*="ari" i]')) || dialogs[dialogs.length - 1];
   if (!dialog) return null;
-  const checked = [...dialog.querySelectorAll('input[type=radio],[role=radio]')]
+  const checked = [...dialog.querySelectorAll('input[type=radio],[role=radio],input[type=checkbox],[role=checkbox]')]
     .filter(e => e.checked || e.getAttribute('aria-checked') === 'true' || e.getAttribute('data-state') === 'checked').length;
   const btn = [...dialog.querySelectorAll('button,[role=button],div,span')]
     .filter(e => shown(e) && /^(next|berikutnya|selanjutnya)$/i.test(norm(e.innerText)))
@@ -817,24 +1012,77 @@ export async function attachProduct(page, product) {
   const before = await page.evaluate(`${ANCHOR_STATE}(${JSON.stringify(words)})`).catch(() => null);
   await clickFound(page, add);
   await pause(page, 1200, 2500);
-  await clickIfVisible(page, SELECTORS.next, 3000);
+  // Variant first steps, whichever this layout shows: choose the product
+  // source ("Products"/"Produk etalase"), and/or the old type-choice Next.
+  // Both are exact-label, dialog-scoped clicks; absent ones cost a pause.
+  if (await clickIfVisible(page, SELECTORS.productEntry, 2500)) await pause(page, 800, 1600);
+  await clickIfVisible(page, SELECTORS.next, 2500);
   await pause(page, 800, 1800);
   const queries = [product.id, product.name].filter(Boolean);
   let picked = null;
   for (const query of queries) {
-    await click(page, SELECTORS.productSearch, { timeoutMs: 15_000, step: "product_search" });
+    const box = await findProductSearch(page);
+    await clickFound(page, box);
+    await pause(page, 300, 700);
     await page.selectAll(); await page.press("Backspace");
     for (const ch of String(query).slice(0, 80)) { await page.typeChar(ch); await page.sleep(humanDelay(30, 90, page.rand)); }
-    await page.press("Enter");
-    await page.sleep(3000);
-    const hit = await page.evaluate(`${PICK_PRODUCT}(${JSON.stringify(product.id ?? "")}, ${JSON.stringify(query === product.id ? "" : String(product.name ?? ""))}, ${query === product.id})`).catch(() => null);
-    if (hit?.x) { await clickFound(page, hit); picked = hit; break; }
+    // The query must really be in the box before searching: a re-render
+    // can steal focus mid-typing (the caption 36/361 lesson), and searching
+    // an empty/wrong box reads as "product not found" forever.
+    let landed = await page.evaluate(`${SEARCH_VALUE}(${JSON.stringify(String(query).slice(0, 80))})`).catch(() => null);
+    if (landed && !landed.ok) {
+      const again = await findProductSearch(page, { timeoutMs: 6000 }).catch(() => box);
+      await clickFound(page, again);
+      await page.selectAll(); await page.press("Backspace");
+      if (page.insertText) await page.insertText(String(query).slice(0, 80));
+      else for (const ch of String(query).slice(0, 80)) await page.typeChar(ch);
+      await pause(page, 400, 800);
+      landed = await page.evaluate(`${SEARCH_VALUE}(${JSON.stringify(String(query).slice(0, 80))})`).catch(() => null);
+      if (landed && !landed.ok) {
+        const snapshot = await page.evaluate(`${PRODUCT_UI_SNAPSHOT}()`).catch(() => null);
+        throw new PostError("ui_changed_product_search", { retry: true, step: "product_search",
+          detail: `ketikan pencarian produk tidak masuk ke kolomnya; ${productSnapshotText(snapshot)}` });
+      }
+    }
+    // Search via the panel's own button when it has one, else Enter.
+    if (!await clickIfVisible(page, SELECTORS.productSearchButton, 1200)) await page.press("Enter");
+    // Poll for the result row instead of one fixed wait: on a slow VPS the
+    // list can take well over 3 s, and a single early read used to report
+    // product_not_found for a product that was about to appear. The panel
+    // is scrolled between polls so a below-the-fold row is reached.
+    for (let i = 0; i < 16 && !picked; i++) {
+      await page.sleep(i ? 900 : 2200);
+      const hit = await page.evaluate(`${PICK_PRODUCT}(${JSON.stringify(product.id ?? "")}, ${JSON.stringify(query === product.id ? "" : String(product.name ?? ""))}, ${query === product.id})`).catch(() => null);
+      if (hit?.x) { await clickFound(page, hit); picked = hit; break; }
+      if (i % 4 === 3) await page.evaluate(SCROLL_PRODUCT_PANEL).catch(() => null);
+    }
+    if (picked) break;
   }
   if (!picked) throw new PostError("product_not_found", { step: "product_pick" });
   await pause(page, 800, 1800);
+  // A per-product Add/Pilih button may attach straight away (no Next, no
+  // title step): only continue to Next/Add when the panel is still open
+  // and the product is not on the form yet. Verification is the same
+  // anchor read as the end of this function — never assumed.
+  if (picked.kind === "add") {
+    for (let i = 0; i < 8; i++) {
+      const after = await page.evaluate(`${ANCHOR_STATE}(${JSON.stringify(words)})`).catch(() => null);
+      if (anchorAttached(before, after)) return;
+      if (await page.evaluate(PRODUCT_TITLE).catch(() => null) || await page.find(SELECTORS.add).catch(() => null)) break;
+      if (!after?.dialog && i >= 2) break;
+      await page.sleep(800);
+    }
+    const after = await page.evaluate(`${ANCHOR_STATE}(${JSON.stringify(words)})`).catch(() => null);
+    if (anchorAttached(before, after)) return;
+    if (!after?.dialog && !(await page.evaluate(PRODUCT_TITLE).catch(() => null))
+      && !(await page.find(SELECTORS.add).catch(() => null)))
+      throw new PostError("product_not_attached", { step: "product_verify" });
+  }
   // Next of the product list, once it can be pressed (it stays grey until the product's circle is ticked); then the
   // "Product name" step must appear. Pressed again (and the circle ticked again) if the list is still there.
   for (let i = 0; ; i++) {
+    if (picked.kind === "add" && (await page.evaluate(PRODUCT_TITLE).catch(() => null)
+      || await page.find(SELECTORS.add).catch(() => null))) break;
     let next = await page.evaluate(`${PRODUCT_NEXT}(false)`).catch(() => null);
     if (!next?.x) next = await waitFor(page, SELECTORS.next, { timeoutMs: 10_000, step: "product_next", retry: false });
     for (let k = 0; k < 6 && next.disabled; k++) { await page.sleep(800);
