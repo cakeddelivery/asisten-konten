@@ -29,9 +29,9 @@ test('draw storyboard meneruskan error ke rotasi dan scan timeout tidak dilabeli
   assert.doesNotMatch(connector, /setTimeout\(\(\) => \{ if \(generation === scanGeneration\) scanGeneration\+\+; \}, SCAN_WINDOW_TIMEOUT_MS\)/);
 });
 
-test('connector candidate 2026122502 / review116-24des-v42, revival QC lama tetap', () => {
-  assert.equal(read('connector/VERSION').trim(), '2026122502');
+test('connector candidate 2026122503 / review116-24des-v42, revival QC lama tetap', () => {
+  assert.equal(read('connector/VERSION').trim(), '2026122503');
   assert.match(read('connector/brief-version.mjs'), /review116-24des-v42/);
-  assert.match(read('src/lib/connector-brief.ts'), /2026122502/);
+  assert.match(read('src/lib/connector-brief.ts'), /2026122503/);
   assert.match(read('src/lib/storyboard-scenes.ts'), /STORYBOARD_QC_REVIVAL_ID = 'qc-hook-24des-v40'/);
 });

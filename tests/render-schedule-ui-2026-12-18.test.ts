@@ -117,8 +117,8 @@ test('native schedule: step visible, 12-hour picker, no-year date, cap never str
   assert.match(poster, /contains\(\., 'terjadwal'\)/, 'Allow dialog Indonesian variant');
   assert.match(poster, /ORDERED_NODE_SNAPSHOT_TYPE/, 'readback skips hidden duplicates');
   const scheduler = read('src/lib/production-scheduler.ts');
-  assert.match(scheduler, /schedule_unavailable','ai_label_not_set','content_check_not_set'\]\.includes/,
-    'failing schedule step reaches the queue UI');
+  assert.match(scheduler, /detail: safePostDetail\(row\.code, row\.log_id\)/,
+    'failing step + safe UI snapshot reach the queue UI');
   const queue = read('src/lib/tiktok-direct-queue.ts');
   assert.match(queue, /recent\.n < browserPostDailyMax\(\) \|\| !!overdue/, 'cap exempts overdue');
   assert.doesNotMatch(queue, /due=\?, next_check=\? WHERE id=\?`\)\.run\(Math\.max\(job\.due/,

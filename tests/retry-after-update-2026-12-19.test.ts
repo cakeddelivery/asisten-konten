@@ -52,6 +52,6 @@ test('poster: guard tombol utama, checked lengkap, bulan penuh, sweep popup', ()
   assert.ok(poster.includes("input[type="));
   assert.ok(poster.includes("dec|des)[a-z]*"));
   assert.match(poster, /sweepPopups\(page, 1\)/);
-  assert.equal(read('connector/VERSION').trim(), '2026122502');
+  assert.equal(read('connector/VERSION').trim(), '2026122503');
   assert.match(read('src/lib/tiktok-direct-queue.ts'), /schedule_revive_v30/);
 });

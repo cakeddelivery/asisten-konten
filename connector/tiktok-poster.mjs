@@ -26,6 +26,12 @@ export const SELECTORS = Object.freeze({
   // editing?" with Discard / Continue), no longer a dialog: left alone, it holds the new upload back.
   discardDraft: [{ xpath: "//div[@role='dialog' or @aria-modal='true']//button[.//div[text()='Discard'] or normalize-space(.)='Discard' or normalize-space(.)='Buang']" },
     { xpath: "//button[(normalize-space(.)='Discard' or normalize-space(.)='Buang') and (following::button[1][normalize-space(.)='Continue' or normalize-space(.)='Lanjutkan'] or ancestor::div[contains(., 'Continue editing') or contains(., 'Lanjutkan mengedit') or contains(., 'wasn')][1])]" }],
+  // The same unsaved-video question DURING a post (this job's video is
+  // already uploaded, caption filled): only "Continue editing" is safe —
+  // Discard would throw this job's video away. Scoped to a container that
+  // actually asks about the unsaved video, never a bare Continue elsewhere.
+  continueEditing: [{ xpath: "//*[@role='dialog' or @aria-modal='true' or contains(@class,'TUXModal') or contains(@class,'Modal') or contains(@class,'modal') or contains(@class,'banner') or contains(@class,'Banner')][contains(., 'Continue editing') or contains(., 'Lanjutkan mengedit') or contains(., \"wasn't saved\") or contains(., 'belum tersimpan') or contains(., 'not saved')]//button[normalize-space(.)='Continue' or normalize-space(.)='Lanjutkan' or normalize-space(.)='Continue editing' or normalize-space(.)='Lanjutkan mengedit']", top: true },
+    { xpath: "//button[(normalize-space(.)='Continue' or normalize-space(.)='Lanjutkan') and ancestor::div[contains(., 'Continue editing') or contains(., 'Lanjutkan mengedit') or contains(., 'wasn') or contains(., 'belum tersimpan')][1]]", top: true }],
   // "Turn on automatic content checks?": Turn on (owner's order, 2026-12-18) — content checks are mandatory,
   // exactly like the AI label, and verified active before Post/Schedule is pressed.
   contentChecksTurnOn: [{ xpath: "//*[@role='dialog' or @aria-modal='true' or contains(@class,'TUXModal') or contains(@class,'Modal') or contains(@class,'modal')][contains(., 'automatic content checks') or contains(., 'content check') or contains(., 'copyright check') or contains(., 'pemeriksaan konten') or contains(., 'cek konten') or contains(., 'pemeriksaan hak cipta') or contains(., 'cek hak cipta')]//button[normalize-space(.)='Turn on' or normalize-space(.)='Aktifkan' or normalize-space(.)='Nyalakan' or normalize-space(.)='Enable']", top: true }],
@@ -740,10 +746,18 @@ export const PRODUCT_SEARCH_BOX = `(() => {
     || (e.closest && e.closest('label') ? e.closest('label').innerText : ''));
   const ancestors = e => { const out = []; let n = e.parentElement;
     for (let i = 0; i < 8 && n; i++, n = n.parentElement) out.push(n); return out; };
+  // Panel context, not wording (2026-12-25 live: the panel was a sheet
+  // with a generic placeholder and no product wording, so a wording-only
+  // score failed while the box sat in plain sight). This finder only runs
+  // right after "Add link" was clicked, so the one eligible text field
+  // inside an open panel/drawer/sheet IS the product search box whatever
+  // its placeholder says; a generic field in the plain form (no panel)
+  // still scores nothing.
   const inProductPanel = e => ancestors(e).some(n => {
     const cls = String(n.className || '');
-    if (n.getAttribute && (n.getAttribute('role') === 'dialog' || n.getAttribute('aria-modal') === 'true'
-      || /modal|drawer|panel/i.test(cls))) return true;
+    if (n.getAttribute && (n.getAttribute('role') === 'dialog' || n.getAttribute('role') === 'alertdialog'
+      || n.getAttribute('aria-modal') === 'true'
+      || /modal|drawer|panel|sheet|overlay|popover|dialog/i.test(cls))) return true;
     const text = norm(n.innerText);
     return text.length > 0 && text.length < 3000
       && /add product|tambahkan produk|tambah produk|pilih produk|select product|showcase|etalase|tautan produk|product links/i.test(text);
@@ -752,8 +766,9 @@ export const PRODUCT_SEARCH_BOX = `(() => {
     .filter(e => shown(e) && !e.disabled && !e.readOnly
       && !/hidden|file|radio|checkbox|password|date|time|submit|button|image|range|color/i.test(e.type || '')
       && !ancestors(e).some(n => n.getAttribute && n.getAttribute('data-e2e') === 'caption_container'));
-  const inPanel = candidates.filter(inProductPanel);
-  let best = null; let runnerUp = null;
+  // Eligible fields first (caption/schedule/display-name refused), so a
+  // refused field in the same panel cannot steal the "only field" bonus.
+  const eligible = [];
   for (const e of candidates) {
     const shape = norm([e.placeholder, e.getAttribute && e.getAttribute('aria-label'), e.name, e.id,
       e.getAttribute && e.getAttribute('data-e2e'), e.getAttribute && e.getAttribute('role'),
@@ -761,26 +776,37 @@ export const PRODUCT_SEARCH_BOX = `(() => {
     if (/caption|deskripsi|description|hashtag|mention/.test(shape)) continue;
     if (/schedule|jadwal|tanggal|date|time|waktu|jam posting/.test(shape)) continue;
     if (/ditampilkan|display name|shown on|nama yang tampil/.test(shape)) continue;
+    eligible.push({ e, shape, inPanel: inProductPanel(e) });
+  }
+  const inPanel = eligible.filter(item => item.inPanel);
+  let best = null; let runnerUp = null;
+  for (const item of eligible) {
+    const { e, shape } = item;
     let score = 0;
     if (/search|cari/.test(shape)) score += 50;
     if (/product|produk/.test(shape)) score += 40;
     if (/nama|name|keyword|kata kunci|id produk|product id/.test(shape)) score += 25;
     if ((e.type || '') === 'search' || (e.getAttribute && e.getAttribute('role') === 'searchbox')) score += 15;
-    if (inProductPanel(e)) score += 30;
-    if (inPanel.length === 1 && inPanel[0] === e) score += 25;
-    const entry = { e, score, shape };
+    if (item.inPanel) score += 30;
+    // The only eligible text field in the open panel: strong on context
+    // alone, generic placeholder ("Ketik di sini") included.
+    if (inPanel.length === 1 && inPanel[0] === item) score += 45;
+    const entry = { e, score, shape, inPanel: item.inPanel };
     if (!best || score > best.score) { runnerUp = best; best = entry; }
     else if (!runnerUp || score > runnerUp.score) runnerUp = entry;
   }
-  if (!best || best.score < 40) return null;
+  if (!best) return null;
   const viaOf = e => norm(e.placeholder || (e.getAttribute && e.getAttribute('aria-label')) || labelOf(e)
     || (e.getAttribute && e.getAttribute('role')) || e.type || 'kolom produk').slice(0, 60);
-  // Ambiguous: a second, different field is nearly as convincing. Clicking
-  // either could type the product into the wrong box, so the caller stops
+  // Ambiguous: a second, different field is nearly as convincing — two
+  // generic fields in the same open panel included. Clicking either
+  // could type the product into the wrong box, so the caller stops
   // safely with a diagnosis instead of guessing.
-  if (runnerUp && runnerUp.score >= 40 && best.score - runnerUp.score < 10)
+  if (runnerUp && best.score - runnerUp.score < 10
+    && (runnerUp.score >= 40 || (best.inPanel && runnerUp.inPanel && runnerUp.score >= 30)))
     return { ambiguous: true, score: best.score, runnerUp: runnerUp.score,
       via: viaOf(best.e), runnerVia: viaOf(runnerUp.e) };
+  if (best.score < 40) return null;
   const e = best.e;
   e.scrollIntoView({ block: 'center', inline: 'center' });
   const r = e.getBoundingClientRect();
@@ -845,6 +871,34 @@ const SCROLL_PRODUCT_PANEL = `(() => {
   return !!panel;
 })()`;
 
+// The unsaved-video question blocking the product panel mid-post: answer
+// "Continue editing" (stay on THIS job's uploaded video), never Discard.
+export async function dismissUnsavedDialog(page, timeoutMs = 900) {
+  const clicked = await clickIfVisible(page, SELECTORS.continueEditing, timeoutMs).catch(() => false);
+  if (clicked) await pause(page, 700, 1300);
+  return clicked;
+}
+// Is the product search box already on screen? A short, non-throwing probe
+// (learned/selector/context layers, ambiguous counts as present) so
+// attachProduct only presses entry/Next while the box is NOT there yet:
+// pressing Next on a panel that already shows the search closed it again
+// (live 2026-12-25, Syafa dress: upload + caption done, cart never added).
+export async function probeProductSearch(page, { timeoutMs = 2500 } = {}) {
+  const until = Math.min(clock(page) + timeoutMs, page.deadlineAt ?? Infinity);
+  for (;;) {
+    if (page.learned?.product_search?.length) {
+      const learned = await page.find(page.learned.product_search, true).catch(() => null);
+      if (learned) return { ...learned, source: "learned" };
+    }
+    const bySelector = await page.find(SELECTORS.productSearch, true).catch(() => null);
+    if (bySelector) return { ...bySelector, source: "selector" };
+    const byContext = await page.evaluate(`${PRODUCT_SEARCH_BOX}()`).catch(() => null);
+    if (byContext?.ambiguous || byContext?.x) return byContext;
+    if (clock(page) >= until) return null;
+    await page.sleep(500);
+  }
+}
+
 // Finds the product search box, layered: known selector wordings, then the
 // context-scored finder, polling while the panel renders (slow VPS), then
 // Gemini adapt as the last word. Unrecognised after all that: fails with
@@ -871,7 +925,10 @@ export async function findProductSearch(page, { timeoutMs = 18_000 } = {}) {
     }
     if (byContext?.x) return { ...byContext, source: "context" };
     if (clock(page) >= until) break;
-    if (i % 4 === 3) { await sweepPopups(page, 1).catch(() => 0);
+    // An unsaved-video dialog can cover the panel while we poll: answer
+    // Continue editing (never Discard this job's video), then keep looking.
+    if (i % 4 === 3) { await dismissUnsavedDialog(page, 700).catch(() => false);
+      await sweepPopups(page, 1).catch(() => 0);
       await page.evaluate(SCROLL_PRODUCT_PANEL).catch(() => null); }
     await page.sleep(700);
   }
@@ -1032,19 +1089,46 @@ export const PRODUCT_NEXT = `((click) => {
 })`;
 
 export async function attachProduct(page, product) {
+  // An unsaved-video dialog may already cover the form: stay on this
+  // job's video (Continue editing), never Discard it.
+  await dismissUnsavedDialog(page, 700);
   // "Add link" only exists for accounts that may tag products (TikTok Shop affiliate / seller).
-  const add = await waitFor(page, SELECTORS.addLink, { timeoutMs: 12_000, step: "add_link" })
+  let add = await waitFor(page, SELECTORS.addLink, { timeoutMs: 12_000, step: "add_link" })
     .catch(() => { throw new PostError("product_link_unavailable", { step: "add_link" }); });
   const words = productWords(product.name);
   const before = await page.evaluate(`${ANCHOR_STATE}(${JSON.stringify(words)})`).catch(() => null);
-  await clickFound(page, add);
-  await pause(page, 1200, 2500);
-  // Variant first steps, whichever this layout shows: choose the product
-  // source ("Products"/"Produk etalase"), and/or the old type-choice Next.
-  // Both are exact-label, dialog-scoped clicks; absent ones cost a pause.
-  if (await clickIfVisible(page, SELECTORS.productEntry, 2500)) await pause(page, 800, 1600);
-  await clickIfVisible(page, SELECTORS.next, 2500);
-  await pause(page, 800, 1800);
+  // Open the product panel, variant by variant, but ONLY press the next
+  // control while the search box is not on screen yet (live 2026-12-25:
+  // entry opened the search directly and the unconditional Next after it
+  // closed/advanced the wrong panel, so the yellow cart never attached).
+  // If a press closed the panel instead, reopen it and try the shorter
+  // path; bounded, then findProductSearch fails with the safe snapshot.
+  let searchReady = null;
+  for (let attempt = 0; attempt < 3 && !searchReady; attempt++) {
+    if (attempt > 0) {
+      await dismissUnsavedDialog(page, 700);
+      add = await waitFor(page, SELECTORS.addLink, { timeoutMs: 5000, step: "add_link" }).catch(() => null);
+      if (!add) break;
+    }
+    await clickFound(page, add);
+    await pause(page, 1200, 2500);
+    await dismissUnsavedDialog(page, 900);
+    searchReady = await probeProductSearch(page);
+    if (searchReady) break;
+    // Choose the product source ("Products"/"Produk etalase") when shown.
+    if (await clickIfVisible(page, SELECTORS.productEntry, 2500)) {
+      await pause(page, 800, 1600);
+      await dismissUnsavedDialog(page, 900);
+      searchReady = await probeProductSearch(page);
+      if (searchReady) break;
+    }
+    // The old type-choice Next: only while the search box is still absent.
+    if (await clickIfVisible(page, SELECTORS.next, 2500)) {
+      await pause(page, 800, 1800);
+      await dismissUnsavedDialog(page, 900);
+      searchReady = await probeProductSearch(page);
+    }
+  }
   const queries = [product.id, product.name].filter(Boolean);
   let picked = null;
   // Self-healing proof chain: a box found by scanning/adapt only becomes

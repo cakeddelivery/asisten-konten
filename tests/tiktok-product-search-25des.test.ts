@@ -172,7 +172,9 @@ test('attachProduct berhenti sebelum Post bila kolom cari tidak dikenali (tidak 
   };
   await assert.rejects(attachProduct(page, { id: '1729753104495117938', name: 'Mukena' }),
     (error: any) => error.code === 'ui_changed_product_search');
-  assert.equal(clicks.length, 1, 'hanya klik Add link, tidak lanjut posting');
+  // Panel yang tidak pernah membuka kolom cari dibuka ulang terbatas
+  // (maks 3x Add link, 2026-12-25), lalu berhenti: tidak lanjut posting.
+  assert.ok(clicks.length >= 1 && clicks.length <= 3, 'hanya klik Add link terbatas, tidak lanjut posting');
 });
 
 test('label Akan tayang jujur: azka minimal 15 detik, video lama tidak dilabeli azka', () => {
