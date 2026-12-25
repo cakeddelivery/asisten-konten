@@ -34,7 +34,7 @@ test('posting terputus sesudah restart: verify read-only tidak diblokir cooldown
     .run(ID, 'browser_post_interrupted', null);
   db.close();
   const claimed = claimBrowserPost([account], now,
-    { verify: true, connectorRelease: 2026122503, machine: 'VM-18-187-ubuntu' });
+    { verify: true, connectorRelease: 2026122504, machine: 'VM-18-187-ubuntu' });
   assert.ok(claimed && 'verify' in claimed && claimed.verify,
     'verify anti-dobel harus terambil pada waktu coba yang ditampilkan panel');
   assert.equal(claimed.id, ID);
@@ -49,5 +49,5 @@ test('connector: username TikTok dikenal tidak hilang oleh bacaan tak meyakinkan
     'connector menyediakan pencarian ulang akun TikTok saat belum ada jendela posting');
   assert.match(worker, /ensurePostAccounts/,
     'worker memicu pencarian ulang, bukan diam sampai cek per jam berikutnya');
-  assert.equal(read('connector/VERSION').trim(), '2026122503');
+  assert.equal(read('connector/VERSION').trim(), '2026122504');
 });

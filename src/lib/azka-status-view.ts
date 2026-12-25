@@ -176,11 +176,11 @@ export function azkaStatusView(status: AzkaStatusInput | undefined, now = Date.n
       ? `${heldCount} video ditahan QC — tonton dulu, lalu setujui`
       : queue.some(item => item.reason === 'proof_pending')
         ? 'Menunggu bukti tayang dari TikTok'
-        : queue.some(item => item.state === 'ready'
+        : productUiLine
+            ? productUiLine
+          : queue.some(item => item.state === 'ready'
             && ['schedule_retry', 'schedule_unavailable'].includes(item.reason ?? ''))
           ? 'Menunggu penjadwalan TikTok, dicoba lagi otomatis'
-          : productUiLine
-            ? productUiLine
           : queue.some(item => ['cart_unavailable', 'shop_creator_disconnected'].includes(item.reason ?? ''))
             ? 'Keranjang kuning belum bisa dipasang, video ditahan'
             : !visibleMachines.length && ready > 0

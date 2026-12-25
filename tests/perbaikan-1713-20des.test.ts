@@ -99,7 +99,7 @@ test('lease heartbeat hilang kedaluwarsa dini + cooldown mesin', t => {
 
 test('mesin brief-lama tidak brief-aktif; routing claimant lama ada', () => {
   assert.equal(machineBriefActive({ machine: 'DESKTOP-TU2JAL8', fresh: true, release: 2026121910 } as never), false);
-  assert.equal(machineBriefActive({ machine: 'VM-18-187-ubuntu', fresh: true, release: 2026122503 } as never), true);
+  assert.equal(machineBriefActive({ machine: 'VM-18-187-ubuntu', fresh: true, release: 2026122504 } as never), true);
   const route = read('src/app/api/connector/jobs/route.ts');
   assert.match(route, /outdatedClaimantWait/);
   assert.match(route, /connector_outdated/);
@@ -137,10 +137,10 @@ test('tick connector adil: delivery belum due dan post gagal tidak memblokir sto
 });
 
 test('versi connector dan brief naik sinkron', () => {
-  assert.equal(read('connector/VERSION').trim(), '2026122503');
+  assert.equal(read('connector/VERSION').trim(), '2026122504');
   assert.match(read('connector/brief-version.mjs'), /review116-24des-v42/);
   assert.match(read('src/lib/connector-brief.ts'), /review116-24des-v42/);
-  assert.match(read('src/lib/connector-brief.ts'), /2026122503/);
+  assert.match(read('src/lib/connector-brief.ts'), /2026122504/);
 });
 
 test('aturan berdiri audit langsung perbaiki tercatat', () => {
