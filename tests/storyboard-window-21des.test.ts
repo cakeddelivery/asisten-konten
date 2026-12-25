@@ -61,7 +61,7 @@ test('sanitizer laporan hanya menerima kode storyboardBlocked dikenal', () => {
 });
 
 test('versi connector naik agar VPS auto-update mengambil perbaikan', () => {
-  assert.equal(read('connector/VERSION').trim(), '2026122403');
+  assert.equal(read('connector/VERSION').trim(), '2026122501');
   assert.match(read('connector/brief-version.mjs'), /review116-24des-v42/);
-  assert.match(read('src/lib/connector-brief.ts'), /2026122403/);
+  assert.match(read('src/lib/connector-brief.ts'), /2026122501/);
 });

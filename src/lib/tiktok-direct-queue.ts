@@ -1044,7 +1044,11 @@ export function finishBrowserPost(id: string, result: { ok: true; url?: string; 
     // caption text itself is never stored here.
     const detail = typeof result.detail === 'string' && /^tahap [a-z0-9_]{1,40}(: caption terbaca \d+ dari \d+ (?:huruf|karakter))?$/.test(result.detail)
       ? result.detail.slice(0, 120)
-      : result.step && /^[a-z0-9_]{1,40}$/.test(result.step) ? `tahap ${result.step}` : null;
+      : typeof result.detail === 'string' && /^tahap [a-z0-9_]{1,40}: [^\n]{0,560}tampilan terlihat — [^\n]{0,560}$/.test(result.detail)
+        // Visible UI words only (masked in-page and again in the worker);
+        // mask once more server-side before it is stored/shown.
+        ? result.detail.replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, '[email]').replace(/\d{9,}/g, '[angka]').slice(0, 640)
+        : result.step && /^[a-z0-9_]{1,40}$/.test(result.step) ? `tahap ${result.step}` : null;
     db.prepare('INSERT OR REPLACE INTO direct_job_error VALUES(?,?,?)')
       .run(id, safeFailCode(result.code, 'browser_post_failed'), detail);
     // Pre-Post failures retry by themselves even when an older connector

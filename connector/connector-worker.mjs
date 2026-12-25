@@ -499,7 +499,14 @@ export function createWorker(options = {}) {
       const caption = code === "caption_not_set"
         ? /^caption terbaca (\d+) dari (\d+) (?:karakter|huruf)$/.exec(String(error?.detail ?? ""))
         : null;
+      // Safe UI diagnosis from the poster (visible button/input words
+      // only, values/IDs masked in-page): forwarded so the dashboard shows
+      // what TikTok actually displayed, re-masked here as a second wall.
+      const uiSnapshot = /^ui_changed_/.test(code) && typeof error?.detail === "string"
+        && error.detail.includes("tampilan terlihat")
+        ? error.detail.replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, "[email]").replace(/\d{9,}/g, "[angka]").slice(0, 560) : null;
       const detail = caption ? `tahap caption: caption terbaca ${caption[1]} dari ${caption[2]} karakter`
+        : uiSnapshot && step ? `tahap ${step}: ${uiSnapshot}`
         : step ? `tahap ${step}` : undefined;
       await call("/api/connector/jobs", { action: "finish_post", id: job.id,
         ...(job.leaseToken ? { leaseToken: job.leaseToken } : {}), ok: false, code, retry: !!error?.retry,

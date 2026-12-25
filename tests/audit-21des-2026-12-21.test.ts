@@ -227,9 +227,9 @@ test('TikTok Shop docs replace-not-append + restart + verify; UI optional non-br
 
 // --- 7) Desktop + version ----------------------------------------------------
 test('Desktop bootstrap once; fallback claimed only when VPS fresh+latest', () => {
-  const bundle = { release: 2026122403 };
+  const bundle = { release: 2026122501 };
   const rows = machineVersionRows([
-    { machine: 'VM-18-187-ubuntu', fresh: true, release: 2026122403, reportedAt: now },
+    { machine: 'VM-18-187-ubuntu', fresh: true, release: 2026122501, reportedAt: now },
     { machine: 'DESKTOP-TU2JAL8', fresh: true, release: 2026121910, reportedAt: now,
       update: { state: 'off' } },
   ], bundle, now);
@@ -237,16 +237,16 @@ test('Desktop bootstrap once; fallback claimed only when VPS fresh+latest', () =
   assert.match(text, /VPS fallback \(VPS segar, versi terbaru\)/);
   assert.match(text, /bootstrap manual sekali/);
   const staleVps = machineVersionRows([
-    { machine: 'VM-18-187-ubuntu', fresh: false, release: 2026122403, reportedAt: now - 3600_000 },
+    { machine: 'VM-18-187-ubuntu', fresh: false, release: 2026122501, reportedAt: now - 3600_000 },
     { machine: 'DESKTOP-TU2JAL8', fresh: true, release: 2026121910, reportedAt: now },
   ], bundle, now);
   assert.match(desktopFallbackText(staleVps) ?? '', /belum terbukti/);
 });
 
-test('connector candidate is 2026122403 / review116-24des-v42 everywhere', () => {
-  assert.equal(read('connector/VERSION').trim(), '2026122403');
+test('connector candidate is 2026122501 / review116-24des-v42 everywhere', () => {
+  assert.equal(read('connector/VERSION').trim(), '2026122501');
   assert.match(read('connector/brief-version.mjs'), /review116-24des-v42/);
-  assert.match(read('connector/brief-version.mjs'), /2026122403/);
+  assert.match(read('connector/brief-version.mjs'), /2026122501/);
   assert.match(read('src/lib/connector-brief.ts'), /review116-24des-v42/);
-  assert.match(read('src/lib/connector-brief.ts'), /2026122403/);
+  assert.match(read('src/lib/connector-brief.ts'), /2026122501/);
 });

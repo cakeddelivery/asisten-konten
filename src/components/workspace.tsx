@@ -31,7 +31,7 @@ import { captionInBrowser, geminiErrorMessage } from '@/lib/gemini-browser';
 import { AccountMenu } from './account-menu';
 import { AffiliatePanel } from './affiliate-panel';
 import { TikTokShopSettings } from './tiktok-shop-settings';
-import { ConnectorStart, FixButton, PcStatus, autoRetryWaitingText, RescheduleButton, RetryButton, StatusIcon, capabilitySummary, fixable, flowAccountsOf, nextRefill, pcStateOf, proofText, ProofLink, queueIconOf, queueLabel, renderProvenanceText, type FlowStatus, type QueueItem } from './pc-status';
+import { ConnectorStart, FixButton, PcStatus, autoRetryWaitingText, RescheduleButton, RetryButton, StatusIcon, capabilitySummary, fixable, flowAccountsOf, nextRefill, pcStateOf, proofText, ProofLink, queueIconOf, queueLabel, renderProvenanceText, upcomingMetaText, type FlowStatus, type QueueItem } from './pc-status';
 import { SubmitButton, SubmitFeedback, busyFeedback, errorFeedback, focusField, okFeedback, type SubmitFeedbackState } from './submit-feedback';
 import { BackgroundLibrary } from './background-library';
 import { moveBrowserPhotos } from '@/lib/media-client';
@@ -682,7 +682,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
             <div>
               <span className="eyebrow" style={{color:'#FF7A33'}}>{upcoming[0]?'Berikutnya tayang':'Halo, '+demo.profile.name}</span>
               <h2>{upcoming[0]?upcoming[0].brief.title:'Siap bikin video berikutnya?'}</h2>
-              <p>{upcoming[0]?`${wib.format(new Date(upcoming[0].scheduledAt!))} WIB · ${upcoming[0].brief.duration} detik · ${ops&&queueOf.get(upcoming[0].id)?.state==='failed'&&queueOf.get(upcoming[0].id)?.retry?'videonya gagal dibuat; tekan Coba lagi di atas.':'diposting otomatis.'}`:azka ? 'Tulis satu brief. Asiko menulis caption, membuat videonya dengan azka, lalu memposting ke TikTok sesuai jadwal.' : 'Tulis satu brief. Asiko menulis caption, membuat videonya di Google Flow, lalu memposting ke TikTok sesuai jadwal.'}</p>
+              <p>{upcoming[0]?`${wib.format(new Date(upcoming[0].scheduledAt!))} WIB · ${upcomingMetaText({ briefDuration: upcoming[0].brief.duration, resolution: upcoming[0].brief.resolution, azkaMode: azka, renderMachine: queueOf.get(upcoming[0].id)?.render?.machine, existingVideo: ['ready','posting','posted'].includes(queueOf.get(upcoming[0].id)?.state ?? '') })} · ${ops&&queueOf.get(upcoming[0].id)?.state==='failed'&&queueOf.get(upcoming[0].id)?.retry?'videonya gagal dibuat; tekan Coba lagi di atas.':'diposting otomatis.'}`:azka ? 'Tulis satu brief. Asiko menulis caption, membuat videonya dengan azka, lalu memposting ke TikTok sesuai jadwal.' : 'Tulis satu brief. Asiko menulis caption, membuat videonya di Google Flow, lalu memposting ke TikTok sesuai jadwal.'}</p>
               <div className="btn-row">{upcoming[0]?<Link href="/dashboard/review" className="btn btn-outline">Buka CCTV Office</Link>:<Link href="/dashboard/brief" className="btn btn-outline">Buat briefing</Link>}</div>
             </div>
             <div className="welcome-art" style={{['--logo-leg' as string]:'#fff'}}><Monogram size={150}/></div>
@@ -695,7 +695,7 @@ export function Workspace({section, privateMode, admin = true, viewer, flowPilot
           {upcoming.length>0&&<><div className="section-h"><h2>Akan tayang</h2><Link href="/dashboard/schedule" className="text-link">Lihat jadwal</Link></div>
             <div className="hscroll">{upcoming.slice(0,10).map(item=><button type="button" className="vcard" key={item.id} onClick={()=>setCalendarDraft(item)}>
               <VideoThumb draftId={item.id} title={item.brief.title} productId={item.product?.id} status={shortTime.format(new Date(item.scheduledAt!))} tone="accent"/>
-              <span className="vcard-title">{item.brief.title}</span><span className="vcard-meta">{item.brief.duration} detik · {azkaMode ? '720p azka' : item.brief.resolution ?? '360p'}</span>
+              <span className="vcard-title">{item.brief.title}</span><span className="vcard-meta">{upcomingMetaText({ briefDuration: item.brief.duration, resolution: item.brief.resolution, azkaMode: azka, renderMachine: queueOf.get(item.id)?.render?.machine, existingVideo: ['ready','posting','posted'].includes(queueOf.get(item.id)?.state ?? '') })}</span>
               {ops&&(()=>{const label=queueLabel(queueOf.get(item.id),pcState,azka?'':nextRefill(flowStatus),azka) ?? { tone: 'warn', text: 'Status belum terbaca' };return <span className="vcard-state" data-tone={label.tone}><StatusIcon kind={queueIconOf(queueOf.get(item.id),azka)} size={14}/> {label.text}</span>;})()}
             </button>)}</div></>}
           <div className="section-h"><h2>Langkah berikutnya</h2></div>

@@ -311,7 +311,7 @@ function withElementAt(run: ReturnType<typeof studio>, answer: unknown) {
   return asked;
 }
 
-test('TikTok moved the Post button: Gemini points at it, the button there is checked, pressed and remembered', async () => {
+test('TikTok moved the Post button: Gemini points at it, the button there is checked and pressed; the way is a candidate until verified', async () => {
   const run = studio({ absent: ['post'] });
   const asked = withElementAt(run, { x: 900, y: 760, w: 90, h: 36, text: 'Posting', spec: POST_SPEC, disabled: false });
   const learned: Record<string, unknown[]> = {};
@@ -325,7 +325,10 @@ test('TikTok moved the Post button: Gemini points at it, the button there is che
   // The middle of Gemini's box (0-1000 scale) on a 1000×800 page, checked against the Post rule.
   assert.equal(asked.length, 1);
   assert.ok(asked[0].startsWith(`${ELEMENT_AT}(900, 760, ${JSON.stringify(ADAPT.post)})`));
-  assert.deepEqual(learned.post, [POST_SPEC]);
+  // Self-healing: not persisted on sight — candidate only, stored after
+  // the step outcome verifies (product_search chain in attachProduct).
+  assert.equal(learned.post, undefined);
+  assert.deepEqual((run.page as any).learnCandidate, { step: 'post', spec: POST_SPEC, via: 'Posting', source: 'adapt' });
   assert.deepEqual(heard.map(item => [item.step, item.ok, item.text]), [['post', true, 'Posting']]);
 });
 

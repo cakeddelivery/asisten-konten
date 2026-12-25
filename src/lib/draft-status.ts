@@ -79,6 +79,21 @@ const waitingFor: Record<string, string> = { no_profile: 'Menunggu kredit Flow',
   resource_held: 'Mesin ditahan penjaga sumber daya; dicoba lagi otomatis begitu longgar',
   disk_free_low: 'Ruang disk mesin connector hampir habis; ditahan sampai longgar' };
 const wibTime = (iso: string) => new Date(iso).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) + ' WIB';
+/** "Akan tayang" card meta, honest about duration (2026-12-25): the card
+ * used to print the brief's legacy duration next to a hard-coded
+ * "720p azka", so an old 10-second brief read "10 detik · 720p azka" even
+ * though the azka lane never delivers under 15 s (clip plan >= 15 and
+ * deliver rejects azka_duration_below_15). A video the azka lane made (or
+ * will make) is labelled with that floor; a protected older video made by
+ * another machine keeps its own duration/resolution and is never
+ * relabelled azka. */
+export function upcomingMetaText(input: { briefDuration?: string | number | null; resolution?: string | null;
+  azkaMode?: boolean; renderMachine?: string | null; existingVideo?: boolean }): string {
+  const briefSeconds = Number(input.briefDuration) || 0;
+  if (input.renderMachine === 'azka' || (input.azkaMode && !input.renderMachine && !input.existingVideo))
+    return `${Math.max(15, briefSeconds)} detik · 720p azka`;
+  return `${briefSeconds || '?'} detik · ${input.resolution ?? '360p'}`;
+}
 /** Why an auto-retry has not moved yet, in owner words: backoff until
  * nextAt, airtime at nextAt, or due+backoff passed and waiting for a
  * connector to claim it since sinceAt. Never a bare "percobaan 0". */
