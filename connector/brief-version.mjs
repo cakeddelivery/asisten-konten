@@ -8,4 +8,4 @@
 // together with VERSION whenever that brief changes, so a render can be
 // attributed to the exact brief that produced it.
 export const CONNECTOR_BRIEF_VERSION = "review116-24des-v42";
-export const CONNECTOR_BRIEF_RELEASE = 2026122501;
+export const CONNECTOR_BRIEF_RELEASE = 2026122502;

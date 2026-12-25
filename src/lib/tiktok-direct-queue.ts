@@ -779,7 +779,16 @@ export function claimBrowserPost(accounts: string[], now = Date.now(), options?:
       const handoverSoon = db.prepare(`SELECT 1 FROM direct_job WHERE account=? AND state='scheduled'
         AND COALESCE(no_tiktok_schedule,0)=0 AND due>? AND due<=? AND COALESCE(next_check,0)<=?`)
         .get(account, now, now + 60 * 60_000, now);
-      return !busy && (recent.n < browserPostDailyMax() || !!overdue || !!verifyWaiting || !!handoverSoon);
+      // A hand-over retry after a PRE-Post failure (product search /
+      // schedule_date UI change) is not new volume: the daily pacing cap
+      // must not strand it unclaimed while the panel promises a retry
+      // time (2026-12-25, 8 belum terjadwal tahap schedule_date).
+      const retryWaiting = db.prepare(`SELECT 1 FROM direct_job j
+        JOIN direct_job_error e ON e.id=j.id
+        WHERE j.account=? AND j.state='scheduled' AND COALESCE(j.next_check,0)<=?
+        AND j.due>? AND (e.code LIKE 'ui_changed_%' OR e.code IN ('schedule_retry','schedule_unavailable','browser_post_interrupted'))
+        AND e.code NOT IN ('ui_changed_post','ui_changed_confirm') LIMIT 1`).get(account, now, now);
+      return !busy && (recent.n < browserPostDailyMax() || !!overdue || !!verifyWaiting || !!handoverSoon || !!retryWaiting);
     });
     if (!ready.length) return undefined;
     const marks = ready.map(() => '?').join(',');
@@ -793,6 +802,10 @@ export function claimBrowserPost(accounts: string[], now = Date.now(), options?:
       ORDER BY COALESCE(next_check,0), due LIMIT 1) RETURNING id,account,due,duration,draft_id,media,attempts`)
       .get(now + BROWSER_POST_LEASE_MS, leaseToken, now, machine, now, ...ready, now, ...coolParams, ...params) as BrowserJob | undefined;
     // Verify/proof claim, shared by the proof-first and review passes.
+    // Read-only verify ignores the machine cooldown: the machine that
+    // restarted mid-post is exactly the one that must check TikTok before
+    // any repost, and the panel's next-try time (next_check) must be the
+    // time the claim really happens (2026-12-25 Mukena 09.57 lewat).
     // Only a connector that declares verify capability is handed this; an
     // old connector would download and post it again blind. Proof jobs
     // additionally require a proof-capable release (>=2026122002): an old
@@ -808,9 +821,9 @@ export function claimBrowserPost(accounts: string[], now = Date.now(), options?:
           ? `j.state='proof_pending'`
           : `(j.state='review' AND j.media IS NOT NULL AND COALESCE(j.verify_attempts,0)<${VERIFY_ATTEMPTS})`}
         AND j.account IN (${marks})
-        AND COALESCE(j.next_check,0)<=? ${notCooled.replaceAll('cooldown_machine','j.cooldown_machine').replaceAll('cooldown_until','j.cooldown_until')}
+        AND COALESCE(j.next_check,0)<=?
         AND COALESCE(e.code,'') NOT IN (${[...OWNER_ONLY_POST_CODES].map(() => '?').join(',')})
-        ORDER BY j.due LIMIT 1`).get(...ready, now, ...coolParams, ...OWNER_ONLY_POST_CODES) as
+        ORDER BY j.due LIMIT 1`).get(...ready, now, ...OWNER_ONLY_POST_CODES) as
         { id: string; account: string; open_id: string | null; draft_id: string | null; business_profile_id: string | null;
           state: string; proof_only: number | null; expected_username: string | null; expected_product_id: string | null; expected_product_name: string | null } | undefined;
       if (!candidate || heldReasonForJob(db, candidate)) return undefined;
